@@ -117,6 +117,15 @@ pub(crate) enum ClusterCommand {
         #[arg(long)]
         features: Features,
     },
+    /// Resolve one observed failed migration attempt through the audited migration executable.
+    MigrationResolve {
+        #[arg(long)]
+        stage: Stage,
+        #[arg(long)]
+        attempt: uuid::Uuid,
+        #[arg(long)]
+        reason: String,
+    },
     /// Run a bounded real suite Job in dev/test; never prod.
     Test {
         #[arg(long)]
@@ -611,8 +620,9 @@ fn job(
         .map_err(io)?
         .as_nanos();
     let name = format!("lw-{}-{kind}-{epoch}", stage.name());
+    let migration = matches!(kind, "migration" | "migration-resolve");
     let image_key = match kind {
-        "migration" => "migration",
+        "migration" | "migration-resolve" => "migration",
         "web" => "web-test-runner",
         _ => "test-runner",
     };
@@ -620,7 +630,7 @@ fn job(
         .images
         .get(image_key)
         .ok_or_else(|| invalid("runner image missing"))?;
-    let account = if kind == "migration" {
+    let account = if migration {
         "migration"
     } else {
         "verification"
@@ -630,7 +640,7 @@ fn job(
         json!({"name":"LABWEAVER_BASE_URL","value":portal(stage)}),
         json!({"name":"LABWEAVER_VERIFICATION_AUTH_FILE","value":"/run/verification/auth.json"}),
     ];
-    if kind == "migration" {
+    if migration {
         let mut get = kube(root)?;
         get.args([
             "get",
@@ -664,7 +674,7 @@ fn job(
     if smoke {
         env.push(json!({"name":"LABWEAVER_SMOKE_ONLY","value":"1"}));
     }
-    let env_from = if kind == "migration" {
+    let env_from = if migration {
         vec![json!({"secretRef":{"name":"lw-migration-database"}})]
     } else {
         Vec::<Value>::new()
@@ -681,11 +691,11 @@ fn job(
                     "resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}},
                     "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
                     "volumeMounts":[{"name":"auth","mountPath":"/run/verification","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"database-ca","mountPath":"/run/database","readOnly":true}]}],
-                "volumes":[{"name":"auth","secret":{"secretName":if smoke {"lw-smoke-auth"} else {"lw-verification-auth"},"optional":kind == "migration"}},{"name":"tmp","emptyDir":{}},{"name":"database-ca","secret":{"secretName":"lw-database-ca"}}]
+                "volumes":[{"name":"auth","secret":{"secretName":if smoke {"lw-smoke-auth"} else {"lw-verification-auth"},"optional":migration}},{"name":"tmp","emptyDir":{}},{"name":"database-ca","secret":{"secretName":"lw-database-ca"}}]
             }
         }}
     });
-    if kind != "migration" && kind != "web" && !smoke {
+    if !migration && kind != "web" && !smoke {
         let spec = &mut definition["spec"]["template"]["spec"];
         spec["serviceAccountName"] = json!("test-runner");
         spec["initContainers"] = json!([{
@@ -796,6 +806,16 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
         }
         ClusterCommand::Apply { stage, features } => {
             apply(&root, stage, features, &load_manifest(&root, stage)?)
+        }
+        ClusterCommand::MigrationResolve { stage, attempt, reason } => {
+            if reason.trim().is_empty() {
+                return Err(invalid("migration resolution requires a nonempty reason"));
+            }
+            job(
+                &root, stage, &load_manifest(&root, stage)?, "migration-resolve",
+                &["/usr/local/bin/lw-migrate", "resolve", "--attempt", &attempt.to_string(), "--reason", &reason],
+                900, false,
+            )
         }
         ClusterCommand::Test { stage, suite } => {
             stage.allow_test()?;

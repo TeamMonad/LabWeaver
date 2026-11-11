@@ -174,6 +174,23 @@ login URL，以及 cluster/release/commit/build/job/attempt 身份；不是一�
 DB 业务运行账号和迁移账号分离。成功后才以同一 digest 清单执行应用 Helm 更新，失败
 保留真实 Job 和数据库，不切应用、不清库、不降级数据。promote 只变目标配置，不重建。
 
+迁移失败后若修复需要不同 Git/build identity，必须先显式解决观察到的失败 attempt，
+不能改旧 identity 冒充新镜像，也不能直接 SQL 清除失败标记：
+
+```sh
+cargo xtask cluster migration-resolve --stage dev --attempt <failed-attempt-uuid> --reason '<reviewed failure cause and fix>'
+cargo xtask cluster apply --stage dev --features sandbox
+```
+
+`migration-resolve` 支持 dev/test/prod，使用该 stage 当前 digest manifest 中的真实
+migration 镜像启动一个 `backoffLimit:0`、有时限的独立 Job；使用与 apply 相同的
+coordinator/六个 migration Secret 与 cluster/release/commit/build 身份，新建
+Job/attempt ID，不带管理员 kubeconfig。命令返回真实 Job 退出码。
+执行的是 canonical `lw-migrate resolve --attempt ... --reason ...`：持有全局 release
+锁，所有 domain 必须为 Ready/Behind，不接受部分迁移/未知状态；只更新指定失败
+attempt 的 resolved_at。JSON 审计报告保留在该 Job 日志，报告中记录 Job 名及回执。
+此命令不应用业务迁移；解决成功后仍须显式 apply，失败 Job/历史继续保留。
+
 V0 `sandbox` apply 没有显式 `serviceConfigFiles` 时，从该 stage 的 profile、
 bootstrap 保护文件、真实 kubeadm/Cilium CIDR、RuntimeClass selector 和本阶段
 `digests.json` 生成启动配置。配置及稳定 cluster UUIDv7/session key 只写仓库外
