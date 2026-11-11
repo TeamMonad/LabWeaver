@@ -316,6 +316,7 @@ fn locked<'a>(lock: &'a serde_yaml::Value, path: &[&str]) -> Result<&'a str, App
 fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     let inventory = required("LABWEAVER_ANSIBLE_INVENTORY")?;
     let vars = required("LABWEAVER_BOOTSTRAP_VARS")?;
+    let stage_only = std::env::var("LABWEAVER_BOOTSTRAP_STAGE_ONLY").as_deref() == Ok("1");
     // All credentials stay in protected operator files; bootstrap refuses to guess old inventories.
     // Ansible tasks redact secrets themselves; expose safe task names instead of hiding failures.
     let mut c = command(root, "ansible-playbook");
@@ -325,7 +326,11 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
         .args([
             "-i",
             &inventory,
-            "deploy/ansible/playbooks/v3-bootstrap.yml",
+            if stage_only {
+                "deploy/ansible/playbooks/v3-bootstrap-stage.yml"
+            } else {
+                "deploy/ansible/playbooks/v3-bootstrap.yml"
+            },
             "--extra-vars",
             &format!("@{vars}"),
             "--extra-vars",
@@ -352,7 +357,8 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
     if receipt["stage"] != stage.name()
         || receipt["registry"] != REGISTRY
         || receipt["oidcDiscoveryVerified"] != true
-        || receipt["registryPushPullVerified"] != true
+        || (receipt["registryPushPullVerified"] != true
+            && !(receipt["sharedComponentsReused"] == true && receipt["registryReadPullVerified"] == true))
     {
         return Err(invalid(
             "bootstrap verification receipt is missing or invalid",

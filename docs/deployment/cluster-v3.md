@@ -63,6 +63,28 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor
 管理 client 只有 realm-management 的 manage-clients/view-clients，不授予 realm/user 管理。
 
+## 已有共享底座时的 stage-only bootstrap
+
+共享 Harbor/Keycloak/operators/Cilium/CRI 已就绪时，以
+`LABWEAVER_BOOTSTRAP_STAGE_ONLY=1 cargo xtask cluster bootstrap --stage test`
+运行专用 playbook。它先只读核验 Cilium values、RuntimeClass、共享 controller UID/
+镜像、各 CRI 配置/凭据/CA 哈希与活动进程 NO_PROXY；任何需要改 Cilium 或 CRI 的
+差异都停止，不安装 Helm shared release、不改节点、不重启 CRI、不新推 registry tag。
+结束时再次比较共享快照。receipt 明确区分复用共享 registry 的 read/pull 与首次 push。
+
+只建立目标 Namespace/realm/用户/client、CNPG/S3、stage admission 和独立公共证书。
+S3 仅以 UID + resourceVersion JSON Patch 追加本 stage listener，不重写共享 Gateway，
+CAS 冲突仅重跑幂等 stage 步骤，绝不 force/replace。跨 stage 探针使用真实 worker SA
+的 server-side dry-run，双向验证拒绝而不创建/删除另一 stage 的对象。
+test 模板由真实已构建 migration Job 的 immutable runner digest 执行现有
+`lw-migrate` 协调器；当前 canonical catalog/SQL 校验 SHA 后只挂入目标 stage 的
+migration Job。成功后 `lw_test_template` 标为模板并关闭连接，不从 dev 数据库克隆。
+
+下载一律放在保护目录下独立新建的空 `downloads/<artifact>-<random>/` 中，脚本、
+values、凭据不与下载内容混放；按唯一版本锁校验后才使用。stage-only bootstrap
+与 Helm post-render 的 Python 以 `python3 -I` 运行，cwd 始终为可信工作树，不从下载
+目录执行解释器/构建工具，也不将下载目录加入 Python import path。
+
 ## Bootstrap 的实际顺序
 
 ```sh

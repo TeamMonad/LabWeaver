@@ -12,12 +12,11 @@ import urllib.request
 import uuid
 
 
-def verify(kubectl, get, apply, wait, private, stage, image):
-    from kubernetes import client, config
-    config.load_kube_config(os.environ['KUBECONFIG'])
-    configuration = client.Configuration.get_default_copy()
-    configuration.no_proxy = os.environ.get('NO_PROXY', '')
-    api = client.CoreV1Api(client.ApiClient(configuration))
+def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False):
+    def delete_observed(kind, name, namespace, uid):
+        uri = '/api/v1/namespaces/' + namespace + '/pods/' + name if kind == 'Pod' else '/api/v1/namespaces/' + name
+        body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': uid}}
+        kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps(body).encode())
     ns = 'lw-' + stage
     evidence = {'stage': stage, 'pods': [], 'admission': {}}
     portal = ('dev' if stage == 'dev' else 'test') + '.labweaver.2018wzh.top'
@@ -55,7 +54,7 @@ def verify(kubectl, get, apply, wait, private, stage, image):
     def delete_pod(name):
         obj = get('pod', name, ns)
         if obj:
-            api.delete_namespaced_pod(name, ns, body=client.V1DeleteOptions(preconditions=client.V1Preconditions(uid=obj['metadata']['uid'])))
+            delete_observed('Pod', name, ns, obj['metadata']['uid'])
             kubectl('-n', ns, 'wait', 'pod/' + name, '--for=delete', '--timeout=2m')
 
     # Exercise actual runtime and cross-worker Pod connectivity, not just config rendering.
@@ -88,16 +87,20 @@ def verify(kubectl, get, apply, wait, private, stage, image):
     foreign = 'lw-test-p-' + project.hex if stage != 'test' else 'lw-dev-p-' + project.hex
     def project_ns(name, label):
         return {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': {'labweaver.io/stage': label, 'labweaver.io/project-id': str(project), 'pod-security.kubernetes.io/enforce': 'baseline'}}}
-    def impersonate(verb, obj, denied=False):
-        cmd = ['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, verb, '-f', '-']
+    def impersonate(verb, obj, denied=False, identity=None):
+        cmd = ['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + (identity or actor), verb, '-f', '-']
         body = obj
         if verb == 'delete':
             name = obj['metadata']['name']
             uid = get('namespace', name)['metadata']['uid']
             cmd += ['--raw=/api/v1/namespaces/' + name]
             body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': uid}}
+            if stage_only and denied:
+                body['dryRun'] = ['All']
         else:
             cmd += ['-o', 'json']
+            if stage_only and denied:
+                cmd += ['--dry-run=server']
         result = subprocess.run(cmd, input=json.dumps(body).encode(), capture_output=True)
         if denied:
             if result.returncode == 0 or not any(reason in result.stderr.lower() for reason in (b'forbidden', b'denied request')):
@@ -113,32 +116,51 @@ def verify(kubectl, get, apply, wait, private, stage, image):
         evidence['admission']['foreignCreate'] = impersonate('create', foreign_obj, True)
         created = impersonate('create', own_obj)
         evidence['admission']['ownNamespaceUid'] = created['metadata']['uid']
-        apply(foreign_obj)
-        foreign_uid = get('namespace', foreign)['metadata']['uid']
-        evidence['admission']['foreignDelete'] = impersonate('delete', foreign_obj, True)
-        if get('namespace', foreign)['metadata']['uid'] != foreign_uid:
+        if stage_only:
+            foreign_delete = get('namespace', 'lw-' + other_stage)
+            if foreign_delete is None:
+                raise ValueError('real opposite-stage namespace is required for the denial probe')
+        else:
+            apply(foreign_obj)
+            foreign_delete = get('namespace', foreign)
+        foreign_uid = foreign_delete['metadata']['uid']
+        evidence['admission']['foreignDelete'] = impersonate('delete', foreign_delete, True)
+        if get('namespace', foreign_delete['metadata']['name'])['metadata']['uid'] != foreign_uid:
             raise ValueError('foreign namespace changed during denied deletion')
         binding = {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': ns + '-worker', 'namespace': own, 'labels': {'labweaver.io/stage': stage}}, 'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': 'lw-resource-project'}, 'subjects': [{'kind': 'ServiceAccount', 'namespace': ns, 'name': 'resource-worker'}]}
         created_binding = impersonate('create', binding)
         evidence['admission']['ownBindingUid'] = created_binding['metadata']['uid']
         created_binding['subjects'][0]['namespace'] = 'lw-' + other_stage
         evidence['admission']['crossStageBinding'] = impersonate('replace', created_binding, True)
+        if stage_only:
+            opposite_ns = 'lw-' + other_stage
+            opposite_sa = get('serviceaccount', 'resource-worker', opposite_ns)
+            if opposite_sa is None:
+                raise ValueError('real opposite-stage worker ServiceAccount is required')
+            reverse_actor = 'system:serviceaccount:' + opposite_ns + ':resource-worker'
+            evidence['admission']['reverseActorServiceAccountUid'] = opposite_sa['metadata']['uid']
+            evidence['admission']['reverseCreate'] = impersonate('create', own_obj, True, reverse_actor)
+            evidence['admission']['reverseDelete'] = impersonate('delete', get('namespace', ns), True, reverse_actor)
+            reverse_binding = {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': opposite_ns + '-worker', 'namespace': own, 'labels': {'labweaver.io/stage': other_stage}}, 'roleRef': binding['roleRef'], 'subjects': [{'kind': 'ServiceAccount', 'namespace': opposite_ns, 'name': 'resource-worker'}]}
+            evidence['admission']['reverseBinding'] = impersonate('create', reverse_binding, True, reverse_actor)
+            evidence['admission']['crossStageProbesDryRun'] = True
         impersonate('delete', own_obj)
         kubectl('wait', 'namespace/' + own, '--for=delete', '--timeout=2m')
     finally:
-        for name in (own, foreign):
+        for name in ((own,) if stage_only else (own, foreign)):
             obj = get('namespace', name)
             if obj:
-                api.delete_namespace(name, body=client.V1DeleteOptions(preconditions=client.V1Preconditions(uid=obj['metadata']['uid'])))
+                delete_observed('Namespace', name, None, obj['metadata']['uid'])
                 kubectl('wait', 'namespace/' + name, '--for=delete', '--timeout=2m')
 
     # Metrics must have real cAdvisor samples.
-    forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', 'lw-monitoring', 'port-forward', '--address=127.0.0.1', 'service/monitoring-kube-prometheus-prometheus', '19090:9090'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    metric_port = {'dev': 19090, 'test': 19091, 'prod': 19092}[stage]
+    forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', 'lw-monitoring', 'port-forward', '--address=127.0.0.1', 'service/monitoring-kube-prometheus-prometheus', str(metric_port) + ':9090'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         until = time.monotonic() + 120
         while True:
             try:
-                url = 'http://127.0.0.1:19090/api/v1/query?' + urllib.parse.urlencode({'query': 'container_cpu_usage_seconds_total'})
+                url = 'http://127.0.0.1:' + str(metric_port) + '/api/v1/query?' + urllib.parse.urlencode({'query': 'container_cpu_usage_seconds_total'})
                 with urllib.request.urlopen(url, timeout=10) as response:
                     data = json.load(response)
                 if data['status'] == 'success' and data['data']['result']:
