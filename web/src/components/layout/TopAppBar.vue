@@ -21,16 +21,6 @@
     </div>
 
     <div class="top-app-bar__trailing">
-      <RouterLink
-        v-if="consoleTarget"
-        :to="consoleTarget"
-        class="icon-button shell-button"
-        title="打开云终端控制台 (Cloud Shell)"
-        aria-label="打开云终端控制台"
-      >
-        <SvgIcon name="terminal" size="md" aria-hidden="true" />
-      </RouterLink>
-
       <button
         type="button"
         class="icon-button"
@@ -53,16 +43,6 @@
       </template>
 
       <template v-else-if="auth.isAuthenticated.value">
-        <RouterLink
-          :to="notificationCenterPath"
-          class="icon-button notification-button"
-          :aria-label="notificationLabel"
-          :title="notificationLabel"
-          data-testid="notification-entry"
-        >
-          <SvgIcon name="notifications" size="md" aria-hidden="true" />
-          <span v-if="unreadText" class="notification-badge" aria-hidden="true" data-testid="notification-unread-badge">{{ unreadText }}</span>
-        </RouterLink>
         <span class="user-chip" :title="userDisplayName">
           <SvgIcon name="person" size="sm" aria-hidden="true" />
           <span class="user-name">{{ userDisplayName }}</span>
@@ -95,17 +75,13 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import GcpProjectSelector from '@/components/layout/GcpProjectSelector.vue'
 import GcpSearchBar from '@/components/layout/GcpSearchBar.vue'
 import { useAuth } from '@/composables/useAuth'
-import { useProjects } from '@/composables/useProjects'
-import { useUnreadNotificationCount } from '@/composables/useNotifications'
 import { useThemeStore } from '@/stores/theme'
 import { OIDC_ENABLED } from '@/config'
-import { consoleNavigationTarget, NOTIFICATION_CENTER_PATH, rolesFromProfile } from '@/utils/navigation'
-import { unreadBadgeText } from '@/utils/notifications'
 
 defineProps<{
   drawerOpen: boolean
@@ -116,26 +92,8 @@ defineEmits<{
 }>()
 
 const auth = useAuth()
-const projects = useProjects()
 const themeStore = useThemeStore()
 const oidcEnabled = OIDC_ENABLED
-const route = useRoute()
-
-const consoleTarget = computed(() => consoleNavigationTarget(
-  auth.isAuthenticated.value ? rolesFromProfile(auth.user.value?.profile) : [],
-  route.path,
-  projects.selectedProjectId,
-))
-
-const notificationCenterPath = NOTIFICATION_CENTER_PATH
-const unread = useUnreadNotificationCount(computed(() => auth.isAuthenticated.value))
-// Zero shows no badge; a count that cannot be read shows no number rather than a stale one.
-const unreadText = computed(() => (unread.value.kind === 'success' && unread.value.data > 0 ? unreadBadgeText(unread.value.data) : ''))
-const notificationLabel = computed(() => {
-  if (unread.value.kind === 'success') return unread.value.data > 0 ? `通知，${unread.value.data} 条未读` : '通知，没有未读'
-  if (unread.value.kind === 'error') return '通知，未读数暂时无法读取'
-  return '通知'
-})
 
 const userDisplayName = computed(() => {
   const profile = auth.user.value?.profile
@@ -216,31 +174,6 @@ function cycleTheme() {
   flex: 1;
   max-width: 540px;
   min-width: 0;
-}
-
-.shell-button {
-  text-decoration: none;
-}
-
-.notification-button {
-  position: relative;
-  text-decoration: none;
-}
-
-.notification-badge {
-  position: absolute;
-  top: 2px;
-  right: 0;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: var(--md-sys-shape-full);
-  background: var(--md-sys-color-error);
-  color: var(--md-sys-color-on-error);
-  font: var(--md-sys-label-small);
-  line-height: 18px;
-  text-align: center;
-  pointer-events: none;
 }
 
 .context-label {

@@ -1,6 +1,6 @@
 import { computed, shallowRef, toRaw, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { getProject, type ProjectSchema } from '@/generated/contracts'
+import { getPlatformProject, type PlatformProject } from '@labweaver/client-sdk'
 import { useAuth } from '@/composables/useAuth'
 import { useProjects } from '@/composables/useProjects'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
@@ -16,29 +16,29 @@ import { navigationPending } from '@/utils/pendingNavigation'
  * - a linked project the account cannot list fails closed with a recovery
  *   entry instead of rendering the previous project's data.
  *
- * Only the server project list and `getProject` decide accessibility; the
+ * Only the server project list and `getPlatformProject` decide accessibility; the
  * browser never synthesizes a project.
  */
 export type ProjectContextState =
   | { kind: 'unscoped' }
   | { kind: 'loading' }
   | { kind: 'signed-out' }
-  | { kind: 'ready'; project: ProjectSchema }
+  | { kind: 'ready'; project: PlatformProject }
   | { kind: 'none' }
   | { kind: 'list-error'; diagnostic: DiagnosticViewModel }
   | {
       kind: 'unavailable'
       projectId: string
-      reason: 'checking' | 'not-accessible' | 'not-listed' | 'archived-or-hidden' | 'error'
+      reason: 'checking' | 'not-accessible' | 'not-listed' | 'error'
       diagnostic: DiagnosticViewModel | null
-      fallback: ProjectSchema | null
+      fallback: PlatformProject | null
     }
 
 /** Query keys that name objects inside one project; they are dropped when the project changes. */
 export const PROJECT_OWNED_QUERY_KEYS = ['environmentId', 'releaseId', 'runId', 'packageId', 'approvalId'] as const
 
-type ProjectList = AsyncState<ProjectSchema[]>
-type ProbeResult = 'checking' | { project: ProjectSchema } | { diagnostic: DiagnosticViewModel }
+type ProjectList = AsyncState<PlatformProject[]>
+type ProbeResult = 'checking' | { project: PlatformProject } | { diagnostic: DiagnosticViewModel }
 
 /**
  * Why a linked project is missing from the account's list. A result is only
@@ -54,7 +54,7 @@ async function probeProject(projectId: string, list: ProjectList) {
   if (probe.value?.projectId === projectId && probe.value.list === list) return
   const generation = ++probeGeneration
   probe.value = { projectId, list, result: 'checking' }
-  const result = await getProject({ path: { projectId } })
+  const result = await getPlatformProject({ path: { id: projectId } })
   if (generation !== probeGeneration) return
   probe.value = result.error
     ? { projectId, list, result: { diagnostic: diagnosticFromError(result.error, 'PROJECT_CONTEXT_UNAVAILABLE', '无法读取链接中的项目。', false) } }
@@ -82,13 +82,12 @@ export function useProjectContext() {
   const actorConfirmed = computed(() => auth.isAuthenticated.value)
   const routeProjectId = computed(() => routeProjectIdOf(route.query.projectId))
 
-  const fallbackProject = computed<ProjectSchema | null>(() => {
+  const fallbackProject = computed<PlatformProject | null>(() => {
     const settled = projects.settledProjects
     if (settled.kind !== 'success') return null
     const requested = routeProjectId.value
     const candidates = settled.data.filter((project) => project.id !== requested)
     return candidates.find((project) => project.id === projects.selectedProjectId)
-      ?? candidates.find((project) => project.state === 'active')
       ?? candidates[0]
       ?? null
   })
@@ -133,7 +132,7 @@ export function useProjectContext() {
       return {
         kind: 'unavailable',
         projectId: requested,
-        reason: checked.project.state === 'active' ? 'not-listed' : 'archived-or-hidden',
+        reason: 'not-listed',
         diagnostic: null,
         fallback: fallbackProject.value,
       }

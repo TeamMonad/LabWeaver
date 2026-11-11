@@ -1,22 +1,24 @@
 import { computed, onMounted, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import {
-  addProjectMembership,
-  archiveProject,
-  createProject,
-  getProject,
+  createPlatformProject,
+  deletePlatformMember,
+  deletePlatformProject,
+  getPlatformProject,
   listOrganizationUsers,
-  listProjectMemberships,
-  listProjects,
-  removeProjectMembership,
-  updateProject,
-} from '@/generated/contracts'
+  listPlatformMembers,
+  listPlatformProjects,
+  setPlatformMember,
+  updatePlatformMember,
+  updatePlatformProject,
+} from '@labweaver/client-sdk'
 import type {
-  AddProjectMembershipRequestSchema,
   OrganizationUserPage,
-  ProjectMembershipSchema,
-  ProjectSchema,
-  UpdateProjectRequestSchema,
-} from '@/generated/contracts'
+  PlatformProject,
+  ProjectMember,
+  ProjectRole,
+  SetProjectMember,
+  UpdatePlatformProject,
+} from '@labweaver/client-sdk'
 import { sessionEpoch } from '@/api/session'
 import { extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey, ifMatch } from '@/utils/format'
@@ -46,11 +48,11 @@ function persistedProjectId(): string | null {
   return projectId || null
 }
 
-/** Server default page size of the Control cursor lists. */
-export const CONTROL_PAGE_LIMIT = 50
+/** Server default page size of the platform cursor lists. */
+export const PROJECT_PAGE_LIMIT = 50
 
 function pageQuery(cursor: string | null): { limit: number; cursor?: string } {
-  return { limit: CONTROL_PAGE_LIMIT, ...(cursor ? { cursor } : {}) }
+  return { limit: PROJECT_PAGE_LIMIT, ...(cursor ? { cursor } : {}) }
 }
 
 /** Keyset pages never overlap; the id guard only keeps a moved row from rendering twice. */
@@ -61,10 +63,10 @@ function appendPage<T>(loaded: readonly T[], page: readonly T[], key: (item: T) 
 
 // The catalog is always a prefix of the server's cursor order: the loaded
 // pages, plus the cursor of the next one while the list continues.
-const projects = ref<AsyncState<ProjectSchema[]>>({ kind: 'idle' })
+const projects = ref<AsyncState<PlatformProject[]>>({ kind: 'idle' })
 // Last finished list result. Consumers that must not flicker while a sibling
 // component reloads the shared catalog (the AppShell project gate) read this.
-const settledProjects = ref<AsyncState<ProjectSchema[]>>({ kind: 'idle' })
+const settledProjects = ref<AsyncState<PlatformProject[]>>({ kind: 'idle' })
 const projectsNextCursor = ref<string | null>(null)
 const loadingMoreProjects = ref(false)
 const loadMoreProjectsError = ref<DiagnosticViewModel | null>(null)
@@ -80,12 +82,12 @@ let projectCursors = new Set<string>()
 // listed, the list ends, a listed project is selected or the session changes.
 const locatingProjectId = ref<string | null>(null)
 
-const selectedProject = computed<ProjectSchema | null>(() => {
+const selectedProject = computed<PlatformProject | null>(() => {
   if (projects.value.kind !== 'success' || !selectedProjectId.value) return null
   return projects.value.data.find((project) => project.id === selectedProjectId.value) ?? null
 })
 
-function preserveSelection(items: ProjectSchema[]) {
+function preserveSelection(items: PlatformProject[]) {
   if (items.length === 0) {
     selectedProjectId.value = null
     return
@@ -98,7 +100,7 @@ function preserveSelection(items: ProjectSchema[]) {
 
 /** Pages read by one load: the catalog prefix, the first unread cursor and why reading stopped early. */
 interface FollowedPages {
-  items: ProjectSchema[]
+  items: PlatformProject[]
   cursor: string | null
   failure: DiagnosticViewModel | null
 }
@@ -109,14 +111,14 @@ interface FollowedPages {
  * what was read and its own cursor so a retry continues from there.
  * Returns null when a newer reload superseded this one.
  */
-async function followPages(generation: number, loaded: ProjectSchema[], cursor: string | null): Promise<FollowedPages | null> {
+async function followPages(generation: number, loaded: PlatformProject[], cursor: string | null): Promise<FollowedPages | null> {
   const targets = [selectedProjectId.value, locatingProjectId.value].filter((id): id is string => Boolean(id))
   let items = loaded
   let next = cursor
   const seenCursors = projectCursors
   do {
     try {
-      const page = await readCursorPage((cursor) => listProjects({ query: pageQuery(cursor ?? null) }), next ?? undefined, seenCursors)
+      const page = await readCursorPage((cursor) => listPlatformProjects({ query: pageQuery(cursor ?? null) }), next ?? undefined, seenCursors)
       if (generation !== loadGeneration) return null
       items = appendPage(items, page.items, (project) => project.id)
       next = page.nextCursor
@@ -193,7 +195,7 @@ watch(sessionEpoch, () => {
 })
 
 /**
- * Project is the browser's durable context for Work, Agent and Resource calls.
+ * Project is the browser's durable context for scenario pages.
  * The composable keeps only server projections; it never synthesizes a project
  * when the API is unavailable.
  */
@@ -211,7 +213,7 @@ export function useProjects() {
     outcome.value = null
   }
 
-  async function create(name: string, description?: string, courseId?: string): Promise<ProjectSchema | null> {
+  async function create(name: string, description?: string): Promise<PlatformProject | null> {
     if (acting.value) return null
     const trimmedName = name.trim()
     if (!trimmedName) {
@@ -221,12 +223,11 @@ export function useProjects() {
     acting.value = 'create'
     outcome.value = null
     try {
-      const result = await createProject({
+      const result = await createPlatformProject({
         headers: { 'Idempotency-Key': idempotencyKey() },
         body: {
           name: trimmedName,
           ...(description?.trim() ? { description: description.trim() } : {}),
-          ...(courseId?.trim() ? { courseId: courseId.trim() } : {}),
         },
       })
       if (result.error) {
@@ -244,15 +245,15 @@ export function useProjects() {
     }
   }
 
-  async function update(project: ProjectSchema, input: Omit<UpdateProjectRequestSchema, 'expectedRevision'>): Promise<boolean> {
+  async function update(project: PlatformProject, input: UpdatePlatformProject): Promise<boolean> {
     if (acting.value) return false
     acting.value = `update:${project.id}`
     outcome.value = null
     try {
-      const result = await updateProject({
-        path: { projectId: project.id },
+      const result = await updatePlatformProject({
+        path: { id: project.id },
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
-        body: { ...input, expectedRevision: project.revision },
+        body: input,
       })
       if (result.error) {
         outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_UPDATE_FAILED', '更新项目失败') }
@@ -267,20 +268,21 @@ export function useProjects() {
     }
   }
 
-  async function archive(project: ProjectSchema): Promise<boolean> {
+  /** A project that still owns resources answers 409 with its references; nothing is deleted then. */
+  async function remove(project: PlatformProject): Promise<boolean> {
     if (acting.value) return false
-    acting.value = `archive:${project.id}`
+    acting.value = `delete:${project.id}`
     outcome.value = null
     try {
-      const result = await archiveProject({
-        path: { projectId: project.id },
+      const result = await deletePlatformProject({
+        path: { id: project.id },
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
       })
       if (result.error) {
-        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_ARCHIVE_FAILED', '归档项目失败') }
+        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_DELETE_FAILED', '删除项目失败') }
         return false
       }
-      outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_ARCHIVED', '项目已归档。', false) }
+      outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_DELETED', '项目已删除。', false) }
       await load()
       return true
     } finally {
@@ -318,13 +320,18 @@ export function useProjects() {
     select,
     create,
     update,
-    archive,
+    remove,
   })
 }
 
-/** Load and mutate project-local Access memberships, one cursor page at a time. */
+/** The identity of one project member: the issuer and subject the Supervisor keys memberships by. */
+function memberKey(member: Pick<ProjectMember, 'issuer' | 'subjectId'>): string {
+  return `${member.issuer}\u0000${member.subjectId}`
+}
+
+/** Load and mutate project memberships, one cursor page at a time. */
 export function useProjectMemberships(projectId: Ref<string | null | undefined>) {
-  const memberships = ref<AsyncState<ProjectMembershipSchema[]>>({ kind: 'idle' })
+  const memberships = ref<AsyncState<ProjectMember[]>>({ kind: 'idle' })
   const nextCursor = ref<string | null>(null)
   const loadingMore = ref(false)
   const loadMoreError = ref<DiagnosticViewModel | null>(null)
@@ -346,7 +353,7 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
     }
     memberships.value = { kind: 'loading', message: '加载项目成员…' }
     try {
-      const page = await readCursorPage(() => listProjectMemberships({ path: { projectId: id }, query: pageQuery(null) }), undefined, seenCursors)
+      const page = await readCursorPage(() => listPlatformMembers({ path: { id }, query: pageQuery(null) }), undefined, seenCursors)
       if (generation !== loadGeneration || projectId.value !== id) return
       nextCursor.value = page.nextCursor
       memberships.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
@@ -365,11 +372,11 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
     loadingMore.value = true
     loadMoreError.value = null
     try {
-      const page = await readCursorPage(() => listProjectMemberships({ path: { projectId: id }, query: pageQuery(cursor) }), cursor, seenCursors)
+      const page = await readCursorPage(() => listPlatformMembers({ path: { id }, query: pageQuery(cursor) }), cursor, seenCursors)
       if (generation !== loadGeneration || projectId.value !== id) return
       loadingMore.value = false
       nextCursor.value = page.nextCursor
-      memberships.value = { kind: 'success', data: appendPage(loaded.data, page.items, (membership) => membership.actorId) }
+      memberships.value = { kind: 'success', data: appendPage(loaded.data, page.items, memberKey) }
     } catch (error) {
       if (generation !== loadGeneration || projectId.value !== id) return
       loadingMore.value = false
@@ -383,22 +390,24 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
   }, { immediate: true })
   onScopeDispose(() => { loadGeneration += 1 })
 
-  async function add(input: AddProjectMembershipRequestSchema): Promise<boolean> {
+  /** Run one member mutation; the list is read again after a success. */
+  async function mutate(
+    label: string,
+    send: (id: string) => Promise<{ error?: unknown }>,
+    failure: [string, string],
+    success: [string, string],
+  ): Promise<boolean> {
     const id = projectId.value
     if (!id || acting.value) return false
-    acting.value = 'add'
+    acting.value = label
     outcome.value = null
     try {
-      const result = await addProjectMembership({
-        path: { projectId: id },
-        headers: { 'Idempotency-Key': idempotencyKey() },
-        body: input,
-      })
+      const result = await send(id)
       if (result.error) {
-        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_MEMBER_ADD_FAILED', '添加项目成员失败') }
+        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, ...failure) }
         return false
       }
-      outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_MEMBER_ADDED', '项目成员已添加。', false) }
+      outcome.value = { kind: 'success', diagnostic: makeDiagnostic(success[0], success[1], false) }
       await load()
       return true
     } finally {
@@ -406,27 +415,39 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
     }
   }
 
-  async function remove(actorId: string, membership: ProjectMembershipSchema): Promise<boolean> {
-    const id = projectId.value
-    if (!id || acting.value) return false
-    acting.value = `remove:${actorId}`
-    outcome.value = null
-    try {
-      const result = await removeProjectMembership({
-        path: { projectId: id, actorId },
-        headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(membership.revision) },
-        body: { expectedRevision: membership.revision, reason: 'project member removed by owner' },
-      })
-      if (result.error) {
-        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_MEMBER_REMOVE_FAILED', '移除项目成员失败') }
-        return false
-      }
-      outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_MEMBER_REMOVED', '项目成员已移除。', false) }
-      await load()
-      return true
-    } finally {
-      acting.value = null
-    }
+  function add(input: SetProjectMember): Promise<boolean> {
+    return mutate(
+      'add',
+      (id) => setPlatformMember({ path: { id }, headers: { 'Idempotency-Key': idempotencyKey() }, body: input }),
+      ['PROJECT_MEMBER_ADD_FAILED', '添加项目成员失败'],
+      ['PROJECT_MEMBER_ADDED', '项目成员已添加。'],
+    )
+  }
+
+  function changeRole(member: ProjectMember, role: ProjectRole): Promise<boolean> {
+    return mutate(
+      `role:${memberKey(member)}`,
+      (id) => updatePlatformMember({
+        path: { id, subjectId: member.subjectId },
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: { issuer: member.issuer, subjectId: member.subjectId, role },
+      }),
+      ['PROJECT_MEMBER_UPDATE_FAILED', '修改成员角色失败'],
+      ['PROJECT_MEMBER_UPDATED', '成员角色已更新。'],
+    )
+  }
+
+  function remove(member: ProjectMember): Promise<boolean> {
+    return mutate(
+      `remove:${memberKey(member)}`,
+      (id) => deletePlatformMember({
+        path: { id, subjectId: member.subjectId },
+        query: { issuer: member.issuer },
+        headers: { 'Idempotency-Key': idempotencyKey() },
+      }),
+      ['PROJECT_MEMBER_REMOVE_FAILED', '移除项目成员失败'],
+      ['PROJECT_MEMBER_REMOVED', '项目成员已移除。'],
+    )
   }
 
   return reactive({
@@ -439,6 +460,7 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
     load,
     loadMore,
     add,
+    changeRole,
     remove,
   })
 }
@@ -482,7 +504,7 @@ export function useOrganizationDirectoryUsers() {
 }
 
 export async function loadProject(projectId: string) {
-  const result = await getProject({ path: { projectId } })
+  const result = await getPlatformProject({ path: { id: projectId } })
   if (result.error) throw result.error
   return result.data
 }

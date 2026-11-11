@@ -1,10 +1,10 @@
 import axios, { AxiosError, type AxiosInstance } from 'axios'
 import { API_AUTH_MODE, API_BASE_URL } from '@/config'
 import { getOidcAccessToken } from '@/composables/useAuth'
-import type { ProblemDetails } from '@/generated/contracts'
-import { createClient, type Client } from '@/generated/contracts/client'
-import { client as defaultSdkClient } from '@/generated/contracts/client.gen'
-import type { ServerSentEventsOptions, ServerSentEventsResult } from '@/generated/contracts/core/serverSentEvents.gen'
+import type { ProblemDetails } from '@labweaver/client-sdk'
+import { createClient, type Client } from '@labweaver/client-sdk/client'
+import { client as defaultSdkClient } from '@labweaver/client-sdk/client.gen'
+import type { ServerSentEventsOptions, ServerSentEventsResult } from '@labweaver/client-sdk/core/serverSentEvents.gen'
 import { REQUEST_ID_HEADER, rememberHeaderRequestId } from './requestId'
 import {
   IdentityWaitInterrupted,
