@@ -5398,6 +5398,7 @@ dependencies = [
  "rust_decimal",
  "rustls 0.23.42",
  "rustls-pemfile 2.2.0",
+ "sandbox-runtime",
  "serde",
  "serde_json",
  "serde_yaml",
