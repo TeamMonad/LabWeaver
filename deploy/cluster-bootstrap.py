@@ -203,7 +203,11 @@ def http(url, method='GET', body=None, token=None, basic=None, form=False):
         headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
         body = (urllib.parse.urlencode(body) if form else json.dumps(body)).encode()
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context()) as response:
+    handlers = [urllib.request.HTTPSHandler(context=ssl.create_default_context())]
+    if urllib.parse.urlsplit(url).hostname in (REGISTRY, urllib.parse.urlsplit(IDENTITY).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
+    with opener.open(req, timeout=60) as response:
         data = response.read()
         return json.loads(data) if data else None
 
@@ -221,7 +225,23 @@ def cert(name, ns, dns, issuer='stage-ca'):
     wait('certificate', name, ns)
 
 def route(name, ns, hostname, backend, port):
-    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'namespace': 'lw-ingress', 'sectionName': 'https'}], 'hostnames': [hostname], 'rules': [{'backendRefs': [{'name': backend, 'port': port}]}]}})
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1alpha2', 'kind': 'TLSRoute', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'namespace': 'lw-ingress', 'sectionName': name + '-tls'}], 'hostnames': [hostname], 'rules': [{'backendRefs': [{'name': backend, 'port': port}]}]}})
+
+def public_issuer(ns):
+    issuer = get('issuer', 'public-acme', 'lw-ingress')
+    apply({'apiVersion': issuer['apiVersion'], 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': ns}, 'spec': issuer['spec']})
+    token = base64.b64decode(get('secret', 'lw-cloudflare', 'lw-ingress')['data']['api-token']).decode()
+    secret('lw-cloudflare', ns, {'api-token': token})
+
+def remove_bootstrap(kind, name, ns):
+    obj = get(kind, name, ns)
+    if obj is None:
+        return
+    adoptable(obj, obj)
+    plural = {'HTTPRoute': 'httproutes', 'BackendTLSPolicy': 'backendtlspolicies'}[kind]
+    uri = '/apis/gateway.networking.k8s.io/v1/namespaces/' + ns + '/' + plural + '/' + name
+    kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}}).encode())
+    kubectl('-n', ns, 'wait', kind + '/' + name, '--for=delete', '--timeout=2m')
 
 if args.action == 'prepare':
     kubectl('get', '--raw=/readyz')
@@ -333,7 +353,7 @@ elif args.action == 'ingress':
     if not zones.get('success') or len(zones['result']) != 1:
         raise ValueError('exactly one authorized Cloudflare zone is required')
     dns_api = 'https://api.cloudflare.com/client/v4/zones/' + zones['result'][0]['id'] + '/dns_records'
-    for hostname in ('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'):
+    for hostname in ('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', 'dev.runtime.labweaver.2018wzh.top', 'test.runtime.labweaver.2018wzh.top', 'runtime.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'):
         records = http(dns_api + '?name=' + urllib.parse.quote(hostname), token=token)
         if not records.get('success') or len(records['result']) > 1:
             raise ValueError('ambiguous public DNS record; operator diagnosis required')
@@ -348,10 +368,13 @@ elif args.action == 'ingress':
     apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
-    dns = ['*.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top']
-    cert('public', 'lw-ingress', dns, 'public-acme')
-    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': [{'name': 'http', 'port': 80, 'protocol': 'HTTP', 'allowedRoutes': {'namespaces': {'from': 'All'}}}, {'name': 'https', 'port': 443, 'protocol': 'HTTPS', 'tls': {'mode': 'Terminate', 'certificateRefs': [{'name': 'public-tls'}]}, 'allowedRoutes': {'namespaces': {'from': 'All'}}}]}})
+    listeners = [{'name': 'http', 'port': 80, 'protocol': 'HTTP', 'allowedRoutes': {'namespaces': {'from': 'Same'}}}]
+    hosts = {'portal-dev': 'dev.labweaver.2018wzh.top', 'portal-test': 'test.labweaver.2018wzh.top', 'portal-prod': 'portal.labweaver.2018wzh.top', 'runtime-dev': '*.dev.runtime.labweaver.2018wzh.top', 'runtime-test': '*.test.runtime.labweaver.2018wzh.top', 'runtime-prod': '*.runtime.labweaver.2018wzh.top', 'runtime-base-dev': 'dev.runtime.labweaver.2018wzh.top', 'runtime-base-test': 'test.runtime.labweaver.2018wzh.top', 'runtime-base-prod': 'runtime.labweaver.2018wzh.top', 'harbor-tls': REGISTRY, 'keycloak-tls': 'keycloak.labweaver.2018wzh.top'}
+    for name, hostname in hosts.items():
+        listeners.append({'name': name, 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'All'}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}})
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})
     # Reuse the existing hostNetwork listener and its exact UID, never delete/recreate it.
     entry = get('configmap', 'labweaver-public-entry', 'labweaver-public-entry')
     if not entry:
@@ -378,9 +401,9 @@ elif args.action == 'ingress':
 elif args.action == 'harbor':
     harbor = lock['harbor']
     chart = download(lock['cluster_tooling']['harbor_chart_url'], harbor['chart_archive_sha256'], 'harbor.tgz')
-    ca('lw-registry')
-    cert('harbor-internal', 'lw-registry', ['harbor', 'harbor.lw-registry.svc'])
-    values = {'expose': {'type': 'clusterIP', 'tls': {'enabled': True, 'certSource': 'secret', 'secret': {'secretName': 'harbor-internal-tls'}}}, 'externalURL': 'https://' + REGISTRY, 'harborAdminPassword': shared['harborAdmin'], 'secretKey': shared['harborSecretKey'], 'persistence': {'persistentVolumeClaim': {key: {'storageClass': 'nfs-rwx' if key in ('registry', 'trivy') else 'local-path', 'accessMode': 'ReadWriteMany' if key in ('registry', 'trivy') else 'ReadWriteOnce'} for key in ('registry', 'trivy', 'database', 'redis', 'jobservice')}}, 'notary': {'enabled': False}}
+    public_issuer('lw-registry')
+    cert('harbor-public', 'lw-registry', [REGISTRY], 'public-acme')
+    values = {'expose': {'type': 'clusterIP', 'tls': {'enabled': True, 'certSource': 'secret', 'secret': {'secretName': 'harbor-public-tls'}}}, 'externalURL': 'https://' + REGISTRY, 'harborAdminPassword': shared['harborAdmin'], 'secretKey': shared['harborSecretKey'], 'persistence': {'persistentVolumeClaim': {key: {'storageClass': 'nfs-rwx' if key in ('registry', 'trivy') else 'local-path', 'accessMode': 'ReadWriteMany' if key in ('registry', 'trivy') else 'ReadWriteOnce'} for key in ('registry', 'trivy', 'database', 'redis', 'jobservice')}}, 'notary': {'enabled': False}}
     # The existing role's reviewed upstream component identities remain the sole image pins.
     paths = {'nginx': ('nginx',), 'portal': ('portal',), 'core': ('core',), 'jobservice': ('jobservice',), 'registry': ('registry', 'registry'), 'registryctl': ('registry', 'controller'), 'trivy': ('trivy',), 'database': ('database', 'internal'), 'redis': ('redis', 'internal'), 'exporter': ('exporter',)}
     image_names = {'nginx': 'nginx-photon', 'portal': 'harbor-portal', 'core': 'harbor-core', 'jobservice': 'harbor-jobservice', 'registry': 'registry-photon', 'registryctl': 'harbor-registryctl', 'trivy': 'trivy-adapter-photon', 'database': 'harbor-db', 'redis': 'redis-photon', 'exporter': 'harbor-exporter'}
@@ -393,7 +416,8 @@ elif args.action == 'harbor':
     if hashlib.sha256(vendored.read_bytes()).hexdigest() != harbor['chart_archive_sha256'].removeprefix('sha256:'):
         raise ValueError('vendored Harbor dependency differs from versions.lock.yml')
     helm('harbor', ROOT / 'deploy/helm/labweaver-foundation', 'lw-registry', {'postgres': {'enabled': False}, 'minio': {'enabled': False}, 'identity': {'enabled': False}, 'registry': {'enabled': True, **values}})
-    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'BackendTLSPolicy', 'metadata': {'name': 'harbor', 'namespace': 'lw-registry'}, 'spec': {'targetRefs': [{'group': '', 'kind': 'Service', 'name': 'harbor', 'sectionName': 'https'}], 'validation': {'hostname': 'harbor.lw-registry.svc', 'caCertificateRefs': [{'group': '', 'kind': 'ConfigMap', 'name': 'stage-ca'}]}}})
+    remove_bootstrap('HTTPRoute', 'harbor', 'lw-registry')
+    remove_bootstrap('BackendTLSPolicy', 'harbor', 'lw-registry')
     route('harbor', 'lw-registry', REGISTRY, 'harbor', 443)
     # Wait for the HTTPS route and discovery, not merely Running Pods.
     until = time.monotonic() + 180
@@ -412,7 +436,7 @@ elif args.action == 'harbor':
         robot = http('https://' + REGISTRY + '/api/v2.0/robots', 'POST', {'name': 'v3-bootstrap', 'description': 'LabWeaver v3 node and local build access', 'level': 'system', 'duration': -1, 'permissions': [{'kind': 'project', 'namespace': 'labweaver', 'access': [{'resource': 'repository', 'action': 'pull'}, {'resource': 'repository', 'action': 'push'}]}]}, basic=('admin', shared['harborAdmin']))
         save(private / 'v3-registry-robot.json', {'username': robot['name'], 'password': robot['secret']})
     # Public CA chain is reused verbatim on all CRIs, never insecure_skip_verify.
-    chain = base64.b64decode(get('secret', 'public-tls', 'lw-ingress')['data']['tls.crt'])
+    chain = base64.b64decode(get('secret', 'harbor-public-tls', 'lw-registry')['data']['tls.crt'])
     path = private / 'harbor-ca.crt'
     path.write_bytes(chain)
     path.chmod(0o600)
@@ -438,13 +462,14 @@ elif args.action == 'harbor':
 
 elif args.action == 'identity':
     namespace('lw-identity')
-    identity_ca = ca('lw-identity')
     secret('lw-postgres-superuser', 'lw-identity', {'username': 'postgres', 'password': shared['keycloakPostgresSuperuser']})
     secret('lw-postgres-provisioner', 'lw-identity', {'username': 'keycloak', 'password': shared['keycloakDatabase']})
     secret('lw-keycloak', 'lw-identity', {'KC_BOOTSTRAP_ADMIN_USERNAME': 'admin', 'KC_BOOTSTRAP_ADMIN_PASSWORD': shared['keycloakAdmin'], 'KC_DB_URL': 'jdbc:postgresql://business-db-rw.lw-identity.svc:5432/labweaver', 'KC_DB_USERNAME': 'keycloak', 'KC_DB_PASSWORD': shared['keycloakDatabase']})
-    cert('keycloak', 'lw-identity', ['keycloak', 'keycloak.lw-identity.svc'])
+    public_issuer('lw-identity')
+    cert('keycloak', 'lw-identity', ['keycloak.labweaver.2018wzh.top'], 'public-acme')
     helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
-    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'BackendTLSPolicy', 'metadata': {'name': 'keycloak', 'namespace': 'lw-identity'}, 'spec': {'targetRefs': [{'group': '', 'kind': 'Service', 'name': 'keycloak', 'sectionName': 'https'}], 'validation': {'hostname': 'keycloak.lw-identity.svc', 'caCertificateRefs': [{'group': '', 'kind': 'ConfigMap', 'name': 'stage-ca'}]}}})
+    remove_bootstrap('HTTPRoute', 'keycloak', 'lw-identity')
+    remove_bootstrap('BackendTLSPolicy', 'keycloak', 'lw-identity')
     route('keycloak', 'lw-identity', 'keycloak.labweaver.2018wzh.top', 'keycloak', 8443)
 
 elif args.action == 'stage':
@@ -455,11 +480,13 @@ elif args.action == 'stage':
         apply(obj)
     namespace(NS, STAGE)
     stage_ca = ca(NS)
+    public_issuer(NS)
+    values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+    cert('access-gateway-public', NS, [values['portalHostname'], '*.' + values['runtimeBaseHostname'], values['runtimeBaseHostname']], 'public-acme')
     account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
     secret('lw-postgres-superuser', NS, {'username': 'postgres', 'password': account['postgres']})
     secret('lw-postgres-provisioner', NS, {'username': 'lw_provisioner', 'password': account['provisioner']})
     secret('lw-minio-root', NS, {'MINIO_ROOT_USER': 'lw-root', 'MINIO_ROOT_PASSWORD': account['minioRoot']})
-    values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
     values['postgres']['image'] = lock['high_availability']['cnpg']['postgres_image']
     values['minio']['image'] = lock['platform_foundation']['minio']
     helm('labweaver-foundation', ROOT / 'deploy/helm/labweaver-foundation', NS, values)

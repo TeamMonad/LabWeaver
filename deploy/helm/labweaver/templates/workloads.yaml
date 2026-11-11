@@ -68,7 +68,9 @@ spec:
             {{- end }}
       volumes:
         {{- if ne $name "web" }}
-        - {name: tls, secret: {secretName: {{ $name }}-tls}}
+        - name: tls
+          secret:
+            secretName: {{ if eq $name "access-gateway" }}{{ $.Values.gatewayTlsSecretName }}{{ else }}{{ $name }}-tls{{ end }}
         - {name: configuration, secret: {secretName: {{ $name }}-configuration}}
         {{- end }}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
@@ -93,19 +95,8 @@ metadata: {name: {{ $name }}}
 spec:
   selector: {app: {{ $name }}}
   ports: [{name: {{ if eq $name "web" }}http{{ else }}https{{ end }}, port: {{ $service.port }}, targetPort: service}]
-{{- if ne $name "web" }}
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: BackendTLSPolicy
-metadata: {name: {{ $name }}}
-spec:
-  targetRefs: [{group: "", kind: Service, name: {{ $name }}, sectionName: https}]
-  validation:
-    hostname: {{ $name }}.{{ $.Release.Namespace }}.svc
-    caCertificateRefs: [{group: "", kind: ConfigMap, name: stage-ca}]
 {{- end }}
-{{- end }}
-{{- if ne $name "web" }}
+{{- if and (ne $name "web") (ne $name "access-gateway") }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate

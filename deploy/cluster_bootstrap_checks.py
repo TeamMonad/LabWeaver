@@ -6,7 +6,6 @@ from pathlib import Path
 import subprocess
 import time
 import socket
-import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,17 +24,16 @@ def verify(kubectl, get, apply, wait, private, stage, image):
     addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(portal, 443, type=socket.SOCK_STREAM)})
     if '49.52.27.63' not in addresses:
         raise ValueError('portal DNS does not target the retained public entry')
-    with socket.create_connection(('49.52.27.63', 443), timeout=20) as connection:
-        with ssl.create_default_context().wrap_socket(connection, server_hostname=portal) as tls:
-            peer = tls.getpeercert()
-            tls.sendall(('GET / HTTP/1.1\r\nHost: ' + portal + '\r\nConnection: close\r\n\r\n').encode())
-            status_line = tls.recv(4096).split(b'\r\n', 1)[0].decode()
-    if not any(' ' + str(code) + ' ' in status_line for code in (404, 503)):
-        raise ValueError('unexpected pre-application portal response: ' + status_line)
-    wildcard = '*.' + stage + '.runtime.labweaver.2018wzh.top'
-    if ('DNS', wildcard) not in peer['subjectAltName']:
-        raise ValueError('runtime wildcard is missing from the public certificate')
-    evidence['publicTls'] = {'dnsAddresses': addresses, 'status': status_line, 'subjectAltName': peer['subjectAltName'], 'expires': peer['notAfter'], 'gatewayUid': get('gateway', 'labweaver-public', 'lw-ingress')['metadata']['uid'], 'certificateUid': get('certificate', 'public', 'lw-ingress')['metadata']['uid']}
+    runtime_base = stage + '.runtime.labweaver.2018wzh.top'
+    expected_dns = {portal, runtime_base, '*.' + runtime_base}
+    wait('certificate', 'access-gateway-public', ns)
+    certificate = get('certificate', 'access-gateway-public', ns)
+    if set(certificate['spec']['dnsNames']) != expected_dns:
+        raise ValueError('stage public certificate SANs differ from portal/runtime hosts')
+    for hostname in (runtime_base, 'bootstrap-probe.' + runtime_base):
+        if '49.52.27.63' not in {entry[4][0] for entry in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}:
+            raise ValueError('runtime DNS does not target the public entry')
+    evidence['publicTls'] = {'dnsAddresses': addresses, 'dnsNames': sorted(expected_dns), 'certificateUid': certificate['metadata']['uid'], 'certificateReady': True, 'gatewayUid': get('gateway', 'labweaver-public', 'lw-ingress')['metadata']['uid'], 'portalHandshake': 'pending_business_apply', 'decision': 'Main approved no temporary Gateway TLS termination before access-gateway deployment'}
     cluster = get('cluster.postgresql.cnpg.io', 'business-db', ns)
     wait('cluster.postgresql.cnpg.io', 'business-db', ns)
     if cluster['spec']['instances'] != 1:

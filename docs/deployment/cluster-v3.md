@@ -74,12 +74,12 @@ cargo xtask cluster bootstrap --stage dev
 3. 在 `.97` 对 PCI `0000:af:00.0`、`10de:1db5`、仅含该 GPU 的 IOMMU 组10及无
    compute 进程进行核验，再只绑定该设备至 vfio-pci。不同组、伴随设备、活跃进程或
    意外驱动立即停止，不重启、不卸载全机 NVIDIA 驱动、不停止模型服务。
-4. `82-public-ingress.yml` 在 **lw-ingress** 建 DNS-01 证书和 Cilium Gateway。
-   复用保留监听器的 UID，更新转发目标并移除其旧 installation-id 门禁；不重建监听器。
-   DNS/TLS 凭据缺失不回退自签/HTTP。证书覆盖门户以及三个独立 runtime wildcard。
+4. `82-public-ingress.yml` 在 **lw-ingress** 建 Cilium Gateway、公共 DNS 和 HTTP→HTTPS
+   redirect。复用保留监听器的 UID，更新转发目标并移除旧 installation-id 门禁；
+   不重建监听器。DNS/TLS 凭据缺失不回退自签/HTTP。
 5. `95-harbor.yml` 以 foundation 的真实条件 Harbor 子 chart 在 **lw-registry** 安装
    Harbor，归档及全部组件镜像均复用版本锁。registry/trivy 使用 nfs-rwx，DB/redis
-   使用 local-path；生成独立管理员和 robot。Gateway 到 Harbor 的 TLS 同样校验 SAN/CA。
+   使用 local-path；生成独立管理员和 robot。
 6. `.97/.158` 只安装锁定 runsc/shim、添加具体 handler/registry config_path，不更换
    containerd、不修改默认 runtime/CNI。将同一 Harbor CA 和 robot 分发到两 worker
    `hosts.toml` 及 `.63` CRI-O `registries.conf.d/certs.d` 和合并的 auth 文件，不覆盖其他
@@ -88,6 +88,26 @@ cargo xtask cluster bootstrap --stage dev
    PostgreSQL/S3、独立 realm/client、初始管理员及凭据。生产不创建两普通用户、测试
    consumer 或 CREATEDB 账号；dev/test 先创建验证用户和 client，两个业务 consumer
    必须在业务服务部署后由 Supervisor API 创建，不预造 client 后让 Supervisor 强行接管。
+
+   **执行时批准的入口偏差（2026-11-11）**：保留的 Cilium 1.19.8 不支持
+   BackendTLSPolicy，不能将创建该对象视为已经启用上游 TLS。所有 443 入口
+   使用同一个 Gateway 上的 SNI TLS passthrough listeners + TLSRoute；Harbor/
+   Keycloak 在自身 Namespace 用 DNS-01 签发各自公共 hostname 的证书并自行终止 TLS。
+   每 stage **一张** `Certificate/access-gateway-public` 覆盖 portal host、runtime
+   wildcard 和 bare runtime base，由 bootstrap 签发到 `access-gateway-public-tls`。
+   profile 的 `gatewayTlsSecretName` 将同一 cert/key 挂到 access-gateway `/run/tls`；
+   现有 single-cert TLS server 即可服务三种 SAN，不需要多证书 SNI resolver。
+   `portal-<stage>`、`runtime-<stage>`、`runtime-base-<stage>` listeners 通过 TLSRoute
+   直达 access-gateway:8443；业务 chart 不再创建 HTTPRoute / BackendTLSPolicy。
+   :80 只允许同 Namespace 的 redirect route，不转发业务明文。原无效共享路由按 UID
+   清理；不升级 Cilium、不安装第二 ingress、不关闭 CA/SAN 校验。
+
+   **bootstrap 验收边界**：主代理明确批准不建临时 Terminate listener。本包证明
+   stage Certificate Ready、全部 SAN/DNS 正确；业务镜像未部署时 portal:443
+   没有 TLS 终点，其 HTTPS/页面验收标为 `pending_business_apply`，不是 404/TLS
+   已通过。Harbor/Keycloak 的真实公开 TLS、OIDC/registry 链仍须在 bootstrap 通过。
+   业务 chart 已用 dev/test/prod 三 profile 实际 `helm template` 渲染，镜像仅为
+   render-only 固定测试输入，没有部署或构建业务镜像。
 8. stage worker 的 RBAC 与 ValidatingAdmissionPolicy 先于 worker 授权安装；namespaced
    计算权限仅以项目 RoleBinding 授予，集群写入按 SA、`lw-{stage}-*` 名字、stage 标签
    及 oldObject/newObject 双向限制。DELETE 不因 object=null 绕过；唯一可创建的

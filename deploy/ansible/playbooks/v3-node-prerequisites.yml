@@ -4,6 +4,7 @@
   gather_facts: false
   become: true
   serial: 1
+  tags: [runtime]
   vars:
     v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
   tasks:
@@ -14,18 +15,27 @@
       ansible.builtin.command:
         argv: [crictl, --runtime-endpoint, unix:///run/containerd/containerd.sock, info]
       changed_when: false
-    - name: Download checksum-verified runsc archive
+    - name: Observe already installed runsc release before any download
+      ansible.builtin.command: {argv: [/usr/local/bin/runsc, --version]}
+      register: v3_existing_runsc
+      failed_when: false
+      changed_when: false
+    - name: Download checksum-verified runsc on the controller when installation is needed
       ansible.builtin.get_url:
         url: "{{ v3_lock.gvisor.linux_amd64_url }}"
-        dest: /var/tmp/lw-gvisor.tar.bz2
+        dest: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}/gvisor.tar.bz2"
         checksum: "sha512:{{ v3_lock.gvisor.linux_amd64_sha512 }}"
         mode: '0600'
-    - name: Extract runsc and its matching shim without replacing containerd
+        timeout: 120
+      delegate_to: localhost
+      become: false
+      when: "v3_existing_runsc.rc != 0 or v3_lock.gvisor.version | regex_replace('^release-', '') not in v3_existing_runsc.stdout"
+    - name: Extract runsc and matching shim from the controller without replacing containerd
       ansible.builtin.unarchive:
-        src: /var/tmp/lw-gvisor.tar.bz2
+        src: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}/gvisor.tar.bz2"
         dest: /usr/local/bin
-        remote_src: true
         extra_opts: [--no-same-owner]
+      when: "v3_existing_runsc.rc != 0 or v3_lock.gvisor.version | regex_replace('^release-', '') not in v3_existing_runsc.stdout"
     - name: Verify runsc release
       ansible.builtin.command: {argv: [/usr/local/bin/runsc, --version]}
       register: v3_runsc
@@ -56,6 +66,7 @@
   gather_facts: false
   become: true
   serial: 1
+  tags: [registry]
   vars:
     v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
   tasks:
@@ -97,6 +108,7 @@
   connection: local
   gather_facts: false
   become: false
+  tags: [runtime]
   tasks:
     - name: Read exact inventoried workers before any Node patch
       kubernetes.core.k8s_info:
