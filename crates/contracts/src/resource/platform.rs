@@ -1,0 +1,354 @@
+//! General resource-platform wire types. Native specs are interpreted by kind;
+//! unsupported kinds must fail with capability_unavailable, never fake success.
+use crate::UtcTimestamp;
+pub use crate::platform::{AcceptedOperation, ListQuery, OperationStatus, Page};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    Container,
+    Vm,
+    Task,
+    Volume,
+    Network,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerService {
+    Sandbox,
+    Workspace,
+    Experiment,
+    Project,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceOwner {
+    pub project_id: Uuid,
+    pub owner_service: OwnerService,
+    pub owner_id: Uuid,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceRef {
+    pub resource_id: Uuid,
+    pub cluster_id: Uuid,
+    pub api_version: String,
+    pub kind: String,
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateResource {
+    pub project_id: Uuid,
+    pub cluster_id: Uuid,
+    pub owner: ResourceOwner,
+    pub kind: ResourceKind,
+    pub spec: Value,
+}
+/// Authorized container profile snapshot. Scenario service identity is required
+/// to submit a snapshot; direct project callers use server-configured defaults.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContainerResourceSpec {
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub ports: Vec<u16>,
+    #[serde(default)]
+    pub volumes: Vec<VolumeMount>,
+    pub profile: Option<ContainerProfile>,
+    pub max_expires_at: Option<UtcTimestamp>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContainerProfile {
+    pub name: String,
+    pub image_digest: String,
+    pub cpu: String,
+    pub memory: String,
+    pub disk_gib: u32,
+    pub runtime_class: String,
+    #[serde(default)]
+    pub egress_extra: Vec<EgressEndpoint>,
+    pub max_timeout_seconds: u64,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeDeletePolicy {
+    Delete,
+    Retain,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VolumeResourceSpec {
+    pub shared: bool,
+    pub private: bool,
+    pub disk_gib: u32,
+    pub delete_policy: VolumeDeletePolicy,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VolumeMount {
+    pub resource_id: Uuid,
+    pub mount_path: String,
+    pub sub_path: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EgressEndpoint {
+    pub cidr: String,
+    pub port: u16,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateResource {
+    pub spec: Value,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceStatus {
+    Creating,
+    Ready,
+    Stopped,
+    Deleting,
+    Deleted,
+    Failed,
+    Unknown,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Resource {
+    pub resource_id: Uuid,
+    pub project_id: Uuid,
+    pub billing_project_id: Uuid,
+    pub cluster_id: Uuid,
+    pub owner: ResourceOwner,
+    pub kind: ResourceKind,
+    pub status: ResourceStatus,
+    pub spec: Value,
+    pub native_config: Option<Value>,
+    pub references: Vec<ResourceRef>,
+    pub conditions: Vec<ResourceCondition>,
+    pub last_observed_at: Option<UtcTimestamp>,
+    pub created_at: UtcTimestamp,
+    pub revision: u64,
+    pub diagnostic_code: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceCondition {
+    pub r#type: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceManifest {
+    pub manifest: Value,
+    pub resource_version: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceOperation {
+    pub operation_id: Uuid,
+    pub resource_id: Uuid,
+    pub project_id: Uuid,
+    pub action: String,
+    pub status: OperationStatus,
+    pub result: Option<Value>,
+    pub diagnostic_code: Option<String>,
+    pub detail: Option<String>,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u16>,
+    pub project_id: Option<Uuid>,
+    pub cluster_id: Option<Uuid>,
+    pub owner_id: Option<Uuid>,
+    pub kind: Option<ResourceKind>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateExecution {
+    pub execution_id: Option<Uuid>,
+    pub argv: Option<Vec<String>>,
+    pub shell: Option<String>,
+    #[serde(default = "workspace")]
+    pub cwd: String,
+    #[serde(default = "timeout")]
+    pub timeout_seconds: u64,
+}
+fn workspace() -> String {
+    "/workspace".into()
+}
+const fn timeout() -> u64 {
+    120
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    TimedOut,
+    Interrupted,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelReason {
+    SessionDeleted,
+    MaxLifetime,
+}
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelExecution {
+    pub cancel_reason: Option<CancelReason>,
+}
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputPreview {
+    pub text: String,
+    pub next_offset: u64,
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Execution {
+    pub execution_id: Uuid,
+    pub resource_id: Uuid,
+    pub state: ExecutionState,
+    pub argv: Option<Vec<String>>,
+    pub shell: Option<String>,
+    pub cwd: String,
+    pub timeout_seconds: u64,
+    pub created_at: UtcTimestamp,
+    pub started_at: Option<UtcTimestamp>,
+    pub finished_at: Option<UtcTimestamp>,
+    pub exit_code: Option<i32>,
+    pub cancel_requested: bool,
+    pub cancel_reason: Option<CancelReason>,
+    pub diagnostic_code: Option<String>,
+    pub stdout: OutputPreview,
+    pub stderr: OutputPreview,
+    pub output_available: bool,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ExecutionEvent {
+    Stdout {
+        id: String,
+        offset: u64,
+        data: String,
+    },
+    Stderr {
+        id: String,
+        offset: u64,
+        data: String,
+    },
+    State {
+        id: String,
+        state: ExecutionState,
+        exit_code: Option<i32>,
+        diagnostic_code: Option<String>,
+        cancel_reason: Option<CancelReason>,
+    },
+    Result {
+        id: String,
+        state: ExecutionState,
+        exit_code: Option<i32>,
+        diagnostic_code: Option<String>,
+        cancel_reason: Option<CancelReason>,
+    },
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileEntry {
+    pub path: String,
+    pub name: String,
+    pub r#type: String,
+    pub size: u64,
+    pub modified_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileList {
+    pub entries: Vec<FileEntry>,
+    pub next_cursor: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileText {
+    pub path: String,
+    pub text: String,
+    pub sha256: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileWrite {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishArtifacts {
+    pub paths: Vec<String>,
+    pub retention_seconds: Option<u64>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Artifact {
+    pub artifact_id: Uuid,
+    pub resource_id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    pub sha256: String,
+    pub created_at: UtcTimestamp,
+    pub expires_at: UtcTimestamp,
+    pub download_url: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishedArtifacts {
+    pub items: Vec<Artifact>,
+}
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTerminal {}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Terminal {
+    pub terminal_id: Uuid,
+    pub resource_id: Uuid,
+    pub project_id: Uuid,
+    pub session: String,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceMetrics {
+    pub available: bool,
+    pub cpu_cores: Option<f64>,
+    pub memory_bytes: Option<f64>,
+    pub observed_at: Option<UtcTimestamp>,
+}
