@@ -30,7 +30,7 @@ subtle.workspace = true
 sqlx.workspace = true
 telemetry = { path = "../../crates/telemetry" }
 thiserror.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["serde-well-known"] }
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true

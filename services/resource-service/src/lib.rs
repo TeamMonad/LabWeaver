@@ -22,6 +22,7 @@ use contracts::resource::{
 use contracts::{Revision, UtcTimestamp};
 mod admission;
 pub mod api;
+pub mod billing;
 pub mod capacity;
 pub mod container;
 pub mod controllers;

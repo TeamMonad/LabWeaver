@@ -87,6 +87,27 @@ export type AuthorizationDecision = AuthorizationDecisionSchema;
 export type AuthorizationDecisionRequest = AuthorizationDecisionRequestSchema;
 
 /**
+ * Authoritative payer binding, served only to the Resource service identity.
+ */
+export type BillingBinding = {
+    billingProjectId: string;
+    enabled: boolean;
+    sourceId: string;
+    sourceKind: BillingBindingKind;
+};
+
+export type BillingBindingKind = 'consumer' | 'project' | 'course';
+
+/**
+ * BillingBindings
+ *
+ * Complete snapshot, not a boolean supplied by an administrator request.
+ */
+export type BillingBindings = {
+    bindings: Array<BillingBinding>;
+};
+
+/**
  * CancelExecution
  */
 export type CancelExecution = {

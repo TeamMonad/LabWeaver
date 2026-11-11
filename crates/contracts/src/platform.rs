@@ -204,3 +204,28 @@ pub const fn scope_status(visible: bool, action_allowed: bool) -> u16 {
         200
     }
 }
+
+/// Authoritative payer binding, served only to the Resource service identity.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BillingBinding {
+    pub source_kind: BillingBindingKind,
+    pub source_id: uuid::Uuid,
+    pub billing_project_id: uuid::Uuid,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingBindingKind {
+    Consumer,
+    Project,
+    Course,
+}
+
+/// Complete snapshot, not a boolean supplied by an administrator request.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BillingBindings {
+    pub bindings: Vec<BillingBinding>,
+}
