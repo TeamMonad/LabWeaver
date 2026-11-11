@@ -362,9 +362,11 @@ runner。apply 只要求部署镜像；测试入口仍要求对应 runner digest
 若需重用本轮专属固定 BuildKit 缓存，可指定 `LABWEAVER_BUILDX_BUILDER`；入口验证
 stage 名及唯一版本锁中的实际 BuildKit image。完成后只删除自己创建的 builder。
 
-当前 Resource 尚未集成 `presignEndpoint`/测试 worker 配置时，apply 不向旧 Rust
-配置写未知字段。浏览器工件仍会 302 到内部 MinIO，此项明确保持未验收，直到真实
-Resource 更新落地；不能把 CLI 的内部下载或只读公共前端就绪当作浏览器下载通过。
+Resource 的 `s3.presignEndpoint` 指向当前 stage 的公开只读 S3 HTTPS 主机，仅用于
+浏览器工件 GET。Task Pod 的 GET/PUT 和服务自身 I/O 仍使用内部 endpoint。验证配置
+设置 workerServiceAccount=test-runner 和独立 test-resource-<runUuidSimple> Lease；
+每个 Resource fixture 进一步使用自身 run UUID，不能共享业务 worker 的 Lease。
+公共工件下载必须实际跟随 302 并核对字节/hash，内部文件 API 或前端 Ready 不能替代。
 
 contracts runner 以自己的 projected token 执行真实 Kubernetes admission case：
 跨 stage Namespace dry-run 拒绝、自己的 Namespace/固定 RoleBinding 创建成功、
