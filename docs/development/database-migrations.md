@@ -2,7 +2,7 @@
 
 每个 stage 使用独立 PostgreSQL 业务数据库。当前 catalog 依次只接受 `platform/resource/sandbox/workspace/experiment/access`；Supervisor、Resource、Sandbox、Workspace、Experiment、Gateway 分别拥有对应 schema 的写权限。`platform_meta` 仅保存迁移 Job 的执行历史，不是场景业务真源。
 
-迁移真源为 `migrations/catalog.yaml`：bootstrap 和所有顺序 SQL 都必须登记实际字节的 SHA-256。缺 hash、内容漂移、编号断层或未登记 SQL 均拒绝。`migrations/legacy` 是未部署旧服务的临时源码归档，不属于新 catalog、不被新 bootstrap/readiness/部署使用；旧服务最后调用者切换后连同旧 Domain 变体一起删除，不得再次部署旧业务。
+迁移真源为 `migrations/catalog.yaml`：bootstrap 和所有顺序 SQL 都必须登记实际字节的 SHA-256。缺 hash、内容漂移、编号断层或未登记 SQL 均拒绝。已清退服务的 SQL 归档和 Domain 变体已删除；新 catalog 只包含 platform、resource、sandbox、workspace、experiment、access。
 
 ## Bootstrap 与 apply
 

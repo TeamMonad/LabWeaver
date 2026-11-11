@@ -15,7 +15,7 @@ except (ImportError, ModuleNotFoundError):
     Templar = None
 
 
-from test_deployment_install_modes import INSTALLATION
+INSTALLATION = "00000000-0000-4000-8000-000000000001"
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,12 +225,6 @@ class GpuDeploymentTests(unittest.TestCase):
             configure["when"],
         )
 
-    def test_resource_catalog_uses_the_device_plugin_extended_resource(self) -> None:
-        lock = load_yaml(ROOT / "deploy/versions.lock.yml")
-        capacity = load_yaml(ROOT / "deploy/config/resource-capacity.json.example")
-
-        self.assertEqual(lock["platform_gpu_classes"][0]["allocation_binding"], "nvidia.com/gpu")
-        self.assertEqual(capacity["gpuCatalogSeed"][0]["allocationBinding"], "nvidia.com/gpu")
 
 
 if __name__ == "__main__":

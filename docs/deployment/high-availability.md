@@ -1,7 +1,6 @@
 # v3 持久化与可用性边界
 
-当前安装入口和真实执行门槛见 [v3 集群工作流](cluster-v3.md)。旧 Bundle 驱动的
-Rook/Ceph、三节点 JetStream 和 platform-foundation 部署入口不属于 v3，不应再执行。
+当前安装入口和真实执行门槛见 [v3 集群工作流](cluster-v3.md)。不运行已清退的 Bundle 应用部署入口。
 
 - dev/test 业务 API 各1副本，prod API/Gateway/Web 各2副本并跨两个 worker 调度。
 - Resource worker 在生产2副本，通过 namespaced Kubernetes Lease 选主；Lease 是协调事实，

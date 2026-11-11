@@ -1,31 +1,5 @@
 # Contributing
 
-## Issue 与分支
+按 [AGENTS.md](AGENTS.md)、[ADR 0019](docs/adr/0019-general-resource-and-sandbox-platform.md) 和 [v3 执行计划](docs/plans/labweaver-v3-plan.md) 开发。在指定独立工作树中实现明确工作包，说明归属、依赖、失败语义与验收条件；保留用户改动，不写其他工作树，不 fetch/push 或改写分支。提交以本地 Git 为真源，不要求 Issue/PR/Actions。
 
-每个变更必须关联一个 Issue，并明确 Goal、Non-goals、Owner、Reviewer、依赖、失败行为和验收证据。分支使用：
-
-```text
-feature/<issue>-<slug>
-fix/<issue>-<slug>
-test/<issue>-<slug>
-docs/<issue>-<slug>
-```
-
-## 提交前验证
-
-```sh
-cargo xtask check
-```
-
-创建或更新 Pull Request 前，必须先执行 `git fetch origin develop` 和 `git rebase origin/develop`，确认分支基于最新 `develop` 且不包含未说明的 merge commit。
-
-不存在的测试或缺失的依赖必须阻断，不得以空成功脚本、旧报告或 Mock 结果替代。
-
-## 评审
-
-- 创建或更新 PR 后，作者必须使用 `gh pr edit <pr-number> --add-reviewer <github-login>` 显式请求主 Reviewer；不得只等待 CODEOWNERS 自动路由。
-- PR 描述必须列出主 Reviewer、验收人、`risk:low`/`risk:medium`/`risk:high` 和是否可 auto-merge。
-- 目标分支 `develop` 的常规路径由一名匹配 CODEOWNERS 的人类批准即可满足 GitHub 审批门禁；目标分支 `main` 至少需要两名 Reviewer。
-- Contract、Schema、Migration、权限或安全、评分、Agent Tool、CRD 必须由 A 与 B 两名人类审批；涉及测试、部署或运行证据时，D 必须完成 Verify。
-- 只有目标为 `develop`、非 Draft、关联 Issue 标记 `risk:low`、无高风险路径、已有匹配 CODEOWNERS 批准、必需 CI 全绿且 Review Thread 全部解决时，作者才可执行 `gh pr merge --auto --squash`。
-- 高风险 PR 和所有指向 `main` 的 PR 禁止 auto-merge；`main` 与 Release PR 由人工 squash。作者不得自行批准并合并核心模块。
+公共契约从 Rust 生成唯一 SDK，迁移须登记 catalog 与 SHA-256。不要保留旧服务、兼容路由、重导出别名或无消费者抽象。检查命令与真实集群验证位置见[开发与测试](docs/development/README.md)；本机编译不能替代权限、执行、恢复与回收的实际旅程。报告真实命令、结果、commit SHA 与未验证风险，不伪造成功或输出秘密。

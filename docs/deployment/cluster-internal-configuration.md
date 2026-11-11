@@ -1,15 +1,5 @@
 # 集群配置边界
 
-LabWeaver 应用部署面向已有 Kubernetes，不要求特定路由器、PVE、节点数量、校园网地址或存储拓扑。基础组件安装是独立可选步骤；共享组件不能由普通应用升级隐式重建。
+LabWeaver 的基础设施 bootstrap 与业务 apply 分开，dev/test/prod 使用独立数据库、OIDC realm、S3 凭据和运行身份。配置提供实际 HTTPS 服务地址、CA/SAN、Secret 文件引用、Registry digest、集群凭据和存储能力；模型端点是原生 pi 的配置输入，不是平台内置网关。唯一版本真源为 `deploy/versions.lock.yml`，完整入口见[v3 集群工作流](cluster-v3.md)。
 
-配置提供数据库、OIDC、NATS、对象存储、Registry、存储类和执行后端。应用运行六个业务服务，Worker 按权限与资源需要使用所属服务的进程角色。具体版本以部署依赖清单和镜像引用为准，不在本页复制版本表。
-
-服务账户身份使用 Keycloak 与 TLS；私钥、令牌和数据库密码以 Secret 文件提供。配置与日志不记录真实凭据、个人环境路径或用户提交内容。网络策略同时考虑服务调用与不可信实验边界，网络可达不能替代 Access 授权。
-
-BuildKit 构建出口由 `platform_buildkit_egress_mode` 控制，取值为 `open` 或 `restricted`。`open` 刻意允许构建步骤访问任意出口（保留 DNS 与既有入站限制），是本部署针对 Agent 生成实验镜像的安全评审选择；这使构建过程可访问公网并拉取任意依赖，构建产物不构成供应链完整性边界，受影响范围必须按该前提评估。`restricted` 使用 `platform_buildkit_egress_fqdns` 与 `platform_buildkit_egress_registry_cidrs` 组成 fail-closed 的并集允许清单。当前部署为 `open`。无论部署模式如何，`deny_all` 构建请求仍由执行器按次强制 BuildKit `network=none`。
-
-GPU 资源目录需要配置设备模式、可用资源名和规格：容器时间片与独占不能混淆，VM vGPU 依赖实际 KubeVirt mdev/驱动支持。不满足声明规格时应明确不可用，不以 Mock 或普通容器替代。
-
-部署前需检查现有依赖、权限和存储能力。应用维护与共享基础设施清理分别执行，清理必须识别具体归属、依赖和恢复路径，不使用全局删除或宽泛通配。
-
-Issue #180 本轮仅修改代码和进行本地验证；未执行远端部署、设备验证或基础设施清理。当前实现限制和实际测试结果放在关联 PR，不维护重复状态文档。
+Resource worker 按 stage 与项目授权操作 Kubernetes/KubeVirt；普通运行资源不持集群管理凭据。网络可达不替代对象权限。GPU 模式必须对应真实资源名、驱动和硬件，不能以 JSON 目录或普通容器冒充设备可用性。任何维护/删除都必须识别具体对象 UID、存储归属和停止条件；普通 apply 不重建共享基础设施，不清库，不停止受保护宿主服务。

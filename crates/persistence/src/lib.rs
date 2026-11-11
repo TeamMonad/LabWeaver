@@ -5,7 +5,6 @@ mod catalog;
 mod coordinator;
 mod cursor;
 pub use cursor::{CursorError, decode_cursor, encode_cursor};
-mod ledger;
 pub mod mutation;
 mod schema;
 mod sha256;
@@ -17,7 +16,6 @@ pub use coordinator::{
     DomainMigrationReport, MigrationCoordinator, MigrationIdentity, MigrationReport,
     MigrationReportEnvelope,
 };
-pub use ledger::{IdempotencyDecision, IdempotencyStore, InboxDecision, InboxStore, OutboxStore};
 pub use schema::{Domain, SchemaStatus, SchemaVerifier};
 
 /// Stable persistence and Migration diagnostics.

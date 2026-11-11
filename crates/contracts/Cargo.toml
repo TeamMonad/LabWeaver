@@ -7,13 +7,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-form_urlencoded = "=1.2.2"
-sha2.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
-ssh-key.workspace = true
 thiserror.workspace = true
 time.workspace = true
 utoipa.workspace = true

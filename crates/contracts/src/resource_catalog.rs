@@ -521,5 +521,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     Ok(())
 }
 fn query(name: &str, schema: Value) -> Value {
-    json!({"name":name,"in":"query","required":false,"schema":schema})
+    let mut parameter = json!({"name":name,"in":"query","required":false});
+    parameter["schema"] = schema;
+    parameter
 }
