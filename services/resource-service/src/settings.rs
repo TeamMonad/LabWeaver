@@ -29,6 +29,10 @@ pub struct Config {
     pub scenarios: BTreeMap<String, ScenarioEndpoint>,
     pub migrations_root: PathBuf,
     pub stage: Stage,
+    #[serde(default)]
+    pub worker_lease_name: Option<String>,
+    #[serde(default = "default_worker_service_account")]
+    pub worker_service_account: String,
     pub cluster_id: Uuid,
     pub kubeconfig_secret_ref: PathBuf,
     pub api_server: String,
@@ -43,4 +47,7 @@ pub struct Config {
     pub s3: artifact_store::S3StoreConfig,
     pub s3_access_key_secret_ref: PathBuf,
     pub s3_secret_key_secret_ref: PathBuf,
+}
+fn default_worker_service_account() -> String {
+    "resource-worker".into()
 }

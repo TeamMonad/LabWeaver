@@ -29,6 +29,7 @@ struct Config {
     allowed_client_ids: BTreeSet<String>,
     allowed_service_client_ids: BTreeSet<String>,
     operation_sources: BTreeMap<String, String>,
+    resource_service_client_id: String,
     jwt_algorithms: BTreeSet<String>,
     ca_secret_ref: PathBuf,
     certificate_secret_ref: PathBuf,
@@ -103,6 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         services,
         interactive_clients: config.allowed_client_ids,
         operation_sources: config.operation_sources,
+        resource_service_client_id: config.resource_service_client_id,
     });
     let ready_pool = pool.clone();
     let application = router(state).route(

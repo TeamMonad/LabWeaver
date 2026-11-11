@@ -29,6 +29,10 @@ pub struct S3StoreConfig {
     pub binding: String,
     /// Internal S3-compatible HTTPS endpoint.
     pub endpoint: Url,
+    /// Public HTTPS origin used only for signing browser-facing GET downloads.
+    /// Internal task GET/PUT presigns and server traffic always use `endpoint`.
+    #[serde(default)]
+    pub presign_endpoint: Option<Url>,
     /// Bucket with versioning enabled.
     pub bucket: String,
     /// Signing region.
@@ -56,7 +60,18 @@ impl S3StoreConfig {
     /// # Errors
     ///
     /// Returns a stable configuration error for any unsafe binding.
+    /// Public presign endpoints must also verify HTTPS and contain no credentials.
     pub fn validate(&self) -> Result<(), ObjectStoreError> {
+        if self.presign_endpoint.as_ref().is_some_and(|url| {
+            url.scheme() != "https"
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+        }) {
+            return Err(ObjectStoreError::ConfigurationInvalid);
+        }
         if self.binding.trim().is_empty()
             || self.bucket.trim().is_empty()
             || self.region.trim().is_empty()
@@ -378,6 +393,7 @@ pub trait ImmutableObjectStore: Send + Sync {
 pub struct S3ImmutableObjectStore {
     config: S3StoreConfig,
     client: Client,
+    signer: Client,
 }
 
 impl S3ImmutableObjectStore {
@@ -452,9 +468,21 @@ impl S3ImmutableObjectStore {
             endpoint = %config.endpoint,
             native_roots_loaded = ?native_roots_loaded,
         );
+        let client = Client::from_conf(service);
+        let signer = if let Some(endpoint) = &config.presign_endpoint {
+            Client::from_conf(
+                S3ConfigBuilder::from(&shared)
+                    .force_path_style(config.force_path_style)
+                    .endpoint_url(endpoint.as_str())
+                    .build(),
+            )
+        } else {
+            client.clone()
+        };
         Ok(Self {
             config,
-            client: Client::from_conf(service),
+            client,
+            signer,
         })
     }
 
@@ -560,6 +588,34 @@ impl S3ImmutableObjectStore {
         media_type: &str,
         now: UtcTimestamp,
     ) -> Result<PresignedDownload, ObjectStoreError> {
+        self.sign_download(key, version, expected_size, media_type, now, false)
+            .await
+    }
+
+    /// Signs a browser-facing GET for exactly five minutes using presignEndpoint.
+    /// # Errors
+    /// Rejects invalid immutable identities or failures to sign the HTTPS URL.
+    pub async fn presign_browser_download(
+        &self,
+        key: &str,
+        version: &str,
+        expected_size: u64,
+        media_type: &str,
+        now: UtcTimestamp,
+    ) -> Result<PresignedDownload, ObjectStoreError> {
+        self.sign_download(key, version, expected_size, media_type, now, true)
+            .await
+    }
+
+    async fn sign_download(
+        &self,
+        key: &str,
+        version: &str,
+        expected_size: u64,
+        media_type: &str,
+        now: UtcTimestamp,
+        browser: bool,
+    ) -> Result<PresignedDownload, ObjectStoreError> {
         self.validate_key(key)?;
         if version.trim().is_empty()
             || expected_size > self.config.max_object_bytes
@@ -568,9 +624,14 @@ impl S3ImmutableObjectStore {
         {
             return Err(ObjectStoreError::ObjectIdentityInvalid);
         }
-        let expires = Duration::from_secs(self.config.upload_ttl_seconds);
-        let request = self
-            .client
+        let seconds = if browser {
+            300
+        } else {
+            self.config.upload_ttl_seconds
+        };
+        let expires = Duration::from_secs(seconds);
+        let client = if browser { &self.signer } else { &self.client };
+        let request = client
             .get_object()
             .bucket(&self.config.bucket)
             .key(key)
@@ -586,8 +647,7 @@ impl S3ImmutableObjectStore {
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect();
         let ttl = time::Duration::seconds(
-            i64::try_from(self.config.upload_ttl_seconds)
-                .map_err(|_| ObjectStoreError::ConfigurationInvalid)?,
+            i64::try_from(seconds).map_err(|_| ObjectStoreError::ConfigurationInvalid)?,
         );
         let expires_at = UtcTimestamp::from_utc(now.get() + ttl)
             .map_err(|_| ObjectStoreError::ConfigurationInvalid)?;
@@ -1871,6 +1931,7 @@ mod tests {
         let config = S3StoreConfig {
             binding: "test-store".to_owned(),
             endpoint: "https://minio.invalid".parse()?,
+            presign_endpoint: None,
             bucket: "test-materials".to_owned(),
             region: "test-region".to_owned(),
             object_prefix: "materials".to_owned(),
@@ -1894,7 +1955,11 @@ mod tests {
                 .force_path_style(true)
                 .build(),
         );
-        let store = S3ImmutableObjectStore { config, client };
+        let store = S3ImmutableObjectStore {
+            config,
+            signer: client.clone(),
+            client,
+        };
         let start: UtcTimestamp = "2026-07-15T08:00:20.000Z".parse()?;
         let deadline: UtcTimestamp = "2026-07-15T08:01:00.000Z".parse()?;
         let signed = store
@@ -1940,6 +2005,7 @@ mod tests {
         let mut config = S3StoreConfig {
             binding: "minio-primary".to_owned(),
             endpoint: "https://minio.internal.example".parse()?,
+            presign_endpoint: None,
             bucket: "labweaver-materials".to_owned(),
             region: "labweaver".to_owned(),
             object_prefix: "problem-packages".to_owned(),
@@ -1960,6 +2026,7 @@ mod tests {
         let mut config = S3StoreConfig {
             binding: "minio-primary".to_owned(),
             endpoint: "https://minio.internal.example".parse()?,
+            presign_endpoint: None,
             bucket: "labweaver-materials".to_owned(),
             region: "labweaver".to_owned(),
             object_prefix: "problem-packages".to_owned(),
@@ -1998,6 +2065,7 @@ mod tests {
         let config = S3StoreConfig {
             binding: "minio-e2-v1".to_owned(),
             endpoint: endpoint.parse()?,
+            presign_endpoint: None,
             bucket: "issue-48-materials".to_owned(),
             region: "labweaver-test-1".to_owned(),
             object_prefix: "problem-packages".to_owned(),
@@ -2043,11 +2111,13 @@ mod tests {
         let store = S3ImmutableObjectStore {
             config,
             client: client.clone(),
+            signer: client.clone(),
         };
         verify_exact_key_version_cleanup(&store).await?;
         let package_config = S3StoreConfig {
             binding: "minio-package-e2-v1".to_owned(),
             endpoint: endpoint.parse()?,
+            presign_endpoint: None,
             bucket: "issue-48-packages".to_owned(),
             region: "labweaver-test-1".to_owned(),
             object_prefix: "problem-packages".to_owned(),
@@ -2074,6 +2144,7 @@ mod tests {
         let package_store = S3ImmutableObjectStore {
             config: package_config,
             client: client.clone(),
+            signer: client.clone(),
         };
         let bytes = b"immutable teacher material";
         let key = "problem-packages/course/upload/object";
@@ -2302,6 +2373,7 @@ mod tests {
         let image_store = S3ImmutableObjectStore {
             config: image_config,
             client: client.clone(),
+            signer: client.clone(),
         };
         let image_key = "problem-packages/platform-image-uploads/multipart-e2e.tar";
         let image_part_size = MULTIPART_PART_SIZE_BYTES;

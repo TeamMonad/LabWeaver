@@ -565,7 +565,7 @@ pub async fn download(
     let signed = s
         .worker
         .artifacts
-        .presign_download(&key, &version, artifact.size, &artifact.media_type, now()?)
+        .presign_browser_download(&key, &version, artifact.size, &artifact.media_type, now()?)
         .await?;
     Ok((StatusCode::FOUND, [(http::header::LOCATION, signed.url)]).into_response())
 }

@@ -29,6 +29,7 @@ pub struct ApiState {
     pub callers: CallerTokenVerifier,
     pub services: ServiceTokenVerifier,
     pub clients: Clients,
+    pub resource_service_client_id: String,
 }
 #[derive(Clone)]
 struct Identity {
@@ -50,6 +51,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         Arc::clone(&state),
         authenticate,
     ))
+    .route("/internal/v1/billing-bindings", get(billing_bindings))
     .route(
         "/healthz",
         get(|| async { Json(serde_json::json!({"service":"experiment-service","status":"ok"})) }),
@@ -283,4 +285,41 @@ async fn dispatch(
         Json(response.body),
     )
         .into_response())
+}
+
+async fn billing_bindings(
+    State(s): State<Arc<ApiState>>,
+    headers: http::HeaderMap,
+) -> Result<Json<contracts::platform::BillingBindings>, Error> {
+    use contracts::platform::{BillingBinding, BillingBindingKind, BillingBindings};
+    use sqlx::Row;
+    let service = s
+        .services
+        .authenticate_with_permission(&headers, "invoke")
+        .await
+        .map_err(|_| {
+            Error::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Verified service token required",
+            )
+        })?;
+    if service.client_id != s.resource_service_client_id {
+        return Err(Error::forbidden());
+    }
+    let rows = sqlx::query("SELECT id,billing_project_id FROM experiment.courses ORDER BY id")
+        .fetch_all(&s.store.pool)
+        .await?;
+    let bindings = rows
+        .into_iter()
+        .map(|row| {
+            Ok(BillingBinding {
+                source_kind: BillingBindingKind::Course,
+                source_id: row.try_get("id")?,
+                billing_project_id: row.try_get("billing_project_id")?,
+                enabled: true,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok(Json(BillingBindings { bindings }))
 }

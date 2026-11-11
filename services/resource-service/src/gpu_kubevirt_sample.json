@@ -1,0 +1,1 @@
+{"apiVersion":"kubevirt.io/v1","kind":"KubeVirt","metadata":{"name":"kubevirt","namespace":"kubevirt","uid":"ad5ad2f7-eab1-4c0c-9390-8dcc57b611cc"},"spec":{"configuration":{"permittedHostDevices":{"mediatedDevices":[{"externalResourceProvider":false,"mdevNameSelector":"GRID V100DX-2Q","resourceName":"nvidia.com/GRID_V100DX-2Q"}]}}}}

@@ -122,6 +122,7 @@ pub fn project_objects(
     stage: Stage,
     project_id: Uuid,
     limits: &ProjectLimits,
+    worker_service_account: &str,
 ) -> Result<Vec<DynamicObject>, CoreError> {
     let name = namespace_name(stage, project_id);
     let labels = project_labels(stage, project_id);
@@ -141,7 +142,7 @@ pub fn project_objects(
             "RoleBinding",
             json!({"metadata":{"name":format!("lw-{}-worker",stage.as_str()),"namespace":name,"labels":labels},
             "roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"lw-resource-project"},
-            "subjects":[{"kind":"ServiceAccount","name":"resource-worker","namespace":format!("lw-{}",stage.as_str())}]}),
+            "subjects":[{"kind":"ServiceAccount","name":worker_service_account,"namespace":format!("lw-{}",stage.as_str())}]}),
         )?,
         dynamic(
             "v1",
@@ -303,6 +304,7 @@ mod tests {
                 pods: 4,
                 claims: 4,
             },
+            "resource-worker",
         )?;
         assert_eq!(
             bootstrap[0].metadata.name.as_deref(),

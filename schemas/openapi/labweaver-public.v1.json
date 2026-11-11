@@ -301,6 +301,9 @@
             "additionalProperties": false,
             "properties": {
               "kind": {
+                "enum": [
+                  "global"
+                ],
                 "type": "string"
               }
             },
@@ -310,6 +313,58 @@
             "type": "object"
           }
         ]
+      },
+      "BillingBinding": {
+        "additionalProperties": false,
+        "description": "Authoritative payer binding, served only to the Resource service identity.",
+        "properties": {
+          "billingProjectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sourceKind": {
+            "$ref": "#/components/schemas/BillingBindingKind"
+          }
+        },
+        "required": [
+          "sourceKind",
+          "sourceId",
+          "billingProjectId",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "BillingBindingKind": {
+        "enum": [
+          "consumer",
+          "project",
+          "course"
+        ],
+        "type": "string"
+      },
+      "BillingBindings": {
+        "additionalProperties": false,
+        "description": "Complete snapshot, not a boolean supplied by an administrator request.",
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BillingBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "BillingBindings",
+        "type": "object"
       },
       "CancelExecution": {
         "additionalProperties": false,
@@ -534,7 +589,7 @@
           "cpu": {
             "type": "string"
           },
-          "diskGib": {
+          "diskGiB": {
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -569,7 +624,7 @@
           "imageDigest",
           "cpu",
           "memory",
-          "diskGib",
+          "diskGiB",
           "runtimeClass",
           "maxTimeoutSeconds"
         ],
@@ -1220,6 +1275,9 @@
                 "type": "integer"
               },
               "type": {
+                "enum": [
+                  "stdout"
+                ],
                 "type": "string"
               }
             },
@@ -1245,6 +1303,9 @@
                 "type": "integer"
               },
               "type": {
+                "enum": [
+                  "stderr"
+                ],
                 "type": "string"
               }
             },
@@ -1288,6 +1349,9 @@
                 "$ref": "#/components/schemas/ExecutionState"
               },
               "type": {
+                "enum": [
+                  "state"
+                ],
                 "type": "string"
               }
             },
@@ -1330,6 +1394,9 @@
                 "$ref": "#/components/schemas/ExecutionState"
               },
               "type": {
+                "enum": [
+                  "result"
+                ],
                 "type": "string"
               }
             },
@@ -3664,16 +3731,6 @@
         "title": "Page",
         "type": "object"
       },
-      "ResourcePiRequest": {
-        "additionalProperties": true,
-        "title": "Map_of_AnyValue",
-        "type": "object"
-      },
-      "ResourcePiResponse": {
-        "additionalProperties": true,
-        "title": "Map_of_AnyValue",
-        "type": "object"
-      },
       "ResourceRef": {
         "additionalProperties": false,
         "properties": {
@@ -5240,8 +5297,27 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Binary object returned after following the authenticated redirect"
+          },
           "302": {
-            "description": "Fresh authenticated five-minute presign",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Fresh authenticated five-minute presign; followed object is binary",
             "headers": {
               "Location": {
                 "schema": {

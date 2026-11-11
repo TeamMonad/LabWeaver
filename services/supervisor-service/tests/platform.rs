@@ -95,6 +95,7 @@ impl Fixture {
                 services,
                 interactive_clients: clients,
                 operation_sources: BTreeMap::new(),
+                resource_service_client_id: std::env::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
             })),
             a,
             b,

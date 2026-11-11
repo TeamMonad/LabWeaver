@@ -86,7 +86,28 @@ export type AuthenticatedActor = {
 };
 
 export type AuthorizationScope = {
-    kind: string;
+    kind: 'global';
+};
+
+/**
+ * Authoritative payer binding, served only to the Resource service identity.
+ */
+export type BillingBinding = {
+    billingProjectId: string;
+    enabled: boolean;
+    sourceId: string;
+    sourceKind: BillingBindingKind;
+};
+
+export type BillingBindingKind = 'consumer' | 'project' | 'course';
+
+/**
+ * BillingBindings
+ *
+ * Complete snapshot, not a boolean supplied by an administrator request.
+ */
+export type BillingBindings = {
+    bindings: Array<BillingBinding>;
 };
 
 /**
@@ -158,7 +179,7 @@ export type ConsumerSettings = {
 
 export type ContainerProfile = {
     cpu: string;
-    diskGib: number;
+    diskGiB: number;
     egressExtra?: Array<EgressEndpoint>;
     imageDigest: string;
     maxTimeoutSeconds: number;
@@ -359,26 +380,26 @@ export type ExecutionEvent = {
     data: string;
     id: string;
     offset: number;
-    type: string;
+    type: 'stdout';
 } | {
     data: string;
     id: string;
     offset: number;
-    type: string;
+    type: 'stderr';
 } | {
     cancelReason?: CancelReason | null;
     diagnosticCode?: string | null;
     exitCode?: number | null;
     id: string;
     state: ExecutionState;
-    type: string;
+    type: 'state';
 } | {
     cancelReason?: CancelReason | null;
     diagnosticCode?: string | null;
     exitCode?: number | null;
     id: string;
     state: ExecutionState;
-    type: string;
+    type: 'result';
 };
 
 /**
@@ -1132,20 +1153,6 @@ export type ResourcePage = {
     nextCursor?: string | null;
 };
 
-/**
- * Map_of_AnyValue
- */
-export type ResourcePiRequest = {
-    [key: string]: unknown;
-};
-
-/**
- * Map_of_AnyValue
- */
-export type ResourcePiResponse = {
-    [key: string]: unknown;
-};
-
 export type ResourceRef = {
     apiVersion: string;
     clusterId: string;
@@ -1880,6 +1887,15 @@ export type DownloadArtifactErrors = {
 };
 
 export type DownloadArtifactError = DownloadArtifactErrors[keyof DownloadArtifactErrors];
+
+export type DownloadArtifactResponses = {
+    /**
+     * Binary object returned after following the authenticated redirect
+     */
+    200: Blob | File;
+};
+
+export type DownloadArtifactResponse = DownloadArtifactResponses[keyof DownloadArtifactResponses];
 
 export type GetCsrfTokenData = {
     body?: never;
