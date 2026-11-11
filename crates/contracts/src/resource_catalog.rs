@@ -1,7 +1,7 @@
 //! Resource REST operation catalog, shared with generated SDK consumers.
 use crate::platform_catalog::{PlatformRoute, register};
 use crate::resource::{
-    Artifact, CancelExecution, ContainerResourceSpec, CreateExecution, CreateResource,
+    Artifact, CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource,
     CreateTerminal, Execution, ExecutionEvent, FileList, FileText, FileWrite, Page,
     PublishArtifacts, PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics,
     ResourceOperation, Terminal, TerminalHandoff, UpdateResource,
@@ -23,6 +23,61 @@ macro_rules! route {
     };
 }
 pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
+    route!(
+        "getCluster",
+        "get",
+        "/api/v1/clusters/{id}",
+        None,
+        "Cluster",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listClusters",
+        "get",
+        "/api/v1/clusters",
+        None,
+        "ClusterPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "retryResourceOperation",
+        "post",
+        "/api/v1/resources/operations/{id}/retry",
+        None,
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "invokeResourcePi",
+        "post",
+        "/internal/v1/resources/{id}/pi/{op}",
+        Some("ResourcePiRequest"),
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "deliverResourcePiCredentials",
+        "put",
+        "/internal/v1/resources/{id}/pi/credentials",
+        Some("ResourcePiRequest"),
+        "ResourcePiResponse",
+        204,
+        false,
+        false,
+        true
+    ),
     route!(
         "createResource",
         "post",
@@ -338,6 +393,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             register::<$ty>(document, $name)?
         };
     }
+    schema!("Cluster", Cluster);
+    schema!("ClusterPage", Page<Cluster>);
+    schema!("ResourcePiRequest", std::collections::BTreeMap<String,Value>);
+    schema!("ResourcePiResponse", std::collections::BTreeMap<String,Value>);
     schema!("CreateResource", CreateResource);
     schema!("Resource", Resource);
     schema!("ResourcePage", Page<Resource>);
@@ -365,7 +424,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
             if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                parameters.push(json!({"name":name,"in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
+                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="op"{json!({"type":"string","enum":["piStart","piStatus","piStop","piWriterAcquire","piWriterRelease","piWriterRenew","piInput","piOutput"]})}else{json!({"type":"string","format":"uuid"})}}));
             }
         }
         if route.list {
@@ -383,6 +442,14 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 "kind",
                 json!({"type":"string","enum":["container","vm","task","volume","network"]}),
             ));
+        }
+        if route.id == "updateResource" {
+            for name in [
+                "X-Labweaver-Expected-Generation",
+                "X-Labweaver-Expected-Spec-Sha256",
+            ] {
+                parameters.push(json!({"name":name,"in":"header","required":false,"schema":{"type":"string"},"description":"Scenario service native preview precondition; both headers must be supplied together"}));
+            }
         }
         if route.id == "createResourceExecution" {
             parameters.push(query(
@@ -434,6 +501,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response = json!({"description":"Authorized connection"});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
+        if route.id == "invokeResourcePi" {
+            op["responses"]["200"] = json!({"description":"Read-only piStatus or editor-only piOutput observation","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ResourcePiResponse"}}}});
+        }
         for status in [400, 401, 403, 404, 409, 410, 413, 503] {
             op["responses"][status.to_string()] = json!({"$ref":"#/components/responses/Problem"});
         }

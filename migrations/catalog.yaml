@@ -15,6 +15,9 @@ domains:
       - id: 1
         file: resource/0001_baseline.sql
         sha256: 7d256afeb389a2a94fe3ef1adc1cfb32e641416b15ab4aa490bafbefc796de8f
+      - id: 2
+        file: resource/0002_controller_runtime.sql
+        sha256: 71d28d93234cfc2934f2f9266adb190c3036b9a55ea46fe6506ceddf4036eed3
       - id: 3
         file: resource/0003_billing.sql
         sha256: 9f25a1a600b918b77115ac297dbeadff2f71e6ee301adc1d41a9c963623bdb7f

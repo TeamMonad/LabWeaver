@@ -54,45 +54,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OwnerService {
-    Sandbox,
-    Workspace,
-    Experiment,
-    Project,
-}
-impl OwnerService {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sandbox => "sandbox",
-            Self::Workspace => "workspace",
-            Self::Experiment => "experiment",
-            Self::Project => "project",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceOwner {
-    pub project_id: Uuid,
-    pub owner_service: OwnerService,
-    pub owner_id: Uuid,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceRef {
-    pub resource_id: Uuid,
-    pub cluster_id: Uuid,
-    pub api_version: String,
-    pub kind: String,
-    pub namespace: String,
-    pub name: String,
-    pub uid: String,
-}
+pub use contracts::resource::{OwnerService, ResourceOwner, ResourceRef};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthorizedProfile {
@@ -177,6 +139,16 @@ pub fn validate_user_spec(spec: &ContainerSpec) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// A stable volume reference resolved and authorized by Resource before persistence.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthorizedMount {
+    pub resource_id: Uuid,
+    pub claim_name: String,
+    pub mount_path: String,
+    pub sub_path: Option<String>,
+    pub read_only: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContainerPlan {
     pub resource_id: Uuid,
@@ -186,6 +158,8 @@ pub struct ContainerPlan {
     pub profile: AuthorizedProfile,
     pub spec: ContainerSpec,
     pub max_expires_at: OffsetDateTime,
+    #[serde(default)]
+    pub mounts: Vec<AuthorizedMount>,
 }
 
 impl ContainerPlan {
@@ -273,7 +247,7 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
         .iter()
         .map(|port| json!({"containerPort":port,"protocol":"TCP"}))
         .collect();
-    network::dynamic(
+    let mut object = network::dynamic(
         "apps/v1",
         "StatefulSet",
         json!({
@@ -296,7 +270,37 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                     "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":plan.name()}}]
                 }}}
         }),
-    )
+    )?;
+    let pod = &mut object.data["spec"]["template"]["spec"];
+    for (index, mount) in plan.mounts.iter().enumerate() {
+        let name = format!("bound-{index}");
+        pod["volumes"]
+            .as_array_mut()
+            .ok_or(CoreError::Invalid("volume array missing"))?
+            .push(json!({"name":name,"persistentVolumeClaim":{"claimName":mount.claim_name}}));
+        let mut entry =
+            json!({"name":name,"mountPath":mount.mount_path,"readOnly":mount.read_only});
+        if let Some(sub_path) = &mount.sub_path {
+            entry["subPath"] = json!(sub_path);
+        }
+        let mounts = pod["containers"][0]["volumeMounts"]
+            .as_array_mut()
+            .ok_or(CoreError::Invalid("mount array missing"))?;
+        mounts.retain(|existing| existing["mountPath"] != mount.mount_path);
+        mounts.push(entry);
+        // Initialize only the mounted PVC root, never a user-controlled subPath.
+        // Subdirectories are created by UID1000 through the ordinary file API.
+        if !mount.read_only {
+            pod["initContainers"].as_array_mut().ok_or(CoreError::Invalid("init container array missing"))?.push(json!({
+                "name":format!("bound-init-{index}"),"image":plan.profile.image_digest,
+                "command":["chown","1000:1000","/volume"],
+                "securityContext":security,
+                "resources":{"requests":{"cpu":"10m","memory":"32Mi"},"limits":{"cpu":"100m","memory":"64Mi"}},
+                "volumeMounts":[{"name":name,"mountPath":"/volume"}]
+            }));
+        }
+    }
+    Ok(object)
 }
 
 fn render_service(plan: &ContainerPlan) -> Result<DynamicObject, CoreError> {
@@ -726,6 +730,7 @@ mod tests {
                 "nfs-rwx".into(),
             ),
             spec: ContainerSpec::default(),
+            mounts: vec![],
         }
     }
     #[test]

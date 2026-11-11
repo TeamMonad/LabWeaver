@@ -24,14 +24,25 @@ pub enum OwnerService {
     Experiment,
     Project,
 }
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+impl OwnerService {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Workspace => "workspace",
+            Self::Experiment => "experiment",
+            Self::Project => "project",
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceOwner {
     pub project_id: Uuid,
     pub owner_service: OwnerService,
     pub owner_id: Uuid,
 }
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceRef {
     pub resource_id: Uuid,
@@ -357,4 +368,17 @@ pub struct ResourceMetrics {
     pub cpu_cores: Option<f64>,
     pub memory_bytes: Option<f64>,
     pub observed_at: Option<UtcTimestamp>,
+}
+
+/// Registered physical cluster identity; credential locators are never public.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Cluster {
+    pub id: Uuid,
+    pub name: String,
+    pub kube_system_uid: String,
+    pub api_server: String,
+    pub access_base_url: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub created_at: UtcTimestamp,
 }

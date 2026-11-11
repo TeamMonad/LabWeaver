@@ -1,0 +1,1014 @@
+//! Per-cluster Lease leadership and resumable native operations.
+use crate::{
+    Error,
+    container::{self, ContainerClient, ContainerPlan, ResourceRef},
+    controllers,
+    execution::{ExecutionTarget, ExecutionTransport},
+    network,
+    store::{Store, finish},
+};
+use contracts::resource::{CreateExecution, ResourceKind};
+use k8s_openapi::{
+    api::{
+        coordination::v1::{Lease, LeaseSpec},
+        core::v1::{Namespace, Pod},
+    },
+    apimachinery::pkg::apis::meta::v1::MicroTime,
+};
+use kube::{
+    Api, Client, ResourceExt,
+    api::{DeleteParams, ListParams, PostParams, Preconditions, PropagationPolicy},
+};
+use sandbox_runtime::protocol::{self, Request};
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+#[derive(Clone)]
+pub struct Worker {
+    pub store: Store,
+    pub kube: Client,
+    pub cluster_id: Uuid,
+    pub stage: container::Stage,
+    pub namespace: String,
+    pub holder: String,
+    pub facts: network::ClusterNetworkFacts,
+    pub limits: network::ProjectLimits,
+    pub endpoints: Vec<network::EgressEndpoint>,
+    pub transport: ExecutionTransport,
+    pub artifacts: Arc<artifact_store::S3ImmutableObjectStore>,
+    pub staging: std::path::PathBuf,
+    pub outbound_http: reqwest::Client,
+    pub outbound_tokens: auth::ServiceTokenClient,
+    pub supervisor_base: url::Url,
+}
+impl Worker {
+    pub async fn native(&self, id: Uuid) -> Result<kube::core::DynamicObject, Error> {
+        let resource = self.store.resource(id).await?;
+        let kind = if resource.kind == ResourceKind::Volume {
+            "PersistentVolumeClaim"
+        } else {
+            "StatefulSet"
+        };
+        let target = resource
+            .references
+            .iter()
+            .find(|r| r.kind == kind)
+            .ok_or_else(Error::not_found)?;
+        ContainerClient::new(self.kube.clone())
+            .observe(target)
+            .await?
+            .ok_or_else(Error::not_found)
+    }
+    pub fn fingerprint(object: &kube::core::DynamicObject) -> Result<Value, Error> {
+        Ok(
+            json!({"generation":object.metadata.generation,"specSha256":persistence::Sha256Digest::of_canonical(&object.data["spec"]).map_err(|_|Error::invalid("Native spec cannot be canonicalized"))?.to_string()}),
+        )
+    }
+    pub async fn validate_retry_native(&self, operation: Uuid) -> Result<(), Error> {
+        let row=sqlx::query("SELECT object_id,action,request,progress FROM resource.operations WHERE operation_id=$1").bind(operation).fetch_one(&self.store.pool).await?;
+        let action: String = row.try_get("action")?;
+        if !["update", "manifest"].contains(&action.as_str()) {
+            return Ok(());
+        }
+        let request: Value = row.try_get("request")?;
+        let progress: Value = row.try_get("progress")?;
+        let expected = progress
+            .get("applied")
+            .or_else(|| request.get("beforeFingerprint"))
+            .ok_or_else(|| Error::conflict("Native retry has no saved spec identity"))?;
+        if &Self::fingerprint(&self.native(row.try_get("object_id")?).await?)? != expected {
+            return Err(Error::conflict(
+                "Native spec changed outside this operation; preview again",
+            ));
+        }
+        Ok(())
+    }
+    pub async fn register_primary(
+        &self,
+        api_server: &str,
+        credential: &str,
+        ca: &str,
+        access: &str,
+    ) -> Result<(), Error> {
+        let namespaces: Api<Namespace> = Api::all(self.kube.clone());
+        let uid = namespaces
+            .get("kube-system")
+            .await
+            .map_err(container::CoreError::from)?
+            .uid()
+            .ok_or_else(|| Error::unavailable("kube-system UID missing"))?;
+        let row=sqlx::query("SELECT id,kube_system_uid FROM resource.clusters WHERE id=$1 OR kube_system_uid=$2 OR name='primary'").bind(self.cluster_id).bind(&uid).fetch_optional(&self.store.pool).await?;
+        if let Some(row) = row {
+            if row.try_get::<Uuid, _>("id")? != self.cluster_id
+                || row
+                    .try_get::<Option<String>, _>("kube_system_uid")?
+                    .as_deref()
+                    != Some(&uid)
+            {
+                return Err(Error::conflict(
+                    "Physical cluster is already registered under another identity",
+                ));
+            }
+            return Ok(());
+        }
+        sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6)").bind(self.cluster_id).bind(uid).bind(api_server).bind(credential).bind(ca).bind(access).execute(&self.store.pool).await?;
+        Ok(())
+    }
+    async fn renew_inner(&self) -> Result<bool, Error> {
+        let api: Api<Lease> = Api::namespaced(self.kube.clone(), &self.namespace);
+        let name = format!("resource-{}", self.cluster_id.simple());
+        let current = api
+            .get_opt(&name)
+            .await
+            .map_err(container::CoreError::from)?;
+        let now = chrono_now()?;
+        if let Some(lease) = &current {
+            let spec = lease
+                .spec
+                .as_ref()
+                .ok_or_else(|| Error::unavailable("Worker Lease missing spec"))?;
+            let expired = spec.renew_time.as_ref().is_none_or(|t| {
+                (now - t.0).num_seconds() > i64::from(spec.lease_duration_seconds.unwrap_or(15))
+            });
+            if spec.holder_identity.as_deref() != Some(&self.holder) && !expired {
+                return Ok(false);
+            }
+        }
+        let mut lease = current.clone().unwrap_or_default();
+        lease.metadata.name = Some(name.clone());
+        lease.spec = Some(LeaseSpec {
+            holder_identity: Some(self.holder.clone()),
+            lease_duration_seconds: Some(15),
+            renew_time: Some(MicroTime(now)),
+            ..LeaseSpec::default()
+        });
+        let result = if current.is_some() {
+            api.replace(&name, &PostParams::default(), &lease).await
+        } else {
+            api.create(&PostParams::default(), &lease).await
+        };
+        match result {
+            Ok(_) => Ok(true),
+            Err(kube::Error::Api(e)) if e.code == 409 => Ok(false),
+            Err(e) => Err(container::CoreError::from(e).into()),
+        }
+    }
+    async fn renew(&self) -> Result<bool, Error> {
+        tokio::time::timeout(Duration::from_secs(3), self.renew_inner())
+            .await
+            .map_err(|_| Error::unavailable("Worker Lease renewal timed out"))?
+    }
+    pub async fn run(self) -> Result<(), Error> {
+        loop {
+            if !self.renew().await? {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let leadership = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if !self.renew().await? {
+                        return Ok::<(), Error>(());
+                    }
+                }
+            };
+            let work = self.lead(stop_rx);
+            let result = tokio::select! {result=leadership=>result, result=work=>result};
+            stop_tx.send_replace(true);
+            sqlx::query("UPDATE resource.resource_projection p SET status='unknown' FROM resource.resource_locations l WHERE p.resource_id=l.resource_id AND l.cluster_id=$1").bind(self.cluster_id).execute(&self.store.pool).await?;
+            result?;
+        }
+    }
+    async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
+        let (sender, mut receiver) = mpsc::channel(256);
+        let controllers =
+            controllers::run_cluster(self.kube.clone(), self.cluster_id, self.stage, sender, stop);
+        let projections = async {
+            while let Some(update) = receiver.recv().await {
+                self.project(update).await?;
+            }
+            Ok::<(), Error>(())
+        };
+        let operations = async {
+            let mut timer = tokio::time::interval(Duration::from_millis(500));
+            let mut next_housekeeping = tokio::time::Instant::now();
+            loop {
+                timer.tick().await;
+                if let Err(e) = self.operation_tick().await {
+                    tracing::error!(
+                        event = "resource.operation.tick.failed",
+                        diagnostic_code = e.code
+                    );
+                }
+                if let Err(e) = self.execution_tick().await {
+                    tracing::error!(
+                        event = "resource.execution.tick.failed",
+                        diagnostic_code = e.code
+                    );
+                }
+                if tokio::time::Instant::now() >= next_housekeeping {
+                    next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
+                    if let Err(e) = tokio::try_join!(
+                        self.expire_artifacts(),
+                        crate::data::cleanup_failed_publications(self),
+                        crate::data::clean_orphan_staging(self)
+                    ) {
+                        tracing::error!(
+                            event = "resource.staging.cleanup.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                }
+                if let Err(e) = self.sync_operations().await {
+                    tracing::error!(
+                        event = "resource.operation.projection.failed",
+                        diagnostic_code = e.code
+                    );
+                }
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), Error>(())
+        };
+        tokio::try_join!(
+            async {
+                controllers.await;
+                Ok::<(), Error>(())
+            },
+            projections,
+            operations
+        )?;
+        Ok(())
+    }
+    async fn project(&self, update: controllers::ProjectionUpdate) -> Result<(), Error> {
+        let expected = match update.resource.kind.as_str() {
+            "StatefulSet" => "container",
+            "PersistentVolumeClaim" => "volume",
+            _ => return Ok(()),
+        };
+        let status = match update.status {
+            controllers::ObservedStatus::Pending => "creating",
+            controllers::ObservedStatus::Ready => "ready",
+            controllers::ObservedStatus::Stopped => "stopped",
+            controllers::ObservedStatus::Failed => "failed",
+            controllers::ObservedStatus::Deleted => "deleted",
+            controllers::ObservedStatus::Unknown => "unknown",
+        };
+        let native = if status != "unknown" && status != "deleted" {
+            ContainerClient::new(self.kube.clone())
+                .observe(&update.resource)
+                .await?
+                .map(serde_json::to_value)
+                .transpose()?
+        } else {
+            None
+        };
+        sqlx::query("UPDATE resource.resource_projection p SET status=$2,conditions=$3,last_observed_at=CASE WHEN $2='unknown' THEN p.last_observed_at ELSE $4 END,resource_version=$5,native_config=COALESCE($6,p.native_config) FROM resource.resource_locations l WHERE p.resource_id=$1 AND l.resource_id=p.resource_id AND l.kind=$7 AND l.cluster_id=$8 AND (l.uid IS NULL OR l.uid=$9)").bind(update.resource.resource_id).bind(status).bind(serde_json::to_value(update.conditions)?).bind(update.last_observed_at).bind(update.resource_version).bind(native).bind(expected).bind(self.cluster_id).bind(update.resource.uid).execute(&self.store.pool).await?;
+        Ok(())
+    }
+    async fn operation_tick(&self) -> Result<(), Error> {
+        let rows=sqlx::query("UPDATE resource.operations o SET claim_owner=$2,claim_until=now()+interval '30 seconds',status='running' WHERE o.operation_id IN (SELECT p.operation_id FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id WHERE l.cluster_id=$1 AND p.status IN ('accepted','running') AND p.action<>'piCredentials' AND NOT EXISTS (SELECT 1 FROM resource.operations earlier WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') AND earlier.action<>'piCredentials' AND (earlier.created_at,earlier.operation_id)<(p.created_at,p.operation_id)) AND (p.claim_until IS NULL OR p.claim_until<now() OR p.claim_owner=$2) ORDER BY p.created_at,p.operation_id LIMIT 16 FOR UPDATE OF p SKIP LOCKED) RETURNING o.*").bind(self.cluster_id).bind(&self.holder).fetch_all(&self.store.pool).await?;
+        for row in rows {
+            let operation: Uuid = row.try_get("operation_id")?;
+            let id: Uuid = row.try_get("object_id")?;
+            let action: String = row.try_get("action")?;
+            let request: Value = row.try_get("request")?;
+            let result = self.advance(operation, id, &action, &request).await;
+            if let Err(error) = result {
+                if error.status.is_server_error() {
+                    sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
+                } else {
+                    self.fail(operation, id, &action, &error).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn advance(
+        &self,
+        operation: Uuid,
+        id: Uuid,
+        action: &str,
+        request: &Value,
+    ) -> Result<(), Error> {
+        let resource = self.store.resource(id).await?;
+        if action == "create" {
+            if resource.status != contracts::resource::ResourceStatus::Creating {
+                sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).execute(&self.store.pool).await?;
+                return Ok(());
+            }
+            let client = ContainerClient::new(self.kube.clone());
+            client
+                .provision_project(&network::project_objects(
+                    self.stage,
+                    resource.project_id,
+                    &self.limits,
+                )?)
+                .await?;
+            if resource.kind == ResourceKind::Volume {
+                return self.create_volume(operation, id, request).await;
+            }
+            return self.create_container(operation, id, &client).await;
+        }
+        if action == "delete" {
+            return self.delete(operation, id, request).await;
+        }
+        if action == "cancelOperation" {
+            return Err(Error::conflict(
+                "Only Task and import operations support cancellation",
+            ));
+        }
+        if ["fileWrite", "artifactPublish", "terminal", "pi"].contains(&action) {
+            return crate::data::advance(self, operation, &resource, action, request).await;
+        }
+        let row =
+            sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1")
+                .bind(id)
+                .fetch_one(&self.store.pool)
+                .await?;
+        let mut plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        let target = refs
+            .iter()
+            .find(|r| r.kind == "StatefulSet")
+            .ok_or_else(|| Error::conflict("Compute reference missing"))?;
+        let client = ContainerClient::new(self.kube.clone());
+        let actual = match action {
+            "start" | "stop" => {
+                let actual = client.set_running(target, action == "start").await?;
+                let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &target.namespace);
+                if action == "stop"
+                    && !pods
+                        .list(
+                            &ListParams::default()
+                                .labels(&format!("labweaver.io/resource-id={id}")),
+                        )
+                        .await
+                        .map_err(container::CoreError::from)?
+                        .items
+                        .is_empty()
+                {
+                    return Ok(());
+                }
+                if action == "start"
+                    && actual.data["status"]["readyReplicas"].as_i64().unwrap_or(0) < 1
+                {
+                    return Ok(());
+                }
+                actual
+            }
+            "update" | "manifest" => {
+                return self
+                    .apply_native(operation, id, action, request, &mut plan, target)
+                    .await;
+            }
+            _ => return Err(Error::invalid("Unsupported operation action")),
+        };
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.resource_locations SET lifecycle=$2,revision=revision+1,plan=$3,spec=CASE WHEN $4::jsonb IS NULL THEN spec ELSE $4 END WHERE resource_id=$1").bind(id).bind(if action=="stop"{"stopped"}else{"ready"}).bind(serde_json::to_value(plan)?).bind(request.get("spec")).execute(&mut *tx).await?;
+        finish(&mut tx, operation, &serde_json::to_value(actual)?).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn create_volume(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
+        let resource = self.store.resource(id).await?;
+        let spec: contracts::resource::VolumeResourceSpec = serde_json::from_value(resource.spec)?;
+        let name = format!("r-{}", id.simple());
+        let ns = network::namespace_name(self.stage, resource.project_id);
+        let api: Api<kube::core::DynamicObject> = Api::namespaced_with(
+            self.kube.clone(),
+            &ns,
+            &network::api_resource("v1", "PersistentVolumeClaim"),
+        );
+        let existing = api
+            .get_opt(&name)
+            .await
+            .map_err(container::CoreError::from)?;
+        let object = if let Some(object) = existing {
+            if object.labels().get("labweaver.io/resource-id") != Some(&id.to_string()) {
+                return Err(Error::conflict("Volume owner changed"));
+            }
+            object
+        } else {
+            let labels = json!({"labweaver.io/stage":self.stage.as_str(),"labweaver.io/project-id":resource.project_id,"labweaver.io/resource-id":id,"labweaver.io/owner-id":resource.owner.owner_id,"labweaver.io/owner-service":crate::store::enum_text(&resource.owner.owner_service)?});
+            let object = network::dynamic(
+                "v1",
+                "PersistentVolumeClaim",
+                json!({"metadata":{"name":name,"namespace":ns,"labels":labels},"spec":{"accessModes":["ReadWriteMany"],"storageClassName":request["storageClass"],"resources":{"requests":{"storage":format!("{}Gi",spec.disk_gib)}}}}),
+            )?;
+            api.create(&PostParams::default(), &object)
+                .await
+                .map_err(container::CoreError::from)?
+        };
+        if resource.references.iter().any(|reference| {
+            reference.kind == "PersistentVolumeClaim"
+                && object.metadata.uid.as_deref() != Some(reference.uid.as_str())
+        }) {
+            return Err(Error::conflict("Observed volume UID changed"));
+        }
+        let target = ResourceRef {
+            resource_id: id,
+            cluster_id: self.cluster_id,
+            api_version: "v1".into(),
+            kind: "PersistentVolumeClaim".into(),
+            namespace: ns,
+            name,
+            uid: object
+                .uid()
+                .ok_or_else(|| Error::conflict("Volume UID missing"))?,
+        };
+        self.save_refs(id, std::slice::from_ref(&target)).await?;
+        if object.data["status"]["phase"] != "Bound" {
+            return Ok(());
+        }
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version='v1' WHERE resource_id=$1").bind(id).bind(target.uid).bind(target.name).bind(target.namespace).execute(&mut *tx).await?;
+        finish(&mut tx, operation, &json!({"resourceId":id})).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn save_refs(&self, id: Uuid, refs: &[ResourceRef]) -> Result<(), Error> {
+        sqlx::query("UPDATE resource.resource_locations SET refs=$2 WHERE resource_id=$1")
+            .bind(id)
+            .bind(serde_json::to_value(refs)?)
+            .execute(&self.store.pool)
+            .await?;
+        Ok(())
+    }
+    async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
+        let resource = self.store.resource(id).await?;
+        if resource.kind == ResourceKind::Volume {
+            let refs=sqlx::query("SELECT resource_id,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind='container'").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+            for row in refs {
+                let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+                if plan.mounts.iter().any(|m| m.resource_id == id) {
+                    return Err(Error::conflict("Volume is still bound to a container"));
+                }
+            }
+        }
+        sqlx::query("UPDATE resource.executions SET cancel_requested=true,cancel_reason=COALESCE(cancel_reason,$2),status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE resource_id=$1 AND status IN ('queued','running')").bind(id).bind(request["cancelReason"].as_str().unwrap_or("session_deleted")).execute(&self.store.pool).await?;
+        let client = ContainerClient::new(self.kube.clone());
+        let row =
+            sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1")
+                .bind(id)
+                .fetch_one(&self.store.pool)
+                .await?;
+        let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        if self
+            .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
+            .await?
+        {
+            return Ok(());
+        }
+        for kind in [
+            "Service",
+            "StatefulSet",
+            "Pod",
+            "PersistentVolumeClaim",
+            "CiliumNetworkPolicy",
+        ] {
+            if kind == "Pod" {
+                if let Some(compute) = refs.iter().find(|r| r.kind == "StatefulSet") {
+                    let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &compute.namespace);
+                    if !pods
+                        .list(
+                            &ListParams::default()
+                                .labels(&format!("labweaver.io/resource-id={id}")),
+                        )
+                        .await
+                        .map_err(container::CoreError::from)?
+                        .items
+                        .is_empty()
+                    {
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
+            if let Some(target) = refs.iter().find(|r| r.kind == kind)
+                && let Some(actual) = client.observe(target).await?
+            {
+                let api: Api<kube::core::DynamicObject> = Api::namespaced_with(
+                    self.kube.clone(),
+                    &target.namespace,
+                    &network::api_resource(&target.api_version, &target.kind),
+                );
+                let params = DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: Some(target.uid.clone()),
+                        resource_version: actual.resource_version(),
+                    }),
+                    propagation_policy: Some(PropagationPolicy::Foreground),
+                    ..DeleteParams::default()
+                };
+                match api.delete(&target.name, &params).await {
+                    Ok(_) => {}
+                    Err(kube::Error::Api(e)) if e.code == 404 => {}
+                    Err(e) => return Err(container::CoreError::from(e).into()),
+                }
+                return Ok(());
+            }
+        }
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.executions SET status=CASE WHEN status IN ('queued','running') THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status IN ('queued','running') THEN now() ELSE finished_at END,output_available=false WHERE resource_id=$1").bind(id).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE resource.resource_locations SET lifecycle='deleted' WHERE resource_id=$1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE resource.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
+        finish(&mut tx, operation, &json!({"resourceId":id,"deleted":true})).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn fail(
+        &self,
+        operation: Uuid,
+        id: Uuid,
+        action: &str,
+        error: &Error,
+    ) -> Result<(), Error> {
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.operations SET status='failed',diagnostic_code=$2,detail=$3,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).bind(&error.code).bind(&error.detail).execute(&mut *tx).await?;
+        if action == "create" {
+            sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code='resource_creation_failed' WHERE resource_id=$1").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE resource.executions SET status='failed',diagnostic_code='resource_creation_failed',finished_at=now() WHERE resource_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    pub async fn target(&self, id: Uuid) -> Result<ExecutionTarget, Error> {
+        let r = self.store.resource(id).await?;
+        let ns = network::namespace_name(self.stage, r.project_id);
+        let api: Api<Pod> = Api::namespaced(self.kube.clone(), &ns);
+        let pod = api
+            .get_opt(&format!("r-{}-0", id.simple()))
+            .await
+            .map_err(container::CoreError::from)?
+            .ok_or_else(|| Error::conflict("Resource container is not running"))?;
+        let status = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .and_then(|s| s.iter().find(|s| s.name == "runtime"))
+            .ok_or_else(|| Error::conflict("Runtime container unavailable"))?;
+        if status
+            .state
+            .as_ref()
+            .and_then(|s| s.running.as_ref())
+            .is_none()
+        {
+            return Err(Error::conflict("Runtime container is not running"));
+        }
+        Ok(ExecutionTarget {
+            namespace: ns,
+            pod_name: pod.name_any(),
+            pod_uid: pod
+                .uid()
+                .ok_or_else(|| Error::conflict("Pod UID missing"))?,
+            container_id: status
+                .container_id
+                .clone()
+                .ok_or_else(|| Error::conflict("Container ID missing"))?,
+            restart_count: status.restart_count,
+        })
+    }
+    async fn execution_tick(&self) -> Result<(), Error> {
+        let ids=sqlx::query("SELECT DISTINCT e.resource_id FROM resource.executions e JOIN resource.resource_locations l USING(resource_id) WHERE l.cluster_id=$1 AND e.status IN ('queued','running')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        for row in ids {
+            if let Err(error) = self.reconcile_execution(row.try_get("resource_id")?).await {
+                tracing::error!(
+                    event = "resource.execution.reconcile.failed",
+                    diagnostic_code = error.code
+                );
+            }
+        }
+        Ok(())
+    }
+    async fn reconcile_execution(&self, id: Uuid) -> Result<(), Error> {
+        let Some(row) = self.claim_execution(id).await? else {
+            return Ok(());
+        };
+        let execution_id: Uuid = row.try_get("id")?;
+        let old_target: Option<Value> = row.try_get("target")?;
+        let target = match self.target(id).await {
+            Ok(target) => target,
+            Err(error) => {
+                if old_target.is_some() && !error.status.is_server_error() {
+                    self.interrupted(execution_id).await?;
+                }
+                return Ok(());
+            }
+        };
+        if let Some(old) = &old_target {
+            let old: ExecutionTarget = serde_json::from_value(old.clone())?;
+            if old.pod_uid != target.pod_uid
+                || old.container_id != target.container_id
+                || old.restart_count != target.restart_count
+            {
+                self.interrupted(execution_id).await?;
+                return Ok(());
+            }
+        } else {
+            sqlx::query("UPDATE resource.executions SET target=$2 WHERE id=$1 AND target IS NULL")
+                .bind(execution_id)
+                .bind(serde_json::to_value(&target)?)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        let request: Value = row.try_get("request")?;
+        let create: CreateExecution = serde_json::from_value(request["execution"].clone())?;
+        let response = if row.try_get::<bool, _>("cancel_requested")? {
+            self.transport
+                .request::<protocol::ExecutionStatus>(
+                    &target,
+                    &Request::Cancel {
+                        execution_id,
+                        cancel_reason: row
+                            .try_get::<Option<String>, _>("cancel_reason")?
+                            .map(|v| serde_json::from_value(json!(v)))
+                            .transpose()?,
+                    },
+                )
+                .await
+        } else if old_target.is_none() || row.try_get::<Option<Value>, _>("receipt")?.is_none() {
+            self.transport
+                .request(
+                    &target,
+                    &Request::Start {
+                        execution: protocol::Start {
+                            execution_id,
+                            argv: create.argv,
+                            shell: create.shell,
+                            cwd: create.cwd,
+                            timeout_seconds: create.timeout_seconds,
+                        },
+                    },
+                )
+                .await
+        } else {
+            self.transport
+                .request(&target, &Request::Status { execution_id })
+                .await
+        };
+        match response {
+            Ok(response) => {
+                if response.error.as_ref().is_some_and(|e| e.status == 404)
+                    && row.try_get::<bool, _>("cancel_requested")?
+                {
+                    sqlx::query("UPDATE resource.executions SET status='cancelled',finished_at=now() WHERE id=$1 AND status='running'").bind(execution_id).execute(&self.store.pool).await?;
+                    return Ok(());
+                }
+                if let Some(error) = &response.error {
+                    if error.status >= 500 {
+                        return Err(Error::unavailable("Runtime execution status unavailable"));
+                    }
+                    let state = if error.status == 404
+                        && row.try_get::<Option<Value>, _>("receipt")?.is_some()
+                    {
+                        "interrupted"
+                    } else {
+                        "failed"
+                    };
+                    sqlx::query("UPDATE resource.executions SET status=$2,diagnostic_code=$3,finished_at=now() WHERE id=$1 AND status='running'").bind(execution_id).bind(state).bind(&error.diagnostic_code).execute(&self.store.pool).await?;
+                    return Ok(());
+                }
+                let status = crate::data::runtime_result(response)?;
+                self.receipt(execution_id, id, status).await?;
+            }
+            Err(
+                crate::execution::TransportError::GenerationChanged
+                | crate::execution::TransportError::ContainerGone,
+            ) => self.interrupted(execution_id).await?,
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+    async fn interrupted(&self, id: Uuid) -> Result<(), Error> {
+        sqlx::query("UPDATE resource.executions SET status='interrupted',diagnostic_code='execution_interrupted',finished_at=now() WHERE id=$1 AND status='running'").bind(id).execute(&self.store.pool).await?;
+        Ok(())
+    }
+    async fn receipt(
+        &self,
+        id: Uuid,
+        resource: Uuid,
+        status: protocol::ExecutionStatus,
+    ) -> Result<(), Error> {
+        let started = status
+            .record
+            .started_at
+            .as_deref()
+            .map(crate::parse_time)
+            .transpose()?
+            .map(contracts::UtcTimestamp::get);
+        let finished = status
+            .record
+            .finished_at
+            .as_deref()
+            .map(crate::parse_time)
+            .transpose()?
+            .map(contracts::UtcTimestamp::get);
+        let terminal = status.record.terminal();
+        sqlx::query("UPDATE resource.executions SET status=$2,receipt=$3,generation=$4,started_at=$5,finished_at=$6,diagnostic_code=$7 WHERE id=$1 AND status='running'").bind(id).bind(&status.record.state).bind(serde_json::to_value(&status)?).bind(serde_json::to_value(&status.record.generation)?).bind(started).bind(finished).bind(&status.record.diagnostic_code).execute(&self.store.pool).await?;
+        if terminal || started.is_some() {
+            self.store.activity(resource).await?;
+        }
+        Ok(())
+    }
+    async fn expire_artifacts(&self) -> Result<(), Error> {
+        use artifact_store::ImmutableObjectStore;
+        let rows=sqlx::query("SELECT a.id,a.object_key,a.object_version FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND a.expires_at<=now() AND (a.state='ready' OR (a.state='expired' AND a.object_version IS NOT NULL)) LIMIT 20").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        for row in rows {
+            sqlx::query("UPDATE resource.artifacts SET state='expired' WHERE id=$1")
+                .bind(row.try_get::<Uuid, _>("id")?)
+                .execute(&self.store.pool)
+                .await?;
+            let version: Option<String> = row.try_get("object_version")?;
+            if let Some(version) = version {
+                self.artifacts
+                    .delete_orphan(&row.try_get::<String, _>("object_key")?, &version)
+                    .await?;
+            }
+            sqlx::query("UPDATE resource.artifacts SET object_version=NULL WHERE id=$1")
+                .bind(row.try_get::<Uuid, _>("id")?)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        Ok(())
+    }
+}
+fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc>, Error> {
+    k8s_openapi::chrono::DateTime::from_timestamp(
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        0,
+    )
+    .ok_or_else(|| Error::invalid("Clock outside timestamp range"))
+}
+
+impl Worker {
+    async fn sync_operations(&self) -> Result<(), Error> {
+        let rows=sqlx::query("SELECT o.* FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.sync_pending ORDER BY o.created_at,o.operation_id LIMIT 50").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        for row in rows {
+            let id: Uuid = row.try_get("operation_id")?;
+            let status: String = row.try_get("status")?;
+            let event = json!({"sourceService":"resource","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":crate::timestamp(row.try_get("created_at")?)?});
+            let target = self
+                .supervisor_base
+                .join("/internal/v1/user-operations")
+                .map_err(|_| Error::invalid("Invalid Supervisor projection endpoint"))?;
+            let mut headers = http::HeaderMap::new();
+            self.outbound_tokens
+                .bearer_auth_for(
+                    &mut headers,
+                    "labweaver-supervisor",
+                    &std::collections::BTreeSet::from(["invoke".into()]),
+                )
+                .await
+                .map_err(|_| {
+                    Error::unavailable("Operation projection authentication unavailable")
+                })?;
+            let response = self
+                .outbound_http
+                .post(target)
+                .headers(headers)
+                .json(&event)
+                .send()
+                .await?;
+            if !response.status().is_success() {
+                return Err(Error::unavailable(
+                    "Supervisor operation projection unavailable",
+                ));
+            }
+            // A concurrent terminal transition remains pending even if this older status was acknowledged.
+            sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.store.pool).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Worker {
+    async fn apply_native(
+        &self,
+        operation: Uuid,
+        id: Uuid,
+        action: &str,
+        request: &Value,
+        plan: &mut ContainerPlan,
+        target: &ResourceRef,
+    ) -> Result<(), Error> {
+        let client = ContainerClient::new(self.kube.clone());
+        let actual = client.observe(target).await?.ok_or_else(Error::not_found)?;
+        let progress: Value =
+            sqlx::query_scalar("SELECT progress FROM resource.operations WHERE operation_id=$1")
+                .bind(operation)
+                .fetch_one(&self.store.pool)
+                .await?;
+        if let Some(applied) = progress.get("applied") {
+            if &Self::fingerprint(&actual)? != applied {
+                return Err(Error::conflict(
+                    "Native spec changed after this operation applied; preview again",
+                ));
+            }
+            let stopped = actual.data["spec"]["replicas"].as_i64() == Some(0);
+            if !stopped && actual.data["status"]["readyReplicas"].as_i64().unwrap_or(0) < 1 {
+                return Ok(());
+            }
+            let mut tx = self.store.pool.begin().await?;
+            sqlx::query("UPDATE resource.resource_locations SET lifecycle=$2 WHERE resource_id=$1")
+                .bind(id)
+                .bind(if stopped { "stopped" } else { "ready" })
+                .execute(&mut *tx)
+                .await?;
+            finish(&mut tx, operation, &serde_json::to_value(actual)?).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        let mut manifest = if action == "manifest" {
+            serde_json::from_value(request["manifest"].clone())?
+        } else {
+            let spec: contracts::resource::ContainerResourceSpec =
+                serde_json::from_value(request["spec"].clone())?;
+            plan.spec = container::ContainerSpec {
+                env: spec.env,
+                ports: spec.ports,
+            };
+            let mut rendered = container::render_container(plan)?;
+            rendered.data["spec"]["replicas"] = actual.data["spec"]["replicas"].clone();
+            rendered
+        };
+        let updated = container::validate_manifest(plan, &manifest)?;
+        let before = request
+            .get("beforeFingerprint")
+            .ok_or_else(|| Error::conflict("Native operation has no acceptance spec identity"))?;
+        let actual_identity = Self::fingerprint(&actual)?;
+        // A response can be lost after native apply but before progress commit.
+        // Exact intended configuration proves recovery without a second patch.
+        let intended =
+            container::validate_manifest(&updated, &actual).is_ok_and(|p| p.spec == updated.spec);
+        let applied = if actual_identity != *before && intended {
+            actual
+        } else {
+            if actual_identity != *before {
+                return Err(Error::conflict("Native spec changed before apply"));
+            }
+            let rv = if action == "manifest" {
+                request["resourceVersion"]
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("resourceVersion required"))?
+                    .to_owned()
+            } else {
+                actual
+                    .resource_version()
+                    .ok_or_else(|| Error::conflict("Native resourceVersion missing"))?
+            };
+            manifest.metadata.resource_version = Some(rv.clone());
+            client.manifest_put(target, plan, &manifest, &rv).await?
+        };
+        let marker = Self::fingerprint(&applied)?;
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.operations SET progress=jsonb_set(progress,'{applied}',$2),claim_until=NULL WHERE operation_id=$1").bind(operation).bind(marker).execute(&mut *tx).await?;
+        sqlx::query("UPDATE resource.resource_locations SET plan=$2,spec=jsonb_set(jsonb_set(spec,'{env}',$3),'{ports}',$4),revision=revision+1 WHERE resource_id=$1").bind(id).bind(serde_json::to_value(&updated)?).bind(sqlx::types::Json(&updated.spec.env)).bind(sqlx::types::Json(&updated.spec.ports)).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+impl Worker {
+    async fn create_container(
+        &self,
+        operation: Uuid,
+        id: Uuid,
+        client: &ContainerClient,
+    ) -> Result<(), Error> {
+        let row =
+            sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1")
+                .bind(id)
+                .fetch_one(&self.store.pool)
+                .await?;
+        let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        for object in container::plan_create(&plan, &self.facts, &self.endpoints)? {
+            let recorded = refs.iter().find(|r| {
+                r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
+                    && r.name == object.name_any()
+            });
+            let target = client
+                .apply_create_step(&plan, &object, recorded.map(|r| r.uid.as_str()))
+                .await?;
+            if recorded.is_none() {
+                refs.push(target);
+                self.save_refs(id, &refs).await?;
+                return Ok(());
+            }
+        }
+        let target = refs
+            .iter()
+            .find(|r| r.kind == "StatefulSet")
+            .ok_or_else(|| Error::conflict("Compute reference missing"))?;
+        let actual = client
+            .observe(target)
+            .await?
+            .ok_or_else(|| Error::conflict("Compute disappeared during creation"))?;
+        if actual.data["status"]["readyReplicas"].as_i64().unwrap_or(0) < 1 {
+            return Ok(());
+        }
+        let mut tx = self.store.pool.begin().await?;
+        sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version=$5 WHERE resource_id=$1 AND lifecycle='creating'").bind(id).bind(&target.uid).bind(&target.name).bind(&target.namespace).bind(&target.api_version).execute(&mut *tx).await?;
+        finish(&mut tx, operation, &json!({"resourceId":id})).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn capture_cleanup_targets(
+        &self,
+        resource: &contracts::resource::Resource,
+        plan: Option<Value>,
+        refs: &mut Vec<ResourceRef>,
+    ) -> Result<bool, Error> {
+        let id = resource.resource_id;
+        let objects = if resource.kind == ResourceKind::Container {
+            let plan: ContainerPlan = serde_json::from_value(
+                plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
+            )?;
+            container::plan_create(&plan, &self.facts, &self.endpoints)?
+        } else {
+            let mut labels = network::project_labels(self.stage, resource.project_id);
+            labels.extend([
+                ("labweaver.io/resource-id".into(), id.to_string()),
+                (
+                    "labweaver.io/owner-id".into(),
+                    resource.owner.owner_id.to_string(),
+                ),
+                (
+                    "labweaver.io/owner-service".into(),
+                    resource.owner.owner_service.as_str().into(),
+                ),
+            ]);
+            vec![network::dynamic(
+                "v1",
+                "PersistentVolumeClaim",
+                json!({"metadata":{"name":format!("r-{}",id.simple()),"namespace":network::namespace_name(self.stage,resource.project_id),"labels":labels}}),
+            )?]
+        };
+        for object in objects {
+            let types = object
+                .types
+                .as_ref()
+                .ok_or_else(|| Error::invalid("GVK absent"))?;
+            if refs.iter().any(|r| r.kind == types.kind) {
+                continue;
+            }
+            let namespace = object
+                .namespace()
+                .ok_or_else(|| Error::invalid("Namespace missing"))?;
+            let api: Api<kube::core::DynamicObject> = Api::namespaced_with(
+                self.kube.clone(),
+                &namespace,
+                &network::api_resource(&types.api_version, &types.kind),
+            );
+            if let Some(actual) = api
+                .get_opt(&object.name_any())
+                .await
+                .map_err(container::CoreError::from)?
+            {
+                if !object
+                    .labels()
+                    .iter()
+                    .all(|(k, v)| actual.labels().get(k) == Some(v))
+                {
+                    return Err(Error::conflict("Cleanup owner changed"));
+                }
+                refs.push(ResourceRef {
+                    resource_id: id,
+                    cluster_id: self.cluster_id,
+                    api_version: types.api_version.clone(),
+                    kind: types.kind.clone(),
+                    namespace,
+                    name: actual.name_any(),
+                    uid: actual.uid().ok_or_else(|| Error::conflict("UID missing"))?,
+                });
+                self.save_refs(id, refs).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    async fn claim_execution(&self, id: Uuid) -> Result<Option<sqlx::postgres::PgRow>, Error> {
+        if let Some(row)=sqlx::query("SELECT * FROM resource.executions WHERE resource_id=$1 AND status='running' ORDER BY created_at,id LIMIT 1").bind(id).fetch_optional(&self.store.pool).await?{return Ok(Some(row));}
+        let mut tx = self.store.pool.begin().await?;
+        let lifecycle: String = sqlx::query_scalar(
+            "SELECT lifecycle FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if lifecycle != "ready" {
+            return Ok(None);
+        }
+        let row=sqlx::query("UPDATE resource.executions SET status='running' WHERE id=(SELECT id FROM resource.executions WHERE resource_id=$1 AND status='queued' AND NOT cancel_requested AND NOT EXISTS(SELECT 1 FROM resource.executions active WHERE active.resource_id=$1 AND active.status='running') ORDER BY created_at,id LIMIT 1) RETURNING *").bind(id).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+}

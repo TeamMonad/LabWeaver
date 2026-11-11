@@ -1,0 +1,856 @@
+//! Real `PostgreSQL` persistence and Kubernetes/runtime consumer tests.
+//! Each case receives a private migrated database; OIDC and Kubernetes are real.
+#[path = "../../../crates/persistence/tests/support/mod.rs"]
+mod support;
+use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
+use contracts::{
+    platform::CreateProject,
+    resource::{
+        CancelReason, Execution, ExecutionState, OperationStatus, OutputPreview, ResourceStatus,
+    },
+};
+use http::{HeaderMap, HeaderValue, StatusCode, header::AUTHORIZATION};
+use kube::ResourceExt;
+use persistence::mutation::MutationScope;
+use resource_service::{identity::Actor, store::Store};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use support::TestResult;
+use uuid::Uuid;
+
+async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
+    let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
+    let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+    let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let verifier = CallerTokenVerifier::discover(
+        &ServiceAuthConfig::new(
+            &issuer,
+            "labweaver-api".into(),
+            clients,
+            BTreeSet::new(),
+            BTreeSet::from(["RS256".into()]),
+            600,
+            5,
+            TransportSecurityMode::Strict,
+        )?,
+        http,
+    )
+    .await?;
+    let mut headers = HeaderMap::new();
+    let token = std::fs::read_to_string(std::env::var("LABWEAVER_TEST_USER_A_TOKEN_FILE")?)?;
+    let mut credential = HeaderValue::from_str(&format!("Bearer {}", token.trim()))?;
+    credential.set_sensitive(true);
+    headers.insert(AUTHORIZATION, credential);
+    let caller = verifier.authenticate(&headers).await?;
+    let actor = Actor {
+        issuer: caller.issuer.clone(),
+        subject: caller.claims.sub.clone(),
+        client_id: caller.client_id().to_owned(),
+        admin: caller.platform_admin(),
+        scope: MutationScope::User {
+            issuer: caller.issuer.clone(),
+            client_id: caller.client_id().to_owned(),
+            subject: caller.claims.sub.clone(),
+        },
+        service: None,
+        mapped_project: None,
+        caller: Some(caller),
+        delegation: HeaderMap::new(),
+        continuation: None,
+    };
+    // Fixtures use the actual Supervisor domain transaction, never fake project rows.
+    let supervisor = supervisor_service::identity::Actor {
+        issuer: actor.issuer.clone(),
+        subject: actor.subject.clone(),
+        client_id: actor.client_id.clone(),
+        admin: actor.admin,
+        scope: actor.scope.clone(),
+        consumer_id: None,
+        tenant: None,
+        mapped_project: None,
+    };
+    let request = json!({"name":"resource-verification","description":null});
+    let project = supervisor_service::store::Store { pool: pool.clone() }
+        .change(
+            &supervisor,
+            "fixture-project",
+            supervisor_service::store::Change::CreateProject(serde_json::from_value::<
+                CreateProject,
+            >(request.clone())?),
+            &request,
+        )
+        .await?;
+    let project: Uuid = project.body["id"]
+        .as_str()
+        .ok_or("Project ID missing")?
+        .parse()?;
+    let cluster = Uuid::now_v7();
+    let locator = std::env::var("LABWEAVER_TEST_KUBECONFIG")?;
+    let kubeconfig = kube::config::Kubeconfig::read_from(&locator)?;
+    let config = kube::Config::from_custom_kubeconfig(
+        kubeconfig,
+        &kube::config::KubeConfigOptions::default(),
+    )
+    .await?;
+    if config.accept_invalid_certs {
+        return Err("Kubernetes test credentials must verify TLS".into());
+    }
+    let api_server = config.cluster_url.to_string();
+    let client = kube::Client::try_from(config)?;
+    let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(client);
+    let namespace = namespaces.get("kube-system").await?;
+    let uid = namespace.metadata.uid.ok_or("kube-system UID absent")?;
+    sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6)").bind(cluster).bind(uid).bind(api_server).bind(locator).bind(std::env::var("LABWEAVER_TEST_CA_FILE")?).bind(std::env::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?).execute(&pool).await?;
+    Ok((Store { pool }, actor, project, cluster))
+}
+async fn create(
+    store: &Store,
+    actor: &Actor,
+    project: Uuid,
+    cluster: Uuid,
+    key: &str,
+    spec: Value,
+) -> TestResult<resource_service::store::Accepted> {
+    let body = json!({"projectId":project,"clusterId":cluster,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":"container","spec":spec});
+    Ok(store
+        .accept(
+            actor,
+            key,
+            "POST",
+            "/api/v1/resources",
+            &json!({}),
+            &body,
+            Uuid::now_v7(),
+            project,
+            "create",
+            &json!({"create":body,"billingProjectId":project}),
+            202,
+            Value::Null,
+        )
+        .await?)
+}
+#[tokio::test]
+async fn scoped_idempotency_concurrent_create_replays_original_operation() -> TestResult {
+    support::run(|pool| async move {
+        let (store, actor, project, cluster) = fixture(pool).await?;
+        let futures = (0..10).map(|_| {
+            create(
+                &store,
+                &actor,
+                project,
+                cluster,
+                "same",
+                json!({"env":{},"ports":[]}),
+            )
+        });
+        let results = futures_util::future::try_join_all(futures).await?;
+        let first = &results[0];
+        for replay in &results {
+            assert_eq!(replay.operation_id, first.operation_id);
+            assert_eq!(replay.response.status, 202);
+            assert_eq!(replay.response.body, first.response.body);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.resource_locations")
+            .fetch_one(&store.pool)
+            .await?;
+        assert_eq!(count, 1);
+        let error = create(
+            &store,
+            &actor,
+            project,
+            cluster,
+            "same",
+            json!({"env":{"X":"changed"},"ports":[]}),
+        )
+        .await
+        .err()
+        .ok_or("Changed body was accepted")?;
+        assert!(error.to_string().contains("idempotency_conflict"));
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
+async fn queued_cancel_is_durable_without_runtime_dispatch() -> TestResult {
+    support::run(|pool|async move{
+        let(store,actor,project,cluster)=fixture(pool).await?;let created=create(&store,&actor,project,cluster,"create",json!({"env":{},"ports":[]})).await?;
+        let resource=store.operation(created.operation_id).await?.resource_id;let execution_id=Uuid::now_v7();
+        let body=json!({"executionId":execution_id,"argv":["/bin/bash","-lc","echo should-not-run"],"shell":null,"cwd":"/workspace","timeoutSeconds":120});
+        let execution=Execution{execution_id,resource_id:resource,state:ExecutionState::Queued,argv:Some(vec!["/bin/bash".into(),"-lc".into(),"echo should-not-run".into()]),shell:None,cwd:"/workspace".into(),timeout_seconds:120,created_at:resource_service::now()?,started_at:None,finished_at:None,exit_code:None,cancel_requested:false,cancel_reason:None,diagnostic_code:None,stdout:OutputPreview::default(),stderr:OutputPreview::default(),output_available:true};
+        store.accept(&actor,"execute","POST","/api/v1/resources/{id}/executions",&json!({"id":resource}),&body,resource,project,"execution",&json!({"execution":body}),202,serde_json::to_value(&execution)?).await?;
+        store.accept(&actor,"cancel","POST","/api/v1/resources/{id}/executions/{executionId}/cancel",&json!({"id":resource,"executionId":execution_id}),&json!({"cancelReason":"session_deleted"}),resource,project,"cancelExecution",&json!({"executionId":execution_id,"cancelReason":"session_deleted"}),200,serde_json::to_value(&execution)?).await?;
+        let result=store.execution(resource,execution_id).await?;assert_eq!(result.state,ExecutionState::Cancelled);assert_eq!(result.cancel_reason,Some(CancelReason::SessionDeleted));assert!(result.started_at.is_none());
+        let target:Option<Value>=sqlx::query_scalar("SELECT target FROM resource.executions WHERE id=$1").bind(execution_id).fetch_one(&store.pool).await?;assert!(target.is_none());Ok(())
+    }).await
+}
+#[tokio::test]
+async fn delete_acceptance_fences_unfinished_create_and_keeps_original_receipt() -> TestResult {
+    support::run(|pool| async move {
+        let (store, actor, project, cluster) = fixture(pool).await?;
+        let created = create(
+            &store,
+            &actor,
+            project,
+            cluster,
+            "create",
+            json!({"env":{},"ports":[]}),
+        )
+        .await?;
+        let resource = store.operation(created.operation_id).await?.resource_id;
+        store
+            .accept(
+                &actor,
+                "delete",
+                "DELETE",
+                "/api/v1/resources/{id}",
+                &json!({"id":resource}),
+                &Value::Null,
+                resource,
+                project,
+                "delete",
+                &json!({}),
+                202,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(
+            store.resource(resource).await?.status,
+            ResourceStatus::Deleting
+        );
+        assert_eq!(
+            store.operation(created.operation_id).await?.status,
+            OperationStatus::Cancelled
+        );
+        let replay = create(
+            &store,
+            &actor,
+            project,
+            cluster,
+            "create",
+            json!({"env":{},"ports":[]}),
+        )
+        .await?;
+        assert_eq!(replay.operation_id, created.operation_id);
+        assert_eq!(replay.response.body, created.response.body);
+        Ok(())
+    })
+    .await
+}
+
+#[path = "../../http_transport.rs"]
+mod http_transport;
+#[path = "../../service_runtime.rs"]
+mod service_runtime;
+struct RuntimeFixture {
+    state: std::sync::Arc<resource_service::api::ApiState>,
+    app: axum::Router,
+    project: Uuid,
+    user_a: String,
+    user_b: String,
+    worker: tokio::task::JoinHandle<Result<(), resource_service::Error>>,
+    supervisor: tokio_util::task::AbortOnDropHandle<Result<(), http_transport::HttpTransportError>>,
+    _tls: tempfile::TempDir,
+}
+impl RuntimeFixture {
+    async fn new(pool: sqlx::PgPool) -> TestResult<Self> {
+        use auth::ServiceTokenVerifier;
+        use std::sync::Arc;
+        let (store, _, project, cluster) = fixture(pool.clone()).await?;
+        let mut config: resource_service::settings::Config = serde_yaml::from_slice(
+            &std::fs::read(std::env::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)?,
+        )?;
+        config.cluster_id = cluster;
+        let SupervisorFixture {
+            http,
+            callers,
+            base: supervisor_base,
+            task: supervisor,
+            tls,
+        } = start_supervisor(&config, pool).await?;
+        let services = ServiceTokenVerifier::discover(
+            ServiceAuthConfig::new(
+                &config.issuer,
+                "labweaver-resource".into(),
+                config.allowed_service_client_ids,
+                BTreeSet::from(["invoke".into()]),
+                config.jwt_algorithms,
+                600,
+                5,
+                TransportSecurityMode::Strict,
+            )?,
+            http.clone(),
+        )
+        .await?;
+        let tokens = test_tokens(
+            &config.issuer,
+            config.service_client_id,
+            &config.service_client_secret_ref,
+            http.clone(),
+        )
+        .await?;
+        let kube = test_cluster(config.kubeconfig_secret_ref).await?;
+        let prefix = config.s3.object_prefix.clone();
+        let artifacts = test_artifact_store(
+            config.s3,
+            config.s3_access_key_secret_ref,
+            config.s3_secret_key_secret_ref,
+        )
+        .await?;
+        let worker = resource_service::worker::Worker {
+            store: store.clone(),
+            kube: kube.clone(),
+            cluster_id: cluster,
+            stage: config.stage,
+            namespace: format!("lw-{}", config.stage.as_str()),
+            holder: format!("verification-{}", Uuid::now_v7()),
+            facts: config.network,
+            limits: config.project_limits,
+            endpoints: config.platform_endpoints,
+            transport: resource_service::execution::ExecutionTransport::new(
+                kube,
+                std::time::Duration::from_mins(5),
+            ),
+            artifacts,
+            staging: std::fs::canonicalize(config.staging_directory)?,
+            outbound_http: http.clone(),
+            outbound_tokens: tokens.clone(),
+            supervisor_base: supervisor_base.clone(),
+        };
+        let identity = resource_service::identity::Identity {
+            callers,
+            services,
+            http,
+            tokens,
+            supervisor: supervisor_base,
+            interactive: config.allowed_client_ids,
+            scenarios: config.scenarios,
+        };
+        let state = Arc::new(resource_service::api::ApiState {
+            store,
+            identity,
+            worker: worker.clone(),
+            default_profile: config.default_profile,
+            volume_storage_class: config.volume_storage_class,
+            prometheus: config.prometheus_base,
+            artifact_prefix: prefix,
+            gateway_clients: config.gateway_client_ids,
+        });
+        let app = resource_service::api::router(Arc::clone(&state));
+        let worker = tokio::spawn(worker.run());
+        Ok(Self {
+            state,
+            app,
+            project,
+            user_a: protected(std::path::Path::new(&std::env::var(
+                "LABWEAVER_TEST_USER_A_TOKEN_FILE",
+            )?))?,
+            user_b: protected(std::path::Path::new(&std::env::var(
+                "LABWEAVER_TEST_USER_B_TOKEN_FILE",
+            )?))?,
+            worker,
+            supervisor,
+            _tls: tls,
+        })
+    }
+    async fn call(
+        &self,
+        token: &str,
+        method: &str,
+        path: &str,
+        key: Option<&str>,
+        headers: &[(&str, String)],
+        body: axum::body::Body,
+    ) -> TestResult<(http::StatusCode, HeaderMap, Vec<u8>)> {
+        use tower::ServiceExt;
+        let mut credential = HeaderValue::from_str(&format!("Bearer {token}"))?;
+        credential.set_sensitive(true);
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(AUTHORIZATION, credential);
+        if let Some(key) = key {
+            request = request.header("Idempotency-Key", key);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let response = self.app.clone().oneshot(request.body(body)?).await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024).await?;
+        Ok((status, headers, bytes.to_vec()))
+    }
+    async fn json(
+        &self,
+        token: &str,
+        method: &str,
+        path: &str,
+        key: Option<&str>,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let (status, _, bytes) = self
+            .call(
+                token,
+                method,
+                path,
+                key,
+                &[("Content-Type", "application/json".into())],
+                axum::body::Body::from(serde_json::to_vec(&body)?),
+            )
+            .await?;
+        Ok((
+            status,
+            if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes)?
+            },
+        ))
+    }
+    async fn create(&self) -> TestResult<Uuid> {
+        let body = json!({"projectId":self.project,"clusterId":self.state.worker.cluster_id,"owner":{"projectId":self.project,"ownerService":"project","ownerId":self.project},"kind":"container","spec":{"env":{},"ports":[]}});
+        let (status, accepted) = self
+            .json(
+                &self.user_a,
+                "POST",
+                "/api/v1/resources",
+                Some("runtime-create"),
+                body.clone(),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        let (status, replay) = self
+            .json(
+                &self.user_a,
+                "POST",
+                "/api/v1/resources",
+                Some("runtime-create"),
+                body,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(accepted, replay);
+        let operation: Uuid = accepted["operationId"]
+            .as_str()
+            .ok_or("Missing operationId")?
+            .parse()?;
+        Ok(self.state.store.operation(operation).await?.resource_id)
+    }
+    async fn ready(&self, id: Uuid) -> TestResult {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(4);
+        loop {
+            let resource = self.state.store.resource(id).await?;
+            if resource.status == ResourceStatus::Ready {
+                return Ok(());
+            }
+            if resource.status == ResourceStatus::Failed || tokio::time::Instant::now() >= deadline
+            {
+                return Err(format!("Resource did not become ready: {resource:?}").into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    async fn execute(
+        &self,
+        id: Uuid,
+        shell: &str,
+        key: &str,
+        timeout: u64,
+    ) -> TestResult<Execution> {
+        let (status, body) = self
+            .json(
+                &self.user_a,
+                "POST",
+                &format!("/api/v1/resources/{id}/executions?waitSeconds=10"),
+                Some(key),
+                json!({"argv":null,"shell":shell,"cwd":"/workspace","timeoutSeconds":timeout}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let execution: Execution = serde_json::from_value(body)?;
+        self.execution_done(id, execution.execution_id).await
+    }
+    async fn execution_done(&self, id: Uuid, eid: Uuid) -> TestResult<Execution> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
+        loop {
+            let e = self.state.store.execution(id, eid).await?;
+            if !matches!(e.state, ExecutionState::Queued | ExecutionState::Running) {
+                return Ok(e);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Execution remained active".into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    async fn cleanup(&self, id: Uuid) -> TestResult {
+        let (status, body) = self
+            .json(
+                &self.user_a,
+                "DELETE",
+                &format!("/api/v1/resources/{id}"),
+                Some("cleanup"),
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(3);
+        loop {
+            if self.state.store.resource(id).await?.status == ResourceStatus::Deleted {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Compute/PVC cleanup did not finish".into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        let ns = resource_service::network::namespace_name(self.state.worker.stage, self.project);
+        let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> =
+            kube::Api::all(self.state.worker.kube.clone());
+        if let Some(namespace) = namespaces.get_opt(&ns).await? {
+            let params = kube::api::DeleteParams {
+                preconditions: Some(kube::api::Preconditions {
+                    uid: namespace.uid(),
+                    resource_version: namespace.resource_version(),
+                }),
+                ..kube::api::DeleteParams::default()
+            };
+            namespaces.delete(&ns, &params).await?;
+        }
+        Ok(())
+    }
+}
+impl Drop for RuntimeFixture {
+    fn drop(&mut self) {
+        self.worker.abort();
+        self.supervisor.abort();
+    }
+}
+fn protected(path: &std::path::Path) -> TestResult<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path)?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err("Verification secrets must be protected".into());
+    }
+    Ok(std::fs::read_to_string(path)?
+        .trim_end_matches(['\n', '\r'])
+        .into())
+}
+
+#[tokio::test]
+async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestResult {
+    support::run(|pool|async move{
+        use futures_util::FutureExt;
+        let f=RuntimeFixture::new(pool).await?;let id=f.create().await?;
+        let result=std::panic::AssertUnwindSafe(async{
+            let(status,_)=f.json(&f.user_b,"GET",&format!("/api/v1/resources/{id}"),None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
+            // Queued cancellation must not create a command process even during provisioning.
+            let eid=Uuid::now_v7();let(status,body)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions"),Some("queued"),json!({"executionId":eid,"argv":["touch","/workspace/should-not-exist"],"shell":null,"cwd":"/workspace","timeoutSeconds":120})).await?;assert_eq!(status,StatusCode::ACCEPTED,"{body}");
+            let(status,body)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions/{eid}/cancel"),Some("queued-cancel"),json!({"cancelReason":null})).await?;assert_eq!(status,StatusCode::OK,"{body}");
+            f.ready(id).await?;assert_eq!(f.state.store.execution(id,eid).await?.state,ExecutionState::Cancelled);
+            let e=f.execute(id,"test ! -e /workspace/should-not-exist; printf stdout; printf stderr >&2","success",120).await?;assert_eq!(e.state,ExecutionState::Succeeded);assert_eq!(e.stdout.text,"stdout");assert_eq!(e.stderr.text,"stderr");
+            let e=f.execute(id,"exit 7","exit-seven",120).await?;assert_eq!(e.state,ExecutionState::Failed);assert_eq!(e.exit_code,Some(7));
+            let e=f.execute(id,"sleep 30","timeout",1).await?;assert_eq!(e.state,ExecutionState::TimedOut);
+            runtime_files_and_artifacts(&f,id).await?;Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
+        }).catch_unwind().await;
+        let cleanup=f.cleanup(id).await;
+        cleanup?;match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+    }).await
+}
+async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult {
+    let bytes = vec![0, 255, 128, 1, 0, 200];
+    let path = format!("/api/v1/resources/{id}/files?path=binary.dat");
+    let (status, _, body) = f
+        .call(
+            &f.user_a,
+            "PUT",
+            &path,
+            Some("binary"),
+            &[
+                ("Content-Type", "application/octet-stream".into()),
+                ("Content-Length", bytes.len().to_string()),
+            ],
+            axum::body::Body::from(bytes.clone()),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (status, _, download) = f
+        .call(
+            &f.user_a,
+            "GET",
+            &format!("{path}&view=content"),
+            None,
+            &[],
+            axum::body::Body::empty(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(download, bytes);
+    let (status, _, _) = f
+        .call(
+            &f.user_a,
+            "PUT",
+            &path,
+            Some("stale-etag"),
+            &[
+                ("Content-Type", "application/octet-stream".into()),
+                ("Content-Length", "1".into()),
+                ("If-Match", "0".repeat(64)),
+            ],
+            axum::body::Body::from("x"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = f
+        .call(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/resources/{id}/files?path=../etc/passwd&view=content"),
+            None,
+            &[],
+            axum::body::Body::empty(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let e = f.execute(id, "ln -s /etc escape", "symlink", 120).await?;
+    assert_eq!(e.state, ExecutionState::Succeeded);
+    let (status, _, _) = f
+        .call(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/resources/{id}/files?path=escape/passwd&view=content"),
+            None,
+            &[],
+            axum::body::Body::empty(),
+        )
+        .await?;
+    assert!(!status.is_success());
+    runtime_artifacts(f, id, &bytes).await
+}
+
+#[tokio::test]
+async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
+    support::run(|pool|async move{
+        use futures_util::FutureExt;
+        let f=RuntimeFixture::new(pool).await?;
+        let service=protected(std::path::Path::new(&std::env::var("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?))?;
+        let owner=Uuid::now_v7();let expiry=resource_service::timestamp(time::OffsetDateTime::now_utc()+time::Duration::hours(1))?;
+        let body=json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":f.project,"ownerService":"sandbox","ownerId":owner},"kind":"container","spec":{"env":{},"ports":[],"maxExpiresAt":expiry}});
+        let(status,_,accepted)=f.call(&service,"POST","/api/v1/resources",Some("scene-create"),&[("Content-Type","application/json".into()),("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::from(serde_json::to_vec(&body)?)).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&accepted));let accepted:Value=serde_json::from_slice(&accepted)?;
+        let operation:Uuid=accepted["operationId"].as_str().ok_or("Operation ID missing")?.parse()?;let id=f.state.store.operation(operation).await?.resource_id;
+        let result=std::panic::AssertUnwindSafe(async{
+            for(method,path,body)in [("DELETE",format!("/api/v1/resources/{id}"),Value::Null),("POST",format!("/api/v1/resources/{id}/stop"),Value::Null),("PATCH",format!("/api/v1/resources/{id}"),json!({"spec":{"env":{},"ports":[]}}))]{let(status,_)=f.json(&f.user_a,method,&path,Some(&format!("deny-{method}")),body).await?;assert_eq!(status,StatusCode::FORBIDDEN);}
+            Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
+        }).catch_unwind().await;
+        let(status,_,body)=f.call(&service,"DELETE",&format!("/api/v1/resources/{id}"),Some("scene-cleanup"),&[("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::empty()).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&body));
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_mins(3);while f.state.store.resource(id).await?.status!=ResourceStatus::Deleted{if tokio::time::Instant::now()>=deadline{return Err("Scenario resource cleanup timed out".into());}tokio::time::sleep(std::time::Duration::from_millis(250)).await;}
+        match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+    }).await
+}
+
+#[tokio::test]
+async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
+    support::run(|pool|async move{
+        use futures_util::FutureExt;
+        let f=RuntimeFixture::new(pool).await?;let id=f.create().await?;
+        let result=std::panic::AssertUnwindSafe(async{
+            f.ready(id).await?;
+            let(status,execution)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions?waitSeconds=1"),Some("tree"),json!({"argv":null,"shell":"trap '' TERM; (trap '' TERM; while :; do echo tick >> /workspace/tree.log; sleep 1; done) & wait","cwd":"/workspace","timeoutSeconds":120})).await?;assert_eq!(status,StatusCode::ACCEPTED,"{execution}");let eid:Uuid=execution["executionId"].as_str().ok_or("Execution identity missing")?.parse()?;
+            let(status,body)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions/{eid}/cancel"),Some("tree-cancel"),json!({"cancelReason":null})).await?;assert_eq!(status,StatusCode::OK,"{body}");assert_eq!(f.execution_done(id,eid).await?.state,ExecutionState::Cancelled);
+            let e=f.execute(id,"cp tree.log tree.before; sleep 2; cmp tree.log tree.before","tree-stopped",120).await?;assert_eq!(e.state,ExecutionState::Succeeded);
+            let(status,execution)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions?waitSeconds=1"),Some("interrupt"),json!({"argv":null,"shell":"echo retained > /workspace/retained.txt; sleep 120","cwd":"/workspace","timeoutSeconds":180})).await?;assert_eq!(status,StatusCode::ACCEPTED,"{execution}");let eid:Uuid=execution["executionId"].as_str().ok_or("Execution identity missing")?.parse()?;
+            let target=f.state.worker.target(id).await?;let pods:kube::Api<k8s_openapi::api::core::v1::Pod>=kube::Api::namespaced(f.state.worker.kube.clone(),&target.namespace);let pod=pods.get(&target.pod_name).await?;
+            pods.delete(&target.pod_name,&kube::api::DeleteParams{preconditions:Some(kube::api::Preconditions{uid:pod.uid(),resource_version:pod.resource_version()}),..kube::api::DeleteParams::default()}).await?;
+            assert_eq!(f.execution_done(id,eid).await?.state,ExecutionState::Interrupted);f.ready(id).await?;
+            let e=f.execute(id,"test $(cat retained.txt) = retained","persisted-workspace",120).await?;assert_eq!(e.state,ExecutionState::Succeeded);
+            Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
+        }).catch_unwind().await;
+        f.cleanup(id).await?;match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+    }).await
+}
+
+struct SupervisorFixture {
+    http: reqwest::Client,
+    callers: CallerTokenVerifier,
+    base: url::Url,
+    task: tokio_util::task::AbortOnDropHandle<Result<(), http_transport::HttpTransportError>>,
+    tls: tempfile::TempDir,
+}
+async fn start_supervisor(
+    config: &resource_service::settings::Config,
+    pool: sqlx::PgPool,
+) -> TestResult<SupervisorFixture> {
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    let tls = tempfile::tempdir()?;
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let certificate = tls.path().join("certificate.pem");
+    let key = tls.path().join("key.pem");
+    std::fs::write(&certificate, certified.cert.pem())?;
+    std::fs::write(&key, certified.signing_key.serialize_pem())?;
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+    let mut ca = std::fs::read(&config.ca_secret_ref)?;
+    ca.extend_from_slice(certified.cert.pem().as_bytes());
+    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = url::Url::parse(&format!(
+        "https://localhost:{}/",
+        listener.local_addr()?.port()
+    ))?;
+    let caller_config = ServiceAuthConfig::new(
+        &config.issuer,
+        "labweaver-api".into(),
+        config.allowed_client_ids.clone(),
+        BTreeSet::new(),
+        config.jwt_algorithms.clone(),
+        600,
+        5,
+        TransportSecurityMode::Strict,
+    )?;
+    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
+    let services = auth::ServiceTokenVerifier::discover(
+        ServiceAuthConfig::new(
+            &config.issuer,
+            "labweaver-supervisor".into(),
+            BTreeSet::from([config.service_client_id.clone()]),
+            BTreeSet::from(["invoke".into()]),
+            config.jwt_algorithms.clone(),
+            600,
+            5,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    let router = supervisor_service::api::router(Arc::new(supervisor_service::api::ApiState {
+        store: supervisor_service::store::Store { pool },
+        callers: callers.clone(),
+        services,
+        interactive_clients: config.allowed_client_ids.clone(),
+        operation_sources: std::collections::BTreeMap::from([(
+            config.service_client_id.clone(),
+            "resource".into(),
+        )]),
+    }));
+    let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(http_transport::serve_tls(
+        listener,
+        router,
+        http_transport::load_server_config(&certificate, &key)?,
+    )));
+    Ok(SupervisorFixture {
+        http,
+        callers,
+        base,
+        task,
+        tls,
+    })
+}
+async fn runtime_artifacts(f: &RuntimeFixture, id: Uuid, bytes: &[u8]) -> TestResult {
+    let (status, published) = f
+        .json(
+            &f.user_a,
+            "POST",
+            &format!("/api/v1/resources/{id}/artifacts"),
+            Some("publish"),
+            json!({"paths":["binary.dat"],"retentionSeconds":30}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{published}");
+    let artifact = published["items"][0]["artifactId"]
+        .as_str()
+        .ok_or("Artifact ID missing")?;
+    let (status, headers, _) = f
+        .call(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/artifacts/{artifact}/download"),
+            None,
+            &[],
+            axum::body::Body::empty(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let location = headers
+        .get(http::header::LOCATION)
+        .ok_or("Presign Location missing")?
+        .to_str()?;
+    let downloaded = f.state.identity.http.get(location).send().await?;
+    assert!(downloaded.status().is_success());
+    assert_eq!(downloaded.bytes().await?.as_ref(), bytes);
+    let (status, _) = f
+        .json(
+            &f.user_b,
+            "GET",
+            &format!("/api/v1/artifacts/{artifact}"),
+            None,
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    tokio::time::sleep(std::time::Duration::from_secs(31)).await;
+    let (status, _) = f
+        .json(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/artifacts/{artifact}"),
+            None,
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::GONE);
+    Ok(())
+}
+
+async fn test_cluster(locator: std::path::PathBuf) -> TestResult<kube::Client> {
+    let credentials = kube::config::Kubeconfig::read_from(locator)?;
+    let connection = kube::Config::from_custom_kubeconfig(
+        credentials,
+        &kube::config::KubeConfigOptions::default(),
+    )
+    .await?;
+    if connection.accept_invalid_certs {
+        return Err("Runtime tests must verify Kubernetes TLS".into());
+    }
+    Ok(kube::Client::try_from(connection)?)
+}
+async fn test_artifact_store(
+    config: artifact_store::S3StoreConfig,
+    access: std::path::PathBuf,
+    secret: std::path::PathBuf,
+) -> TestResult<std::sync::Arc<artifact_store::S3ImmutableObjectStore>> {
+    Ok(std::sync::Arc::new(
+        artifact_store::S3ImmutableObjectStore::new(
+            config,
+            artifact_store::S3Credential {
+                access_key_id: protected(&access)?,
+                secret_access_key: protected(&secret)?,
+                session_token: None,
+            },
+        )
+        .await?,
+    ))
+}
+
+async fn test_tokens(
+    issuer: &str,
+    client_id: String,
+    secret: &std::path::Path,
+    http: reqwest::Client,
+) -> TestResult<auth::ServiceTokenClient> {
+    Ok(auth::ServiceTokenClient::discover(
+        auth::ServiceTokenClientConfig::new(
+            issuer,
+            client_id,
+            protected(secret)?,
+            "labweaver-supervisor".into(),
+            BTreeSet::from(["invoke".into()]),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http,
+    )
+    .await?)
+}

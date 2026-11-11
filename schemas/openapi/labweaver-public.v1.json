@@ -349,6 +349,69 @@
         ],
         "type": "string"
       },
+      "Cluster": {
+        "additionalProperties": false,
+        "description": "Registered physical cluster identity; credential locators are never public.",
+        "properties": {
+          "accessBaseUrl": {
+            "type": "string"
+          },
+          "apiServer": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kubeSystemUid": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kubeSystemUid",
+          "apiServer",
+          "accessBaseUrl",
+          "labels",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ClusterPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Cluster"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "Consumer": {
         "additionalProperties": false,
         "properties": {
@@ -3669,6 +3732,16 @@
           "items"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "ResourcePiRequest": {
+        "additionalProperties": true,
+        "title": "Map_of_AnyValue",
+        "type": "object"
+      },
+      "ResourcePiResponse": {
+        "additionalProperties": true,
+        "title": "Map_of_AnyValue",
         "type": "object"
       },
       "ResourceRef": {
@@ -7725,6 +7798,136 @@
           }
         ],
         "summary": "Return the safe actor and current authoritative scopes"
+      }
+    },
+    "/api/v1/clusters": {
+      "get": {
+        "operationId": "listClusters",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterPage"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/clusters/{id}": {
+      "get": {
+        "operationId": "getCluster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cluster"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
       }
     },
     "/api/v1/courses": {
@@ -23214,6 +23417,76 @@
         ]
       }
     },
+    "/api/v1/resources/operations/{id}/retry": {
+      "post": {
+        "operationId": "retryResourceOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedOperation"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
     "/api/v1/resources/{id}": {
       "delete": {
         "operationId": "deleteResource",
@@ -23350,6 +23623,24 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Scenario service native preview precondition; both headers must be supplied together",
+            "in": "header",
+            "name": "X-Labweaver-Expected-Generation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Scenario service native preview precondition; both headers must be supplied together",
+            "in": "header",
+            "name": "X-Labweaver-Expected-Spec-Sha256",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           },
