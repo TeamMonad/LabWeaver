@@ -1,6 +1,11 @@
 //! Resource REST operation catalog, shared with generated SDK consumers.
 use crate::platform_catalog::{PlatformRoute, register};
-use crate::resource::*;
+use crate::resource::{
+    Artifact, CancelExecution, ContainerResourceSpec, CreateExecution, CreateResource,
+    CreateTerminal, Execution, ExecutionEvent, FileList, FileText, FileWrite, Page,
+    PublishArtifacts, PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics,
+    ResourceOperation, Terminal, UpdateResource,
+};
 use serde_json::{Value, json};
 macro_rules! route {
     ($id:literal,$method:literal,$path:literal,$body:expr,$response:literal,$status:literal,$revision:literal,$list:literal,$internal:literal) => {
