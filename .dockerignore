@@ -17,8 +17,10 @@
 !packages/**
 !tests/fixtures/**
 !runtime-images/**
-web/node_modules
+**/node_modules
 web/dist
+packages/*/dist
+examples/*/dist
 web/.auth
 web/test-results
 web/playwright-report
