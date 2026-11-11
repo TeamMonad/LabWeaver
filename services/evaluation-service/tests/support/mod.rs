@@ -1,6 +1,6 @@
 use std::{error::Error, path::Path};
 
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 use sqlx::PgPool;
 
 /// Creates the Evaluation schema from every migration declared in the repository catalog.

@@ -233,18 +233,18 @@ impl AgentServer {
 }
 async fn apply_agent_migrations(pool: &PgPool) -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     let domain = catalog
         .domains
         .iter()
-        .find(|d| d.name == persistence_sqlx::Domain::Agent)
+        .find(|d| d.name == persistence::Domain::Agent)
         .ok_or("Agent catalog")?;
     let mut connection = pool.acquire().await?;
     sqlx::raw_sql("CREATE SCHEMA agent; SET search_path=agent,pg_catalog")
         .execute(&mut *connection)
         .await?;
     for migration in &domain.migrations {
-        let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+        let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
             .execute(&mut *connection)
             .await?;

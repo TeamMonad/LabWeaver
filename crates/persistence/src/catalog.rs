@@ -16,7 +16,7 @@ pub struct CatalogMigration {
     pub id: u64,
     /// Catalog-relative, normalized SQL filename.
     pub file: String,
-    /// Optional file content identity; when None only existence is verified (thinned catalog).
+    /// Required file identity; a missing hash is rejected during catalog validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<Sha256Digest>,
 }
@@ -85,14 +85,18 @@ impl MigrationCatalog {
         let bytes = fs::read(&path).map_err(|error| {
             PersistenceError::Catalog(format!("cannot read {}: {error}", path.display()))
         })?;
-        if let Some(expected) = &migration.sha256 {
-            let observed = Sha256Digest::of_bytes(&bytes);
-            if &observed != expected {
-                return Err(PersistenceError::IdentityMismatch(format!(
-                    "{} expected {} but observed {}",
-                    migration.file, expected, observed
-                )));
-            }
+        let expected = migration.sha256.as_ref().ok_or_else(|| {
+            PersistenceError::Catalog(format!(
+                "{} is missing its required SHA-256",
+                migration.file
+            ))
+        })?;
+        let observed = Sha256Digest::of_bytes(&bytes);
+        if &observed != expected {
+            return Err(PersistenceError::IdentityMismatch(format!(
+                "{} expected {} but observed {}",
+                migration.file, expected, observed
+            )));
         }
         let sql = String::from_utf8(bytes).map_err(|error| {
             PersistenceError::Catalog(format!("{} is not UTF-8: {error}", migration.file))
@@ -127,7 +131,7 @@ impl MigrationCatalog {
             || self.domains.iter().map(|entry| entry.name).ne(Domain::ALL)
         {
             return Err(PersistenceError::Catalog(
-                "domain order must be control, access, environment, agent, evaluation, resource"
+                "domain order must be platform, resource, sandbox, workspace, experiment, access"
                     .to_owned(),
             ));
         }
@@ -184,7 +188,7 @@ impl MigrationCatalog {
             let file_type = entry
                 .file_type()
                 .map_err(|error| PersistenceError::Catalog(error.to_string()))?;
-            if file_type.is_dir() {
+            if file_type.is_dir() && path != root.join("legacy") {
                 Self::reject_unregistered_sql(root, &path, registered)?;
             } else if path.extension().and_then(|extension| extension.to_str()) == Some("sql") {
                 let relative = path
@@ -240,21 +244,23 @@ mod tests {
 
     #[test]
     fn catalog_rejects_unregistered_migration_files() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-        let mut catalog = MigrationCatalog::load(&root.join("catalog.yaml"))?;
-        // Leave the real SQL file in place, removing only its otherwise-contiguous registration.
-        let orphan = catalog
-            .domains
-            .iter_mut()
-            .find(|domain| domain.name == crate::Domain::Agent)
-            .and_then(|domain| domain.migrations.pop())
-            .ok_or("missing Agent migration")?;
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let catalog = MigrationCatalog::load(&source.join("catalog.yaml"))?;
+        let root = std::env::temp_dir().join(format!("labweaver-catalog-{}", uuid::Uuid::now_v7()));
+        for migration in std::iter::once(&catalog.bootstrap)
+            .chain(catalog.domains.iter().flat_map(|d| &d.migrations))
+        {
+            let path = root.join(&migration.file);
+            std::fs::create_dir_all(path.parent().ok_or("migration parent")?)?;
+            std::fs::copy(source.join(&migration.file), path)?;
+        }
+        std::fs::write(root.join("platform/unregistered.sql"), "SELECT 1;")?;
         let error = catalog
             .verify_files(&root)
             .err()
             .ok_or("unregistered SQL file was accepted")?;
+        std::fs::remove_dir_all(root)?;
         assert!(error.to_string().contains("not registered in catalog"));
-        assert!(error.to_string().contains(&orphan.file));
         Ok(())
     }
 
@@ -305,8 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn thinned_catalog_without_sha256_passes_existence_check()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn catalog_without_sha256_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("labweaver-catalog-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("control"))?;
         let file = root.join("control/0001.sql");
@@ -316,7 +321,7 @@ mod tests {
             file: "control/0001.sql".to_owned(),
             sha256: None,
         };
-        assert!(MigrationCatalog::read_verified_sql(&root, &migration).is_ok());
+        assert!(MigrationCatalog::read_verified_sql(&root, &migration).is_err());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

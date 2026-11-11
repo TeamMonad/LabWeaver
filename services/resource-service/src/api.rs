@@ -1855,7 +1855,7 @@ mod tests {
         const PRIVATE_DETAIL: &str = "SECRET_SENTINEL postgres://private-dsn:password@database";
         for (error, diagnostic) in [
             (
-                ResourceStoreError::Persistence(persistence_sqlx::PersistenceError::Configuration(
+                ResourceStoreError::Persistence(persistence::PersistenceError::Configuration(
                     PRIVATE_DETAIL.to_owned(),
                 )),
                 "LW_RESOURCE_PERSISTENCE_FAILED",

@@ -750,7 +750,7 @@ impl ProductionBuildExecutor {
         command.validate().map_err(|_| rejected())?;
         if command.request.id != build_request_id
             || identity
-                != BuildIdentity(persistence_sqlx::Sha256Digest::of_bytes(
+                != BuildIdentity(persistence::Sha256Digest::of_bytes(
                     build_request_id.as_uuid().as_bytes(),
                 ))
         {
@@ -3343,7 +3343,7 @@ mod tests {
             fence_generation: 7,
             lease_token: uuid::Uuid::new_v4(),
             stage: crate::build_pipeline::BuildProviderStage::Build,
-            stage_request_id: persistence_sqlx::Sha256Digest::of_bytes(b"stage"),
+            stage_request_id: persistence::Sha256Digest::of_bytes(b"stage"),
             deadline_at: contracts::UtcTimestamp::from_utc(
                 time::OffsetDateTime::now_utc()
                     .replace_nanosecond(0)

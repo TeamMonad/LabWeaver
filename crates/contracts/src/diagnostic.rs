@@ -18,13 +18,12 @@ impl DiagnosticCode {
     /// letters, digits, and underscores.
     pub fn parse(value: impl Into<String>) -> Result<Self, DiagnosticCodeError> {
         let value = value.into();
-        if value.len() < 4
-            || value.len() > 96
-            || !value.starts_with("LW_")
-            || !value
+        let legacy = value.starts_with("LW_")
+            && value
                 .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        {
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+        let platform = PLATFORM_DIAGNOSTICS.contains(&value.as_str());
+        if value.len() > 96 || !(legacy || platform) {
             return Err(DiagnosticCodeError(value));
         }
         Ok(Self(value))
@@ -39,7 +38,7 @@ impl DiagnosticCode {
     /// Creates a compile-time registered code.
     #[must_use]
     pub fn registered(value: &'static str) -> Self {
-        debug_assert!(value.starts_with("LW_"));
+        debug_assert!(Self::parse(value).is_ok());
         Self(value.to_owned())
     }
 }
@@ -98,6 +97,24 @@ pub struct ProblemDetails {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<Violation>,
 }
+
+/// Stable diagnostics for the general resource platform.
+pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
+    "unauthenticated",
+    "forbidden",
+    "not_found",
+    "conflict",
+    "idempotency_conflict",
+    "invalid_argument",
+    "quota_exceeded",
+    "insufficient_credits",
+    "rate_missing",
+    "capability_unavailable",
+    "cluster_unavailable",
+    "path_outside_workspace",
+    "output_limit_exceeded",
+    "resource_creation_failed",
+];
 
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {

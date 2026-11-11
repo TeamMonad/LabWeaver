@@ -8,7 +8,7 @@ use environment_service::{
     JetStreamEventPublisher, OutboxDispatchError, OutboxDispatchOutcome, OutboxDispatcher,
 };
 use futures_util::StreamExt;
-use persistence_sqlx::{Domain, OutboxStore, Sha256Digest};
+use persistence::{Domain, OutboxStore, Sha256Digest};
 use serde_json::Value;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -48,8 +48,10 @@ impl Fixture {
             .await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}",
-            include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-            include_str!("../../../migrations/environment/0009_outbox_publication_claims.sql"),
+            include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+            include_str!(
+                "../../../migrations/legacy/environment/0009_outbox_publication_claims.sql"
+            ),
         )))
         .execute(&pool)
         .await?;

@@ -42,7 +42,7 @@ use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, execv},
 };
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},

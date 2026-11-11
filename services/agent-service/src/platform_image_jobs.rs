@@ -15,7 +15,7 @@ use contracts::http::{
     InternalPlatformImageImportRequest, PlatformImageImportJobState,
 };
 use contracts::{PlatformImageId, UploadSessionId, UtcTimestamp};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use thiserror::Error;

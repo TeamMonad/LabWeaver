@@ -17,7 +17,7 @@ use contracts::{
     ActorId, AuthenticatedActor, CourseId, MembershipInvitationId, MembershipState, PlatformRole,
     Revision, UtcTimestamp,
 };
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;

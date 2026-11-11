@@ -22,7 +22,7 @@ use contracts::{
     http::{IssueConsoleCapabilityRequest, StrongEtag},
 };
 use futures_util::{SinkExt, StreamExt};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use rand::RngCore;
 use rustls::{ClientConfig, RootCertStore};
 use sha2::{Digest, Sha256};
@@ -1222,12 +1222,16 @@ mod tests {
         let migrations = format!(
             "CREATE ROLE lw_control_runtime NOLOGIN; CREATE SCHEMA control; CREATE SCHEMA access; SET search_path TO access;\n{}\n{}\n{}",
             concat!(
-                include_str!("../../../migrations/control/0017_object_authorization.sql"),
+                include_str!("../../../migrations/legacy/control/0017_object_authorization.sql"),
                 "\n",
-                include_str!("../../../migrations/access/0001_platform_baseline.sql")
+                include_str!("../../../migrations/legacy/access/0001_platform_baseline.sql")
             ),
-            include_str!("../../../migrations/access/0002_console_capabilities_and_sessions.sql"),
-            include_str!("../../../migrations/access/0003_independent_project_memberships.sql")
+            include_str!(
+                "../../../migrations/legacy/access/0002_console_capabilities_and_sessions.sql"
+            ),
+            include_str!(
+                "../../../migrations/legacy/access/0003_independent_project_memberships.sql"
+            )
         );
         sqlx::raw_sql(sqlx::AssertSqlSafe(&*migrations))
             .execute(&pool)

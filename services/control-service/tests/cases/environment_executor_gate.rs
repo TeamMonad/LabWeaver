@@ -11,7 +11,7 @@ use environment_service::{
     KubeVirtExecutorResponse, KubeVirtResourcePlan, KubeVirtRunningObservation,
     PgKubeVirtExecutorFenceStore, ProviderFailure, ProviderFailureCode, ReconcileAction,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::PgPool;
 use std::sync::{
     Arc,

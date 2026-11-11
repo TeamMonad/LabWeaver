@@ -1,0 +1,109 @@
+//! Current caller and consumer enablement checks.
+use crate::Error;
+use auth::ServiceTokenVerifier;
+use auth::caller::{CallerTokenVerifier, VerifiedCaller, delegation_headers};
+use http::{HeaderMap, StatusCode};
+use persistence::mutation::MutationScope;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Actor {
+    pub issuer: String,
+    pub subject: String,
+    pub client_id: String,
+    pub admin: bool,
+    pub scope: MutationScope,
+    pub consumer_id: Option<Uuid>,
+    pub tenant: Option<String>,
+    pub mapped_project: Option<Uuid>,
+}
+
+pub async fn authenticate(
+    pool: &PgPool,
+    verifier: &CallerTokenVerifier,
+    internal: &ServiceTokenVerifier,
+    interactive_clients: &std::collections::BTreeSet<String>,
+    headers: &HeaderMap,
+) -> Result<Actor, Error> {
+    let unauthorized = || {
+        Error::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "A verified access token is required",
+        )
+    };
+    let caller = if headers.contains_key(auth::caller::CALLER_TOKEN) {
+        verifier
+            .authenticate_forwarded(internal, headers)
+            .await
+            .map_err(|_| unauthorized())?
+            .1
+    } else {
+        verifier
+            .authenticate(headers)
+            .await
+            .map_err(|_| unauthorized())?
+    };
+    resolve(pool, interactive_clients, headers, &caller).await
+}
+
+async fn resolve(
+    pool: &PgPool,
+    interactive: &std::collections::BTreeSet<String>,
+    headers: &HeaderMap,
+    caller: &VerifiedCaller,
+) -> Result<Actor, Error> {
+    let client_id = caller.client_id().to_owned();
+    let consumer=sqlx::query("SELECT consumer_id,allowed_tenants,can_delegate_subject,enabled,provisioning_state FROM platform.service_clients WHERE client_id=$1").bind(&client_id).fetch_optional(pool).await?;
+    let mut actor = Actor {
+        issuer: caller.issuer.clone(),
+        subject: caller.claims.sub.clone(),
+        client_id: client_id.clone(),
+        admin: false,
+        scope: MutationScope::User {
+            issuer: caller.issuer.clone(),
+            client_id,
+            subject: caller.claims.sub.clone(),
+        },
+        consumer_id: None,
+        tenant: None,
+        mapped_project: None,
+    };
+    if let Some(consumer) = consumer {
+        if !consumer.try_get::<bool, _>("enabled")?
+            || consumer.try_get::<String, _>("provisioning_state")? != "ready"
+        {
+            return Err(Error::forbidden());
+        }
+        let may_delegate = consumer.try_get("can_delegate_subject")?;
+        let delegated =
+            delegation_headers(headers, may_delegate).map_err(|_| Error::forbidden())?;
+        let (tenant, subject) =
+            delegated.unwrap_or_else(|| (actor.client_id.clone(), actor.subject.clone()));
+        if !consumer
+            .try_get::<Vec<String>, _>("allowed_tenants")?
+            .contains(&tenant)
+        {
+            return Err(Error::forbidden());
+        }
+        let consumer_id = consumer.try_get("consumer_id")?;
+        actor.scope = MutationScope::Delegated {
+            issuer: actor.issuer.clone(),
+            consumer_id,
+            tenant_id: tenant.clone(),
+            subject_id: subject.clone(),
+        };
+        actor.mapped_project=sqlx::query_scalar("SELECT project_id FROM platform.external_subjects WHERE consumer_id=$1 AND tenant_id=$2 AND subject_id=$3").bind(consumer_id).bind(&tenant).bind(&subject).fetch_optional(pool).await?;
+        actor.consumer_id = Some(consumer_id);
+        actor.tenant = Some(tenant);
+        actor.subject = subject;
+    } else {
+        if !interactive.contains(&actor.client_id) {
+            return Err(Error::forbidden());
+        }
+        delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
+        actor.admin = caller.platform_admin();
+    }
+    Ok(actor)
+}

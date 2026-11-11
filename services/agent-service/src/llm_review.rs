@@ -11,7 +11,7 @@ use contracts::http::{
     InternalAgentLlmReviewRequest,
 };
 use contracts::{CourseId, ProjectId, TaskRunId, UtcTimestamp};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use thiserror::Error;

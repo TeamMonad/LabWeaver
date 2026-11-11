@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

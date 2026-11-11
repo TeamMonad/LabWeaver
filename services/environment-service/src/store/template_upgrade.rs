@@ -9,7 +9,7 @@ use contracts::http::{
     EnvironmentOperationAccepted, IdempotencyKey, UpgradeEnvironmentTemplateRequest,
 };
 use contracts::{ActorId, EnvironmentId, OperationId, Revision};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{

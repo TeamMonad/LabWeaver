@@ -33,7 +33,7 @@ async fn database() -> TestResult<(ContainerAsync<Postgres>, PgPool)> {
             container.get_host_port_ipv4(5432).await?
         ))
         .await?;
-    support::apply_domain_migrations(&pool, persistence_sqlx::Domain::Control).await?;
+    support::apply_domain_migrations(&pool, persistence::Domain::Control).await?;
     Ok((container, pool))
 }
 
@@ -164,7 +164,7 @@ async fn browser_sdk_registers_real_ciphertext_and_reads_durable_failure() -> Te
     assert_eq!(failed.failed_stage, Some(Stage::Applying));
     assert_eq!(
         failed.encrypted_bundle_sha256,
-        persistence_sqlx::Sha256Digest::of_bytes(&cipher).to_string()
+        persistence::Sha256Digest::of_bytes(&cipher).to_string()
     );
     let registrations: i64 =
         sqlx::query_scalar("SELECT count(*) FROM control.platform_configuration_bundles")
@@ -190,7 +190,7 @@ async fn register(
             configuration_sha256: desired.configuration_sha256.clone(),
         },
         configuration::BundleCiphertext {
-            digest: persistence_sqlx::Sha256Digest::of_bytes(&cipher),
+            digest: persistence::Sha256Digest::of_bytes(&cipher),
             bytes: cipher.len() as u64,
         },
         &key(value)?,
@@ -238,7 +238,7 @@ async fn bundle_registration_is_fenced_replayable_and_preserves_inflight_binding
     let first_cipher = ciphertext()?;
     let second_cipher = ciphertext()?;
     let facts = |cipher: &[u8]| configuration::BundleCiphertext {
-        digest: persistence_sqlx::Sha256Digest::of_bytes(cipher),
+        digest: persistence::Sha256Digest::of_bytes(cipher),
         bytes: cipher.len() as u64,
     };
     let request = RegisterPlatformConfigurationBundleRequest {
@@ -334,7 +334,7 @@ async fn bundle_registration_is_fenced_replayable_and_preserves_inflight_binding
     let registered = configuration::get_bundle(&pool, desired.revision).await?;
     assert_eq!(
         registered.encrypted_bundle_sha256,
-        persistence_sqlx::Sha256Digest::of_bytes(winning_cipher).to_string()
+        persistence::Sha256Digest::of_bytes(winning_cipher).to_string()
     );
     assert_eq!(registered.registered_by, actor);
     let apply = configuration::request_apply(
@@ -424,7 +424,7 @@ async fn bundle_registration_is_fenced_replayable_and_preserves_inflight_binding
         configuration::get_bundle(&pool, desired.revision)
             .await?
             .encrypted_bundle_sha256,
-        persistence_sqlx::Sha256Digest::of_bytes(other_cipher).to_string()
+        persistence::Sha256Digest::of_bytes(other_cipher).to_string()
     );
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM control.platform_configuration_bundles")
@@ -1204,7 +1204,7 @@ async fn http_json_yaml_share_revision_and_only_signed_executor_can_report() -> 
             .as_ref()
             .ok_or("no registered bundle")?
             .encrypted_bundle_sha256,
-        persistence_sqlx::Sha256Digest::of_bytes(&cipher).to_string()
+        persistence::Sha256Digest::of_bytes(&cipher).to_string()
     );
     let queried = fixture
         .router

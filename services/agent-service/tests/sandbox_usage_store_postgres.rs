@@ -215,7 +215,8 @@ async fn legacy_usage_payloads_migrate_for_pending_and_delivered_replay() -> Tes
         .await?;
     }
 
-    let migration = include_str!("../../../migrations/agent/0020_unified_usage_payload_target.sql");
+    let migration =
+        include_str!("../../../migrations/legacy/agent/0020_unified_usage_payload_target.sql");
     sqlx::raw_sql(migration).execute(&pool).await?;
     // Re-running the transformation is safe for a replayed migration invocation and must not
     // change either the immutable usage payload or its delivered acknowledgement.
@@ -427,7 +428,7 @@ async fn schema_invocation_generations_keep_task_usage_and_cleanup_independent()
 }
 
 fn frozen_receipt(intent: &SandboxAttemptIntent) -> serde_json::Value {
-    let empty = persistence_sqlx::Sha256Digest::of_bytes(&[]).to_string();
+    let empty = persistence::Sha256Digest::of_bytes(&[]).to_string();
     serde_json::json!({
         "taskRunId":intent.task_run_id,
         "receipt":{"resultSizeBytes":0,"resultSha256":empty,"stderrSizeBytes":0,"stderrSha256":empty,
@@ -454,7 +455,7 @@ async fn terminal_receipt_first_winner_is_immutable_and_available_after_cleanup(
             .await?,
         proposed
     );
-    let digest = persistence_sqlx::Sha256Digest::of_bytes(&[]).to_string();
+    let digest = persistence::Sha256Digest::of_bytes(&[]).to_string();
     store
         .complete_sandbox_attempt(&intent, Some(("own/result.json", &digest, 0)), 7, None)
         .await?;

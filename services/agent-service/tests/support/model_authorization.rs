@@ -33,7 +33,7 @@ use contracts::{
     },
 };
 use control_service::{ControlService, api::ApiState, clients::ServiceHttpClientConfig};
-use persistence_sqlx::{Domain, MigrationCatalog, Sha256Digest};
+use persistence::{Domain, MigrationCatalog, Sha256Digest};
 use serde_json::json;
 use sqlx::PgPool;
 use std::{

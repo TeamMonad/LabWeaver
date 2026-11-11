@@ -1,8 +1,8 @@
 //! Durable idempotent `AgentRun` orchestration over the Agent-owned `PostgreSQL` schema.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
-use persistence_sqlx::Sha256Digest;
-use persistence_sqlx::cursor_key_id;
+use persistence::Sha256Digest;
+use persistence::cursor_key_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use contracts::{
     AgentRunId, ArtifactId, CandidateId, CourseId, EventId, ProjectId, Revision, Sequence,
     UtcTimestamp, WorkConfigurationPlanId,
 };
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, OutboxStore};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, OutboxStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

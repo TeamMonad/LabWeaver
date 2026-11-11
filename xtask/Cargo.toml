@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 clap = { version = "4.5.40", features = ["derive"] }
 contracts = { path = "../crates/contracts" }
+
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

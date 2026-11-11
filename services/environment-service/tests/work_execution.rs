@@ -736,7 +736,7 @@ fn admission_for(request: &ContainerWorkExecutionRequest) -> WorkConfigurationAd
         plan: Some(plan),
         preauthorization: Some(preauthorization),
         recovery: None,
-        script_sha256: persistence_sqlx::Sha256Digest::of_bytes(request.script_content.as_bytes())
+        script_sha256: persistence::Sha256Digest::of_bytes(request.script_content.as_bytes())
             .to_string(),
         verification_script_sha256: None,
     }

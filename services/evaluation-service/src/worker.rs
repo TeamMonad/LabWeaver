@@ -14,7 +14,7 @@ use std::{
 
 use artifact_store::{S3Credential, S3ImmutableObjectStore, S3StoreConfig};
 use contracts::UtcTimestamp;
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use serde::Deserialize;
 use sqlx::postgres::PgPoolOptions;
 
@@ -348,7 +348,7 @@ mod tests {
         let source: FreezeWorkerSource = serde_json::from_value(serde_json::json!({
             "kind": "pvc",
             "workspaceRoot": "/workspace",
-            "sourceIdentity": persistence_sqlx::Sha256Digest::of_bytes(b"source").to_string(),
+            "sourceIdentity": persistence::Sha256Digest::of_bytes(b"source").to_string(),
         }))?;
         assert!(matches!(source, FreezeWorkerSource::Pvc { .. }));
         Ok(())

@@ -21,7 +21,7 @@ use contracts::events::{
 };
 use contracts::{EnvironmentId, EventId, OperationId, Revision};
 use futures_util::StreamExt;
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

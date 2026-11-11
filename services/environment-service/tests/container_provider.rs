@@ -29,7 +29,7 @@ use environment_service::{
     ContainerReleasePolicy, ContainerReleaseResolver, ContainerResourcePlan, EnvironmentProvider,
     ProviderFailure, ReconcileAction, ReleaseProjectionError, ResolvedContainerRelease,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::json;
 
 #[derive(Clone)]

@@ -2,7 +2,7 @@
 use contracts::environment::EnvironmentInstance;
 use contracts::events::ReleasePublished;
 use contracts::{CourseId, EventId};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

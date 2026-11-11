@@ -19,7 +19,7 @@ use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 use crate::oci_import::{MANIFEST_MEDIA_TYPES, OciBlob, OciImage};
 
@@ -1049,7 +1049,7 @@ mod tests {
             if body.is_empty() {
                 return StatusCode::BAD_REQUEST.into_response();
             }
-            let digest = format!("sha256:{}", persistence_sqlx::Sha256Digest::of_bytes(&body));
+            let digest = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&body));
             if digest != *declared {
                 return StatusCode::BAD_REQUEST.into_response();
             }
@@ -1073,10 +1073,7 @@ mod tests {
             if stored_reference != reference {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            let computed = format!(
-                "sha256:{}",
-                persistence_sqlx::Sha256Digest::of_bytes(&bytes)
-            );
+            let computed = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&bytes));
             let digest = state.digest_header.clone().unwrap_or(computed);
             return (
                 StatusCode::OK,
@@ -1117,14 +1114,8 @@ mod tests {
     pub(super) fn image() -> OciImage {
         let config = br#"{"architecture":"amd64"}"#.to_vec();
         let layer = b"layer".to_vec();
-        let config_digest = format!(
-            "sha256:{}",
-            persistence_sqlx::Sha256Digest::of_bytes(&config)
-        );
-        let layer_digest = format!(
-            "sha256:{}",
-            persistence_sqlx::Sha256Digest::of_bytes(&layer)
-        );
+        let config_digest = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&config));
+        let layer_digest = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&layer));
         let manifest = serde_json::json!({
             "schemaVersion": 2,
             "config": {
@@ -1141,7 +1132,7 @@ mod tests {
         let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest");
         let manifest_digest = format!(
             "sha256:{}",
-            persistence_sqlx::Sha256Digest::of_bytes(&manifest_bytes)
+            persistence::Sha256Digest::of_bytes(&manifest_bytes)
         );
         OciImage {
             manifest_digest,
@@ -1150,10 +1141,7 @@ mod tests {
             config_digest,
             blobs: vec![
                 OciBlob {
-                    digest: format!(
-                        "sha256:{}",
-                        persistence_sqlx::Sha256Digest::of_bytes(&config)
-                    ),
+                    digest: format!("sha256:{}", persistence::Sha256Digest::of_bytes(&config)),
                     media_type: "application/vnd.oci.image.config.v1+json".to_owned(),
                     bytes: config,
                 },

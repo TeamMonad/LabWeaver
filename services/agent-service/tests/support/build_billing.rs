@@ -81,15 +81,15 @@ impl BuildBillingFixture {
             .await?;
         if !existing {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-            let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+            let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
             let domain = catalog
                 .domains
                 .iter()
-                .find(|d| d.name == persistence_sqlx::Domain::Resource)
+                .find(|d| d.name == persistence::Domain::Resource)
                 .ok_or("resource migration catalog")?;
             let mut ddl = "CREATE SCHEMA resource;SET search_path TO resource;\n".to_owned();
             for migration in &domain.migrations {
-                ddl.push_str(&persistence_sqlx::MigrationCatalog::read_verified_sql(
+                ddl.push_str(&persistence::MigrationCatalog::read_verified_sql(
                     &root, migration,
                 )?);
                 ddl.push('\n');
@@ -247,7 +247,7 @@ impl BuildBillingFixture {
         attempt: u32,
         token: uuid::Uuid,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let hash = persistence_sqlx::Sha256Digest::of_canonical(command)?;
+        let hash = persistence::Sha256Digest::of_canonical(command)?;
         sqlx::query("INSERT INTO agent.build_commands(build_request_id,project_id,course_id,command_sha256,idempotency_key,state,command,attempt,worker_id,lease_token,lease_expires_at) VALUES($1,$2,$3,$4,$5,'running',$6,$7,'synthetic-fence-worker',$8,clock_timestamp()+interval '5 minutes') ON CONFLICT(build_request_id) DO UPDATE SET state='running',attempt=$7,lease_token=$8,lease_expires_at=clock_timestamp()+interval '5 minutes',cancellation_requested=false,completed_at=NULL,diagnostic_code=NULL,retryable=NULL,cleanup_verified=NULL,worker_id=COALESCE(agent.build_commands.worker_id,EXCLUDED.worker_id)")
             .bind(command.request.id.as_uuid()).bind(command.request.project_id.as_uuid()).bind(command.request.course_id.map(contracts::CourseId::as_uuid)).bind(hash.to_string()).bind(&command.idempotency_key).bind(serde_json::to_value(command)?).bind(i32::try_from(attempt)?).bind(token).execute(&self.pool).await?;
         let balance = self.credits.account(command.request.project_id).await?;

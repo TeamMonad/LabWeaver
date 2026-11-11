@@ -1,0 +1,17 @@
+{
+  "name": "@labweaver/client-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["dist"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./client": { "types": "./dist/generated/client/index.d.ts", "import": "./dist/generated/client/index.js" },
+    "./client.gen": { "types": "./dist/generated/client.gen.d.ts", "import": "./dist/generated/client.gen.js" },
+    "./core/*": { "types": "./dist/generated/core/*.d.ts", "import": "./dist/generated/core/*.js" }
+  },
+  "scripts": { "build": "tsc -p tsconfig.json" },
+  "dependencies": { "axios": "1.18.1" },
+  "devDependencies": { "typescript": "5.9.3" }
+}

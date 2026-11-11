@@ -6,7 +6,7 @@ use contracts::{
     ActorId, AuthenticatedActor, CourseId, PlatformRole, ProjectId, ReleaseId, UtcTimestamp,
 };
 use control_service::ControlService;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use std::sync::Arc;
 use uuid::Uuid;
 #[allow(dead_code)]

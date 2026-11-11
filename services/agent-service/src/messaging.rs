@@ -16,7 +16,7 @@ use async_nats::jetstream::message::PublishMessage;
 use contracts::EventId;
 use contracts::events::{AgentBuildRequested, CloudEvent, EVENT_CONTRACTS, subjects};
 use futures_util::StreamExt;
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};

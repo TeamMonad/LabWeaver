@@ -9,7 +9,7 @@ use contracts::{
     ActorId, CourseId, EventId, ProjectId, ReleaseId, Revision, Sequence, UtcTimestamp,
 };
 use control_service::messaging::ControlOutboxDispatcher;
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};

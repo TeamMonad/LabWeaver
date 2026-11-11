@@ -17,7 +17,7 @@ use axum::extract::{Query, State};
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use contracts::{ArtifactRef, UtcTimestamp};
-use persistence_sqlx::{Domain, MigrationCatalog, Sha256Digest};
+use persistence::{Domain, MigrationCatalog, Sha256Digest};
 use sqlx::PgPool;
 
 /// Creates the Agent schema and applies every migration currently listed in the checked-in

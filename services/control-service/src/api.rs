@@ -55,7 +55,7 @@ use contracts::{
     PlatformImageId, PlatformRole, ProblemDetails, ProblemPackageId, ProjectId, ReleaseId,
     Revision, StreamSequence, UploadSessionId, UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::Deserialize;
 use time::OffsetDateTime;
 

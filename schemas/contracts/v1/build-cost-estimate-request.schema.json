@@ -2,6 +2,7 @@
   "$defs": {
     "UtcTimestamp": {
       "description": "UTC timestamp serialized with a literal `Z` and millisecond precision.",
+      "format": "date-time",
       "type": "string"
     }
   },

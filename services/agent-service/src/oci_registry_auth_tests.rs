@@ -306,7 +306,7 @@ async fn registry(
             )
                 .into_response();
         }
-        let digest = format!("sha256:{}", persistence_sqlx::Sha256Digest::of_bytes(&body));
+        let digest = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&body));
         if query.get("digest") != Some(&digest)
             || query.get("_state").map(String::as_str) != Some("fixture-state")
             || headers
@@ -374,10 +374,7 @@ async fn manifest_read(state: &Registry, path: &str) -> Response {
     if path.rsplit('/').next() != Some(reference.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let digest = format!(
-        "sha256:{}",
-        persistence_sqlx::Sha256Digest::of_bytes(&bytes)
-    );
+    let digest = format!("sha256:{}", persistence::Sha256Digest::of_bytes(&bytes));
     (
         StatusCode::OK,
         [

@@ -1509,11 +1509,11 @@ fn validate_vm_target(target: &VmExecutionTarget) -> Result<(), VmExecutionError
         || !safe_absolute_path(&target.workspace_root)
         || target
             .expected_host_key_sha256
-            .parse::<persistence_sqlx::Sha256Digest>()
+            .parse::<persistence::Sha256Digest>()
             .is_err()
         || target
             .source_identity
-            .parse::<persistence_sqlx::Sha256Digest>()
+            .parse::<persistence::Sha256Digest>()
             .is_err()
     {
         return Err(VmExecutionError::TargetInvalid);
@@ -1616,7 +1616,7 @@ impl VmExecutionTransport {
                     event = "agent.work_execution.vm_runner_observe_failed",
                     execution_id = %request.execution_id,
                     remote_status = status,
-                    stderr_sha256 = %persistence_sqlx::Sha256Digest::of_bytes(&stderr),
+                    stderr_sha256 = %persistence::Sha256Digest::of_bytes(&stderr),
                 );
                 return Err(vm_runner_error(&stderr));
             }
@@ -1668,7 +1668,7 @@ impl VmExecutionTransport {
                 event = "agent.work_execution.vm_runner_cancel_failed",
                 execution_id = %request.execution_id,
                 remote_status = status,
-                stderr_sha256 = %persistence_sqlx::Sha256Digest::of_bytes(&stderr),
+                stderr_sha256 = %persistence::Sha256Digest::of_bytes(&stderr),
             );
             return Err(vm_runner_error(&stderr));
         }
@@ -1691,7 +1691,7 @@ async fn connect_sftp(
     let expected = binding
         .target
         .expected_host_key_sha256
-        .parse::<persistence_sqlx::Sha256Digest>()
+        .parse::<persistence::Sha256Digest>()
         .map_err(|_| VmExecutionError::TargetInvalid)?;
     let config = Arc::new(client::Config {
         preferred: russh::Preferred::default(),
@@ -2038,7 +2038,7 @@ fn classify_server_error(status: StatusCode, body: &[u8]) -> WorkExecutionClient
 
 #[derive(Clone, Copy, Debug)]
 struct HostKeyVerifier {
-    expected: persistence_sqlx::Sha256Digest,
+    expected: persistence::Sha256Digest,
 }
 
 impl client::Handler for HostKeyVerifier {
@@ -2051,7 +2051,7 @@ impl client::Handler for HostKeyVerifier {
         let fingerprint = public_key
             .fingerprint(russh::keys::HashAlg::Sha256)
             .to_string();
-        Ok(persistence_sqlx::Sha256Digest::of_bytes(fingerprint.as_bytes()) == self.expected)
+        Ok(persistence::Sha256Digest::of_bytes(fingerprint.as_bytes()) == self.expected)
     }
 }
 

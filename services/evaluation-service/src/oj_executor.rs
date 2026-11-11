@@ -641,7 +641,7 @@ mod tests {
 
     use contracts::execution::ExecutionObjectRef;
     use contracts::{EvaluationRunId, EvaluationStepRunId, TaskRunId};
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use reqwest::{Client, StatusCode, Url};
     use serde_json::{Value, json};
     use tokio::{

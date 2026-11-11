@@ -8,7 +8,7 @@ use contracts::http::{
     ProblemPackageUploadState, ProblemPackageUploadTarget,
 };
 use contracts::{CourseId, ProblemPackageId, ProjectId, Revision, UploadSessionId, UtcTimestamp};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore};
 use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;

@@ -1,42 +1,36 @@
 # 数据库迁移
 
-六个服务使用同一 PostgreSQL 数据库中的领域 Schema。迁移源码在 migrations；运行时不自行执行 DDL、修复未知 Schema 或删除旧数据。
+每个 stage 使用独立 PostgreSQL 业务数据库。当前 catalog 依次只接受 `platform/resource/sandbox/workspace/experiment/access`；Supervisor、Resource、Sandbox、Workspace、Experiment、Gateway 分别拥有对应 schema 的写权限。`platform_meta` 仅保存迁移 Job 的执行历史，不是场景业务真源。
 
-v3 面向空数据库验证当前初始化路径，同时更新所有仓库调用者，不保留旧接口兼容层。对既有部署的数据清理和离线切换须作为明确维护动作执行，不属于本轮本地代码任务。
+迁移真源为 `migrations/catalog.yaml`：bootstrap 和所有顺序 SQL 都必须登记实际字节的 SHA-256。缺 hash、内容漂移、编号断层或未登记 SQL 均拒绝。`migrations/legacy` 是未部署旧服务的临时源码归档，不属于新 catalog、不被新 bootstrap/readiness/部署使用；旧服务最后调用者切换后连同旧 Domain 变体一起删除，不得再次部署旧业务。
 
-## 一致性与权限
+## Bootstrap 与 apply
 
-领域业务、防重和 Outbox 在同一事务提交。跨 Schema 操作只有存在具体原子不变量时才使用指定协调入口及受限权限；不由任意服务复制别的领域 SQL，不使用共享超级账号。
+构建入口：`cargo build -p persistence --bin lw-migrate`。运行时 API 不执行 DDL，不自动 drop/reset，不改写已应用迁移，不在迁移失败时切换应用。
 
-服务配置只包含凭据文件引用，不能将数据库密码写入命令行、仓库或日志。迁移错误、未知结构或部分初始化须明确报错；服务启动不能把失败转换成成功就绪。
+1. 首次 foundation 使用上游 PostgreSQL 工具执行 `migrations/bootstrap/0001_roles_and_schemas.sql`，或用授权 provisioner 运行 `lw-migrate bootstrap`。SQL 无密码/变量，可重入；角色属性或 schema owner 不符时失败而不是隐式接管。仅首次 provisioner 具备建角色/指定 owner 的权限。
+2. provisioner 在受保护步骤分别注入新密码。`lw_<schema>_owner` 为 NOLOGIN；`lw_<schema>_migration` 只能 SET ROLE 到本域 owner；`lw_<schema>_runtime` 仅本域 DML，不能 DDL、改 migration history 或获得其他 owner。不要给测试 Job 角色管理能力。
+3. 迁移 Job 执行 `lw-migrate apply`。每域使用独立 migration 登录连接，校验 `current_user` 和 `search_path`，按 catalog 事务应用、记录 checksum。服务 readiness 只比较自己的已应用历史，不修复错误。
 
-## 本地检查与恢复
+两个命令均要求 `LABWEAVER_MIGRATIONS_ROOT=/workspace/migrations`。bootstrap 另外要求 `LABWEAVER_PROVISIONER_DATABASE_URL`。apply 要求：
 
-对一次性本地 PostgreSQL 执行迁移、关键约束、事务失败与并发行为测试。共享数据库变更需要检查所有受影响服务。
+- `LABWEAVER_COORDINATOR_DATABASE_URL`（`lw_release_coordinator` 登录）；
+- `LABWEAVER_{PLATFORM,RESOURCE,SANDBOX,WORKSPACE,EXPERIMENT,ACCESS}_MIGRATION_DATABASE_URL`，各自对应域登录；
+- `LABWEAVER_CLUSTER_UID`、`LABWEAVER_RELEASE_ID`、`LABWEAVER_GIT_COMMIT`、`LABWEAVER_BUILD_DIGEST`、`LABWEAVER_JOB_ID`、`LABWEAVER_ATTEMPT_ID`，最后一个每次尝试唯一。
 
-过期夹具也必须满足数据本身的时间顺序约束。例如 Resource 审批仍要求 `valid_until > created_at`：
-用原 `created_at + 1ms` 构造最短合法有效窗，并确认数据库权威时钟已越过它；不要用“当前时间减一秒”假设测试已运行足够久。
-临时修改有 JSON contract 快照的事实时，同步修改并恢复投影列与快照，保留原拒绝诊断和无副作用断言。
+连接 URL 从 Secret 注入，不放命令参数、Git 或报告。stdout 只输出安全的迁移报告；失败退出非零。失败后查明实际事务与 history，只允许审核后的前滚修复；应用回退不等于数据库回退。
 
-以下测试通过 Testcontainers 启动一次性 PostgreSQL，检查完整迁移和领域访问边界，需要本机 Docker 可用：
+## 事务防重与操作
 
-```sh
-cargo test -p persistence-sqlx --test postgres_integration bootstrap_migrate_and_enforce_domain_boundaries --locked
-```
+`persistence::mutation` 使用 `(scope,operation,key)` 唯一键。普通 scope 为 `(issuer,clientId,sub)`；授权代调用为 `(issuer,consumerId,tenantId,subjectId)`。摘要覆盖 HTTP 方法、路由模板、参数与 JCS body，文件额外包含流式字节 SHA-256。短事务内同业务行、operation 和原 HTTP status/body 一起提交。唯一键冲突只等待这段事务，不等待 Keycloak/Kubernetes；同摘要回放原响应（包括运行中的原 202），异摘要 409。
 
-Project 是幂等与归属的基本范围。可选 Course 不得作为普通唯一索引中唯一防重的组成条件，否则无课程记录可能绕过 PostgreSQL 的唯一约束。一次执行尝试的 TaskRunId 必须持久化且唯一，恢复时复用该身份；不得在读取时生成替代 ID。
+五个业务 schema 各有 operations 与 mutation_receipts；access 只保存身份/连接事实。数据库 deferred constraint 拒绝没有响应/operation 的提交。活跃对象 receipt 不能删除；物理删除后至少保留七天。当前没有提前清理 receipt 的后台任务。operation 带 actor issuer、actor、client、object、action、status 和同步标志，长期任务不得持业务锁进行跨服务 HTTP。
 
-若初始化失败，检查实际事务终态并修复原因；仅可重建明确属于本地测试的空数据库。对已有业务数据不自动 drop，不以修改已应用记录隐藏结构差异。代码回退和数据库恢复是不同操作，PR 应分别说明其影响。
+## 真实测试数据库
 
-## Credits migration
+行为测试仅在 dev/test 集群运行；本机只编译 `cargo test --no-run`。测试读取 `LABWEAVER_TEST_DATABASE_URL`（本 stage CREATEDB 登录）和 `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`，每个测试自行创建并删除 `lw_case_<uuid>`，不使用 Docker/testcontainers，也不克隆业务库。
 
-`resource/0016_project_credits.sql` 新增账户、预占和不可变账目。它不修改旧费用，不创建初始余额，不清空数据。catalog 必须包含此文件的 SHA-256。
-
-Resource 0015 由 #200 的 `0015_task_approval_deadline.sql` 占用。组合时保留 0015，再加入 0016。Control 迁移编号属于另一领域。catalog 使用各领域有序并集。
-
-迁移后验证账户约束、双边操作提交约束、账目 UPDATE/DELETE/TRUNCATE 拒绝，以及并发预占。运行时账号沿用现有领域边界，不增加生产凭据权限。
-
-有真实账目后优先前滚修复。不要删除新表或覆盖历史账目。需要回退应用时先停止新增消费，保留三张表与幂等记录，再由维护者核对未结算预占。回滚不能让旧的费用计算路径继续接受付费消费。
+foundation 先创建**无业务数据**的测试模板，以 canonical migration owners 应用同一 catalog；仅在模板内给测试账号所需 schema/表/序列/function 权限，保留真实 owner 元数据，不授予业务角色成员关系或 stage 业务库权限。模板设为允许克隆、禁止普通连接。新用例验证 scope 隔离、并发 receipt 回放/冲突、无响应事务拒绝、保留期、owner ACL、readiness 与 checksum 漂移。Supervisor 测试另消费 runner 注入的真实短期 OIDC token/CA 文件，不伪造 principal。
 
 ## SQLx 版本固定
 
@@ -50,9 +44,3 @@ git 依赖扩大了供应链风险：构建必须固定完整 commit，不得改
 
 离线或镜像站构建必须在进入 `--network=none` 的编译步骤前完成 SQLx git revision 的 `cargo fetch --locked`，并将同一 Cargo git 缓存挂载到编译步骤；构建环境还必须能访问 `github.com` 获取该仓库，或由维护者预先准备并复核完整缓存/ vendored 源码。只挂载 registry 缓存不足以构建 git 依赖。
 
-Resource `0018_cost_estimates.sql` 保存预占的不可变估价快照，并为用量数值列声明quantity_divisor。它排在#200的Resource0015、#209的0016之后，0017预留给#278；独立分支保留尚未合入的来源，不重编号其他服务迁移。只在合成数据库验证，不执行生产迁移。
-
-Resource `0019_unknown_usage_deadline.sql` 增加首次未知、1小时到期与处理时刻；只从既有不可变unknown条目的最早时刻恢复元数据，不改账户或原账目。到期资金释放由Resource账务事务执行并追加记录。测试仅运行隔离合成数据库，未在生产执行迁移。
-
-Resource `0020_build_metering.sql` 增加构建专属计量和独立目标；Resource `0021_environment_funding.sql` 保存原环境租约的资金窗口。Agent `0022_resource_build_authority_read.sql` 只授予Resource读取构建权威的最小列，0021预留给#278。
-Resource `0022_model_token_rates.sql` 扩展四类 LLM token 费率、模型绑定和单次最大预占额。所有值必须由管理员费率版本显式配置；不创建默认价格、不从 USD 换算。

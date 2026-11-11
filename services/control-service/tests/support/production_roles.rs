@@ -1,7 +1,7 @@
 //! Shared real-PostgreSQL runtime roles for Control and Access membership regressions.
 //! Grants come from the checked-in migration catalog, not a test-only GRANT approximation.
 
-use persistence_sqlx::{Domain, MigrationCatalog, MigrationCoordinator, MigrationIdentity};
+use persistence::{Domain, MigrationCatalog, MigrationCoordinator, MigrationIdentity};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},

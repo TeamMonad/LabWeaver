@@ -41,7 +41,7 @@ use environment_service::{
     ProviderFailure, ReconcileAction, ReleaseProjectionError, ResolvedContainerRelease,
     RuntimeVmBasePolicy, ensure_base_disk,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::json;
 use uuid::Uuid;
 

@@ -31,7 +31,7 @@ use contracts::{
     resource::WorkloadResources,
     submission::FrozenSubmission,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -3072,7 +3072,7 @@ mod tests {
     use contracts::{
         ArtifactId, ArtifactRef, CourseId, FrozenSubmissionId, ProjectId, TaskRunId, UtcTimestamp,
     };
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use serde_json::json;
     use time::OffsetDateTime;
 
@@ -3648,7 +3648,7 @@ mod probe_recovery_tests {
         server::conn::auto::Builder,
         service::TowerToHyperService,
     };
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use rcgen::{
         BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
         KeyPair, KeyUsagePurpose,

@@ -135,7 +135,7 @@ impl PgEvaluationControlStore {
             .cursor
             .as_deref()
             .map(|value| {
-                persistence_sqlx::decode_cursor(
+                persistence::decode_cursor(
                     "evaluation",
                     self.cursor_signing_key_current.as_slice(),
                     self.cursor_signing_key_previous
@@ -227,7 +227,7 @@ impl PgEvaluationControlStore {
             let next_cursor = if past.len() > usize::from(limit) {
                 let last = &past[usize::from(limit) - 1];
                 Some(
-                    persistence_sqlx::encode_cursor(
+                    persistence::encode_cursor(
                         "evaluation",
                         self.cursor_signing_key_current.as_slice(),
                         &scope,

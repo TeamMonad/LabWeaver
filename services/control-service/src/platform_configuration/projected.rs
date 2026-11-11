@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use contracts::platform_configuration::valid_configuration_sha256;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 use super::{ConfigurationError, LoadedConfiguration};
 

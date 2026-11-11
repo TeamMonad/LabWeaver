@@ -36,7 +36,7 @@ use evaluation_service::{
     EvaluationReleaseReservation, EvaluationRunReservation, EvaluationStepLease,
     PgEvaluationControlStore,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::Row;
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::{ImageExt, runners::AsyncRunner};
@@ -1391,7 +1391,7 @@ async fn legacy_resource_delivery_requests_migrate_for_pending_and_delivered_rep
     }
 
     let migration =
-        include_str!("../../../migrations/evaluation/0010_unified_usage_request_target.sql");
+        include_str!("../../../migrations/legacy/evaluation/0010_unified_usage_request_target.sql");
     sqlx::raw_sql(migration).execute(&fixture.pool).await?;
     sqlx::raw_sql(migration).execute(&fixture.pool).await?;
 

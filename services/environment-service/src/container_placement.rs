@@ -3,7 +3,7 @@
 use contracts::authoring::{EnvironmentClass, RuntimeKind};
 use contracts::environment::EnvironmentInstance;
 use contracts::{EnvironmentId, ProjectId};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -227,7 +227,7 @@ pub enum ContainerPlacementError {
     #[error("LW_CONTAINER_PLACEMENT_INVALID")]
     Invalid,
     #[error("LW_CONTAINER_PLACEMENT_UNAVAILABLE")]
-    Persistence(#[from] persistence_sqlx::PersistenceError),
+    Persistence(#[from] persistence::PersistenceError),
     #[error("LW_CONTAINER_PLACEMENT_CONFIG_INVALID")]
     Json(#[from] serde_json::Error),
     #[error("LW_CONTAINER_PLACEMENT_CONFIG_UNAVAILABLE")]

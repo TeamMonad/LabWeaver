@@ -805,7 +805,7 @@ mod tests {
         server::conn::auto::Builder,
         service::TowerToHyperService,
     };
-    use persistence_sqlx::{Domain, MigrationCatalog};
+    use persistence::{Domain, MigrationCatalog};
     use rcgen::generate_simple_self_signed;
     use reqwest::Url;
     use rustls::{ServerConfig, pki_types::PrivateKeyDer};

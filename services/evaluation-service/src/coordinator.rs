@@ -703,7 +703,7 @@ impl FreezeCoordinator {
                     json!({
                         "kind":"pvc",
                         "workspaceRoot":"/workspace",
-                        "sourceIdentity": persistence_sqlx::Sha256Digest::of_canonical(&binding.environment)
+                        "sourceIdentity": persistence::Sha256Digest::of_canonical(&binding.environment)
                             .map_err(|_| FreezeCoordinatorError::BindingInvalid)?
                     }),
                     Some(
@@ -1665,7 +1665,7 @@ mod tests {
         server::conn::auto::Builder,
         service::TowerToHyperService,
     };
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use rcgen::{
         BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
         KeyPair, KeyUsagePurpose,

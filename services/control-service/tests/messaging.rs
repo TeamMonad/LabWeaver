@@ -20,7 +20,7 @@ use contracts::{
 use control_service::clients::DownstreamError;
 use control_service::messaging::{AgentAuthority, AgentRunConsumer};
 use control_service::{ContainerBuildPolicy, ControlConfig, ControlError, ControlService};
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};

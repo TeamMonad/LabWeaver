@@ -67,7 +67,7 @@ impl RuntimeFixture {
             .await?;
         support::apply_access_migrations(&pool).await?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-        let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+        let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
         sqlx::query("CREATE SCHEMA environment")
             .execute(&pool)
             .await?;
@@ -78,10 +78,10 @@ impl RuntimeFixture {
         let domain = catalog
             .domains
             .iter()
-            .find(|d| d.name == persistence_sqlx::Domain::Environment)
+            .find(|d| d.name == persistence::Domain::Environment)
             .ok_or("missing environment domain")?;
         for migration in &domain.migrations {
-            let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+            let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
             sqlx::raw_sql(sqlx::AssertSqlSafe(&*sql))
                 .execute(&mut *connection)
                 .await?;

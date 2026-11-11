@@ -25,7 +25,7 @@ use hyper_util::{
     server::conn::auto::Builder,
     service::TowerToHyperService,
 };
-use persistence_sqlx::{Domain, InboxDecision, InboxStore, Sha256Digest};
+use persistence::{Domain, InboxDecision, InboxStore, Sha256Digest};
 use reqwest::Url;
 use resource_service::credits::PgCreditStore;
 use rustls::{ServerConfig, pki_types::PrivateKeyDer};

@@ -44,10 +44,10 @@ async fn fixture() -> Result<(
         .execute(&pool)
         .await?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     for (name, kind) in [
-        ("resource", persistence_sqlx::Domain::Resource),
-        ("agent", persistence_sqlx::Domain::Agent),
+        ("resource", persistence::Domain::Resource),
+        ("agent", persistence::Domain::Agent),
     ] {
         let domain = catalog
             .domains
@@ -56,7 +56,7 @@ async fn fixture() -> Result<(
             .ok_or("migration domain")?;
         let mut ddl = format!("CREATE SCHEMA {name};SET search_path TO {name};\n");
         for migration in &domain.migrations {
-            ddl.push_str(&persistence_sqlx::MigrationCatalog::read_verified_sql(
+            ddl.push_str(&persistence::MigrationCatalog::read_verified_sql(
                 &root, migration,
             )?);
             ddl.push('\n');

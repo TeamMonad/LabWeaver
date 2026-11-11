@@ -2548,7 +2548,7 @@ fn freeze_authorization(
         return Err(ApiError::unauthorized("LW_AUTH_SESSION_REJECTED"));
     }
     let context = contracts::http::ModelInputAuthorizationContext {
-        session_sha256: persistence_sqlx::Sha256Digest::of_bytes(
+        session_sha256: persistence::Sha256Digest::of_bytes(
             session.session_id.to_string().as_bytes(),
         )
         .to_string(),

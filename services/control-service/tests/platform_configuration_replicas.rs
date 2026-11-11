@@ -21,7 +21,7 @@ use contracts::{ActorId, Revision, UtcTimestamp};
 use control_service::platform_configuration::{
     self as configuration, BundleCiphertext, LoadedConfiguration,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use testcontainers::{ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
@@ -218,7 +218,7 @@ async fn all_control_replicas_must_report_actual_loaded_source_before_applied() 
             container.get_host_port_ipv4(5432).await?
         ))
         .await?;
-    support::apply_domain_migrations(&pool, persistence_sqlx::Domain::Control).await?;
+    support::apply_domain_migrations(&pool, persistence::Domain::Control).await?;
     let initial = configuration::update(
         &pool,
         ActorId::new(),

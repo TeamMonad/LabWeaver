@@ -10,7 +10,7 @@ use evaluation_service::ansible_probe::{
     AnsibleProbeExecutionRequest, AnsibleProbeFacts, AnsibleProbeSshIdentity, AnsibleProbeTarget,
     AnsibleProbeTerminalStatus, MAX_FACTS, ProbeFactValue, evaluate_assertions,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::json;
 use uuid::Uuid;
 

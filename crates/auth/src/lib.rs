@@ -10,11 +10,13 @@
 
 /// Base-role and authoritative scope evaluation.
 pub mod authorization;
+pub mod caller;
 /// Fail-fast OIDC relying-party configuration.
 pub mod config;
 pub mod crypto;
 /// Synchronizer CSRF tokens for BFF sessions.
 pub mod csrf;
+pub mod device;
 /// Bearer JWT verifier with JWKS rotation.
 pub mod jwt;
 pub mod live_authorization;

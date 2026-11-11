@@ -32,6 +32,8 @@ pub mod manual_templates;
 pub mod membership_governance;
 pub mod notifications;
 pub mod object_authorization;
+pub mod platform;
+pub mod platform_catalog;
 pub mod platform_configuration;
 pub mod project;
 pub mod resource;

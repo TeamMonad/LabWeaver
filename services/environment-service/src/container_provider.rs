@@ -1,6 +1,6 @@
 //! Fail-closed Container release projection and protected Kubernetes resource planning.
 
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use contracts::{
     UtcTimestamp,
 };
 use futures_util::StreamExt;
-use persistence_sqlx::{Domain, InboxDecision, InboxStore};
+use persistence::{Domain, InboxDecision, InboxStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};

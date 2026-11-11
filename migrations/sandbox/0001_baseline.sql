@@ -1,0 +1,8 @@
+CREATE TABLE sandbox.profiles(name text PRIMARY KEY,current_revision bigint NOT NULL,enabled boolean NOT NULL,created_at timestamptz(3) NOT NULL DEFAULT now());
+CREATE TABLE sandbox.profile_versions(name text NOT NULL REFERENCES sandbox.profiles(name),revision bigint NOT NULL,snapshot jsonb NOT NULL,created_at timestamptz(3) NOT NULL DEFAULT now(),PRIMARY KEY(name,revision));
+CREATE TABLE sandbox.sessions(id uuid PRIMARY KEY,project_id uuid NOT NULL REFERENCES platform.projects(id),billing_project_id uuid NOT NULL REFERENCES platform.projects(id),cluster_id uuid NOT NULL,consumer_id uuid,tenant_id text,subject_id text NOT NULL,external_session_id text NOT NULL,generation bigint NOT NULL,previous_sandbox_id uuid REFERENCES sandbox.sessions(id),profile_snapshot jsonb NOT NULL,status text NOT NULL CHECK(status IN ('creating','ready','deleting','deleted','failed')),last_activity_at timestamptz(3) NOT NULL,max_expires_at timestamptz(3) NOT NULL,created_at timestamptz(3) NOT NULL DEFAULT now());
+CREATE TABLE sandbox.external_bindings(scope text NOT NULL,external_session_id text NOT NULL,current_sandbox_id uuid REFERENCES sandbox.sessions(id),generation bigint NOT NULL,PRIMARY KEY(scope,external_session_id));
+CREATE TABLE sandbox.artifact_bindings(sandbox_id uuid NOT NULL REFERENCES sandbox.sessions(id),artifact_id uuid NOT NULL,created_at timestamptz(3) NOT NULL DEFAULT now(),PRIMARY KEY(sandbox_id,artifact_id));
+CREATE VIEW sandbox.project_references AS SELECT project_id,id AS object_id,'sandbox'::text AS kind FROM sandbox.sessions UNION ALL SELECT billing_project_id,id,'billing_sandbox' FROM sandbox.sessions;
+GRANT USAGE ON SCHEMA sandbox TO lw_platform_runtime;
+GRANT SELECT ON sandbox.project_references TO lw_platform_runtime;

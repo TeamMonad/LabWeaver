@@ -1,4 +1,4 @@
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::str::FromStr;

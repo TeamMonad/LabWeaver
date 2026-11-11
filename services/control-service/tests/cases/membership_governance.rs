@@ -14,7 +14,7 @@ use contracts::{
     ActorId, AuthenticatedActor, CourseId, PlatformRole, ProjectId, Revision, UtcTimestamp,
 };
 use control_service::{ControlError, ControlService};
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::sync::Arc;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};

@@ -6,7 +6,7 @@ use contracts::environment::{
     EnvironmentInstance, EnvironmentRuntimeAuthorizationResolution,
     ResolveEnvironmentRuntimeAuthorizationRequest,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use std::sync::Arc;
 
 #[async_trait]

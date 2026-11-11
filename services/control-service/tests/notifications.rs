@@ -21,7 +21,7 @@ use control_service::notifications::{
     consumer::NotificationConsumer,
     smtp::{SmtpConfiguration, SmtpWorker},
 };
-use persistence_sqlx::Domain;
+use persistence::Domain;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{error::Error, time::Duration};
 use testcontainers::{

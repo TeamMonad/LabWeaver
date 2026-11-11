@@ -5,7 +5,7 @@ use contracts::authoring::{
     AgentTrackKind, EnvironmentClass, LlmUsage,
 };
 use contracts::{AgentRunId, PolicyId, ProblemPackageId, ProjectId, Revision};
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -376,7 +376,7 @@ async fn seed_run(pool: &PgPool, project_id: ProjectId) -> Result<AgentRunId, Bo
     };
     run.validate()?;
     sqlx::query("INSERT INTO agent.agent_runs(run_id,project_id,course_id,problem_package_id,revision,state,provider_binding,input_sha256,policy_revision,purpose,contract) VALUES($1,$2,NULL,$3,1,'failed','claude-code-v1',$4,1,$5,$6)")
-        .bind(run.id.as_uuid()).bind(project_id.as_uuid()).bind(run.package_id.as_uuid()).bind(persistence_sqlx::Sha256Digest::of_bytes(b"input").to_string()).bind(serde_json::to_value(run.purpose)?).bind(serde_json::to_value(&run)?).execute(pool).await?;
+        .bind(run.id.as_uuid()).bind(project_id.as_uuid()).bind(run.package_id.as_uuid()).bind(persistence::Sha256Digest::of_bytes(b"input").to_string()).bind(serde_json::to_value(run.purpose)?).bind(serde_json::to_value(&run)?).execute(pool).await?;
     Ok(run.id)
 }
 

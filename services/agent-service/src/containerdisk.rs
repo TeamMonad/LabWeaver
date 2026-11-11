@@ -12,7 +12,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use contracts::http::PLATFORM_IMAGE_DISK_PATH_MAX_BYTES;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -249,7 +249,7 @@ mod tests {
 
     use super::{DISK_DIRECTORY, LAYER_MEDIA_TYPE, wrap_containerdisk};
     use crate::oci_import::OciImportError;
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
 
     fn digest_of(bytes: &[u8]) -> String {
         format!("sha256:{}", Sha256Digest::of_bytes(bytes))

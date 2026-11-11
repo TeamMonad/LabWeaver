@@ -81,7 +81,7 @@ use agent_service::sandbox::{
     SandboxConfiguration, build_sandbox_bundle,
 };
 use contracts::execution::ExecutionCleanupStatus;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use reqwest::{Certificate, Client, StatusCode, Url, redirect::Policy};
 use serde_json::{Value, json};
 use task_execution::kubernetes::{

@@ -15,7 +15,7 @@ use evaluation_service::{
     ARTIFACT_MATERIALIZER_SCHEMA_VERSION, FROZEN_ARCHIVE_MEDIA_TYPE, MaterializeArtifact,
     MaterializeCommand, MaterializeContent, MaterializeDestination,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

@@ -19,7 +19,7 @@ use contracts::{
     ActorId, AgentRunId, ArtifactRef, CourseId, PolicyId, ProblemPackageId, ProjectId, Revision,
     UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use thiserror::Error;
@@ -4422,7 +4422,7 @@ mod tests {
     use std::error::Error;
     use std::time::Duration;
 
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use serde_json::Number;
     use serde_json::json;
     use tokio::io::{AsyncWriteExt, duplex};

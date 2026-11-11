@@ -6,7 +6,7 @@ use contracts::course_experiments::{
 };
 use contracts::http::IdempotencyKey;
 use contracts::{CourseExperimentId, CourseId, ExperimentGroupId, Revision};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use sqlx::Row;
 use uuid::Uuid;
 const CREATE_EXPERIMENT: &str = "control_create_course_experiment_v1";

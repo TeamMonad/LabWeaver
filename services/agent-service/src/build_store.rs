@@ -4,7 +4,7 @@
     reason = "stable diagnostics and the contracts crate document the public integration surface"
 )]
 
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use contracts::supply_chain::ImageArtifact;
 use contracts::{
     BuildRequestId, CourseId, EventId, ImageArtifactId, ProjectId, Revision, Sequence, UtcTimestamp,
 };
-use persistence_sqlx::{
+use persistence::{
     Domain, IdempotencyDecision, IdempotencyStore, InboxDecision, InboxStore, OutboxStore,
 };
 use sqlx::{PgPool, Row};

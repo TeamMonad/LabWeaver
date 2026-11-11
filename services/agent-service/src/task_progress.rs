@@ -79,7 +79,7 @@ impl PostgresAgentRunStore {
                 .cursor
                 .as_deref()
                 .map(|value| {
-                    persistence_sqlx::decode_cursor(
+                    persistence::decode_cursor(
                         "agent",
                         self.cursor_signing_key_current.as_slice(),
                         self.cursor_signing_key_previous
@@ -166,7 +166,7 @@ impl PostgresAgentRunStore {
             let next_cursor = if past.len() > usize::from(limit) {
                 let last = &past[usize::from(limit) - 1];
                 Some(
-                    persistence_sqlx::encode_cursor(
+                    persistence::encode_cursor(
                         "agent",
                         self.cursor_signing_key_current.as_slice(),
                         &scope,

@@ -42,7 +42,7 @@ use hyper_util::{
     server::conn::auto::Builder,
     service::TowerToHyperService,
 };
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,
@@ -527,7 +527,7 @@ async fn project_agent_run_routes_use_live_agent_state_and_exact_scope()
 async fn apply_domain_migrations(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     sqlx::query("CREATE SCHEMA control").execute(pool).await?;
     let migration_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
     let entry = catalog
         .domains
         .iter()
@@ -538,8 +538,7 @@ async fn apply_domain_migrations(pool: &sqlx::PgPool) -> Result<(), Box<dyn std:
         .execute(&mut *connection)
         .await?;
     for migration in &entry.migrations {
-        let sql =
-            persistence_sqlx::MigrationCatalog::read_verified_sql(&migration_root, migration)?;
+        let sql = persistence::MigrationCatalog::read_verified_sql(&migration_root, migration)?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(&*sql))
             .execute(&mut *connection)
             .await?;
@@ -1317,7 +1316,7 @@ async fn model_input_create_replays_stable_intent_without_refreshing_first_dispa
     // Use the verified Agent migration catalog rather than a parallel test schema.
     sqlx::query("CREATE SCHEMA agent").execute(&pool).await?;
     let migration_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
     let domain = catalog
         .domains
         .iter()
@@ -1329,7 +1328,7 @@ async fn model_input_create_replays_stable_intent_without_refreshing_first_dispa
         .await?;
     for migration in &domain.migrations {
         sqlx::raw_sql(sqlx::AssertSqlSafe(
-            persistence_sqlx::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
+            persistence::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
         ))
         .execute(&mut *connection)
         .await?;

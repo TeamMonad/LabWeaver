@@ -63,18 +63,18 @@ async fn protocol_one_upgrade_preserves_normal_instances_and_quarantines_cleanup
         rows.push(row);
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     let domain = catalog
         .domains
         .iter()
-        .find(|domain| domain.name == persistence_sqlx::Domain::Environment)
+        .find(|domain| domain.name == persistence::Domain::Environment)
         .ok_or("domain")?;
     let migration = domain
         .migrations
         .iter()
         .find(|migration| migration.id == 10)
         .ok_or("cutover")?;
-    let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+    let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
     let mut connection = pool.acquire().await?;
     sqlx::query("SET search_path=environment,pg_catalog")
         .execute(&mut *connection)

@@ -13,6 +13,33 @@
       }
     },
     "schemas": {
+      "AcceptedOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "$ref": "#/components/schemas/OperationId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AcceptedStatus"
+          },
+          "statusUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "status",
+          "statusUrl"
+        ],
+        "title": "AcceptedOperation",
+        "type": "object"
+      },
+      "AcceptedStatus": {
+        "enum": [
+          "accepted"
+        ],
+        "type": "string"
+      },
       "AgentLlmReviewQuery": {
         "$ref": "../contracts/v1/http/agent-llm-review-query.schema.json"
       },
@@ -46,6 +73,136 @@
       "AuthorizationDecisionRequest": {
         "$ref": "../contracts/v1/authorization-decision-request.schema.json"
       },
+      "Consumer": {
+        "additionalProperties": false,
+        "properties": {
+          "allowedProfiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowedTenants": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "billingProjectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "canDelegateSubject": {
+            "type": "boolean"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "consumerId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "defaultClusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxActiveSandboxes": {
+            "default": 20,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "consumerId",
+          "clientId",
+          "allowedTenants",
+          "allowedProfiles",
+          "defaultClusterId",
+          "billingProjectId",
+          "canDelegateSubject",
+          "enabled",
+          "revision",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ConsumerPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Consumer"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "ConsumerSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "allowedProfiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowedTenants": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "billingProjectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "canDelegateSubject": {
+            "type": "boolean"
+          },
+          "defaultClusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxActiveSandboxes": {
+            "default": 20,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allowedTenants",
+          "allowedProfiles",
+          "defaultClusterId",
+          "billingProjectId",
+          "canDelegateSubject",
+          "enabled"
+        ],
+        "title": "ConsumerSettings",
+        "type": "object"
+      },
       "ContainerWorkExecutionQuery": {
         "$ref": "../contracts/v1/http/container-work-execution-query.schema.json"
       },
@@ -67,11 +224,95 @@
       "CourseStudentView": {
         "$ref": "../contracts/v1/http/course-student-view.schema.json"
       },
+      "CreateConsumer": {
+        "additionalProperties": false,
+        "properties": {
+          "allowedProfiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowedTenants": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "billingProjectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "canDelegateSubject": {
+            "type": "boolean"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "defaultClusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxActiveSandboxes": {
+            "default": 20,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientId",
+          "allowedTenants",
+          "allowedProfiles",
+          "defaultClusterId",
+          "billingProjectId",
+          "canDelegateSubject",
+          "enabled"
+        ],
+        "title": "CreateConsumer",
+        "type": "object"
+      },
       "CreateFrozenModelInputAuthorizationRequest": {
         "$ref": "../contracts/v1/http/create-frozen-model-input-authorization-request.schema.json"
       },
+      "CreatePlatformProject": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreatePlatformProject",
+        "type": "object"
+      },
       "CsrfTokenResponse": {
         "$ref": "../contracts/v1/csrf-token-response.schema.json"
+      },
+      "DeletedObject": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
       },
       "EnvironmentExecutionBinding": {
         "$ref": "../contracts/v1/internal/environment-execution-binding.schema.json"
@@ -180,6 +421,20 @@
         ],
         "type": "object"
       },
+      "OperationId": {
+        "description": "Strongly typed UUIDv7 identifier for `OperationId`.",
+        "type": "string"
+      },
+      "OperationStatus": {
+        "enum": [
+          "accepted",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
       "OrganizationUser": {
         "$ref": "../contracts/v1/organization-user.schema.json"
       },
@@ -204,18 +459,165 @@
       "PlatformImageUploadStatus": {
         "$ref": "../contracts/v1/http/platform-image-upload-status.schema.json"
       },
+      "PlatformMemberPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMember"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "PlatformOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "objectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "operationId": {
+            "$ref": "#/components/schemas/OperationId"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          }
+        },
+        "required": [
+          "operationId",
+          "actor",
+          "clientId",
+          "objectId",
+          "action",
+          "status",
+          "createdAt"
+        ],
+        "title": "PlatformOperation",
+        "type": "object"
+      },
+      "PlatformProject": {
+        "additionalProperties": false,
+        "properties": {
+          "billingProjectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "billingProjectId",
+          "revision",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "PlatformProjectPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformProject"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "ProblemDetails": {
         "properties": {
           "detail": {
             "type": "string"
           },
           "diagnosticCode": {
-            "pattern": "^LW_[A-Z0-9_]+$",
+            "description": "Stable platform diagnostic. Unknown values remain errors.",
             "type": "string"
           },
           "instance": {
             "format": "uri-reference",
             "type": "string"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectReference"
+            },
+            "type": "array"
           },
           "requestId": {
             "type": "string"
@@ -243,7 +645,7 @@
               "additionalProperties": false,
               "properties": {
                 "code": {
-                  "pattern": "^LW_[A-Z0-9_]+$",
+                  "description": "Stable platform field diagnostic",
                   "type": "string"
                 },
                 "field": {
@@ -275,6 +677,114 @@
         ],
         "type": "object"
       },
+      "ProjectId": {
+        "description": "Strongly typed UUIDv7 identifier for `ProjectId`.",
+        "type": "string"
+      },
+      "ProjectMember": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "subjectId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "issuer",
+          "subjectId",
+          "role",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ProjectReference": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "objectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "objectId",
+          "kind"
+        ],
+        "title": "ProjectReference",
+        "type": "object"
+      },
+      "ProjectRole": {
+        "description": "Project roles, independent of course roles.",
+        "enum": [
+          "owner",
+          "editor",
+          "viewer"
+        ],
+        "type": "string"
+      },
+      "Revision": {
+        "description": "Monotonic aggregate revision. Zero is never a persisted revision.",
+        "format": "uint64",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "SetBillingProject": {
+        "additionalProperties": false,
+        "properties": {
+          "billingProjectId": {
+            "$ref": "#/components/schemas/ProjectId"
+          }
+        },
+        "required": [
+          "billingProjectId"
+        ],
+        "title": "SetBillingProject",
+        "type": "object"
+      },
+      "SetProjectMember": {
+        "additionalProperties": false,
+        "properties": {
+          "issuer": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "subjectId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subjectId",
+          "role"
+        ],
+        "title": "SetProjectMember",
+        "type": "object"
+      },
       "StudentEvaluationResult": {
         "$ref": "../contracts/v1/student-evaluation-result.schema.json"
       },
@@ -283,6 +793,108 @@
       },
       "UpdateCourseCalendar": {
         "$ref": "../contracts/v1/http/update-course-calendar.schema.json"
+      },
+      "UpdatePlatformProject": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "UpdatePlatformProject",
+        "type": "object"
+      },
+      "UserOperationEvent": {
+        "additionalProperties": false,
+        "description": "Durable source event, retried by its owning service until acknowledged.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "actorIssuer": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "objectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceOperationId": {
+            "$ref": "#/components/schemas/OperationId"
+          },
+          "sourceService": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          }
+        },
+        "required": [
+          "sourceService",
+          "sourceOperationId",
+          "actor",
+          "actorIssuer",
+          "clientId",
+          "objectId",
+          "action",
+          "status",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "UserOperationPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UserOperationEvent"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "UtcTimestamp": {
+        "description": "UTC timestamp serialized with a literal `Z` and millisecond precision.",
+        "format": "date-time",
+        "type": "string"
       },
       "WorkConfigurationAdmissionBinding": {
         "$ref": "../contracts/v1/http/work-configuration-admission-binding.schema.json"
@@ -1666,6 +2278,60 @@
           }
         ],
         "summary": "Request one actor-attributed build cancellation at an exact course, state and revision"
+      }
+    },
+    "/internal/v1/consumer": {
+      "get": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "getCurrentConsumer",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Labweaver-Caller-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Consumer"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
+        ]
       }
     },
     "/internal/v1/credits/estimated-holds": {
@@ -3666,6 +4332,70 @@
           }
         ],
         "summary": "Retry one failed or cancelled StepRun at an exact EvaluationRun revision"
+      }
+    },
+    "/internal/v1/external-subjects/resolve": {
+      "post": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "resolveExternalSubject",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Labweaver-Caller-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformProject"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
+        ]
       }
     },
     "/internal/v1/generated-artifacts/{artifactId}": {
@@ -6318,6 +7048,54 @@
         "x-labweaver-retryable": true,
         "x-labweaver-scope": "service",
         "x-labweaver-timeout-ms": 30000
+      }
+    },
+    "/internal/v1/user-operations": {
+      "post": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "projectUserOperation",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserOperationEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Projection acknowledged"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
+        ]
       }
     }
   },

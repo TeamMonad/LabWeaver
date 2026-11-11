@@ -839,7 +839,7 @@ async fn physical_envelope(
             namespace: namespace.clone(),
             namespace_uid: None,
             image: "synthetic/runtime".into(),
-            plan_sha256: persistence_sqlx::Sha256Digest::of_bytes(b"funded-pvc"),
+            plan_sha256: persistence::Sha256Digest::of_bytes(b"funded-pvc"),
             resources: vec![ContainerResource {
                 kind: "PersistentVolumeClaim".into(),
                 namespace: Some(namespace),
@@ -859,7 +859,7 @@ async fn physical_envelope(
     } else {
         ContainerExecutorRequest::Apply { plan }
     };
-    let request_id = persistence_sqlx::Sha256Digest::of_canonical(
+    let request_id = persistence::Sha256Digest::of_canonical(
         &serde_json::json!({"protocolVersion":environment_service::CONTAINER_BACKEND_PROTOCOL_VERSION,"environmentId":instance.id,"operationId":instance.operation.id,"providerStep":step,"operationGeneration":instance.generation,"attempt":1,"action":action,"deadlineAt":deadline,"request":request}),
     )?;
     Ok(ContainerExecutorRequestEnvelope {
