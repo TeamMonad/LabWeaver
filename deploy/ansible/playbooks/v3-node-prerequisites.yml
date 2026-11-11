@@ -146,7 +146,6 @@
           metadata:
             name: "{{ item.resources[0].metadata.name }}"
             uid: "{{ item.resources[0].metadata.uid }}"
-            resourceVersion: "{{ item.resources[0].metadata.resourceVersion }}"
             labels: {labweaver.io/worker: 'true', labweaver.io/runsc-verified: 'true'}
       loop: "{{ v3_nodes.results }}"
     - name: Reconcile RuntimeClass through the UID-fenced bootstrap helper

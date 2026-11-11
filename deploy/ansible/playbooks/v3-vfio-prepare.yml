@@ -44,7 +44,6 @@
           metadata:
             name: "{{ kubernetes_node_name }}"
             uid: "{{ v3_v100_node.resources[0].metadata.uid }}"
-            resourceVersion: "{{ v3_v100_node.resources[0].metadata.resourceVersion }}"
             labels: {labweaver.io/v100-vfio-prepared: 'true'}
       delegate_to: localhost
       become: false
