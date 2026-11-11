@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Behavior assertions executed INSIDE the built python-data image, against PID1."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+
+
+def wire(body, payload=b""):
+    process = subprocess.run(["lw-runtime", "request"], input=json.dumps(body).encode() + b"\n" + payload,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
+    assert process.returncode == 0, process.stderr
+    first, _, raw = process.stdout.partition(b"\n")
+    assert first, process.stderr
+    return json.loads(first), raw
+
+
+def request(op, **kwargs):
+    response, raw = wire({"op": op, **kwargs})
+    assert response["ok"], response
+    assert not raw, raw[:100]
+    return response["result"]
+
+
+def start(shell=None, argv=None, timeout=120, identifier=None):
+    body = {"op": "start", "executionId": identifier or str(uuid.uuid4()), "timeoutSeconds": timeout}
+    body["argv" if argv is not None else "shell"] = argv if argv is not None else shell
+    result, _ = wire(body)
+    assert result["ok"], result
+    return body["executionId"], body
+
+
+def status(identifier):
+    return request("status", executionId=identifier)
+
+
+def wait(identifier, desired=None):
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        result = status(identifier)
+        if result["state"] in TERMINAL:
+            assert desired is None or result["state"] == desired, result
+            return result
+        time.sleep(.04)
+    raise AssertionError(f"execution did not finish: {status(identifier)}")
+
+
+def running(identifier):
+    for _ in range(200):
+        result = status(identifier)
+        if result["state"] == "running":
+            return
+        assert result["state"] == "queued", result
+        time.sleep(.025)
+    raise AssertionError("never started")
+
+
+def gone(identifier):
+    directory = Path("/var/lib/lw-runtime") / identifier
+    for child in json.loads((directory / "children.json").read_text()) if (directory / "children.json").exists() else []:
+        assert not Path(f'/proc/{child["pid"]}').exists(), child
+
+
+def normal():
+    # This is the production entrypoint, not a test daemon or alternate backend.
+    assert Path("/proc/1/cmdline").read_bytes().startswith(b"lw-runtime\x00serve")
+    root_status = Path("/proc/1/status").read_text()
+    assert "CapEff:\t00000000000000e1" in root_status, root_status
+    assert (Path("/var/lib/lw-runtime").stat().st_mode & 0o777) == 0o700
+    assert (Path("/run/labweaver/control.sock").stat().st_mode & 0o777) == 0o600
+    child = 'import os; assert os.getuid()==1000 and os.getgid()==1000; s=open("/proc/self/status").read(); assert "CapEff:\\t0000000000000000" in s; print("identity-ok")'
+    identifier, _ = start(argv=["python", "-c", child])
+    assert "identity-ok" in wait(identifier, "succeeded")["stdout"]["text"]
+    print("PASS production PID1, private state/socket, UID/GID1000 and empty child capabilities", flush=True)
+
+    identifier, body = start(argv=["/bin/bash", "-c", "printf out; printf err >&2; exit 0"])
+    result = wait(identifier, "succeeded")
+    assert result["exitCode"] == 0 and result["stdout"]["text"] == "out" and result["stderr"]["text"] == "err", result
+    assert request("cancel", executionId=identifier)["state"] == "succeeded"
+    replay, _ = wire(body)
+    assert replay["result"]["startedAt"] == result["startedAt"]
+    body["argv"] = ["true"]
+    conflict, _ = wire(body)
+    assert not conflict["ok"] and conflict["error"]["status"] == 409
+    identifier, _ = start(argv=["/bin/bash", "-c", "exit 7"])
+    assert wait(identifier, "failed")["exitCode"] == 7
+    print("PASS exit0/exit7, stdout/stderr separation, immutable cancel and ID replay/conflict", flush=True)
+
+    identifier, _ = start("sleep 30", timeout=1)
+    wait(identifier, "timed_out"); gone(identifier)
+    identifier, _ = start("trap '' TERM; while :; do printf x; sleep .1; done", timeout=1)
+    began = time.monotonic()
+    wait(identifier, "timed_out"); gone(identifier)
+    assert time.monotonic() - began >= 4.5
+    print("PASS timeout, TERM-ignore/KILL grace and confirmed process-tree exit", flush=True)
+
+    cases = {
+        "pipeline": "(while :; do printf x; sleep .1; done) | (cat | cat)",
+        "early_leader": "(trap '' TERM; while :; do echo x >> /workspace/early-writes; sleep .1; done) & exit 0",
+        "escaped_session": "python -c 'import os,time; p=os.fork(); os._exit(0) if p else None; os.setsid(); time.sleep(30)'",
+    }
+    for label, shell in cases.items():
+        identifier, _ = start(shell)
+        running(identifier); time.sleep(.2)
+        result = request("cancel", executionId=identifier, cancelReason="session_deleted")
+        assert result["cancelRequested"]
+        result = wait(identifier, "cancelled"); gone(identifier)
+        assert result["cancelReason"] == "session_deleted", result
+        if label == "early_leader":
+            old = Path("/workspace/early-writes").read_bytes(); time.sleep(.2)
+            assert old == Path("/workspace/early-writes").read_bytes()
+        print(f"PASS {label} cancellation including descendants", flush=True)
+
+    blocker, _ = start("sleep 30"); running(blocker)
+    queued, _ = start("echo forbidden > /workspace/queued-ran")
+    assert status(queued)["state"] == "queued"
+    request("cancel", executionId=queued)
+    wait(queued, "cancelled")
+    request("cancel", executionId=blocker); wait(blocker, "cancelled")
+    assert not Path("/workspace/queued-ran").exists()
+    print("PASS FIFO queued cancellation never starts", flush=True)
+
+    identifier, _ = start(argv=["python", "-c", "import os; os.write(1,b'\\xff\\x00'+b'0123456789'*10000); os.write(2,b'err\\xfe')"])
+    wait(identifier, "succeeded")
+    chunks = {"stdout": bytearray(), "stderr": bytearray()}
+    after = "0"; ids = []
+    while True:
+        result = request("output", executionId=identifier, after=after, limit=2)
+        events = result["events"]
+        if not events:
+            break
+        for event in events:
+            ids.append(int(event["id"]))
+            if event["type"] in chunks:
+                target = chunks[event["type"]]
+                assert event["offset"] == len(target)
+                target.extend(base64.b64decode(event["data"]))
+        after = result["nextEventId"]
+    assert ids == sorted(set(ids))
+    assert bytes(chunks["stdout"]) == b"\xff\x00" + b"0123456789" * 10000
+    assert bytes(chunks["stderr"]) == b"err\xfe"
+    assert status(identifier)["stdout"]["truncated"]
+    print("PASS monotonic event-id/byte-offset resume and 64KiB preview truncation", flush=True)
+
+    blob = bytes(range(256)) * 1000
+    response, _ = wire({"op": "fileWrite", "path": "nested/binary", "contentLength": len(blob)}, blob)
+    assert response["ok"], response
+    digest = hashlib.sha256(blob).hexdigest()
+    assert response["result"]["sha256"] == digest
+    response, raw = wire({"op": "fileRead", "path": "nested/binary"})
+    assert response["ok"] and raw == blob and response["result"]["contentLength"] == len(blob)
+    response, _ = wire({"op": "fileWrite", "path": "nested/binary", "contentLength": 1, "ifMatch": "0" * 64}, b"x")
+    assert not response["ok"] and response["error"]["status"] == 409
+    response, _ = wire({"op": "fileWrite", "path": "nested/binary", "contentLength": 20}, b"short")
+    assert not response["ok"]
+    response, raw = wire({"op": "fileRead", "path": "nested/binary"})
+    assert raw == blob
+    response, _ = wire({"op": "fileWrite", "path": "text", "contentLength": 3}, b"old")
+    response, _ = wire({"op": "fileWrite", "path": "text", "contentLength": 3, "ifMatch": hashlib.sha256(b"old").hexdigest()}, b"new")
+    assert response["ok"], response
+    assert request("fileRead", path="text", view="text")["text"] == "new"
+    request("fileWrite", path="empty/file", contentLength=0)
+    Path("/workspace/empty/file").unlink()
+    assert request("fileList", path="empty")["entries"] == []
+    response, _ = wire({"op": "fileRead", "path": "missing"})
+    assert response["error"]["status"] == 404
+    first = request("fileList", path="", limit=1)
+    assert first["nextCursor"]
+    second = request("fileList", path="", limit=1, cursor=first["nextCursor"])
+    assert first["entries"][0]["name"] < second["entries"][0]["name"]
+    print("PASS binary roundtrip, atomic failed upload, If-Match CAS, text/hash, empty/paged list, missing404", flush=True)
+
+    Path("/tmp/outside-runtime-test").write_bytes(b"protected")
+    os.symlink("/tmp/outside-runtime-test", "/workspace/escape")
+    for path in ("../tmp/outside-runtime-test", "/tmp/outside-runtime-test", "escape"):
+        for op in ("fileRead", "fileWrite"):
+            body = {"op": op, "path": path}
+            if op == "fileWrite":
+                body["contentLength"] = 1
+            response, _ = wire(body, b"x" if op == "fileWrite" else b"")
+            assert not response["ok"], (body, response)
+    os.symlink("/tmp", "/workspace/escape-dir")
+    response, _ = wire({"op": "fileWrite", "path": "escape-dir/outside-runtime-test", "contentLength": 1}, b"x")
+    assert not response["ok"]
+    assert Path("/tmp/outside-runtime-test").read_bytes() == b"protected"
+    print("PASS parent traversal/absolute/outward-leaf-and-directory symlink confinement, target unchanged", flush=True)
+
+    identifier, _ = start(argv=["python", "-c", "import os; b=b'x'*65536; [os.write(1,b) for _ in range(1100)]"], timeout=30)
+    result = wait(identifier, "failed")
+    assert result["diagnosticCode"] == "output_limit_exceeded", result
+    directory = Path("/var/lib/lw-runtime") / identifier
+    total = sum((directory / stream).stat().st_size for stream in ("stdout", "stderr"))
+    assert total == 64 * 1024 * 1024, total
+    print("PASS persisted 64MiB cap, explicit output_limit_exceeded, partial output retained", flush=True)
+
+    terminal_id = str(uuid.uuid4())
+    terminal = request("terminalOpen", terminalId=terminal_id)
+    assert request("terminalOpen", terminalId=terminal_id)["session"] == terminal["session"]
+    marker = Path(terminal["activityPath"])
+    assert not marker.exists()
+    process = subprocess.Popen(terminal["attachArgv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process.stdin.write(b"printf terminal-ok > /workspace/terminal-proof\n"); process.stdin.flush()
+    deadline = time.monotonic() + 5
+    while not Path("/workspace/terminal-proof").exists() and time.monotonic() < deadline:
+        time.sleep(.04)
+    assert Path("/workspace/terminal-proof").read_text() == "terminal-ok"
+    assert marker.exists()
+    process.stdin.close(); process.wait(timeout=5)
+    assert request("terminalOpen", terminalId=terminal_id)["session"] == terminal["session"]
+    print("PASS persistent tmux, actual-input activity and detached session reuse", flush=True)
+
+    identifier, body = start("echo once >> /workspace/restart-proof; sleep 120")
+    running(identifier)
+    Path("/var/lib/lw-runtime/restart-test.json").write_text(json.dumps({"id": identifier, "body": body}))
+    print(f"PASS restart preparation executionId={identifier}", flush=True)
+
+
+def restart():
+    original = json.loads(Path("/var/lib/lw-runtime/restart-test.json").read_text())
+    identifier = original["id"]
+    result = wait(identifier, "interrupted")
+    response, _ = wire(original["body"])
+    assert response["ok"] and response["result"]["state"] == "interrupted"
+    assert response["result"]["startedAt"] == result["startedAt"]
+    assert Path("/workspace/restart-proof").read_text() == "once\n"
+    print("PASS runtime/container restart -> interrupted; replay never reruns and workspace retained", flush=True)
+
+
+def lifetime():
+    identifier, _ = start("while :; do echo x; sleep .1; done")
+    running(identifier)
+    result = wait(identifier, "cancelled")
+    assert result["cancelReason"] == "max_lifetime", result
+    gone(identifier)
+    response, _ = wire({"op": "start", "executionId": str(uuid.uuid4()), "shell": "true"})
+    assert not response["ok"] and response["error"]["status"] == 409
+    print("PASS absolute maxExpiresAt without API connection, max_lifetime reason and new-start rejection", flush=True)
+
+
+if __name__ == "__main__":
+    {"normal": normal, "restart": restart, "lifetime": lifetime}[sys.argv[1]]()
