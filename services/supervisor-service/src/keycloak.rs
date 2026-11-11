@@ -19,6 +19,7 @@ pub struct KeycloakAdmin {
     pub admin_base: reqwest::Url,
     /// Provisioned mode 0700 outside the checkout; only filenames are returned.
     pub credential_directory: PathBuf,
+    pub credential_keys: auth::KeyRing,
 }
 impl KeycloakAdmin {
     pub fn validate(&self) -> Result<(), Error> {
@@ -190,9 +191,18 @@ impl KeycloakAdmin {
             Ok((keycloak_id, path)) => {
                 let enabled = kind != "disable" && settings["enabled"].as_bool().unwrap_or(false);
                 sqlx::query("UPDATE platform.service_clients SET keycloak_id=NULLIF($2,''),provisioning_state='ready',enabled=$3 WHERE consumer_id=$1").bind(consumer_id).bind(keycloak_id).bind(enabled).execute(&mut *tx).await?;
+                if let Some(path) = &path {
+                    let secret = read_secret(path, &client_id)?;
+                    let encrypted = self
+                        .credential_keys
+                        .encrypt(secret.as_bytes(), operation_id.as_bytes())
+                        .map_err(|_| unavailable())?;
+                    sqlx::query("UPDATE platform.operations SET credential_ciphertext=$2,credential_key_id=$3 WHERE operation_id=$1 AND credential_delivered_at IS NULL")
+                        .bind(operation_id).bind(encrypted.payload).bind(encrypted.key_id).execute(&mut *tx).await?;
+                }
                 (
                     "succeeded",
-                    json!({"consumerId":consumer_id,"credentialFile":path}),
+                    json!({"consumerId":consumer_id,"clientId":client_id,"credentialFile":path}),
                 )
             }
             Err(error) => {

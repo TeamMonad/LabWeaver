@@ -130,7 +130,11 @@ async fn create_project(
     let id = Uuid::now_v7();
     let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id) VALUES($1,$2,$3,$1) RETURNING *").bind(id).bind(body.name).bind(body.description).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'owner')").bind(Uuid::now_v7()).bind(id).bind(&actor.issuer).bind(&actor.subject).execute(&mut **tx).await?;
-    Ok(project_result(id, json!(store::project(&row)?), 201))
+    Ok(project_result(
+        id,
+        json!(store::project(&row, owner_role(actor))?),
+        201,
+    ))
 }
 async fn update_project(
     tx: &mut Transaction<'_, Postgres>,
@@ -142,7 +146,11 @@ async fn update_project(
     store::authorize(tx, actor, id, true).await?;
     store::validate_project(&body.name, body.description.as_deref())?;
     let row=sqlx::query("UPDATE platform.projects SET name=$2,description=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$4 RETURNING *").bind(id).bind(body.name).bind(body.description).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
-    Ok(project_result(id, json!(store::project(&row)?), 200))
+    Ok(project_result(
+        id,
+        json!(store::project(&row, owner_role(actor))?),
+        200,
+    ))
 }
 async fn delete_project(
     tx: &mut Transaction<'_, Postgres>,
@@ -240,7 +248,11 @@ async fn set_billing(
     store::validate_billing(tx, billing.as_uuid()).await?;
     if id!=billing.as_uuid() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE billing_project_id=$1 AND id<>$1) OR EXISTS(SELECT 1 FROM platform.service_clients WHERE billing_project_id=$1) OR EXISTS(SELECT 1 FROM experiment.project_references WHERE project_id=$1 AND kind='course')").bind(id).fetch_one(&mut **tx).await?{return Err(Error::conflict("Billing bindings must remain one hop"))}
     let row=sqlx::query("UPDATE platform.projects SET billing_project_id=$2,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$3 RETURNING *").bind(id).bind(billing.as_uuid()).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
-    Ok(project_result(id, json!(store::project(&row)?), 200))
+    Ok(project_result(
+        id,
+        json!(store::project(&row, owner_role(actor))?),
+        200,
+    ))
 }
 async fn resolve_external(
     tx: &mut Transaction<'_, Postgres>,
@@ -273,7 +285,14 @@ async fn resolve_external(
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
-    Ok(project_result(id, json!(store::project(&row)?), 200))
+    Ok(project_result(
+        id,
+        json!(store::project(
+            &row,
+            contracts::platform::EffectiveProjectRole::Editor
+        )?),
+        200,
+    ))
 }
 async fn create_client(
     tx: &mut Transaction<'_, Postgres>,
@@ -349,4 +368,12 @@ async fn change_client_status(
     )
     .await?;
     Ok(client_result(id, operation))
+}
+
+fn owner_role(actor: &Actor) -> contracts::platform::EffectiveProjectRole {
+    if actor.admin {
+        contracts::platform::EffectiveProjectRole::PlatformAdmin
+    } else {
+        contracts::platform::EffectiveProjectRole::Owner
+    }
 }

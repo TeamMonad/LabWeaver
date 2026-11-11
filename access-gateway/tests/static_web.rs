@@ -71,7 +71,8 @@ async fn static_paths_reject_mutations_and_unknown_api() -> TestResult {
             .body(Body::empty())?,
     )
     .await
-    .unwrap_err();
+    .err()
+    .ok_or("static mutation unexpectedly accepted")?;
     assert_eq!(error.0, StatusCode::METHOD_NOT_ALLOWED);
     let error = forward_web(
         &client,
@@ -81,7 +82,8 @@ async fn static_paths_reject_mutations_and_unknown_api() -> TestResult {
             .body(Body::empty())?,
     )
     .await
-    .unwrap_err();
+    .err()
+    .ok_or("unknown API unexpectedly forwarded")?;
     assert_eq!(error.0, StatusCode::NOT_FOUND);
     Ok(())
 }
