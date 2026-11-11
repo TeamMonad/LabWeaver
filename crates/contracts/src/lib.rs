@@ -41,6 +41,7 @@ pub mod runtime_authorization;
 pub mod schema;
 pub mod submission;
 pub mod supply_chain;
+pub mod workspace;
 
 pub use auth::{
     AuthSession, AuthenticatedActor, AuthorizationDecision, AuthorizationDecisionRequest,
