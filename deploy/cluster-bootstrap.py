@@ -304,17 +304,22 @@ elif args.action == 'operators':
     def pinned_image(key):
         repository, digest = monitoring['images'][key].split('@')
         registry, repository = repository.split('/', 1)
-        return {'registry': registry, 'repository': repository, 'sha': digest}
-    operator_values = {'image': pinned_image('operator'), 'prometheusConfigReloader': {'image': pinned_image('reloader')}, 'admissionWebhooks': {'deployment': {'image': pinned_image('admission')}, 'patch': {'image': pinned_image('certgen')}}}
-    helm('monitoring', chart, 'lw-monitoring', {
+        return {'registry': registry, 'repository': repository, 'sha': digest.removeprefix('sha256:')}
+    operator_values = {'image': pinned_image('operator'), 'prometheusConfigReloader': {'image': pinned_image('reloader')}, 'admissionWebhooks': {'deployment': {'image': pinned_image('admission')}, 'certManager': {'enabled': True}, 'patch': {'enabled': False}}}
+    monitoring_values = {
         'crds': {'upgradeJob': {'enabled': False}},
         'prometheusOperator': operator_values,
         'prometheus': {'prometheusSpec': {'image': pinned_image('prometheus'), 'retention': '7d', 'storageSpec': {'volumeClaimTemplate': {'spec': {'storageClassName': 'local-path', 'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '20Gi'}}}}}}},
         'alertmanager': {'alertmanagerSpec': {'image': pinned_image('alertmanager')}},
         'prometheus-node-exporter': {'image': {**{k: v for k, v in pinned_image('node_exporter').items() if k != 'sha'}, 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
-        'kube-state-metrics': {'image': pinned_image('kube_state_metrics')},
+        'kube-state-metrics': {'image': {**pinned_image('kube_state_metrics'), 'sha': monitoring['images']['kube_state_metrics'].split('@')[1]}},
         'grafana': {'enabled': False},
-    })
+    }
+    # Rules call the admission webhook. Install its serving certificate/operator
+    # first on a fresh cluster, then enable the rules without weakening admission.
+    if get('deployment', 'monitoring-kube-prometheus-operator', 'lw-monitoring') is None:
+        helm('monitoring', chart, 'lw-monitoring', {**monitoring_values, 'defaultRules': {'create': False}})
+    helm('monitoring', chart, 'lw-monitoring', monitoring_values)
 
 elif args.action == 'ingress':
     token = private_file(config['cloudflareTokenFile']).read_text().strip()

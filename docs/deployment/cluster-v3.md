@@ -67,6 +67,9 @@ cargo xtask cluster bootstrap --stage dev
    `lw-monitoring` 是唯一允许 hostNetwork/hostPath 的新基础设施 Namespace，以运行
    upstream node-exporter；业务/项目 Namespace 仍 enforce baseline。CRD 先按 UID
    接管/标记再由 Helm 跳过独立 crds 目录安装，失败重跑不会留下无主的新 CRD。
+   Prometheus admission webhook 证书使用保留的 cert-manager 签发/注入 CA，不再运行
+   chart 的 certgen Helm hooks；首次先就绪 operator，再启用触发 webhook 的规则。
+   所有实际镜像按各 upstream chart 的 sha/digest 字段格式固定。
 3. 在 `.97` 对 PCI `0000:af:00.0`、`10de:1db5`、仅含该 GPU 的 IOMMU 组10及无
    compute 进程进行核验，再只绑定该设备至 vfio-pci。不同组、伴随设备、活跃进程或
    意外驱动立即停止，不重启、不卸载全机 NVIDIA 驱动、不停止模型服务。
