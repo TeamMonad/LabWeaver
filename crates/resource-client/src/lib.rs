@@ -4,7 +4,14 @@ use auth::{
     ServiceTokenClient,
     caller::{VerifiedCaller, forward_caller},
 };
-use contracts::{ProblemDetails, resource::*};
+use contracts::{
+    ProblemDetails,
+    resource::{
+        AcceptedOperation, Artifact, CancelExecution, CreateExecution, CreateResource,
+        CreateTerminal, Execution, ListQuery, Page, PublishArtifacts, PublishedArtifacts, Resource,
+        ResourceListQuery, ResourceManifest, ResourceOperation, Terminal,
+    },
+};
 use http::{HeaderMap, Method};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
@@ -19,20 +26,28 @@ pub enum Authorization<'a> {
     /// A scenario-owned durable accepted operation, rechecked by Resource.
     Continuation(Uuid),
 }
+/// Authentication, transport, or authoritative Resource rejection.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The TLS HTTP exchange or response decoding failed.
     #[error("Resource transport failed: {0}")]
     Transport(#[from] reqwest::Error),
+    /// Client-credentials acquisition or caller propagation failed.
     #[error("Resource service authentication failed: {0}")]
     Authentication(#[from] auth::ServiceTokenClientError),
+    /// Resource rejected the request; retain its real HTTP status and problem.
     #[error("Resource returned HTTP {status}: {problem:?}")]
     Problem {
+        /// Authoritative HTTP response status.
         status: u16,
-        problem: Option<ProblemDetails>,
+        /// Bounded heap-owned diagnostic, absent for non-Problem responses.
+        problem: Option<Box<ProblemDetails>>,
     },
+    /// Unsafe or cross-origin base URL.
     #[error("Resource base URL must be HTTPS without user credentials, query, or fragment")]
     InvalidBase,
 }
+/// HTTPS-only typed client using the shared OAuth credential cache.
 #[derive(Clone)]
 pub struct ResourceClient {
     http: reqwest::Client,
@@ -40,6 +55,9 @@ pub struct ResourceClient {
     tokens: ServiceTokenClient,
 }
 impl ResourceClient {
+    /// Creates a client without discovering or storing any user token.
+    /// # Errors
+    /// Rejects non-HTTPS URLs or embedded credentials, queries and fragments.
     pub fn new(
         http: reqwest::Client,
         base: Url,
@@ -56,6 +74,8 @@ impl ResourceClient {
         Ok(Self { http, base, tokens })
     }
     /// Builds an authenticated request, including binary/SSE/WS data-plane calls.
+    /// # Errors
+    /// Rejects cross-origin paths or failed service-token acquisition.
     pub async fn request(
         &self,
         method: Method,
@@ -78,7 +98,7 @@ impl ResourceClient {
                     "labweaver-resource",
                     &permissions,
                 )
-                .await?
+                .await?;
             }
             Authorization::Continuation(id) => {
                 self.tokens
@@ -92,12 +112,15 @@ impl ResourceClient {
         }
         Ok(self.http.request(method, target).headers(headers))
     }
+    /// Decodes an authoritative response without converting failures to success.
+    /// # Errors
+    /// Returns transport/JSON errors or the real non-success status and problem.
     pub async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, Error> {
         let status = response.status();
         if !status.is_success() {
             return Err(Error::Problem {
                 status: status.as_u16(),
-                problem: response.json().await.ok(),
+                problem: response.json::<ProblemDetails>().await.ok().map(Box::new),
             });
         }
         Ok(response.json().await?)
@@ -119,6 +142,9 @@ impl ResourceClient {
         }
         Self::decode(request.send().await?).await
     }
+    /// Durably accepts a resource creation.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn create(
         &self,
         body: &CreateResource,
@@ -134,6 +160,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Reads a resource after current project/owner authorization.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn get(&self, id: Uuid, auth: Authorization<'_>) -> Result<Resource, Error> {
         self.json::<(), _>(
             Method::GET,
@@ -144,6 +173,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Lists one authorized keyset page.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn list(
         &self,
         query: &ResourceListQuery,
@@ -158,6 +190,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Accepts real compute and dedicated-storage cleanup.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn delete(
         &self,
         id: Uuid,
@@ -173,6 +208,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Observes a service-owned persistent operation.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn operation(
         &self,
         id: Uuid,
@@ -187,6 +225,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Accepts a resource start without changing its stable identity.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn start(
         &self,
         id: Uuid,
@@ -202,6 +243,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Accepts a stop while retaining dedicated volumes.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn stop(
         &self,
         id: Uuid,
@@ -217,6 +261,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Reads native configuration with its optimistic-lock resourceVersion.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn manifest(
         &self,
         id: Uuid,
@@ -231,6 +278,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Accepts one managed execution with an optional bounded observation wait.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn execute(
         &self,
         id: Uuid,
@@ -248,6 +298,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Reads persisted execution state and bounded stream previews.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn execution(
         &self,
         id: Uuid,
@@ -263,6 +316,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Lists execution history without renewing resource activity.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn executions(
         &self,
         id: Uuid,
@@ -282,6 +338,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Cancels a queued or running execution; terminal receipts stay immutable.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn cancel_execution(
         &self,
         id: Uuid,
@@ -299,6 +358,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Freezes files into independent retained artifacts.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn publish_artifacts(
         &self,
         id: Uuid,
@@ -315,6 +377,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Reads retained artifact metadata through its stable authenticated ID.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn artifact(&self, id: Uuid, auth: Authorization<'_>) -> Result<Artifact, Error> {
         self.json::<(), _>(
             Method::GET,
@@ -325,6 +390,9 @@ impl ResourceClient {
         )
         .await
     }
+    /// Opens a persistent tmux session, independent of WebSocket attachment.
+    /// # Errors
+    /// Returns service-authentication, transport, or authoritative API failures.
     pub async fn terminal(
         &self,
         id: Uuid,
