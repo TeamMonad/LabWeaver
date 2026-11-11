@@ -158,6 +158,8 @@ def download(url, digest, filename):
     return path
 
 def helm(release, chart, ns, values):
+    if values.get('minio', {}).get('enabled'):
+        values['minio']['publicProxyImage'] = lock['platform_images']['bases']['web_runtime']
     path = private / (release + '-' + ns + '-values.json')
     save(path, values)
     rendered = run(['helm', 'template', release, str(chart), '--namespace', ns, '--values', str(path), '--include-crds'])
@@ -271,7 +273,7 @@ def public_s3():
     gateway['spec']['listeners'] = [item for item in gateway['spec']['listeners'] if item['name'] != listener['name']] + [listener]
     apply({'apiVersion': gateway['apiVersion'], 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': gateway['spec']})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
-    route('s3-' + STAGE, NS, hostname, 'minio', 9000)
+    route('s3-' + STAGE, NS, hostname, 's3-public', 8443)
 
 def directory_client():
     token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
@@ -544,19 +546,29 @@ elif args.action == 's3':
 
 elif args.action == 's3-cors':
     profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
-    account = json.loads(private_file(private / ('v3-' + STAGE + '.json')).read_text())
-    mc_lock = lock['platform_foundation']['admin_tools']['minio_client']
-    mc = download(mc_lock['linux_amd64_url'], mc_lock['linux_amd64_sha256'], 'mc')
-    mc.chmod(0o700)
-    mc_dir = private / ('mc-public-' + STAGE)
-    mc_dir.mkdir(mode=0o700, exist_ok=True)
-    env = {**os.environ, 'NO_PROXY': os.environ.get('NO_PROXY', '') + ',' + profile['minio']['publicHostname'], 'no_proxy': os.environ.get('no_proxy', '') + ',' + profile['minio']['publicHostname']}
-    mc_args = [str(mc), '--config-dir', str(mc_dir)]
-    run([*mc_args, 'alias', 'set', 'stage', 'https://' + profile['minio']['publicHostname'], 'lw-root', account['minioRoot']], env=env)
-    run([*mc_args, 'version', 'enable', 'stage/artifacts'], env=env)
-    cors = '<CORSConfiguration><CORSRule><AllowedOrigin>https://' + profile['portalHostname'] + '</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><ExposeHeader>Content-Length</ExposeHeader><MaxAgeSeconds>300</MaxAgeSeconds></CORSRule></CORSConfiguration>'
-    run([*mc_args, 'cors', 'set', 'stage/artifacts', '-'], data=cors.encode(), env=env)
-    save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': profile['minio']['publicHostname'], 'portalOrigin': 'https://' + profile['portalHostname'], 'methods': ['GET', 'HEAD'], 'bucketVersioning': True})
+    hostname = profile['minio']['publicHostname']
+    origin = 'https://' + profile['portalHostname']
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    def probe(method, path, request_origin):
+        request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': 'GET'})
+        try:
+            response = opener.open(request, timeout=30)
+        except urllib.error.HTTPError as response:
+            return response.code, dict(response.headers)
+        with response:
+            return response.status, dict(response.headers)
+    status, headers = probe('OPTIONS', '/artifacts/_verification_probe', origin)
+    headers = {key.lower(): value for key, value in headers.items()}
+    if status != 204 or headers.get('access-control-allow-origin') != origin or {value.strip() for value in headers.get('access-control-allow-methods', '').split(',')} != {'GET', 'HEAD'}:
+        raise ValueError('public S3 exact-origin GET/HEAD CORS verification failed')
+    _, foreign = probe('OPTIONS', '/artifacts/_verification_probe', 'https://untrusted.invalid')
+    if any(key.lower() == 'access-control-allow-origin' for key in foreign):
+        raise ValueError('public S3 unexpectedly permits a foreign origin')
+    if probe('PUT', '/artifacts/_verification_probe', origin)[0] != 405:
+        raise ValueError('public S3 unexpectedly accepts uploads')
+    if probe('GET', '/minio/admin/v3/info', origin)[0] != 404:
+        raise ValueError('public S3 unexpectedly exposes MinIO administration')
+    save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': hostname, 'portalOrigin': origin, 'methods': ['GET', 'HEAD'], 'preflightStatus': status, 'foreignOriginDenied': True, 'putStatus': 405, 'adminStatus': 404})
 
 elif args.action == 'stage':
     stage_authorization()
@@ -623,6 +635,7 @@ elif args.action == 'stage':
                     raise
                 time.sleep(1)
         run([*mc_args, 'mb', '--ignore-existing', 'stage/artifacts'])
+        run([*mc_args, 'version', 'enable', 'stage/artifacts'])
         save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/artifacts'])))
         run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
         policy_path = private / ('s3-policy-' + STAGE + '.json')

@@ -4,7 +4,7 @@ metadata: {name: public-gateway-backends}
 spec:
   endpointSelector:
     matchExpressions:
-      - {key: app, operator: In, values: [web, access-gateway]}
+      - {key: app, operator: In, values: [web, access-gateway, s3-public]}
   ingress:
     - fromEntities: [ingress]
       toPorts:

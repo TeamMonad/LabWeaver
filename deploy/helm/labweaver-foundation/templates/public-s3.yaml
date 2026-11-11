@@ -1,0 +1,102 @@
+{{- if and .Values.minio.enabled .Values.minio.image }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: s3-public}
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    # Presigned query strings are credentials; never put request URLs in logs.
+    error_log /dev/null;
+    events { worker_connections 1024; }
+    http {
+      access_log off;
+      server_tokens off;
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      map $http_origin $cors_origin {
+        default "";
+        {{ printf "https://%s" .Values.portalHostname | quote }} {{ printf "https://%s" .Values.portalHostname | quote }};
+      }
+      server {
+        listen 8443 ssl;
+        ssl_certificate /run/tls/tls.crt;
+        ssl_certificate_key /run/tls/tls.key;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        location /artifacts/ {
+          if ($request_method !~ ^(GET|HEAD|OPTIONS)$) { return 405; }
+          add_header Access-Control-Allow-Origin $cors_origin always;
+          add_header Access-Control-Allow-Credentials "true" always;
+          add_header Access-Control-Allow-Methods "GET, HEAD" always;
+          add_header Access-Control-Allow-Headers "authorization, content-type, range, if-match, if-none-match" always;
+          add_header Access-Control-Expose-Headers "ETag, Content-Length, Content-Range, Accept-Ranges" always;
+          add_header Access-Control-Max-Age "300" always;
+          add_header Vary "Origin" always;
+          if ($request_method = OPTIONS) { return 204; }
+          proxy_hide_header Access-Control-Allow-Origin;
+          proxy_hide_header Access-Control-Allow-Credentials;
+          proxy_hide_header Access-Control-Allow-Methods;
+          proxy_hide_header Access-Control-Allow-Headers;
+          proxy_hide_header Access-Control-Expose-Headers;
+          proxy_hide_header Access-Control-Max-Age;
+          proxy_set_header Host {{ .Values.minio.publicHostname }};
+          proxy_set_header Authorization "";
+          proxy_set_header Cookie "";
+          proxy_pass_request_body off;
+          proxy_set_header Content-Length "";
+          proxy_ssl_server_name on;
+          proxy_ssl_name {{ printf "minio.%s.svc" .Release.Namespace }};
+          proxy_ssl_trusted_certificate /run/ca/ca.crt;
+          proxy_ssl_verify on;
+          proxy_ssl_verify_depth 3;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 300s;
+          proxy_redirect off;
+          proxy_pass {{ printf "https://minio.%s.svc:9000" .Release.Namespace }};
+        }
+        location / { return 404; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: s3-public}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: s3-public}}
+  template:
+    metadata:
+      labels: {app: s3-public, labweaver.io/stage: {{ .Values.stage | quote }}}
+      annotations:
+        labweaver.io/public-host: {{ .Values.minio.publicHostname | quote }}
+        labweaver.io/portal-origin: {{ .Values.portalHostname | quote }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {labweaver.io/worker: "true"}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: nginx
+          image: {{ required "locked minio.publicProxyImage is required" .Values.minio.publicProxyImage | quote }}
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe: {tcpSocket: {port: https}}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: ca, mountPath: /run/ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: s3-public}}
+        - {name: tls, secret: {secretName: minio-public-tls, defaultMode: 0440}}
+        - {name: ca, configMap: {name: stage-ca}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: s3-public}
+spec:
+  selector: {app: s3-public}
+  ports: [{name: https, port: 8443, targetPort: https}]
+{{- end }}

@@ -106,6 +106,9 @@ pub(crate) enum ClusterCommand {
         stage: Stage,
         #[arg(long, default_value = "sandbox")]
         features: Features,
+        /// Build application/runtime images while a coherent test snapshot is being prepared.
+        #[arg(long)]
+        services_only: bool,
     },
     /// Install stage dependencies, run one migration Job, then deploy recorded digests.
     Apply {
@@ -331,7 +334,7 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     run_command(&mut c)?;
     Ok(())
 }
-fn build(root: &Path, stage: Stage, features: Features) -> Result<(), AppError> {
+fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> Result<(), AppError> {
     let versions = lock(root)?;
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
@@ -362,25 +365,39 @@ fn build(root: &Path, stage: Stage, features: Features) -> Result<(), AppError> 
         .duration_since(UNIX_EPOCH)
         .map_err(io)?
         .as_nanos();
-    let builder = format!("lw-v3-{}-{epoch}", stage.name());
-    let mut create = command(root, "docker");
-    create.args([
-        "buildx", "create", "--name", &builder, "--driver", "docker-container",
-        "--driver-opt", &format!("image={}", locked(&versions, &["platform_images", "buildkit_image"])?),
-        "--driver-opt", "network=host",
-    ]);
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
-        if let Ok(value) = std::env::var(name) {
-            create.args(["--driver-opt", &format!("\"env.{name}={}\"", value.replace('"', "\"\""))]);
+    let existing_builder = std::env::var("LABWEAVER_BUILDX_BUILDER").ok();
+    let builder = existing_builder.clone().unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
+    if existing_builder.is_some() {
+        if !builder.starts_with(&format!("lw-v3-{}-", stage.name())) {
+            return Err(invalid("reused builder must belong to this stage"));
         }
+        let image = run_command(command(root, "docker").args(["inspect", &format!("buildx_buildkit_{builder}0"), "--format", "{{.Config.Image}} "]))?;
+        if image.trim() != locked(&versions, &["platform_images", "buildkit_image"])? {
+            return Err(invalid("reused builder does not use the locked BuildKit image"));
+        }
+    } else {
+        let mut create = command(root, "docker");
+        create.args([
+            "buildx", "create", "--name", &builder, "--driver", "docker-container",
+            "--driver-opt", &format!("image={}", locked(&versions, &["platform_images", "buildkit_image"])?),
+            "--driver-opt", "network=host",
+        ]);
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+            if let Ok(value) = std::env::var(name) {
+                create.args(["--driver-opt", &format!("\"env.{name}={}\"", value.replace('"', "\"\""))]);
+            }
+        }
+        run_command(&mut create)?;
     }
-    run_command(&mut create)?;
     let result = (|| {
         let mut images = BTreeMap::new();
         fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
         let mut components = COMPONENTS.to_vec();
         if matches!(features, Features::Full) {
             components.extend(["workspace-service", "experiment-service"]);
+        }
+        if services_only {
+            components.retain(|name| !["test-runner", "web-test-runner", "migration"].contains(name));
         }
         for component in &components {
             let target = match *component {
@@ -464,17 +481,18 @@ fn build(root: &Path, stage: Stage, features: Features) -> Result<(), AppError> 
                 format!("{REGISTRY}/labweaver/{component}@{digest}"),
             );
         }
-        save_manifest(
-            root,
-            &DigestManifest {
-                schema_version: 1,
-                stage,
-                source_commit: commit,
-                images,
-            },
-        )
+        let manifest = DigestManifest { schema_version: 1, stage, source_commit: commit, images };
+        if services_only {
+            fs::write(state_dir(root, stage).join("services-digests.json"), serde_json::to_vec_pretty(&manifest).map_err(io)?).map_err(io)
+        } else {
+            save_manifest(root, &manifest)
+        }
     })();
-    let cleanup = run_command(command(root, "docker").args(["buildx", "rm", &builder]));
+    let cleanup = if existing_builder.is_none() {
+        run_command(command(root, "docker").args(["buildx", "rm", &builder]))
+    } else {
+        Ok(String::new())
+    };
     result?;
     cleanup?;
     Ok(())
@@ -514,6 +532,7 @@ fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result
                 locked(&versions, &["platform_foundation", "minio"])?
             ),
         ]);
+        c.args(["--set-string", &format!("minio.publicProxyImage={}", locked(&versions, &["platform_images", "bases", "web_runtime"])?)]);
         c.arg("--post-renderer")
             .arg(root.join("deploy/helm-post-render.py"));
     }
@@ -671,7 +690,7 @@ fn job(
     if kind != "migration" && kind != "web" && !smoke {
         let spec = &mut definition["spec"]["template"]["spec"];
         if kind != "contracts" {
-            spec["serviceAccountName"] = json!("resource-worker");
+            spec["serviceAccountName"] = json!("test-runner");
         }
         spec["initContainers"] = json!([{
             "name":"configuration", "image":manifest.images["resource-service"],
@@ -773,11 +792,11 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
     let root = repository_root();
     match workflow {
         ClusterCommand::Bootstrap { stage } => bootstrap(&root, stage),
-        ClusterCommand::Build { stage, features } => {
+        ClusterCommand::Build { stage, features, services_only } => {
             if stage == Stage::Prod {
                 return Err(invalid("production only receives promoted digests"));
             }
-            build(&root, stage, features)
+            build(&root, stage, features, services_only)
         }
         ClusterCommand::Apply { stage, features } => {
             apply(&root, stage, features, &load_manifest(&root, stage)?)

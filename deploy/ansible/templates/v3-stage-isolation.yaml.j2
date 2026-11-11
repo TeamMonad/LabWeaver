@@ -23,7 +23,7 @@ spec:
         resources: [rolebindings]
   matchConditions:
     - name: worker-identity
-      expression: request.userInfo.username == 'system:serviceaccount:lw-{{ stage }}:resource-worker'
+      expression: request.userInfo.username in ['system:serviceaccount:lw-{{ stage }}:resource-worker', 'system:serviceaccount:lw-{{ stage }}:test-runner']
   validations:
     - expression: >-
         (object == null || (object.metadata.name.startsWith('lw-{{ stage }}-') &&
@@ -64,7 +64,7 @@ spec:
         resources: [rolebindings]
   matchConditions:
     - name: worker-identity
-      expression: request.userInfo.username == 'system:serviceaccount:lw-{{ stage }}:resource-worker'
+      expression: request.userInfo.username in ['system:serviceaccount:lw-{{ stage }}:resource-worker', 'system:serviceaccount:lw-{{ stage }}:test-runner']
   validations:
     - expression: >-
         request.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
@@ -73,7 +73,7 @@ spec:
            o.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
            o.roleRef.kind == 'ClusterRole' && o.roleRef.name == 'lw-resource-project' &&
            size(o.subjects) == 1 && o.subjects[0].kind == 'ServiceAccount' &&
-           o.subjects[0].name == 'resource-worker' && o.subjects[0].namespace == 'lw-{{ stage }}'))
+           request.userInfo.username == 'system:serviceaccount:lw-{{ stage }}:' + o.subjects[0].name && o.subjects[0].namespace == 'lw-{{ stage }}'))
       message: Worker may only bind its own SA to the fixed project resource role.
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -87,6 +87,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: resource-worker
+  namespace: lw-{{ stage }}
+  labels: {labweaver.io/stage: '{{ stage }}'}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: test-runner
   namespace: lw-{{ stage }}
   labels: {labweaver.io/stage: '{{ stage }}'}
 automountServiceAccountToken: false
@@ -120,7 +128,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata: {name: lw-{{ stage }}-worker-bootstrap}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-{{ stage }}-worker-bootstrap}
-subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}, {kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -154,4 +162,35 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: resource-leader, namespace: lw-{{ stage }}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: resource-leader}
-subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}, {kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-{{ stage }}-worker-leases}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [coordination.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [leases]
+  matchConditions:
+    - name: worker-identity
+      expression: request.userInfo.username in ['system:serviceaccount:lw-{{ stage }}:resource-worker', 'system:serviceaccount:lw-{{ stage }}:test-runner']
+  variables:
+    - name: leasePattern
+      expression: >-
+        request.userInfo.username.endsWith(':test-runner') ? '^test-resource-[0-9a-f]{32}$' : '^resource-[0-9a-f]{32}$'
+  validations:
+    - expression: >-
+        request.namespace == 'lw-{{ stage }}' &&
+        [object, oldObject].all(o, o == null || o.metadata.name.matches(variables.leasePattern))
+      message: Each stage worker identity may only mutate its own bounded Lease names.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-{{ stage }}-worker-leases}
+spec:
+  policyName: lw-{{ stage }}-worker-leases
+  validationActions: [Deny]

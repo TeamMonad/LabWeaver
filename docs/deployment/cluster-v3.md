@@ -200,9 +200,12 @@ audience/Caller JWT 和严格 TLS。公开入口仍只在 access-gateway 终止�
 公开主机为 `s3.dev.labweaver.2018wzh.top`、`s3.test.labweaver.2018wzh.top`、
 `s3.labweaver.2018wzh.top`。apply/bootstrap 只为当前 stage 建 Cloudflare DNS-01
 公共证书、追加同一 lw-ingress Gateway 的 SNI passthrough listener，并在 stage
-建 TLSRoute 到 MinIO:9000。MinIO 的默认证书仍为内部 Service SAN，公共证书挂
-独立 SNI certs 子目录；不把内部 S3 流量送公网、不放宽 CA 校验。桶开启 versioning，
-CORS 只允许该 stage portal origin 的 GET/HEAD，绝不使用任意 origin 或跨 stage Cookie。
+建 TLSRoute 到 stage-local `s3-public:8443` 只读 nginx；它校验 stage CA/SAN 后以
+HTTPS 访问内部 MinIO:9000，并保持签名的公共 Host。公共主机仅允许 artifacts 桶的
+GET/HEAD/OPTIONS，拒绝 PUT 和 MinIO admin/console 路径；精确 portal-origin CORS
+只声明 GET/HEAD。MinIO 保留内部证书和独立公共 SNI 证书；桶开启 versioning。
+`presignEndpoint` 仅用于浏览器工件 GET，Task Pod 的 GET/PUT presign 一律为内部
+endpoint。不开任意 origin、不跨 stage 发 Cookie、不降低 TLS、不把签名 query 写日志。
 
 ## 测试数据库、身份与 Job
 
@@ -274,7 +277,7 @@ profile 的 5GiB 等 PVC 数值是**申请容量，非 NFS 硬上限**。共享�
 Rust contracts suite 同时包含 Supervisor 的真实身份/凭据行为测试。非 Web suite
 从 dev/test 专属 `verification-configuration` Secret 经相同 init helper 得到
 0600 配置、服务凭据和 CA，使用真实 Keycloak 临时 user/consumer/service token。
-Resource 真实 Kubernetes 测试使用现有本 stage `resource-worker` SA 与自动续转
+Resource 真实 Kubernetes 测试使用独立本 stage `test-runner` SA 与自动续转
 投影 token，仍受相同 stage VAP/RBAC；不会将 operator 管理 kubeconfig 给测试 Job。
 每个用例结束删除自己的 CREATEDB 数据库，runner 最后输出实际 passed/failed 和失败
 test name，返回首个真实非零退出码，不因第一个失败而伪称后续用例已通过。
@@ -289,3 +292,11 @@ Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootst
 不会争抢业务 leader。旧固定 `resource-worker` Lease 已不被服务消费，协调时仅在
 归属校验后按实际 UID precondition 删除。RuntimeClass 权限为只读 GET 且限定
 `labweaver-sandbox`，不是开放任意 RuntimeClass 修改。
+测试 SA 的 Lease 必须为 `test-resource-<runUuidSimple>`，不能抢占生产 worker 的
+`resource-<clusterUuidSimple>`；VAP 同时检查 Namespace 与各自前缀。项目 RoleBinding
+也只允许调用者绑定自己的 SA，不能借测试身份授权 resource-worker 或其他主体。
+
+在测试真源等待完整集成时，`cluster build --services-only` 只生成
+`services-digests.json`，不会假冒完整可 apply 的 manifest。若需重用本轮专属固定
+BuildKit 缓存，可指定 `LABWEAVER_BUILDX_BUILDER`；入口验证 stage 名及唯一版本锁中的
+实际 BuildKit image。完成后 operator 删除自己创建的 builder，不影响用户既有 builder。
