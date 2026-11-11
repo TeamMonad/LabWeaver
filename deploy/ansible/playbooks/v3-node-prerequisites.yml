@@ -33,6 +33,8 @@
     - name: Reject a different runsc release
       ansible.builtin.assert:
         that: ["v3_lock.gvisor.version | regex_replace('^release-', '') in v3_runsc.stdout"]
+    - name: Install the distro TOML parser for retained Ubuntu Python 3.10
+      ansible.builtin.apt: {name: python3-toml, state: present}
     - name: Copy targeted runtime configuration helper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../files/v3-node-config.py"
@@ -43,7 +45,7 @@
       register: v3_runtime_config
       changed_when: "v3_runtime_config.stdout | trim == 'changed'"
     - name: Reload containerd only when its managed drop-in changed
-      ansible.builtin.systemd_service: {name: containerd, state: restarted}
+      ansible.builtin.systemd: {name: containerd, state: restarted}
       when: v3_runtime_config.changed
     - name: Verify handler in effective containerd config
       ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-node-config.py, verify-runtime]}
@@ -60,6 +62,8 @@
     - name: Restrict distribution to the authorized three nodes
       ansible.builtin.assert:
         that: ["ansible_host in ['49.52.27.63', '49.52.27.97', '49.52.27.158']"]
+    - name: Install the distro TOML parser for retained Ubuntu Python 3.10
+      ansible.builtin.apt: {name: python3-toml, state: present}
     - name: Copy targeted configuration helper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../files/v3-node-config.py"
@@ -82,7 +86,7 @@
       no_log: true
       changed_when: true
     - name: Reload CRI-O registry configuration without restarting model services
-      ansible.builtin.systemd_service: {name: crio, state: reloaded}
+      ansible.builtin.systemd: {name: crio, state: reloaded}
       when: ansible_host == '49.52.27.63'
     - name: Remove temporary credential transfer input
       ansible.builtin.file: {path: /var/tmp/lw-v3-registry.json, state: absent}

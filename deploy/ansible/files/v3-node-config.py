@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Ubuntu 22.04 retains Python 3.10.
+    import toml as tomllib
 
 HOST = 'harbor.labweaver.2018wzh.top'
 action = sys.argv[1]

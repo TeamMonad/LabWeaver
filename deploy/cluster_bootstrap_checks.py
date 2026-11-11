@@ -89,8 +89,16 @@ def verify(kubectl, get, apply, wait, private, stage, image):
     def project_ns(name, label):
         return {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': {'labweaver.io/stage': label, 'labweaver.io/project-id': str(project), 'pod-security.kubernetes.io/enforce': 'baseline'}}}
     def impersonate(verb, obj, denied=False):
-        cmd = ['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, verb, '-f', '-', '-o', 'json']
-        result = subprocess.run(cmd, input=json.dumps(obj).encode(), capture_output=True)
+        cmd = ['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, verb, '-f', '-']
+        body = obj
+        if verb == 'delete':
+            name = obj['metadata']['name']
+            uid = get('namespace', name)['metadata']['uid']
+            cmd += ['--raw=/api/v1/namespaces/' + name]
+            body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': uid}}
+        else:
+            cmd += ['-o', 'json']
+        result = subprocess.run(cmd, input=json.dumps(body).encode(), capture_output=True)
         if denied:
             if result.returncode == 0 or b'forbidden' not in result.stderr.lower():
                 raise ValueError('expected stage admission denial was not returned')
