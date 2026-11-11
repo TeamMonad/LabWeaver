@@ -43,8 +43,8 @@
     - name: Reject a different runsc release
       ansible.builtin.assert:
         that: ["v3_lock.gvisor.version | regex_replace('^release-', '') in v3_runsc.stdout"]
-    - name: Install the distro TOML parser for retained Ubuntu Python 3.10
-      ansible.builtin.apt: {name: python3-toml, state: present}
+    - name: Install locked distro TOML parser through the controller
+      ansible.builtin.include_tasks: ../tasks/v3-toml.yml
     - name: Copy targeted runtime configuration helper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../files/v3-node-config.py"
@@ -73,8 +73,8 @@
     - name: Restrict distribution to the authorized three nodes
       ansible.builtin.assert:
         that: ["ansible_host in ['49.52.27.63', '49.52.27.97', '49.52.27.158']"]
-    - name: Install the distro TOML parser for retained Ubuntu Python 3.10
-      ansible.builtin.apt: {name: python3-toml, state: present}
+    - name: Install locked distro TOML parser through the controller
+      ansible.builtin.include_tasks: ../tasks/v3-toml.yml
     - name: Copy targeted configuration helper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../files/v3-node-config.py"
