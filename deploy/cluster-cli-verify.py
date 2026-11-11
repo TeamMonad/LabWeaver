@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Exercise the deployed V0 using the real lw CLI; emit only object IDs and file hashes."""
 import argparse
 import hashlib
@@ -115,16 +115,19 @@ print(monthly.to_json())'''
         result['round2'] = second
         assert second['state'] == 'succeeded' and second['exitCode'] == 0, second
         paths = ['summary.csv', 'chart.png', 'report.md', 'monthly.csv', 'monthly-report.md', 'archive.zip']
+        files = {'input.csv': csv}
         for path in paths:
-            cli('files', 'get', sandbox, path, '--output', str(work / path))
-        result['workspaceFileSha256'] = {path: hashlib.sha256((work / path).read_bytes()).hexdigest() for path in paths}
-        assert (work / 'summary.csv').read_text().splitlines() == ['category,value', 'A,6.0', 'B,3.0']
-        assert (work / 'monthly.csv').read_text().splitlines() == ['month,value', '2026-01,2.0', '2026-02,7.0']
-        result['png'] = valid_png((work / 'chart.png').read_bytes())
-        assert 'A=6, B=3' in (work / 'report.md').read_text()
-        with zipfile.ZipFile(work / 'archive.zip') as archive:
+            target = Path(tempfile.mkdtemp(prefix='download-', dir=work)) / path
+            cli('files', 'get', sandbox, path, '--output', str(target))
+            files[path] = target
+        result['workspaceFileSha256'] = {path: hashlib.sha256(files[path].read_bytes()).hexdigest() for path in paths}
+        assert files['summary.csv'].read_text().splitlines() == ['category,value', 'A,6.0', 'B,3.0']
+        assert files['monthly.csv'].read_text().splitlines() == ['month,value', '2026-01,2.0', '2026-02,7.0']
+        result['png'] = valid_png(files['chart.png'].read_bytes())
+        assert 'A=6, B=3' in files['report.md'].read_text()
+        with zipfile.ZipFile(files['archive.zip']) as archive:
             for name in archive.namelist():
-                assert archive.read(name) == (work / name).read_bytes()
+                assert archive.read(name) == files[name].read_bytes()
         result['archiveMembersMatchSourceHashes'] = True
         exit7 = cli('exec', '--sandbox', sandbox, '--wait', '--', 'bash', '-lc', 'exit 7')
         result['exit7'] = exit7
@@ -149,7 +152,7 @@ print(monthly.to_json())'''
         result['artifacts'] = [{'artifactId': item['artifactId'], 'name': item['name'], 'sha256': item['sha256']} for item in published['items']]
         for artifact in published['items']:
             assert result['workspaceFileSha256'][artifact['name']] == artifact['sha256'], artifact
-            target = work / ('published-' + artifact['name'])
+            target = Path(tempfile.mkdtemp(prefix='download-', dir=work)) / artifact['name']
             cli('artifacts', 'download', artifact['artifactId'], '--output', str(target))
             assert hashlib.sha256(target.read_bytes()).hexdigest() == artifact['sha256'], artifact
     result['passed'] = True

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Verify the applied V0 portal and TLS/OIDC boundary without logging cookies or state."""
 import json
 import os

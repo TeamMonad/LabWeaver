@@ -9,6 +9,7 @@
       ansible.builtin.command:
         argv:
           - python3
+          - -I
           - "{{ playbook_dir }}/../../cluster-bootstrap.py"
           - ingress
           - --stage

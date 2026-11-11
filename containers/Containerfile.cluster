@@ -48,14 +48,14 @@ WORKDIR /workspace
 COPY . .
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-RUN cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl && python3 containers/cluster-test-inventory.py /tmp/cargo-tests.jsonl
+RUN cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl && python3 -I containers/cluster-test-inventory.py /tmp/cargo-tests.jsonl
 RUN cargo build --release --locked -p persistence --bin lw-migrate && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
 # Keep all sources, migrations, fixtures and package directories at their original /workspace paths.
 RUN chmod -R a+rX /workspace && mkdir -p /home/runner && chown 1000:1000 /home/runner
 FROM test-build AS test-runner
 ENV HOME=/home/runner
 USER 1000:1000
-ENTRYPOINT ["python3", "/workspace/containers/cluster-tests.py"]
+ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py"]
 FROM ${RUST_BUILDER} AS migration
 WORKDIR /workspace
 COPY . .
@@ -86,4 +86,4 @@ RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate && pnp
 RUN mkdir -p /home/runner && chown -R 1000:1000 /workspace/web /home/runner
 ENV HOME=/tmp/runner
 USER 1000:1000
-ENTRYPOINT ["python3", "/workspace/containers/cluster-tests.py", "web"]
+ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py", "web"]

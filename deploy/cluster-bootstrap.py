@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import tempfile
 
 import yaml
 # Upstream CRD enums contain plain '=' scalars; PyYAML's YAML 1.1 value resolver
@@ -28,6 +29,7 @@ import yaml
 yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.construct_scalar)
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'deploy'))
 REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
@@ -147,14 +149,21 @@ def wait(kind, name, ns, condition='Ready', timeout='10m'):
     kubectl('-n', ns, 'wait', kind + '/' + name, '--for=condition=' + condition, '--timeout=' + timeout)
 
 def download(url, digest, filename):
-    path = private / filename
-    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest.removeprefix('sha256:'):
-        with urllib.request.urlopen(url, timeout=120) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != digest.removeprefix('sha256:'):
-            raise ValueError('upstream archive checksum mismatch')
-        path.write_bytes(data)
-        path.chmod(0o600)
+    pointer = private / (filename + '.locator.json')
+    if pointer.exists():
+        record = json.loads(private_file(pointer).read_text())
+        path = private_file(record['path'])
+        if record['url'] == url and record['sha256'] == digest and hashlib.sha256(path.read_bytes()).hexdigest() == digest.removeprefix('sha256:'):
+            return path
+    directory = Path(tempfile.mkdtemp(prefix='download-', dir=private))
+    path = directory / filename
+    with urllib.request.urlopen(url, timeout=120) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != digest.removeprefix('sha256:'):
+        raise ValueError('upstream archive checksum mismatch')
+    path.write_bytes(data)
+    path.chmod(0o600)
+    save(pointer, {'url': url, 'sha256': digest, 'path': str(path)})
     return path
 
 def helm(release, chart, ns, values):
@@ -646,7 +655,7 @@ elif args.action == 'stage':
         forward.terminate()
         forward.wait(timeout=10)
     secret('lw-artifact-store', NS, {'access-key': account['s3Access'], 'secret-key': account['s3Secret'], 'bucket': 'artifacts', 'endpoint': 'https://minio.' + NS + '.svc:9000'})
-    run([sys.executable, str(ROOT / 'deploy/cluster-bootstrap.py'), 's3-cors', '--stage', STAGE, '--config', str(args.config)])
+    run([sys.executable, '-I', str(ROOT / 'deploy/cluster-bootstrap.py'), 's3-cors', '--stage', STAGE, '--config', str(args.config)])
     robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
     secret('harbor-pull', NS, {'.dockerconfigjson': json.dumps({'auths': {REGISTRY: {'auth': base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()}}})}, 'kubernetes.io/dockerconfigjson')
     # Register realm, clients, service audiences, and initial admin through HTTPS Keycloak Admin API.

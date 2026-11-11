@@ -13,17 +13,17 @@
           - lookup('ansible.builtin.env', 'KUBECONFIG') | length > 0
     - name: Validate completed authoritative cleanup
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", prepare, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", prepare, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
     - name: Reconcile Cilium node CIDR matching and verify connectivity
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", cilium, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", cilium, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
     - name: Reconcile locked shared operators
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", operators, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", operators, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
 
@@ -40,16 +40,16 @@
   tasks:
     - name: Reconcile shared identity
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", identity, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", identity, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
     - name: Reconcile isolated stage dependencies and realm
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", stage, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", stage, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
     - name: Verify registry OIDC runtime metrics and stage isolation
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", verify, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", verify, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true

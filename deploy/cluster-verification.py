@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Provision dev/test verification inputs through real Supervisor APIs after deployment.
 
 No principal, project UUID, consumer record, client secret or cluster is invented.

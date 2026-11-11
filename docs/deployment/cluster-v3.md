@@ -330,7 +330,7 @@ stage relabel/绑定另一个 SA/抢占生产 Lease 前缀拒绝，以及自身 
 不向测试容器发 admin kubeconfig，不触碰测试/生产对象，不把 dry-run 声称为实体部署。
 该 case 与 Rust 用例一起计入真实 passed/failed 统计，保留 Namespace UID 供核对。
 
-首次业务 apply 成功后，operator 运行 `python3 deploy/cluster-verification.py
+首次业务 apply 成功后，operator 运行 `python3 -I deploy/cluster-verification.py
 --stage dev --seed-profile`，通过真实管理员 API 用 If-Match/幂等键固定 python-data
 运行镜像，并创建真实 consumer，将凭据写验证 Secret；CLI consumer 凭据仅写
 bootstrap 的私有目录 `cli-consumer-dev.json`（0600），不会打印秘密。
@@ -344,7 +344,13 @@ CLI 手动脚本先核对真实 workspace 文件的 CSV/PNG/ZIP 与执行退出/
 再发布和下载工件。workspace 文件读取与工件下载分别记录，后者失败会明确令整个
 scenario 失败；不会把内部文件 API 成功冒充公共工件 302 下载成功。
 
-dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 deploy/cluster-portal-check.py`，
+dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 -I deploy/cluster-portal-check.py`，
 以正常 CA/SAN 校验检查真实门户文档、sandbox runtime-config、到对应 Keycloak realm
 的登录重定向及六个应用进程的 Pod Ready/UID/imageID。输出不包含 Cookie、OIDC state
 或完整认证 query；它不创建业务资源，不替代后续真实登录/CLI/集群 suite。
+
+所有上游下载均视为不可信数据：每份新下载在保护目录下独立的新建空目录中落盘，
+校验唯一版本锁 SHA-256/digest 后才供 Helm/二进制等消费者使用；缓存 locator 与
+手写脚本留在下载目录外。绝不从下载目录启动解释器/构建工具。读取下载内容的
+Python 使用 `python3 -I`，只有受信任的仓库 helper 目录被显式加入导入路径；
+CLI 每次下载也使用独立目录，不把工件、脚本或输入 CSV 混在同一目录。

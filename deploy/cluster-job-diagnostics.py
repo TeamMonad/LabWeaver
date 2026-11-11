@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Collect stage Job evidence without putting migration credentials in terminal output."""
 import argparse
 import base64

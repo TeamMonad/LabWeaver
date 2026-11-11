@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Stamp only bootstrap ownership; Helm remains the sole owner of dependency specs."""
 import sys
 import yaml

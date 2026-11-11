@@ -557,6 +557,7 @@ fn apply(
     helm(root, stage, "labweaver-foundation", None)?;
     template_step(root, stage, "s3-cors")?;
     run_command(command(root, "python3").args([
+        "-I",
         "deploy/cluster-bootstrap.py",
         "service-configs",
         "--stage",
@@ -575,7 +576,7 @@ fn apply(
         stage,
         manifest,
         "migration",
-        &["python3", "/workspace/containers/cluster-migrate.py"],
+        &["python3", "-I", "/workspace/containers/cluster-migrate.py"],
         900,
         false,
     )?;
@@ -586,6 +587,7 @@ fn apply(
 }
 fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError> {
     run_command(command(root, "python3").args([
+        "-I",
         "deploy/cluster-bootstrap.py",
         action,
         "--stage",
@@ -799,6 +801,7 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             stage.allow_test()?;
             let m = load_manifest(&root, stage)?;
             run_command(command(&root, "python3").args([
+                "-I",
                 "deploy/cluster-verification.py",
                 "--stage",
                 stage.name(),
@@ -815,6 +818,7 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
                 kind,
                 &[
                     "python3",
+                    "-I",
                     "/workspace/containers/cluster-tests.py",
                     suite.name(),
                 ],
@@ -827,7 +831,7 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             stage,
             &load_manifest(&root, stage)?,
             "smoke",
-            &["python3", "/workspace/containers/cluster-smoke.py"],
+            &["python3", "-I", "/workspace/containers/cluster-smoke.py"],
             600,
             true,
         ),

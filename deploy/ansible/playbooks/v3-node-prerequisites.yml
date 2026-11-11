@@ -102,7 +102,7 @@
       changed_when: "v3_registry_config.stdout | trim == 'changed'"
     - name: Activate CRI registry bypass only through the two-minute preservation gate
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", cri-restart, --node, "{{ ansible_host }}", --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", cri-restart, --node, "{{ ansible_host }}", --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       delegate_to: localhost
       become: false
       no_log: true
@@ -150,5 +150,5 @@
       loop: "{{ v3_nodes.results }}"
     - name: Reconcile RuntimeClass through the UID-fenced bootstrap helper
       ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", runtimeclass, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", runtimeclass, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       changed_when: true
