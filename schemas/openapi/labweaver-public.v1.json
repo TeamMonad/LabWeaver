@@ -932,6 +932,53 @@
         "description": "Stable machine-readable diagnostic code.\n\nConsumers must treat an unknown `LW_*` code as blocking. The newtype is intentionally open so\nadditive diagnostics do not force a wire-version change.",
         "type": "string"
       },
+      "DirectoryUser": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subjectId",
+          "username",
+          "displayName"
+        ],
+        "type": "object"
+      },
+      "DirectoryUserList": {
+        "items": {
+          "$ref": "#/components/schemas/DirectoryUser"
+        },
+        "title": "Array_of_DirectoryUser",
+        "type": "array"
+      },
+      "EffectiveProjectRole": {
+        "description": "Caller-specific role; platform administration is not a stored membership.",
+        "enum": [
+          "owner",
+          "editor",
+          "viewer",
+          "platform_admin"
+        ],
+        "type": "string"
+      },
       "EgressEndpoint": {
         "additionalProperties": false,
         "properties": {
@@ -2962,6 +3009,9 @@
               "null"
             ]
           },
+          "effectiveRole": {
+            "$ref": "#/components/schemas/EffectiveProjectRole"
+          },
           "id": {
             "$ref": "#/components/schemas/ProjectId"
           },
@@ -2977,6 +3027,7 @@
         },
         "required": [
           "id",
+          "effectiveRole",
           "name",
           "billingProjectId",
           "revision",
@@ -3702,6 +3753,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "consumerId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "createdAt": {
             "$ref": "#/components/schemas/UtcTimestamp"
           },
@@ -3734,6 +3792,9 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "issuer": {
+            "type": "string"
           },
           "lastActivityAt": {
             "$ref": "#/components/schemas/UtcTimestamp"
@@ -3786,6 +3847,15 @@
           "statusUrl": {
             "type": "string"
           },
+          "subjectId": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "workspaceReset": {
             "type": "boolean"
           }
@@ -3793,6 +3863,8 @@
         "required": [
           "sandboxId",
           "projectId",
+          "subjectId",
+          "issuer",
           "clusterId",
           "externalSessionId",
           "status",
@@ -5814,6 +5886,66 @@
         ],
         "tags": [
           "Experiment"
+        ]
+      }
+    },
+    "/api/v1/directory/users": {
+      "get": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "searchDirectoryUsers",
+        "parameters": [
+          {
+            "description": "Realm user search; platform administrators or owners of a current project only. At most 50 results.",
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUserList"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bffSession": []
+          },
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
         ]
       }
     },
@@ -10112,6 +10244,32 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxStatus"
+            }
+          },
+          {
+            "description": "Only platform administrators may filter another subject; otherwise must equal the verified subject.",
+            "in": "query",
+            "name": "subjectId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11058,7 +11216,7 @@
                 }
               }
             },
-            "description": "Authoritative Resource result"
+            "description": "Directory/text JSON, or raw bytes when view=content"
           },
           "400": {
             "$ref": "#/components/responses/Problem"

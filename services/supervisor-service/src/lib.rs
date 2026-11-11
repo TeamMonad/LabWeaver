@@ -1,6 +1,7 @@
 //! Supervisor project, membership, consumer and operation authority.
 #![allow(clippy::missing_errors_doc, missing_docs)]
 pub mod api;
+pub mod directory;
 pub mod identity;
 pub mod keycloak;
 mod mutations;

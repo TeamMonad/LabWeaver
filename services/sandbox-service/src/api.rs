@@ -466,7 +466,7 @@ async fn get_sandbox(
 async fn list_sandboxes(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<Context>,
-    Query(q): Query<ListQuery>,
+    Query(q): Query<contracts::sandbox::SandboxListQuery>,
 ) -> Result<Json<contracts::platform::Page<contracts::sandbox::Sandbox>>, Error> {
     let mut projects = Vec::new();
     let mut cursor: Option<String> = None;

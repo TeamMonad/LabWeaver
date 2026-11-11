@@ -100,6 +100,10 @@ pub enum SandboxStatus {
 pub struct Sandbox {
     pub sandbox_id: Uuid,
     pub project_id: Uuid,
+    pub subject_id: String,
+    pub issuer: String,
+    pub consumer_id: Option<Uuid>,
+    pub tenant_id: Option<String>,
     pub cluster_id: Uuid,
     pub external_session_id: String,
     pub status: SandboxStatus,
@@ -119,6 +123,17 @@ pub struct Sandbox {
     pub created_at: UtcTimestamp,
     pub failure: Option<serde_json::Value>,
 }
+/// Filters are intersected with current permissions on every keyset page.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u16>,
+    pub project_id: Option<Uuid>,
+    pub status: Option<SandboxStatus>,
+    pub subject_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenewSandbox {

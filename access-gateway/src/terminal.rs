@@ -17,6 +17,23 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+/// Established connection identity is missing or expired; obtain a new handoff.
+pub const CLOSE_UNAUTHENTICATED: u16 = 4401;
+/// Current project/scenario permission no longer permits terminal input.
+pub const CLOSE_FORBIDDEN: u16 = 4403;
+/// Terminal or owning resource is gone; reconnecting this ID cannot restore it.
+pub const CLOSE_GONE: u16 = 4404;
+
+#[must_use]
+pub fn close_code(status: StatusCode) -> u16 {
+    match status {
+        StatusCode::UNAUTHORIZED => CLOSE_UNAUTHENTICATED,
+        StatusCode::FORBIDDEN => CLOSE_FORBIDDEN,
+        StatusCode::NOT_FOUND | StatusCode::GONE => CLOSE_GONE,
+        _ => 1011,
+    }
+}
+
 fn cookie_name(id: Uuid) -> String {
     format!("__Host-labweaver_terminal_{}", id.simple())
 }
@@ -174,16 +191,22 @@ async fn bridge(
     let Ok(context) = ticket.credentials.headers() else {
         return;
     };
+    let mut close = None;
+    let bearer_headers = browser::bearer(&ticket.credentials.token).ok();
     loop {
         tokio::select! {
             _=checks.tick()=> {
-                if ticket.session_id.is_some() {
-                    match browser::authenticate(&app,&headers,&Method::GET).await {
-                        Ok(current) if current.session.as_ref().is_some_and(|s|Some(s.id)==ticket.session_id)=>identity=current,
-                        _=>break,
-                    }
+                let auth_headers = if ticket.session_id.is_some() { Some(&headers) } else { bearer_headers.as_ref() };
+                let Some(auth_headers) = auth_headers else { close=Some(CLOSE_UNAUTHENTICATED); break; };
+                match browser::authenticate(&app,auth_headers,&Method::GET).await {
+                    Ok(current) if current.caller.issuer==identity.caller.issuer
+                        && current.caller.claims.sub==identity.caller.claims.sub
+                        && current.caller.client_id()==identity.caller.client_id()
+                        && (ticket.session_id.is_none() || current.session.as_ref().is_some_and(|s|Some(s.id)==ticket.session_id))=>identity=current,
+                    Ok(_)=>{close=Some(CLOSE_UNAUTHENTICATED);break;}
+                    Err(error)=>{close=Some(close_code(error.0));break;}
                 }
-                if authorize(&app,id,&identity.caller,&context).await.is_err() {break;}
+                if let Err(error)=authorize(&app,id,&identity.caller,&context).await {close=Some(close_code(error.0));break;}
             }
             message=browser_source.next()=> {
                 let outgoing=match message {
@@ -204,11 +227,32 @@ async fn bridge(
                     Some(Ok(UpstreamMessage::Text(text)))=>Message::Text(text.as_str().into()),
                     Some(Ok(UpstreamMessage::Ping(bytes)))=>{if !send(&mut resource_sink,UpstreamMessage::Pong(bytes)).await {break;} continue;}
                     Some(Ok(UpstreamMessage::Pong(_)|UpstreamMessage::Frame(_)))=>continue,
-                    _=>break,
+                    Some(Ok(UpstreamMessage::Close(frame)))=> {
+                        close=Some(frame.map_or(CLOSE_GONE, |frame| match u16::from(frame.code) { 4401|4403|4404=>u16::from(frame.code), 1000|1001=>CLOSE_GONE, _=>1011 }));
+                        break;
+                    }
+                    Some(Err(_))=>{close=Some(1011);break;}
+                    None=>{close=Some(CLOSE_GONE);break;}
                 };
                 if !send(&mut browser_sink,outgoing).await {break;}
             }
         }
+    }
+    if let Some(code) = close {
+        let reason = match code {
+            CLOSE_UNAUTHENTICATED => "unauthenticated",
+            CLOSE_FORBIDDEN => "forbidden",
+            CLOSE_GONE => "gone",
+            _ => "upstream_unavailable",
+        };
+        send(
+            &mut browser_sink,
+            Message::Close(Some(axum::extract::ws::CloseFrame {
+                code,
+                reason: reason.into(),
+            })),
+        )
+        .await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), resource_sink.close()).await;
     let _ = tokio::time::timeout(Duration::from_secs(1), browser_sink.close()).await;

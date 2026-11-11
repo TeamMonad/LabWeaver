@@ -81,6 +81,7 @@ async fn fixture(pool: sqlx::PgPool) -> TestResult<Arc<State>> {
             .with_no_client_auth(),
     );
     Ok(Arc::new(State {
+        web_http: config.web.client().map_err(|e| e.to_string())?,
         config,
         pool,
         keys,

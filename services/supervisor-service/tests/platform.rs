@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 struct Fixture {
     app: Router,
+    keys: auth::KeyRing,
     a: String,
     b: String,
     admin: String,
@@ -59,7 +60,7 @@ impl Fixture {
                 5,
                 TransportSecurityMode::Strict,
             )?,
-            http,
+            http.clone(),
         )
         .await?;
         let a = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
@@ -71,9 +72,25 @@ impl Fixture {
             HeaderValue::from_str(&format!("Bearer {b}"))?,
         );
         let subject_b = callers.authenticate(&headers).await?.claims.sub;
+        let directory = supervisor_service::directory::Directory {
+            http: http.clone(),
+            tokens: service_tokens(
+                &http,
+                &issuer,
+                "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
+                "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
+            )
+            .await?,
+            admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            issuer: issuer.clone(),
+        };
+        let keys = test_keys()?;
         Ok(Self {
+            keys: keys.clone(),
             app: router(Arc::new(ApiState {
                 store: Store { pool },
+                credential_keys: keys,
+                directory,
                 callers,
                 services,
                 interactive_clients: clients,
@@ -251,4 +268,118 @@ async fn ordinary_user_cannot_override_tenant_or_subject() -> TestResult {
         Ok(())
     })
     .await
+}
+
+fn test_keys() -> TestResult<auth::KeyRing> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut bytes);
+    Ok(auth::KeyRing::parse(
+        "test".into(),
+        &format!(
+            "test:{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        ),
+    )?)
+}
+
+async fn service_tokens(
+    http: &reqwest::Client,
+    issuer: &str,
+    client: &str,
+    secret_file: &str,
+) -> TestResult<auth::ServiceTokenClient> {
+    Ok(auth::ServiceTokenClient::discover(
+        auth::ServiceTokenClientConfig::new(
+            issuer,
+            std::env::var(client)?,
+            std::fs::read_to_string(std::env::var(secret_file)?)?
+                .trim()
+                .into(),
+            "realm-management".into(),
+            BTreeSet::new(),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?)
+}
+
+#[tokio::test]
+async fn directory_requires_current_project_owner_or_platform_admin() -> TestResult {
+    support::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (status, _) = f.request(&f.b, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let project = f.create("directory-owner", "directory-owner").await?;
+        let path = format!("/api/v1/projects/{}/members", project["id"].as_str().ok_or("project ID")?);
+        f.request(&f.a, "POST", &path, Some("directory-editor"), None, json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"editor"})).await?;
+        let (status, _) = f.request(&f.b, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for token in [&f.a, &f.admin] {
+            let (status, users) = f.request(token, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
+            assert_eq!(status, StatusCode::OK);
+            let users = users.as_array().ok_or("directory array")?;
+            assert!(users.len() <= 50);
+            for user in users { assert_eq!(user["issuer"], f.issuer); assert!(user["subjectId"].is_string()); assert!(user["username"].is_string()); }
+        }
+        sqlx::query("UPDATE platform.memberships SET role='viewer' WHERE project_id=$1 AND issuer=$2 AND subject_id<>$3").bind(Uuid::parse_str(project["id"].as_str().ok_or("ID")?)?).bind(&f.issuer).bind(&f.subject_b).execute(&pool).await?;
+        let (status, _) = f.request(&f.a, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
+    use std::os::unix::fs::DirBuilderExt;
+    support::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+        let directory = std::env::temp_dir().join(format!("lw-credentials-{}", Uuid::now_v7()));
+        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let admin = supervisor_service::keycloak::KeycloakAdmin {
+            tokens: service_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
+            http, admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            credential_directory: directory.clone(), credential_keys: f.keys.clone(),
+        };
+        admin.validate()?;
+        let project = f.create("secret-delivery", "secret-project").await?;
+        let (status, accepted) = f.request(&f.admin, "POST", "/api/v1/admin/clients", Some("secret-client"), None,
+            json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["python-data"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true})).await?;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let path = accepted["statusUrl"].as_str().ok_or("status URL")?;
+        let (_, pending) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
+        assert!(pending["result"]["clientSecret"].is_null());
+        assert!(admin.tick(&pool).await?);
+        let (_, first) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
+        assert_eq!(first["status"], "succeeded");
+        let first_secret = first["result"]["clientSecret"].as_str().ok_or("first delivery missing secret")?;
+        assert!(!first_secret.is_empty());
+        let consumer = first["result"]["consumerId"].as_str().ok_or("consumer ID")?;
+        let (_, second) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
+        assert!(second["result"].get("clientSecret").is_none());
+        let file: Value = serde_json::from_slice(&std::fs::read(first["result"]["credentialFile"].as_str().ok_or("credentialFile")?)?)?;
+        // Do not let assertion diagnostics print real client secrets.
+        let credential_file_matches = file["clientSecret"].as_str() == Some(first_secret);
+        assert!(credential_file_matches);
+        let (status, rotate) = f.request(&f.admin,"POST",&format!("/api/v1/admin/clients/{consumer}/rotate"),Some("secret-rotate"),None,Value::Null).await?;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(admin.tick(&pool).await?);
+        let path = rotate["statusUrl"].as_str().ok_or("rotate status URL")?;
+        let (a,b) = tokio::join!(f.request(&f.admin,"GET",path,None,None,Value::Null),f.request(&f.admin,"GET",path,None,None,Value::Null));
+        let a=a?.1; let b=b?.1;
+        assert_ne!(a["result"].get("clientSecret").is_some(), b["result"].get("clientSecret").is_some());
+        let delivered = a["result"]["clientSecret"].as_str().or_else(|| b["result"]["clientSecret"].as_str()).ok_or("rotation secret missing")?;
+        let secret_changed = delivered != first_secret;
+        assert!(secret_changed);
+        let (purged, delivered_at):(bool,bool)=sqlx::query_as("SELECT credential_ciphertext IS NULL AND credential_key_id IS NULL,credential_delivered_at IS NOT NULL FROM platform.operations WHERE operation_id=$1").bind(Uuid::parse_str(rotate["operationId"].as_str().ok_or("operation ID")?)?).fetch_one(&pool).await?;
+        assert!(purged && delivered_at);
+        f.request(&f.admin,"DELETE",&format!("/api/v1/admin/clients/{consumer}"),Some("secret-disable"),None,Value::Null).await?;
+        assert!(admin.tick(&pool).await?);
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }).await
 }

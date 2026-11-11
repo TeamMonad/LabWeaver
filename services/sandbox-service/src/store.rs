@@ -27,6 +27,12 @@ pub fn session(row: &PgRow) -> Result<Sandbox, Error> {
     Ok(Sandbox {
         sandbox_id: id,
         project_id: row.try_get("project_id")?,
+        subject_id: row.try_get("subject_id")?,
+        issuer: row.try_get("issuer")?,
+        consumer_id: row.try_get("consumer_id")?,
+        tenant_id: row
+            .try_get::<Option<String>, _>("tenant_id")?
+            .filter(|s| !s.is_empty()),
         cluster_id: row.try_get("cluster_id")?,
         external_session_id: row.try_get("external_session_id")?,
         status: serde_json::from_value(json!(status))?,
@@ -62,16 +68,30 @@ impl Store {
         &self,
         actor: &Actor,
         projects: &[Uuid],
-        query: &ListQuery,
+        query: &contracts::sandbox::SandboxListQuery,
     ) -> Result<Page<Sandbox>, Error> {
-        let limit = query.limit().map_err(Error::invalid)?;
+        if !actor.admin
+            && query
+                .subject_id
+                .as_deref()
+                .is_some_and(|subject| subject != actor.subject)
+        {
+            return Err(Error::forbidden());
+        }
+        let limit = ListQuery {
+            cursor: None,
+            limit: query.limit,
+        }
+        .limit()
+        .map_err(Error::invalid)?;
         let cursor = query
             .cursor
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        let rows=sqlx::query("SELECT * FROM sandbox.sessions WHERE project_id=ANY($1) AND ($2 OR (binding_consumer=$3 AND binding_tenant=$4 AND subject_id=$5)) AND ($6::timestamptz IS NULL OR (created_at,id)<($6,$7)) ORDER BY created_at DESC,id DESC LIMIT $8")
-            .bind(projects).bind(actor.consumer.is_none()).bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(cursor.as_ref().map(|c| c.created_at.get())).bind(cursor.as_ref().map(|c| c.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
+        let status = query.status.map(serde_json::to_value).transpose()?;
+        let rows=sqlx::query("SELECT * FROM sandbox.sessions WHERE project_id=ANY($1) AND ($2 OR (binding_consumer=$3 AND binding_tenant=$4 AND subject_id=$5)) AND ($6::timestamptz IS NULL OR (created_at,id)<($6,$7)) AND ($9::uuid IS NULL OR project_id=$9) AND ($10::text IS NULL OR status=$10) AND ($11::text IS NULL OR subject_id=$11) ORDER BY created_at DESC,id DESC LIMIT $8")
+            .bind(projects).bind(actor.consumer.is_none()).bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(cursor.as_ref().map(|c| c.created_at.get())).bind(cursor.as_ref().map(|c| c.id)).bind(i64::from(limit)+1).bind(query.project_id).bind(status.as_ref().and_then(Value::as_str)).bind(&query.subject_id).fetch_all(&self.pool).await?;
         let items = rows
             .iter()
             .take(usize::from(limit))

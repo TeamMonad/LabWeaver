@@ -141,6 +141,21 @@ impl Change {
     }
 }
 impl Store {
+    pub async fn authorize_directory(&self, actor: &Actor) -> Result<(), Error> {
+        if actor.admin {
+            return Ok(());
+        }
+        if actor.consumer_id.is_some() {
+            return Err(Error::forbidden());
+        }
+        let owner: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.memberships m JOIN platform.projects p ON p.id=m.project_id WHERE m.issuer=$1 AND m.subject_id=$2 AND m.role='owner')")
+            .bind(&actor.issuer).bind(&actor.subject).fetch_one(&self.pool).await?;
+        if owner {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        }
+    }
     pub async fn change(
         &self,
         actor: &Actor,
@@ -217,12 +232,14 @@ impl Store {
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
         let mut tx = self.pool.begin().await?;
         authorize(&mut tx, actor, id, false).await?;
-        let row = sqlx::query("SELECT * FROM platform.projects WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let row = sqlx::query("SELECT p.*,CASE WHEN $2 THEN 'platform_admin' WHEN p.id=$5 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) END AS effective_role FROM platform.projects p WHERE p.id=$1")
+            .bind(id).bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project)
+            .fetch_one(&mut *tx).await?;
         tx.commit().await?;
-        project(&row)
+        project(
+            &row,
+            serde_json::from_value(json!(row.try_get::<String, _>("effective_role")?))?,
+        )
     }
     pub async fn list_projects(
         &self,
@@ -235,9 +252,17 @@ impl Store {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        let rows=sqlx::query("SELECT p.* FROM platform.projects p WHERE ($1 OR p.id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3)) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7")
+        let rows=sqlx::query("SELECT p.*,CASE WHEN $1 THEN 'platform_admin' WHEN p.id=$4 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3) END AS effective_role FROM platform.projects p WHERE ($1 OR p.id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3)) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7")
             .bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
-        let mut items = rows.iter().map(project).collect::<Result<Vec<_>, _>>()?;
+        let mut items = rows
+            .iter()
+            .map(|row| {
+                project(
+                    row,
+                    serde_json::from_value(json!(row.try_get::<String, _>("effective_role")?))?,
+                )
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         let more = items.len() > usize::from(limit);
         items.truncate(usize::from(limit));
         let next_cursor = if more {
@@ -330,10 +355,16 @@ impl Store {
                 .ok_or_else(Error::not_found)?,
         )
     }
-    pub async fn get_operation(&self, actor: &Actor, id: Uuid) -> Result<PlatformOperation, Error> {
-        let row = sqlx::query("SELECT * FROM platform.operations WHERE operation_id=$1")
+    pub async fn get_operation(
+        &self,
+        actor: &Actor,
+        id: Uuid,
+        keys: &auth::KeyRing,
+    ) -> Result<PlatformOperation, Error> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query("SELECT * FROM platform.operations WHERE operation_id=$1 FOR UPDATE")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(Error::not_found)?;
         let project_id: Option<Uuid> = row.try_get("project_id")?;
@@ -356,6 +387,37 @@ impl Store {
         } else {
             require_admin(actor)?;
         }
+        let mut result: Option<Value> = row.try_get("result")?;
+        if actor.admin
+            && row.try_get::<String, _>("status")? == "succeeded"
+            && row.try_get::<String, _>("actor_issuer")? == actor.issuer
+            && row.try_get::<String, _>("actor")? == actor.subject
+            && row.try_get::<String, _>("client_id")? == actor.client_id
+            && let Some(payload) = row.try_get::<Option<Vec<u8>>, _>("credential_ciphertext")?
+        {
+            let key_id: String = row.try_get("credential_key_id")?;
+            let secret = keys
+                .decrypt(
+                    &auth::crypto::EncryptedValue { payload, key_id },
+                    id.as_bytes(),
+                )
+                .map_err(|_| {
+                    Error::new(
+                        http::StatusCode::SERVICE_UNAVAILABLE,
+                        "capability_unavailable",
+                        "Credential decryption failed",
+                    )
+                })?;
+            let secret = String::from_utf8(secret)
+                .map_err(|_| Error::invalid("Invalid encrypted credential"))?;
+            result
+                .as_mut()
+                .ok_or_else(|| Error::invalid("Missing credential result"))?["clientSecret"] =
+                json!(secret);
+            sqlx::query("UPDATE platform.operations SET credential_ciphertext=NULL,credential_key_id=NULL,credential_delivered_at=clock_timestamp() WHERE operation_id=$1")
+                .bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         Ok(PlatformOperation {
             operation_id: OperationId::from_str(&id.to_string())
                 .map_err(|_| Error::invalid("Invalid operation ID"))?,
@@ -365,7 +427,7 @@ impl Store {
             object_id: row.try_get("object_id")?,
             action: row.try_get("action")?,
             status: serde_json::from_value(json!(row.try_get::<String, _>("status")?))?,
-            result: row.try_get("result")?,
+            result,
             created_at: timestamp(row.try_get("created_at")?)?,
         })
     }
@@ -548,8 +610,12 @@ fn project_id_from_uuid(id: Uuid) -> Result<ProjectId, Error> {
 fn timestamp(value: time::OffsetDateTime) -> Result<UtcTimestamp, Error> {
     UtcTimestamp::from_utc(value).map_err(|_| Error::invalid("Invalid stored UTC timestamp"))
 }
-pub(crate) fn project(row: &PgRow) -> Result<Project, Error> {
+pub(crate) fn project(
+    row: &PgRow,
+    effective_role: contracts::platform::EffectiveProjectRole,
+) -> Result<Project, Error> {
     Ok(Project {
+        effective_role,
         id: project_id_from_uuid(row.try_get("id")?)?,
         name: row.try_get("name")?,
         description: row.try_get("description")?,
