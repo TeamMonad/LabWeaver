@@ -2145,6 +2145,7 @@ fn openapi(surface: ApiSurface) -> Result<Value, GenerationError> {
     crate::platform_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
     crate::resource_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
     crate::experiment_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
+    crate::sandbox_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
     let document = <utoipa::openapi::OpenApi as serde::Deserialize>::deserialize(&value)
         .map_err(|error| {
             let invalid = value["components"]["schemas"].as_object().and_then(|schemas| {

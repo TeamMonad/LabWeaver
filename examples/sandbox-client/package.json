@@ -1,0 +1,10 @@
+{
+  "name": "@labweaver/sandbox-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "lw": "dist/main.js" },
+  "scripts": { "build": "tsc -p tsconfig.json" },
+  "dependencies": { "@labweaver/client-sdk": "file:../../packages/client-sdk" },
+  "devDependencies": { "@types/node": "22.19.0", "typescript": "5.9.3" }
+}

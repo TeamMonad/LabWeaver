@@ -236,6 +236,18 @@ export type CreateResource = {
 };
 
 /**
+ * CreateSandbox
+ */
+export type CreateSandbox = {
+    clusterId?: string | null;
+    externalSessionId: string;
+    idleTimeoutSeconds?: number | null;
+    maxLifetimeSeconds?: number | null;
+    profile: string;
+    projectId?: string | null;
+};
+
+/**
  * CreateTerminal
  */
 export type CreateTerminal = {
@@ -1023,6 +1035,13 @@ export type Release = {
     version: number;
 };
 
+/**
+ * RenewSandbox
+ */
+export type RenewSandbox = {
+    idleTimeoutSeconds?: number | null;
+};
+
 export type Resource = {
     billingProjectId: string;
     clusterId: string;
@@ -1126,6 +1145,124 @@ export type ResultArtifact = {
  * Monotonic aggregate revision. Zero is never a persisted revision.
  */
 export type Revision = number;
+
+export type Sandbox = {
+    clusterId: string;
+    createdAt: UtcTimestamp;
+    effectiveProfile: SandboxProfile;
+    externalSessionId: string;
+    failure?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    generation: number;
+    idleExpiresAt: UtcTimestamp;
+    idleTimeoutSeconds: number;
+    lastActivityAt: UtcTimestamp;
+    maxExpiresAt: UtcTimestamp;
+    observedAt?: UtcTimestamp | null;
+    operationId: string;
+    previousSandboxId?: string | null;
+    projectId: string;
+    resourceId?: string | null;
+    resourceStatus: string;
+    sandboxId: string;
+    status: SandboxStatus;
+    statusUrl: string;
+    workspaceReset: boolean;
+};
+
+/**
+ * Sandbox may durably queue an execution before Resource has allocated its ID.
+ */
+export type SandboxExecution = {
+    argv?: Array<string> | null;
+    cancelReason?: CancelReason | null;
+    cancelRequested: boolean;
+    createdAt: UtcTimestamp;
+    cwd: string;
+    diagnosticCode?: string | null;
+    executionId: string;
+    exitCode?: number | null;
+    finishedAt?: UtcTimestamp | null;
+    operationId?: string | null;
+    outputAvailable: boolean;
+    resourceId?: string | null;
+    shell?: string | null;
+    startedAt?: UtcTimestamp | null;
+    state: ExecutionState;
+    stderr: OutputPreview;
+    stdout: OutputPreview;
+    timeoutSeconds: number;
+};
+
+/**
+ * Page
+ */
+export type SandboxExecutionPage = {
+    items: Array<SandboxExecution>;
+    nextCursor?: string | null;
+};
+
+/**
+ * SandboxOperation
+ */
+export type SandboxOperation = {
+    action: string;
+    actor: string;
+    actorIssuer: string;
+    billingProjectId?: string | null;
+    clientId: string;
+    createdAt: UtcTimestamp;
+    intent: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    objectId: string;
+    operationId: string;
+    projectId?: string | null;
+    result?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    scope?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    status: OperationStatus;
+};
+
+/**
+ * Page
+ */
+export type SandboxPage = {
+    items: Array<Sandbox>;
+    nextCursor?: string | null;
+};
+
+export type SandboxProfile = {
+    cpu: string;
+    diskGiB: number;
+    egressExtra: Array<EgressEndpoint>;
+    enabled: boolean;
+    idleDefaultSeconds: number;
+    idleMaxSeconds: number;
+    imageDigest: string;
+    lifetimeDefaultSeconds: number;
+    lifetimeMaxSeconds: number;
+    maxActivePerSubject: number;
+    maxTimeoutSeconds: number;
+    memory: string;
+    name: string;
+    revision: number;
+    runtimeClass: string;
+};
+
+/**
+ * Page
+ */
+export type SandboxProfilePage = {
+    items: Array<SandboxProfile>;
+    nextCursor?: string | null;
+};
+
+export type SandboxStatus = 'creating' | 'ready' | 'deleting' | 'deleted' | 'failed';
 
 /**
  * Exact decimal strings; the evaluator, never the platform or an LLM, determines scores.
@@ -27458,6 +27595,1084 @@ export type CreateResourceTerminalResponses = {
 };
 
 export type CreateResourceTerminalResponse = CreateResourceTerminalResponses[keyof CreateResourceTerminalResponses];
+
+export type ListSandboxProfilesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sandbox-profiles';
+};
+
+export type ListSandboxProfilesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListSandboxProfilesError = ListSandboxProfilesErrors[keyof ListSandboxProfilesErrors];
+
+export type ListSandboxProfilesResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: SandboxProfilePage;
+};
+
+export type ListSandboxProfilesResponse = ListSandboxProfilesResponses[keyof ListSandboxProfilesResponses];
+
+export type CreateSandboxProfileData = {
+    body: SandboxProfile;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/sandbox-profiles';
+};
+
+export type CreateSandboxProfileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateSandboxProfileError = CreateSandboxProfileErrors[keyof CreateSandboxProfileErrors];
+
+export type CreateSandboxProfileResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    201: SandboxProfile;
+};
+
+export type CreateSandboxProfileResponse = CreateSandboxProfileResponses[keyof CreateSandboxProfileResponses];
+
+export type GetSandboxProfileData = {
+    body?: never;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/sandbox-profiles/{name}';
+};
+
+export type GetSandboxProfileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxProfileError = GetSandboxProfileErrors[keyof GetSandboxProfileErrors];
+
+export type GetSandboxProfileResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: SandboxProfile;
+};
+
+export type GetSandboxProfileResponse = GetSandboxProfileResponses[keyof GetSandboxProfileResponses];
+
+export type UpdateSandboxProfileData = {
+    body: SandboxProfile;
+    headers: {
+        'Idempotency-Key': string;
+        'If-Match': string;
+    };
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/sandbox-profiles/{name}';
+};
+
+export type UpdateSandboxProfileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateSandboxProfileError = UpdateSandboxProfileErrors[keyof UpdateSandboxProfileErrors];
+
+export type UpdateSandboxProfileResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: SandboxProfile;
+};
+
+export type UpdateSandboxProfileResponse = UpdateSandboxProfileResponses[keyof UpdateSandboxProfileResponses];
+
+export type ListSandboxesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sandboxes';
+};
+
+export type ListSandboxesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListSandboxesError = ListSandboxesErrors[keyof ListSandboxesErrors];
+
+export type ListSandboxesResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: SandboxPage;
+};
+
+export type ListSandboxesResponse = ListSandboxesResponses[keyof ListSandboxesResponses];
+
+export type CreateSandboxData = {
+    body: CreateSandbox;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: {
+        waitSeconds?: number;
+    };
+    url: '/api/v1/sandboxes';
+};
+
+export type CreateSandboxErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateSandboxError = CreateSandboxErrors[keyof CreateSandboxErrors];
+
+export type CreateSandboxResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    202: Sandbox;
+};
+
+export type CreateSandboxResponse = CreateSandboxResponses[keyof CreateSandboxResponses];
+
+export type GetSandboxOperationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/operations/{id}';
+};
+
+export type GetSandboxOperationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxOperationError = GetSandboxOperationErrors[keyof GetSandboxOperationErrors];
+
+export type GetSandboxOperationResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: SandboxOperation;
+};
+
+export type GetSandboxOperationResponse = GetSandboxOperationResponses[keyof GetSandboxOperationResponses];
+
+export type DeleteSandboxData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}';
+};
+
+export type DeleteSandboxErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteSandboxError = DeleteSandboxErrors[keyof DeleteSandboxErrors];
+
+export type DeleteSandboxResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    202: AcceptedOperation;
+};
+
+export type DeleteSandboxResponse = DeleteSandboxResponses[keyof DeleteSandboxResponses];
+
+export type GetSandboxData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}';
+};
+
+export type GetSandboxErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxError = GetSandboxErrors[keyof GetSandboxErrors];
+
+export type GetSandboxResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: Sandbox;
+};
+
+export type GetSandboxResponse = GetSandboxResponses[keyof GetSandboxResponses];
+
+export type ListSandboxArtifactsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sandboxes/{id}/artifacts';
+};
+
+export type ListSandboxArtifactsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListSandboxArtifactsError = ListSandboxArtifactsErrors[keyof ListSandboxArtifactsErrors];
+
+export type ListSandboxArtifactsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ArtifactPage;
+};
+
+export type ListSandboxArtifactsResponse = ListSandboxArtifactsResponses[keyof ListSandboxArtifactsResponses];
+
+export type PublishSandboxArtifactsData = {
+    body: PublishArtifacts;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}/artifacts';
+};
+
+export type PublishSandboxArtifactsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PublishSandboxArtifactsError = PublishSandboxArtifactsErrors[keyof PublishSandboxArtifactsErrors];
+
+export type PublishSandboxArtifactsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: PublishedArtifacts;
+};
+
+export type PublishSandboxArtifactsResponse = PublishSandboxArtifactsResponses[keyof PublishSandboxArtifactsResponses];
+
+export type ListSandboxExecutionsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sandboxes/{id}/executions';
+};
+
+export type ListSandboxExecutionsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListSandboxExecutionsError = ListSandboxExecutionsErrors[keyof ListSandboxExecutionsErrors];
+
+export type ListSandboxExecutionsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: SandboxExecutionPage;
+};
+
+export type ListSandboxExecutionsResponse = ListSandboxExecutionsResponses[keyof ListSandboxExecutionsResponses];
+
+export type ExecuteSandboxData = {
+    body: CreateExecution;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: {
+        waitSeconds?: number;
+    };
+    url: '/api/v1/sandboxes/{id}/executions';
+};
+
+export type ExecuteSandboxErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExecuteSandboxError = ExecuteSandboxErrors[keyof ExecuteSandboxErrors];
+
+export type ExecuteSandboxResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: SandboxExecution;
+};
+
+export type ExecuteSandboxResponse = ExecuteSandboxResponses[keyof ExecuteSandboxResponses];
+
+export type GetSandboxExecutionData = {
+    body?: never;
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}/executions/{executionId}';
+};
+
+export type GetSandboxExecutionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxExecutionError = GetSandboxExecutionErrors[keyof GetSandboxExecutionErrors];
+
+export type GetSandboxExecutionResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: SandboxExecution;
+};
+
+export type GetSandboxExecutionResponse = GetSandboxExecutionResponses[keyof GetSandboxExecutionResponses];
+
+export type CancelSandboxExecutionData = {
+    body: CancelExecution;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}/executions/{executionId}/cancel';
+};
+
+export type CancelSandboxExecutionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CancelSandboxExecutionError = CancelSandboxExecutionErrors[keyof CancelSandboxExecutionErrors];
+
+export type CancelSandboxExecutionResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: SandboxExecution;
+};
+
+export type CancelSandboxExecutionResponse = CancelSandboxExecutionResponses[keyof CancelSandboxExecutionResponses];
+
+export type SandboxExecutionEventsData = {
+    body?: never;
+    headers?: {
+        'Last-Event-ID'?: string;
+    };
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: {
+        after?: string;
+    };
+    url: '/api/v1/sandboxes/{id}/executions/{executionId}/events';
+};
+
+export type SandboxExecutionEventsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type SandboxExecutionEventsError = SandboxExecutionEventsErrors[keyof SandboxExecutionEventsErrors];
+
+export type SandboxExecutionEventsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ExecutionEvent;
+};
+
+export type SandboxExecutionEventsResponse = SandboxExecutionEventsResponses[keyof SandboxExecutionEventsResponses];
+
+export type GetSandboxFilesData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        path?: string;
+        view?: 'list' | 'content' | 'text';
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sandboxes/{id}/files';
+};
+
+export type GetSandboxFilesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxFilesError = GetSandboxFilesErrors[keyof GetSandboxFilesErrors];
+
+export type GetSandboxFilesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: FileList | FileText;
+};
+
+export type GetSandboxFilesResponse = GetSandboxFilesResponses[keyof GetSandboxFilesResponses];
+
+export type PutSandboxFileData = {
+    body: Blob | File;
+    headers: {
+        /**
+         * Optional lowercase content SHA256
+         */
+        'If-Match'?: string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: {
+        path?: string;
+    };
+    url: '/api/v1/sandboxes/{id}/files';
+};
+
+export type PutSandboxFileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PutSandboxFileError = PutSandboxFileErrors[keyof PutSandboxFileErrors];
+
+export type PutSandboxFileResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: FileWrite;
+};
+
+export type PutSandboxFileResponse = PutSandboxFileResponses[keyof PutSandboxFileResponses];
+
+export type RenewSandboxData = {
+    body: RenewSandbox;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}/renew';
+};
+
+export type RenewSandboxErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type RenewSandboxError = RenewSandboxErrors[keyof RenewSandboxErrors];
+
+export type RenewSandboxResponses = {
+    /**
+     * Authoritative Sandbox state
+     */
+    200: Sandbox;
+};
+
+export type RenewSandboxResponse = RenewSandboxResponses[keyof RenewSandboxResponses];
+
+export type CreateSandboxTerminalData = {
+    body: CreateTerminal;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sandboxes/{id}/terminals';
+};
+
+export type CreateSandboxTerminalErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateSandboxTerminalError = CreateSandboxTerminalErrors[keyof CreateSandboxTerminalErrors];
+
+export type CreateSandboxTerminalResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: Terminal;
+};
+
+export type CreateSandboxTerminalResponse = CreateSandboxTerminalResponses[keyof CreateSandboxTerminalResponses];
 
 export type ExperimentGetSubmissionData = {
     body?: never;

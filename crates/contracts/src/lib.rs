@@ -41,6 +41,8 @@ pub mod project;
 pub mod resource;
 pub mod resource_catalog;
 pub mod runtime_authorization;
+pub mod sandbox;
+pub mod sandbox_catalog;
 pub mod schema;
 pub mod submission;
 pub mod supply_chain;

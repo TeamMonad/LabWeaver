@@ -17,6 +17,7 @@ members = [
   "services/evaluation-service",
   "services/experiment-service",
   "services/resource-service",
+  "services/sandbox-service",
   "services/supervisor-service",
 ]
 
