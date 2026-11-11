@@ -1,27 +1,4 @@
-import type { CancelReason, ExecutionState } from '@labweaver/client-sdk'
-
-/**
- * Event of `GET /sandboxes/{id}/executions/{executionId}/events`. The
- * generated union does not discriminate on `type`, so events are read by
- * their `type` value here.
- */
-interface OutputChunkEvent<T extends 'stdout' | 'stderr'> {
-  type: T
-  id: string
-  offset: number
-  data: string
-}
-
-interface StateEvent<T extends 'state' | 'result'> {
-  type: T
-  id: string
-  state: ExecutionState
-  exitCode?: number | null
-  diagnosticCode?: string | null
-  cancelReason?: CancelReason | null
-}
-
-export type ExecutionStreamEvent = OutputChunkEvent<'stdout'> | OutputChunkEvent<'stderr'> | StateEvent<'state'> | StateEvent<'result'>
+import type { CancelReason, ExecutionEvent, ExecutionState } from '@labweaver/client-sdk'
 
 /** Text kept per stream in the page; the full log stays on the sandbox volume. */
 export const DISPLAY_LIMIT_BYTES = 4 * 1024 * 1024
@@ -86,28 +63,34 @@ export class ExecutionOutput {
   /** Bytes were missing between two chunks; the shown output is incomplete. */
   gap = false
 
-  apply(event: ExecutionStreamEvent): boolean {
+  apply(event: ExecutionEvent): boolean {
     if (!eventIdAfter(event.id, this.lastEventId)) return false
-    if (event.type === 'state' || event.type === 'result') {
-      this.lastEventId = event.id
-      this.state = event.state
-      this.exitCode = event.exitCode ?? null
-      this.diagnosticCode = event.diagnosticCode ?? null
-      this.cancelReason = event.cancelReason ?? null
-      if (event.type === 'result') this.finished = true
-      return true
+    switch (event.type) {
+      case 'stdout':
+      case 'stderr': {
+        const outcome = this[event.type].append(event.offset, decodeBase64(event.data))
+        if (outcome === 'gap') {
+          this.gap = true
+          return false
+        }
+        this.lastEventId = event.id
+        return outcome === 'appended'
+      }
+      case 'state':
+      case 'result':
+        this.lastEventId = event.id
+        this.state = event.state
+        this.exitCode = event.exitCode ?? null
+        this.diagnosticCode = event.diagnosticCode ?? null
+        this.cancelReason = event.cancelReason ?? null
+        if (event.type === 'result') this.finished = true
+        return true
     }
-    const outcome = this[event.type].append(event.offset, decodeBase64(event.data))
-    if (outcome === 'gap') {
-      this.gap = true
-      return false
-    }
-    this.lastEventId = event.id
-    return outcome === 'appended'
   }
 }
 
-export function isExecutionStreamEvent(value: unknown): value is ExecutionStreamEvent {
+/** SSE payloads arrive as parsed JSON; accept only well-formed events of the contract. */
+export function isExecutionEvent(value: unknown): value is ExecutionEvent {
   if (!value || typeof value !== 'object') return false
   const event = value as Record<string, unknown>
   if (typeof event.id !== 'string') return false

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ExecutionOutput, type ExecutionStreamEvent } from '@/utils/executionOutput'
+import type { ExecutionEvent } from '@labweaver/client-sdk'
+import { ExecutionOutput } from '@/utils/executionOutput'
 import { followExecution } from '@/utils/executionStream'
 
 function b64(text: string) {
@@ -10,7 +11,7 @@ function bytes(values: number[]) {
   return btoa(String.fromCharCode(...values))
 }
 
-function chunk(id: number, type: 'stdout' | 'stderr', offset: number, data: string): ExecutionStreamEvent {
+function chunk(id: number, type: 'stdout' | 'stderr', offset: number, data: string): ExecutionEvent {
   return { id: String(id), type, offset, data }
 }
 
@@ -69,7 +70,7 @@ describe('ExecutionOutput', () => {
 })
 
 /** A stream that yields the given SSE data payloads, then ends or fails. */
-function streamOf(events: ExecutionStreamEvent[], end: 'close' | Error = 'close') {
+function streamOf(events: ExecutionEvent[], end: 'close' | Error = 'close') {
   return {
     stream: (async function* () {
       for (const event of events) yield JSON.stringify(event)

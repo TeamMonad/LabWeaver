@@ -184,17 +184,17 @@ async function publish() {
 /** Each download asks the stable download path again; it re-authorizes and follows a fresh short-lived link. */
 async function fetchArtifact(artifact: Artifact): Promise<Blob | null> {
   actionDiagnostic.value = null
-  const result = await downloadArtifact({ path: { artifactId: artifact.artifactId }, responseType: 'blob', timeout: 0 })
+  // The SDK reads the download (after the authenticated redirect) as Blob.
+  const result = await downloadArtifact({ path: { artifactId: artifact.artifactId }, timeout: 0 })
   if (result.error) {
     actionDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_ARTIFACT_DOWNLOAD_FAILED', '下载产物失败。')
     return null
   }
-  const blob = result.data as unknown
-  if (!(blob instanceof Blob)) {
+  if (!(result.data instanceof Blob)) {
     actionDiagnostic.value = makeDiagnostic('SANDBOX_ARTIFACT_DOWNLOAD_INVALID', '平台返回的产物内容无效。', false)
     return null
   }
-  return blob
+  return result.data
 }
 
 async function download(artifact: Artifact) {
