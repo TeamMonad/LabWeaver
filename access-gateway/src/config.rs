@@ -21,6 +21,23 @@ impl Route {
                 .any(|p| path == p || path.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
     }
 }
+/// Static-only origin; never receives platform credentials or service tokens.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Web {
+    pub upstream: url::Url,
+    pub ca_file: Option<PathBuf>,
+}
+impl Web {
+    pub fn client(&self) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
+        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if let Some(path) = &self.ca_file {
+            builder = builder
+                .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(path)?)?);
+        }
+        Ok(builder.build()?)
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -44,6 +61,9 @@ pub struct Config {
     pub session_ttl_seconds: u32,
     pub session_idle_seconds: u32,
     pub routes: Vec<Route>,
+    pub web: Web,
+    #[serde(default)]
+    pub web_upstream_plain_http_in_cluster: bool,
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -65,6 +85,19 @@ impl Config {
             || self.session_idle_seconds > self.session_ttl_seconds
         {
             return Err("invalid portal/runtime separation or session policy".into());
+        }
+        let web = &self.web.upstream;
+        if !matches!(web.scheme(), "https" | "http")
+            || (web.scheme() == "http" && !self.web_upstream_plain_http_in_cluster)
+            || (web.scheme() == "https" && self.web.ca_file.is_none())
+            || web.host_str().is_none()
+            || web.path() != "/"
+            || web.query().is_some()
+            || web.fragment().is_some()
+            || !web.username().is_empty()
+            || web.password().is_some()
+        {
+            return Err("web requires an HTTPS origin with caFile, or explicit static-only plain HTTP opt-in".into());
         }
         for route in &self.routes {
             if route.base_url.scheme() != "https"

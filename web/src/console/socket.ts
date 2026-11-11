@@ -1,11 +1,12 @@
 /**
  * Console WebSocket transport.
  *
- * A `ConsoleCapability` hands the browser a one-time `connectionLocator` and a
- * versioned subprotocol; the handoff secret rides in a path-scoped HttpOnly
- * cookie and is never part of the URL or response body. This module owns the
- * real transport. Tests may inject a socket factory through the public
- * interface when the upstream proxy is unavailable.
+ * The Gateway hands the browser a one-time connect location (a terminal's
+ * `TerminalHandoff.connectUrl`); the handoff secret rides in a path-scoped
+ * HttpOnly cookie and is never part of the URL or response body. A
+ * subprotocol is only requested when the endpoint defines one (noVNC); the
+ * terminal endpoint defines none. Tests may inject a socket factory through
+ * the public interface when the upstream proxy is unavailable.
  */
 
 export type ConsoleSocketState =
@@ -26,7 +27,7 @@ export interface ConsoleSocket {
 }
 
 export interface ConsoleSocketFactory {
-  (locator: string, subprotocol: string, handlers: ConsoleSocketHandlers): ConsoleSocket
+  (locator: string, subprotocol: string | undefined, handlers: ConsoleSocketHandlers): ConsoleSocket
 }
 
 function toWebSocketUrl(locator: string): string {
@@ -37,11 +38,11 @@ function toWebSocketUrl(locator: string): string {
 
 export function createWebSocketConsoleSocket(
   locator: string,
-  subprotocol: string,
+  subprotocol: string | undefined,
   handlers: ConsoleSocketHandlers,
 ): ConsoleSocket {
   const url = toWebSocketUrl(locator)
-  const ws = new WebSocket(url, subprotocol)
+  const ws = subprotocol ? new WebSocket(url, subprotocol) : new WebSocket(url)
   ws.binaryType = 'arraybuffer'
   const encoder = new TextEncoder()
 

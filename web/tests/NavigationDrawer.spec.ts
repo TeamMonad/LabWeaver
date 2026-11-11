@@ -51,13 +51,28 @@ describe('NavigationDrawer', () => {
     runtimeState.value = { kind: 'ready', features: 'sandbox' }
   })
 
-  it('lists no scenario while no scenario has a routed page, and says so', async () => {
+  it('shows Sandbox and Supervisor to a platform administrator on a sandbox deployment', async () => {
     const { wrapper } = await createWrapper()
 
-    expect(wrapper.findAll('[data-nav-group]')).toHaveLength(0)
-    expect(wrapper.findAll('.drawer-item')).toHaveLength(0)
-    expect(wrapper.text()).toContain('暂无可用功能')
+    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox', 'supervisor'])
+    expect(wrapper.text()).toContain('Sandbox 会话')
+    expect(wrapper.text()).toContain('应用接入')
+    expect(wrapper.text()).not.toContain('Workspace')
     for (const retired of ['教学管理', '我的实验', '项目与工作', '平台管理']) expect(wrapper.text()).not.toContain(retired)
+  })
+
+  it('hides Supervisor from accounts without platform_admin', async () => {
+    authState.user.value = { expired: false, profile: { roles: [] } }
+    const { wrapper } = await createWrapper()
+
+    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox'])
+    expect(wrapper.text()).not.toContain('应用接入')
+  })
+
+  it('links the project-scoped Sandbox page with the selected project', async () => {
+    const { wrapper } = await createWrapper()
+    const link = wrapper.findAll('.drawer-item').find((item) => item.text().includes('Sandbox 会话'))
+    expect(link?.attributes('href')).toBe('/sandboxes?projectId=project-1')
   })
 
   it('explains an unreadable deployment config instead of guessing scenarios', async () => {

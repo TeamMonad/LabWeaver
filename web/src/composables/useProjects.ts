@@ -15,6 +15,7 @@ import type {
   OrganizationUserPage,
   PlatformProject,
   ProjectMember,
+  ProjectReference,
   ProjectRole,
   SetProjectMember,
   UpdatePlatformProject,
@@ -39,6 +40,8 @@ function directoryDiagnostic(error: unknown): DiagnosticViewModel {
 export interface ProjectMutationResult {
   kind: 'success' | 'error'
   diagnostic: DiagnosticViewModel
+  /** Objects still owned by a project whose deletion was refused (409). */
+  references?: ProjectReference[]
 }
 
 function persistedProjectId(): string | null {
@@ -279,7 +282,11 @@ export function useProjects() {
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
       })
       if (result.error) {
-        outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_DELETE_FAILED', '删除项目失败') }
+        outcome.value = {
+          kind: 'error',
+          diagnostic: diagnostic(result.error, 'PROJECT_DELETE_FAILED', '删除项目失败'),
+          references: extractProblemDetails(result.error)?.references ?? [],
+        }
         return false
       }
       outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_DELETED', '项目已删除。', false) }

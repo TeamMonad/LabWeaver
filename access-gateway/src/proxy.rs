@@ -72,7 +72,15 @@ pub async fn forward(
     request: Request<Body>,
 ) -> Result<Response, Error> {
     let path = request.uri().path();
-    let route = app.config.route(path)?;
+    let route = match app.config.route(path) {
+        Ok(route) => route,
+        Err(error) => {
+            if reserved_path(path) {
+                return Err(error);
+            }
+            return forward_web(&app.web_http, &app.config.web.upstream, request).await;
+        }
+    };
     let public_metadata = path.starts_with("/.well-known/oauth-protected-resource")
         && request.method() == http::Method::GET;
     let anonymous_mcp = path == "/mcp/sandbox"
@@ -115,5 +123,58 @@ pub async fn forward(
             http::HeaderValue::from_static("no-store"),
         );
     }
+    Ok(result)
+}
+
+fn reserved_path(path: &str) -> bool {
+    ["/api", "/mcp", "/connect", "/auth", "/.well-known"]
+        .iter()
+        .any(|prefix| {
+            path == *prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|s| s.starts_with('/'))
+        })
+}
+
+/// Unauthenticated, read-only static proxy, isolated from the service token client.
+pub async fn forward_web(
+    http: &reqwest::Client,
+    origin: &url::Url,
+    request: Request<Body>,
+) -> Result<Response, Error> {
+    if reserved_path(request.uri().path()) {
+        return Err(Error(StatusCode::NOT_FOUND, "not_found"));
+    }
+    if !matches!(*request.method(), http::Method::GET | http::Method::HEAD) {
+        return Err(Error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"));
+    }
+    let (mut parts, _) = request.into_parts();
+    strip_credentials(&mut parts.headers);
+    let private: Vec<_> = parts
+        .headers
+        .keys()
+        .filter(|name| name.as_str().starts_with("x-labweaver-"))
+        .cloned()
+        .collect();
+    for name in private {
+        parts.headers.remove(name);
+    }
+    let mut target = origin.clone();
+    target.set_path(parts.uri.path());
+    target.set_query(parts.uri.query());
+    let response = http
+        .request(parts.method, target)
+        .headers(parts.headers)
+        .send()
+        .await
+        .map_err(|_| Error::unavailable())?;
+    let status = response.status();
+    let mut headers = response.headers().clone();
+    strip_hop_headers(&mut headers);
+    headers.remove(header::SET_COOKIE);
+    let mut result = Response::new(Body::from_stream(response.bytes_stream()));
+    *result.status_mut() = status;
+    *result.headers_mut() = headers;
     Ok(result)
 }

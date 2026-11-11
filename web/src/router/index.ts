@@ -35,20 +35,36 @@ type ViewLoader = () => Promise<unknown>
  * binds each navigation item to its view. The `Record` keeps the binding
  * exhaustive, so a menu entry cannot exist without a view.
  */
-const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {}
+const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
+  'sandbox-sessions': () => import('@/views/sandbox/SandboxListView.vue'),
+  'supervisor-sandboxes': () => import('@/views/supervisor/SandboxAdminView.vue'),
+  'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
+  'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
+  'supervisor-clients': () => import('@/views/supervisor/ClientAdminView.vue'),
+}
+
+/**
+ * Detail pages under a navigation item. They share the item's scenario,
+ * permission and project scope, and the menu highlights the owning item.
+ */
+const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title: string; view: ViewLoader }>> = {
+  'sandbox-sessions': { path: ':sandboxId', title: 'Sandbox 会话详情', view: () => import('@/views/sandbox/SandboxDetailView.vue') },
+}
 
 function scenarioRoutes(): RouteRecordRaw[] {
-  return NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.map((item): RouteRecordRaw => ({
-    path: item.path,
-    component: ITEM_VIEWS[item.id],
-    meta: {
-      title: item.label,
+  return NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.flatMap((item): RouteRecordRaw[] => {
+    const meta = {
       scenario: scenario.id,
       requiresAuth: true,
       requiresPlatformAdmin: scenario.requiresPlatformAdmin,
       projectScoped: Boolean(item.projectScoped),
-    },
-  })))
+    }
+    const detail = ITEM_DETAIL_VIEWS[item.id]
+    return [
+      { path: item.path, component: ITEM_VIEWS[item.id], meta: { ...meta, title: item.label } },
+      ...(detail ? [{ path: `${item.path}/${detail.path}`, component: detail.view, meta: { ...meta, title: detail.title } }] : []),
+    ]
+  }))
 }
 
 const routes: RouteRecordRaw[] = [

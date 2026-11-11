@@ -39,6 +39,10 @@ struct Config {
     keycloak_admin_client_id: String,
     keycloak_admin_secret_ref: PathBuf,
     credential_directory: PathBuf,
+    credential_keyring_secret_ref: PathBuf,
+    active_credential_key_id: String,
+    directory_client_id: String,
+    directory_secret_ref: PathBuf,
     migrations_root: PathBuf,
 }
 fn read_secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
@@ -58,6 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config: Config = serde_yaml::from_slice(&std::fs::read(path)?)?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+    let (credential_keys, directory, admin) = keycloak_dependencies(&config, http.clone()).await?;
     let caller_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-api".into(),
@@ -91,28 +96,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|d| d.name == Domain::Platform)
         .ok_or("platform domain absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.keycloak_admin_client_id,
-            read_secret(&config.keycloak_admin_secret_ref)?,
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
-        http.clone(),
-    )
-    .await?;
-    let admin = KeycloakAdmin {
-        http,
-        tokens,
-        admin_base: reqwest::Url::parse(&config.keycloak_admin_base)?,
-        credential_directory: config.credential_directory,
-    };
-    admin.validate()?;
     let state = Arc::new(ApiState {
         store: Store { pool: pool.clone() },
+        credential_keys,
+        directory,
         callers,
         services,
         interactive_clients: config.allowed_client_ids,
@@ -147,6 +134,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(())
+}
+
+async fn keycloak_dependencies(
+    config: &Config,
+    http: reqwest::Client,
+) -> Result<
+    (
+        auth::KeyRing,
+        supervisor_service::directory::Directory,
+        KeycloakAdmin,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let tokens = ServiceTokenClient::discover(
+        ServiceTokenClientConfig::new(
+            &config.issuer,
+            config.keycloak_admin_client_id.clone(),
+            read_secret(&config.keycloak_admin_secret_ref)?,
+            "realm-management".into(),
+            BTreeSet::new(),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    let credential_keys = auth::KeyRing::parse(
+        config.active_credential_key_id.clone(),
+        &read_secret(&config.credential_keyring_secret_ref)?,
+    )?;
+    let directory_tokens = ServiceTokenClient::discover(
+        ServiceTokenClientConfig::new(
+            &config.issuer,
+            config.directory_client_id.clone(),
+            read_secret(&config.directory_secret_ref)?,
+            "realm-management".into(),
+            BTreeSet::new(),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    let directory = supervisor_service::directory::Directory {
+        http: http.clone(),
+        tokens: directory_tokens,
+        admin_base: reqwest::Url::parse(&config.keycloak_admin_base)?,
+        issuer: config.issuer.clone(),
+    };
+    directory.validate()?;
+    let admin = KeycloakAdmin {
+        http,
+        tokens,
+        admin_base: reqwest::Url::parse(&config.keycloak_admin_base)?,
+        credential_directory: config.credential_directory.clone(),
+        credential_keys: credential_keys.clone(),
+    };
+    admin.validate()?;
+    Ok((credential_keys, directory, admin))
 }
 
 async fn serve(

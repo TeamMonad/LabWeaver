@@ -63,6 +63,8 @@ web/
 
 导航按场景组织：Sandbox、Workspace、Experiment、Supervisor。部署在 `index.html` 同目录提供 `/runtime-config.json`，内容为 `{"features":"sandbox"}` 或 `{"features":"full"}`，取值与 `cargo xtask cluster apply --features` 一致。`sandbox` 部署只显示 Sandbox 与 Supervisor；Supervisor 仅对 `platform_admin` 显示。该文件缺失或无效时不显示任何场景入口。场景只有在对应页面实现后才出现导航项和路由，不存在空页面。
 
+已实现的页面：Sandbox 场景 `/sandboxes`（会话列表与创建，按 `?projectId=` 限定项目）和 `/sandboxes/:sandboxId`（详情：状态、续期、命令、输出、文件、产物、终端）；Supervisor 场景 `/supervisor/sandboxes`、`/supervisor/sandbox-profiles`、`/supervisor/projects`、`/supervisor/clients`。Workspace 与 Experiment 尚无页面，因此即使部署为 `full` 也不显示。用户操作说明见 `docs/usage.md` 的“Sandbox 会话”和“Supervisor 管理”。
+
 项目角色（owner/editor/viewer）由服务端在每次请求时检查；教师、助教、学生只属于 Experiment，门户不提供全站角色切换。
 
 API 类型与调用全部来自 `@labweaver/client-sdk`（`file:../packages/client-sdk`，安装前先 `pnpm --dir packages/client-sdk build`），不在 `web/` 内保留第二份 SDK。

@@ -13,10 +13,15 @@ export type ScenarioId = 'sandbox' | 'workspace' | 'experiment' | 'supervisor'
 
 /**
  * Menu entries, each bound to an existing view in the router. An entry is
- * added together with its view; until then the union stays empty so no menu
- * entry or route can point at a page that does not exist.
+ * added together with its view, so no menu entry or route can point at a page
+ * that does not exist.
  */
-export type NavigationItemId = never
+export type NavigationItemId =
+  | 'sandbox-sessions'
+  | 'supervisor-sandboxes'
+  | 'supervisor-sandbox-profiles'
+  | 'supervisor-projects'
+  | 'supervisor-clients'
 
 export interface NavigationItem {
   id: NavigationItemId
@@ -55,10 +60,31 @@ export interface NavigationReader {
 export const PLATFORM_ADMIN_ROLE = 'platform_admin'
 
 export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
-  { id: 'sandbox', label: 'Sandbox', basePath: '/sandboxes', deployedIn: ['sandbox', 'full'], requiresPlatformAdmin: false, items: [] },
+  {
+    id: 'sandbox',
+    label: 'Sandbox',
+    basePath: '/sandboxes',
+    deployedIn: ['sandbox', 'full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'sandbox-sessions', label: 'Sandbox 会话', description: '创建会话、上传文件、运行命令和发布产物', path: '/sandboxes', icon: 'terminal', keywords: ['sandbox', '沙箱', '会话', '执行'], projectScoped: true },
+    ],
+  },
   { id: 'workspace', label: 'Workspace', basePath: '/workspaces', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
   { id: 'experiment', label: 'Experiment', basePath: '/experiments', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
-  { id: 'supervisor', label: 'Supervisor', basePath: '/supervisor', deployedIn: ['sandbox', 'full'], requiresPlatformAdmin: true, items: [] },
+  {
+    id: 'supervisor',
+    label: 'Supervisor',
+    basePath: '/supervisor',
+    deployedIn: ['sandbox', 'full'],
+    requiresPlatformAdmin: true,
+    items: [
+      { id: 'supervisor-sandboxes', label: 'Sandbox 管理', description: '按用户、项目和状态查看全部会话，删除并跟踪清理', path: '/supervisor/sandboxes', icon: 'dns', keywords: ['sandbox', '管理', '清理', '用量'] },
+      { id: 'supervisor-sandbox-profiles', label: 'Sandbox 规格', description: '配置规格、并发与时限', path: '/supervisor/sandbox-profiles', icon: 'tune', keywords: ['profile', '规格', 'TTL', '并发'] },
+      { id: 'supervisor-projects', label: '项目与成员', description: '创建项目，管理 owner、editor、viewer 成员', path: '/supervisor/projects', icon: 'folder_shared', keywords: ['project', '项目', '成员', 'member'] },
+      { id: 'supervisor-clients', label: '应用接入', description: '创建、轮换、停用外部调用方', path: '/supervisor/clients', icon: 'key', keywords: ['client', 'consumer', '接入', '密钥'] },
+    ],
+  },
 ]
 
 export function scenarioDeployed(scenario: NavigationScenario, features: DeployedFeatures | null): boolean {

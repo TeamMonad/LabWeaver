@@ -49,10 +49,9 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('not-found')
   })
 
-  it('routes exactly the navigation items, each under its scenario and gated by it', () => {
+  it('routes exactly the navigation items and their detail pages, each under its scenario and gated by it', () => {
     const scenarioRoutes = router.getRoutes().filter((route) => route.meta.scenario)
     const items = NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.map((item) => ({ scenario, item })))
-    expect(scenarioRoutes).toHaveLength(items.length)
     for (const { scenario, item } of items) {
       const resolved = router.resolve(item.path)
       expect(resolved.meta.scenario).toBe(scenario.id)
@@ -60,6 +59,18 @@ describe('router', () => {
       expect(resolved.meta.requiresAuth).toBe(true)
       expect(Boolean(resolved.meta.requiresPlatformAdmin)).toBe(scenario.requiresPlatformAdmin)
       expect(Boolean(resolved.meta.projectScoped)).toBe(Boolean(item.projectScoped))
+    }
+    // Every other scenario route is a detail page nested under one item and gated like it.
+    const details = scenarioRoutes.filter((route) => !items.some(({ item }) => item.path === route.path))
+    expect(details.map((route) => route.path)).toEqual(['/sandboxes/:sandboxId'])
+    const detail = router.resolve('/sandboxes/0198f3a4-0000-7000-8000-000000000001')
+    expect(detail.meta).toMatchObject({ scenario: 'sandbox', requiresAuth: true, projectScoped: true })
+    expect(detail.meta.requiresPlatformAdmin).toBe(false)
+  })
+
+  it('gates every Supervisor page behind platform_admin', () => {
+    for (const path of ['/supervisor/sandboxes', '/supervisor/sandbox-profiles', '/supervisor/projects', '/supervisor/clients']) {
+      expect(router.resolve(path).meta.requiresPlatformAdmin).toBe(true)
     }
   })
 })
