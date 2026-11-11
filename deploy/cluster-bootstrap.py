@@ -289,7 +289,7 @@ def directory_client():
     admin_url = IDENTITY + '/admin/realms/' + NS
     client_id = 'labweaver-supervisor-directory'
     found = http(admin_url + '/clients?clientId=' + client_id, token=token)
-    definition = {'clientId': client_id, 'enabled': True, 'protocol': 'openid-connect', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': False, 'fullScopeAllowed': False, 'defaultClientScopes': [], 'attributes': {'labweaver-managed-by': 'v3-directory'}, 'protocolMappers': [{'name': 'realm-management-audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.client.audience': 'realm-management', 'access.token.claim': 'true'}}]}
+    definition = {'clientId': client_id, 'enabled': True, 'protocol': 'openid-connect', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': False, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic'], 'attributes': {'labweaver-managed-by': 'v3-directory'}, 'protocolMappers': [{'name': 'realm-management-audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.client.audience': 'realm-management', 'access.token.claim': 'true'}}]}
     if found:
         if len(found) != 1 or found[0].get('attributes', {}).get('labweaver-managed-by') != 'v3-directory':
             raise ValueError('refusing to adopt an unowned directory client')
@@ -685,7 +685,7 @@ elif args.action == 'stage':
     for definition in client_defs:
         cid = definition['clientId']
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
-        definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'defaultClientScopes': ['profile', 'email', 'roles']})
+        definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':

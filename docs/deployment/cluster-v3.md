@@ -379,3 +379,8 @@ Supervisor 的配置 init container 还挂载其私有 PVC，以同一非 root U
 `python3 -I deploy/cluster-job-diagnostics.py --stage dev --pod <actual-pod-name>
 --output-dir <protected-directory>` 获取保护日志；脱敏副本覆盖该 Pod 挂载/引用的
 真实 stage Secret 值，终端只显示对象身份和日志 locator。
+
+Keycloak 26.7 的受管 client 必须保留标准 `basic` client scope，令真实签发的访问
+token 带 `sub`。常规 client 配置 basic/profile/email/roles；只读 directory client
+仅需 basic，权限仍只有 view-users。不要因 token 缺少 subject 而放宽 JWT 校验或
+补造 principal；先修复真实发行方 client scope，并用新签发 token 验收。
