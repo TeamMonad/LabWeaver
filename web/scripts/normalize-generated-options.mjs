@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { readFile, writeFile, readdir } from 'node:fs/promises'
 import { resolve, dirname, join } from 'node:path'
+import ts from 'typescript'
 
 const outputRoot = resolve(process.argv[2] ?? '../packages/client-sdk/src/generated')
 const path = resolve(outputRoot, 'client/types.gen.ts')
@@ -54,3 +55,77 @@ async function normalizeImports(directory) {
   }
 }
 await normalizeImports(outputRoot)
+
+// Hey API 0.99 selects JSON and discards sibling response media types. Keep
+// binary alternatives from the Rust OpenAPI catalog, without editing generated
+// files by hand or changing the schemas' actual JSON wire representation.
+const openapi = JSON.parse(await readFile(resolve(import.meta.dirname, '../../schemas/openapi/labweaver-public.v1.json'), 'utf8'))
+const binaryOperations = []
+for (const [route, methods] of Object.entries(openapi.paths)) {
+  for (const operation of Object.values(methods)) {
+    if (!operation?.operationId) continue
+    const statuses = Object.entries(operation.responses ?? {})
+      .filter(([status, response]) => /^2\d\d$/.test(status) && response.content?.['application/octet-stream'])
+      .map(([status]) => status)
+    if (!statuses.length) continue
+    const hasView = operation.parameters?.some(parameter => parameter.in === 'query' && parameter.name === 'view')
+    binaryOperations.push({ route, id: operation.operationId, statuses, hasView })
+  }
+}
+
+function parseSource(name, text) {
+  return ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+}
+function applyEdits(text, edits) {
+  for (const { start, end, replacement } of edits.sort((a, b) => b.start - a.start)) {
+    text = text.slice(0, start) + replacement + text.slice(end)
+  }
+  return text
+}
+const typesPath = join(outputRoot, 'types.gen.ts')
+const typesText = await readFile(typesPath, 'utf8')
+const typesAst = parseSource(typesPath, typesText)
+const typeEdits = []
+for (const operation of binaryOperations) {
+  const typeName = `${operation.id[0].toUpperCase()}${operation.id.slice(1)}Responses`
+  const alias = typesAst.statements.find(node => ts.isTypeAliasDeclaration(node) && node.name.text === typeName)
+  if (!alias || !ts.isTypeLiteralNode(alias.type)) throw new Error(`Binary response alias missing: ${typeName}`)
+  for (const status of operation.statuses) {
+    const member = alias.type.members.find(node => ts.isPropertySignature(node) && node.name.getText(typesAst).replace(/['"]/g, '') === status)
+    if (!member?.type) throw new Error(`Binary response status missing: ${typeName}[${status}]`)
+    if (!/\bBlob\b/.test(member.type.getText(typesAst))) {
+      typeEdits.push({ start: member.type.getStart(typesAst), end: member.type.end, replacement: `Blob | ${member.type.getText(typesAst)}` })
+    }
+  }
+}
+await writeFile(typesPath, applyEdits(typesText, typeEdits))
+
+const sdkPath = join(outputRoot, 'sdk.gen.ts')
+const sdkText = await readFile(sdkPath, 'utf8')
+const sdkAst = parseSource(sdkPath, sdkText)
+const sdkEdits = []
+for (const operation of binaryOperations) {
+  let found = false
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(sdkAst) === operation.id) {
+      function patchOptions(child) {
+        if (ts.isObjectLiteralExpression(child) && child.properties.some(property => ts.isPropertyAssignment(property) && property.name.getText(sdkAst) === 'url' && ts.isStringLiteral(property.initializer) && property.initializer.text === operation.route)) {
+          const property = child.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(sdkAst) === 'responseType')
+          const expression = operation.hasView ? "options?.query?.view === 'content' ? 'blob' : 'json'" : "'blob'"
+          sdkEdits.push(property
+            ? { start: property.initializer.getStart(sdkAst), end: property.initializer.end, replacement: expression }
+            : { start: child.getStart(sdkAst) + 1, end: child.getStart(sdkAst) + 1, replacement: `\n    responseType: ${expression},` })
+          found = true
+          return
+        }
+        ts.forEachChild(child, patchOptions)
+      }
+      ts.forEachChild(node, patchOptions)
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sdkAst)
+  if (!found) throw new Error(`Binary SDK request missing: ${operation.id}`)
+}
+await writeFile(sdkPath, applyEdits(sdkText, sdkEdits))

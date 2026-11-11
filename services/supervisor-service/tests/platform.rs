@@ -362,7 +362,9 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         let (_, second) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
         assert!(second["result"].get("clientSecret").is_none());
         let file: Value = serde_json::from_slice(&std::fs::read(first["result"]["credentialFile"].as_str().ok_or("credentialFile")?)?)?;
-        assert_eq!(file["clientSecret"], first_secret);
+        // Do not let assertion diagnostics print real client secrets.
+        let credential_file_matches = file["clientSecret"].as_str() == Some(first_secret);
+        assert!(credential_file_matches);
         let (status, rotate) = f.request(&f.admin,"POST",&format!("/api/v1/admin/clients/{consumer}/rotate"),Some("secret-rotate"),None,Value::Null).await?;
         assert_eq!(status, StatusCode::ACCEPTED);
         assert!(admin.tick(&pool).await?);
@@ -371,7 +373,8 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         let a=a?.1; let b=b?.1;
         assert_ne!(a["result"].get("clientSecret").is_some(), b["result"].get("clientSecret").is_some());
         let delivered = a["result"]["clientSecret"].as_str().or_else(|| b["result"]["clientSecret"].as_str()).ok_or("rotation secret missing")?;
-        assert_ne!(delivered, first_secret);
+        let secret_changed = delivered != first_secret;
+        assert!(secret_changed);
         let (purged, delivered_at):(bool,bool)=sqlx::query_as("SELECT credential_ciphertext IS NULL AND credential_key_id IS NULL,credential_delivered_at IS NOT NULL FROM platform.operations WHERE operation_id=$1").bind(Uuid::parse_str(rotate["operationId"].as_str().ok_or("operation ID")?)?).fetch_one(&pool).await?;
         assert!(purged && delivered_at);
         f.request(&f.admin,"DELETE",&format!("/api/v1/admin/clients/{consumer}"),Some("secret-disable"),None,Value::Null).await?;

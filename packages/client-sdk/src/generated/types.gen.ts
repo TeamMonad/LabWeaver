@@ -284,6 +284,24 @@ export type DeletedObject = {
     id?: string;
 };
 
+export type DirectoryUser = {
+    displayName: string;
+    email?: string | null;
+    issuer: string;
+    subjectId: string;
+    username: string;
+};
+
+/**
+ * Array_of_DirectoryUser
+ */
+export type DirectoryUserList = Array<DirectoryUser>;
+
+/**
+ * Caller-specific role; platform administration is not a stored membership.
+ */
+export type EffectiveProjectRole = 'owner' | 'editor' | 'viewer' | 'platform_admin';
+
 export type EgressEndpoint = {
     cidr: string;
     port: number;
@@ -955,6 +973,7 @@ export type PlatformProject = {
     billingProjectId: ProjectId;
     createdAt: UtcTimestamp;
     description?: string | null;
+    effectiveRole: EffectiveProjectRole;
     id: ProjectId;
     name: string;
     revision: Revision;
@@ -1185,6 +1204,7 @@ export type Revision = number;
 
 export type Sandbox = {
     clusterId: string;
+    consumerId?: string | null;
     createdAt: UtcTimestamp;
     effectiveProfile: SandboxProfile;
     externalSessionId: string;
@@ -1194,6 +1214,7 @@ export type Sandbox = {
     generation: number;
     idleExpiresAt: UtcTimestamp;
     idleTimeoutSeconds: number;
+    issuer: string;
     lastActivityAt: UtcTimestamp;
     maxExpiresAt: UtcTimestamp;
     observedAt?: UtcTimestamp | null;
@@ -1205,6 +1226,8 @@ export type Sandbox = {
     sandboxId: string;
     status: SandboxStatus;
     statusUrl: string;
+    subjectId: string;
+    tenantId?: string | null;
     workspaceReset: boolean;
 };
 
@@ -17622,17 +17645,19 @@ export type ExperimentSetMemberResponses = {
 
 export type ExperimentSetMemberResponse = ExperimentSetMemberResponses[keyof ExperimentSetMemberResponses];
 
-export type ListOrganizationUsersData = {
+export type SearchDirectoryUsersData = {
     body?: never;
     path?: never;
     query: {
+        /**
+         * Realm user search; platform administrators or owners of a current project only. At most 50 results.
+         */
         query: string;
-        limit?: number;
     };
     url: '/api/v1/directory/users';
 };
 
-export type ListOrganizationUsersErrors = {
+export type SearchDirectoryUsersErrors = {
     /**
      * RFC 9457 problem detail
      */
@@ -17656,39 +17681,19 @@ export type ListOrganizationUsersErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type ListOrganizationUsersError = ListOrganizationUsersErrors[keyof ListOrganizationUsersErrors];
+export type SearchDirectoryUsersError = SearchDirectoryUsersErrors[keyof SearchDirectoryUsersErrors];
 
-export type ListOrganizationUsersResponses = {
+export type SearchDirectoryUsersResponses = {
     /**
-     * Successful response
+     * Authoritative result
      */
-    200: OrganizationUserPageSchema;
+    200: DirectoryUserList;
 };
 
-export type ListOrganizationUsersResponse = ListOrganizationUsersResponses[keyof ListOrganizationUsersResponses];
+export type SearchDirectoryUsersResponse = SearchDirectoryUsersResponses[keyof SearchDirectoryUsersResponses];
 
 export type ListEnvironmentsData = {
     body?: never;
@@ -27398,7 +27403,7 @@ export type GetResourceFilesResponses = {
     /**
      * Authoritative Resource result
      */
-    200: FileList | FileText;
+    200: Blob | FileList | FileText;
 };
 
 export type GetResourceFilesResponse = GetResourceFilesResponses[keyof GetResourceFilesResponses];
@@ -28010,6 +28015,12 @@ export type ListSandboxesData = {
     query?: {
         cursor?: string;
         limit?: number;
+        projectId?: string;
+        status?: SandboxStatus;
+        /**
+         * Only platform administrators may filter another subject; otherwise must equal the verified subject.
+         */
+        subjectId?: string;
     };
     url: '/api/v1/sandboxes';
 };
@@ -28709,9 +28720,9 @@ export type GetSandboxFilesError = GetSandboxFilesErrors[keyof GetSandboxFilesEr
 
 export type GetSandboxFilesResponses = {
     /**
-     * Authoritative Resource result
+     * Directory/text JSON, or raw bytes when view=content
      */
-    200: FileList | FileText;
+    200: Blob | FileList | FileText;
 };
 
 export type GetSandboxFilesResponse = GetSandboxFilesResponses[keyof GetSandboxFilesResponses];

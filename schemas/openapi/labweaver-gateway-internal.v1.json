@@ -705,6 +705,53 @@
         ],
         "type": "object"
       },
+      "DirectoryUser": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subjectId",
+          "username",
+          "displayName"
+        ],
+        "type": "object"
+      },
+      "DirectoryUserList": {
+        "items": {
+          "$ref": "#/components/schemas/DirectoryUser"
+        },
+        "title": "Array_of_DirectoryUser",
+        "type": "array"
+      },
+      "EffectiveProjectRole": {
+        "description": "Caller-specific role; platform administration is not a stored membership.",
+        "enum": [
+          "owner",
+          "editor",
+          "viewer",
+          "platform_admin"
+        ],
+        "type": "string"
+      },
       "EgressEndpoint": {
         "additionalProperties": false,
         "properties": {
@@ -1375,6 +1422,9 @@
               "null"
             ]
           },
+          "effectiveRole": {
+            "$ref": "#/components/schemas/EffectiveProjectRole"
+          },
           "id": {
             "$ref": "#/components/schemas/ProjectId"
           },
@@ -1390,6 +1440,7 @@
         },
         "required": [
           "id",
+          "effectiveRole",
           "name",
           "billingProjectId",
           "revision",
@@ -1999,6 +2050,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "consumerId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "createdAt": {
             "$ref": "#/components/schemas/UtcTimestamp"
           },
@@ -2031,6 +2089,9 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "issuer": {
+            "type": "string"
           },
           "lastActivityAt": {
             "$ref": "#/components/schemas/UtcTimestamp"
@@ -2083,6 +2144,15 @@
           "statusUrl": {
             "type": "string"
           },
+          "subjectId": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "workspaceReset": {
             "type": "boolean"
           }
@@ -2090,6 +2160,8 @@
         "required": [
           "sandboxId",
           "projectId",
+          "subjectId",
+          "issuer",
           "clusterId",
           "externalSessionId",
           "status",

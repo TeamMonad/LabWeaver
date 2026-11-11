@@ -17,3 +17,10 @@ File GET with `view=content` returns raw `application/octet-stream` bytes; list/
 views retain their JSON DTOs. The catalog advertises both media types. Execution
 SSE events use the Resource-owned `ExecutionEvent` tagged union and the `type`
 discriminant, without a second scenario event model.
+
+
+The generated SDK keeps `Blob` alongside `FileList | FileText` for file responses.
+Its Axios request defaults to `responseType: 'blob'` for `query.view === 'content'`
+and JSON for list/text. Binary-only downloads default to Blob. This is derived
+from the Rust catalog's response media types in the shared generation normalizer,
+and the same normalizer is used by `contracts:generate` and `contracts:check`.
