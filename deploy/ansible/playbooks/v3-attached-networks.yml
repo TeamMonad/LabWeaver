@@ -1,0 +1,93 @@
+---
+- name: Canary attached CNIs without replacing Cilium
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helper: "{{ playbook_dir }}/../files/v3-attached-networks.py"
+    journal: "{{ attached_network_journal }}"
+    attached_workers: "{{ groups['workers'] | map('extract', hostvars) | selectattr('ansible_host', 'in', ['49.52.27.97', '49.52.27.158']) | map(attribute='inventory_hostname') | list }}"
+  tasks:
+    - name: Require protected explicit inventory and journal
+      ansible.builtin.assert:
+        that:
+          - lookup('env', 'KUBECONFIG') | length > 0
+          - attached_network_journal is defined
+          - attached_network_journal is match('^/')
+          - attached_workers | length == 2
+    - name: Read unchanged Cilium delegate on authorized workers
+      ansible.builtin.stat:
+        path: /etc/cni/net.d/05-cilium.conflist
+        checksum_algorithm: sha256
+      delegate_to: "{{ item }}"
+      become: true
+      loop: "{{ attached_workers }}"
+      register: cilium_before
+    - name: Require existing Cilium delegate
+      ansible.builtin.assert:
+        that: item.stat.exists
+      loop: "{{ cilium_before.results }}"
+    - name: Reject existing added CNI configuration files
+      ansible.builtin.stat:
+        path: "/etc/cni/net.d/{{ item.1 }}"
+      delegate_to: "{{ item.0 }}"
+      become: true
+      loop: "{{ attached_workers | product(['00-multus.conf', '90-kube-ovn.conflist']) | list }}"
+      register: added_before
+    - name: Require fresh installation configuration names
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ added_before.results }}"
+    - name: Verify checksums schema Cilium health and object nonexistence before mutations
+      ansible.builtin.command:
+        argv: [python3, "{{ helper }}", prepare, --journal, "{{ journal }}"]
+      changed_when: false
+    - name: Install canary then extend only after new Pods retain Cilium IPs
+      block:
+        - name: Install attached network components only on worker 97
+          ansible.builtin.command:
+            argv: [python3, "{{ helper }}", canary, --journal, "{{ journal }}"]
+          changed_when: true
+        - name: Verify original primary delegate after canary
+          ansible.builtin.stat:
+            path: /etc/cni/net.d/05-cilium.conflist
+            checksum_algorithm: sha256
+          delegate_to: "{{ item.item }}"
+          become: true
+          loop: "{{ cilium_before.results }}"
+          register: cilium_canary
+        - name: Reject primary CNI file modification before extension
+          ansible.builtin.assert:
+            that: item.stat.checksum == item.item.stat.checksum
+          loop: "{{ cilium_canary.results }}"
+        - name: Extend attached DaemonSets to worker 158 and recheck Cilium
+          ansible.builtin.command:
+            argv: [python3, "{{ helper }}", expand, --journal, "{{ journal }}"]
+          changed_when: true
+        - name: Recheck primary CNI delegate after extension
+          ansible.builtin.stat:
+            path: /etc/cni/net.d/05-cilium.conflist
+            checksum_algorithm: sha256
+          delegate_to: "{{ item.item }}"
+          become: true
+          loop: "{{ cilium_before.results }}"
+          register: cilium_after
+        - name: Reject primary CNI file modification
+          ansible.builtin.assert:
+            that: item.stat.checksum == item.item.stat.checksum
+          loop: "{{ cilium_after.results }}"
+      rescue:
+        - name: Delete only newly created attached objects with UID preconditions
+          ansible.builtin.command:
+            argv: [python3, "{{ helper }}", rollback, --journal, "{{ journal }}"]
+          changed_when: true
+        - name: Remove only the added Multus and secondary OVN config files
+          ansible.builtin.file:
+            path: "/etc/cni/net.d/{{ item.1 }}"
+            state: absent
+          delegate_to: "{{ item.0 }}"
+          become: true
+          loop: "{{ attached_workers | product(['00-multus.conf', '90-kube-ovn.conflist']) | list }}"
+        - name: Stop after canary failure without resetting CNI nodes or storage
+          ansible.builtin.fail:
+            msg: "Attached-network installation rolled back; inspect protected journal and Cilium. No finalizers or primary CNI files were removed."

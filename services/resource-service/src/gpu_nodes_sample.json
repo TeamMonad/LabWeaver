@@ -1,0 +1,5 @@
+[
+  {"metadata":{"name":"v1-cp-63","uid":"2ce75ff1-9e02-4f91-b1b7-f5ccd8c2af7f","labels":{"kubernetes.io/hostname":"v1-cp-63"}},"status":{"allocatable":{},"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"name":"v1-worker-158","uid":"1926b413-fb0d-40dc-8219-bc0ca2e41d20","labels":{"kubernetes.io/hostname":"v1-worker-158","labweaver.io/gpu-mode":"exclusive","labweaver.io/gpu-plugin-managed":"true"}},"status":{"allocatable":{"nvidia.com/gpu":"1","nvidia.com/gpu.shared":"0"},"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"name":"v1-worker-97","uid":"ac816c97-8d3e-43c7-9cf8-8f4c053aa648","labels":{"kubernetes.io/hostname":"v1-worker-97"}},"status":{"allocatable":{"nvidia.com/GRID_V100DX-2Q":"0","nvidia.com/gpu":"0"},"conditions":[{"type":"Ready","status":"True"}]}}
+]

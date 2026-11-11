@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Fresh attached-CNI installation only; never adopts or removes existing CNIs.
+Invoked by v3-attached-networks.yml, not by normal application workers.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import time
+
+import yaml
+from kubernetes import client, config, dynamic
+
+ROOT = Path(__file__).resolve().parent
+LOCK = yaml.safe_load((ROOT / '../../versions.lock.yml').resolve().read_text())['attached_networks']
+WORKLOADS = {'Deployment', 'DaemonSet', 'StatefulSet', 'Job'}
+
+
+def command(*args, stdin=None):
+    return subprocess.run(args, input=stdin, text=True, check=True, capture_output=True).stdout
+
+
+def api():
+    # Requiring an explicit config prevents accidentally targeting a developer's context.
+    config.load_kube_config(config_file=os.environ['KUBECONFIG'])
+    return dynamic.DynamicClient(client.ApiClient())
+
+
+def objects():
+    chart = ROOT / 'kube-ovn-v1.17.0.tgz'
+    multus = ROOT / 'multus-v4.3.2.yml'
+    for path, checksum in [(chart, LOCK['kube_ovn']['chart_sha256']), (multus, LOCK['multus']['manifest_sha256'])]:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != checksum:
+            raise RuntimeError('attached-network input checksum mismatch')
+    with tarfile.open(chart) as archive:
+        values = yaml.safe_load(archive.extractfile('kube-ovn/values.yaml'))
+        template = archive.extractfile('kube-ovn/templates/ovncni-ds.yaml').read().decode()
+        if values['cni_conf']['NON_PRIMARY_CNI'] is not False or '.Values.cni_conf.NON_PRIMARY_CNI' not in template:
+            raise RuntimeError('unrecognized non-primary chart schema')
+    rendered = command('helm', 'template', 'lw-attached', str(chart), '--namespace', 'kube-system',
+                       '--set', 'MASTER_NODES=49.52.27.97',
+                       '--set', 'MASTER_NODES_LABEL=kubernetes.io/hostname=v1-worker-97',
+                       '--set', 'cni_conf.NON_PRIMARY_CNI=true',
+                       '--set', 'cni_conf.INSTALL_CNI_PLUGINS=false',
+                       '--set-string', 'cni_conf.CNI_CONFIG_PRIORITY=90',
+                       '--set', 'func.ENABLE_NP=false', '--set', 'func.ENABLE_LB=false',
+                       '--set', 'func.ENABLE_NAT_GW=false')
+    docs = list(yaml.safe_load_all(multus.read_text())) + list(yaml.safe_load_all(rendered))
+    result = []
+    for obj in docs:
+        if not obj or 'helm.sh/hook' in obj.get('metadata', {}).get('annotations', {}):
+            continue  # Never run the upstream global finalizer-removal hook.
+        obj['metadata'].setdefault('labels', {})['labweaver.io/component'] = 'attached-network'
+        if obj['kind'] in WORKLOADS:
+            spec = obj['spec']['template']['spec']
+            spec['nodeSelector'] = {'kubernetes.io/hostname': 'v1-worker-97'}
+            # Keep central/controller placement pinned .97 on expansion.
+            for container in spec.get('containers', []) + spec.get('initContainers', []):
+                if obj['metadata']['name'] == 'kube-multus-ds':
+                    container['image'] = LOCK['multus']['image']
+                elif container.get('image') == 'docker.io/kubeovn/kube-ovn:v1.17.0':
+                    container['image'] = LOCK['kube_ovn']['image']
+        result.append(obj)
+    return result
+
+
+def resource(api_client, obj):
+    return api_client.resources.get(api_version=obj['apiVersion'], kind=obj['kind'])
+
+
+def kwargs(obj):
+    result = {'name': obj['metadata']['name']}
+    if 'namespace' in obj['metadata']:
+        result['namespace'] = obj['metadata']['namespace']
+    return result
+
+
+def save(path, data):
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(data))
+    temp.chmod(0o600)
+    temp.replace(path)
+
+
+def ready_cilium(kube):
+    pods = kube.resources.get(api_version='v1', kind='Pod').get(namespace='kube-system', label_selector='k8s-app=cilium').to_dict()['items']
+    if len(pods) < 3 or any(not any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', [])) for p in pods):
+        raise RuntimeError('all three Cilium agents must be Ready')
+
+
+def primary_ips(kube):
+    pods = kube.resources.get(api_version='v1', kind='Pod').get().to_dict()['items']
+    return {p['metadata']['uid']: p['status']['podIP'] for p in pods if not p['spec'].get('hostNetwork') and p['status'].get('podIP')}
+
+
+def verify(kube, nodes, journal):
+    ready_cilium(kube)
+    pod_api = kube.resources.get(api_version='v1', kind='Pod')
+    cep_api = kube.resources.get(api_version='cilium.io/v2', kind='CiliumEndpoint')
+    for node in nodes:
+        probe = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': 'lw-attached-check-' + node, 'namespace': 'kube-system'},
+                 'spec': {'nodeSelector': {'kubernetes.io/hostname': node}, 'restartPolicy': 'Never',
+                          'containers': [{'name': 'probe', 'image': yaml.safe_load((ROOT / '../../versions.lock.yml').resolve().read_text())['test_images']['busybox'], 'command': ['sleep', '180']} ]}}
+        created = pod_api.create(body=probe).to_dict()
+        journal['created'].append(created)
+        save(journal['path'], {k: v for k, v in journal.items() if k != 'path'})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            pod = pod_api.get(**kwargs(probe)).to_dict()
+            if pod['status'].get('phase') == 'Running':
+                try:
+                    cep = cep_api.get(**kwargs(probe)).to_dict()
+                    ips = [ip['ipv4'] for ip in cep.get('status', {}).get('networking', {}).get('addressing', []) if ip.get('ipv4')]
+                    if pod['status'].get('podIP') in ips:
+                        break
+                except dynamic.exceptions.NotFoundError:
+                    pass
+            time.sleep(2)
+        else:
+            raise RuntimeError('new probe does not have a Cilium-managed primary IP: ' + node)
+        # Record the actual immutable Pod/Cilium address evidence, not just readiness.
+        journal.setdefault('evidence', []).append({'node': node, 'podUid': pod['metadata']['uid'], 'podIP': pod['status']['podIP'], 'ciliumIPs': ips})
+        save(journal['path'], {k: v for k, v in journal.items() if k != 'path'})
+        pod_api.delete(**kwargs(probe), body={'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': created['metadata']['uid']}})
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                pod_api.get(**kwargs(probe))
+            except dynamic.exceptions.NotFoundError:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('verification Pod still terminating')
+    ready_cilium(kube)
+    current = primary_ips(kube)
+    if any(current[uid] != ip for uid, ip in journal['primaryIPs'].items() if uid in current):
+        raise RuntimeError('existing Pod primary IP changed')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['prepare', 'canary', 'expand', 'rollback'])
+    parser.add_argument('--journal', required=True, type=Path)
+    args = parser.parse_args()
+    kube = api()
+    if args.action == 'prepare':
+        ready_cilium(kube)
+        docs = objects()
+        # Reject existing owned-name collisions before any mutation, including CRDs.
+        for obj in docs:
+            try:
+                resource(kube, obj).get(**kwargs(obj))
+            except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
+                continue
+            raise RuntimeError('pre-existing attached-network object; fresh install refuses adoption: ' + obj['metadata']['name'])
+        if args.journal.exists():
+            raise RuntimeError('journal already exists; review prior attempt before retry')
+        save(args.journal, {'created': [], 'manifests': docs, 'primaryIPs': primary_ips(kube)})
+        return
+    journal = json.loads(args.journal.read_text())
+    journal['path'] = args.journal
+    if args.action == 'canary':
+        for obj in journal['manifests']:
+            created = resource(kube, obj).create(body=obj).to_dict()
+            journal['created'].append(created)
+            save(args.journal, {k: v for k, v in journal.items() if k != 'path'})
+            if obj['kind'] == 'CustomResourceDefinition':
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    crd = resource(kube, obj).get(**kwargs(obj)).to_dict()
+                    if any(c['type'] == 'Established' and c['status'] == 'True' for c in crd.get('status', {}).get('conditions', [])):
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError('CRD not Established')
+        for ds in ['kube-multus-ds', 'kube-ovn-cni', 'ovs-ovn']:
+            command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + ds, '--timeout=240s')
+        for deployment in ['ovn-central', 'kube-ovn-controller']:
+            command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'deployment/' + deployment, '--timeout=240s')
+        verify(kube, ['v1-worker-97'], journal)
+    elif args.action == 'expand':
+        if not journal.get('evidence'):
+            raise RuntimeError('canary evidence missing')
+        for obj in journal['created']:
+            if obj['kind'] == 'DaemonSet':
+                placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+                resource(kube, obj).patch(**kwargs(obj), body={'metadata': {'uid': obj['metadata']['uid']}, 'spec': {'template': {'spec': placement}}}, content_type='application/merge-patch+json')
+                command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=240s')
+        verify(kube, ['v1-worker-158'], journal)
+    else:
+        for obj in reversed(journal['created']):
+            try:
+                resource(kube, obj).delete(**kwargs(obj), body={'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}, 'propagationPolicy': 'Foreground'})
+            except dynamic.exceptions.NotFoundError:
+                pass
+        deadline = time.monotonic() + 120
+        remaining = list(journal['created'])
+        while remaining and time.monotonic() < deadline:
+            for obj in list(remaining):
+                try:
+                    resource(kube, obj).get(**kwargs(obj))
+                except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
+                    remaining.remove(obj)
+            if remaining:
+                time.sleep(2)
+        if remaining:
+            raise RuntimeError('attached objects still terminating; no finalizer removal or primary-CNI cleanup authorized')
+        # Never remove finalizers, Cilium resources, storage roots, host services,
+        # or global CNI directories. Ansible removes only the two added config files.
+
+
+if __name__ == '__main__':
+    main()
