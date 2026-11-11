@@ -2,19 +2,12 @@
 # Install the sandbox runtime that every platform one-shot workload uses, and the
 # container runtime that can express it per Pod.
 #
-# `crates/task-execution` pins one shared `RuntimeClass` (`labweaver-sandbox`)
-# for Agent authoring attempts, OJ runs and Ansible probes; the node has to
-# expose a matching container-runtime handler or those Jobs stay unschedulable
-# (fail-closed). The handler is gVisor, which decides sandbox-vs-container and
-# the owning sandbox from the CRI-standard annotations and from a runtime class
-# that applies to the Pod *sandbox* container as well. The v1 workers therefore
-# run containerd, which creates a Pod sandbox with the runtime its
-# `runtimeClassName` names; CRI-O does not, so it cannot offer a per-Pod sandbox.
+# Resource profiles select the shared labweaver-sandbox RuntimeClass. A matching
+# verified gVisor handler must exist on the selected containerd workers; otherwise
+# workloads remain unschedulable. The control-plane CRI-O runtime is not changed.
 sandbox_runtime_enabled: true
 
-# Handler name == `RuntimeClass` name == the `runtimeClassName` every sandbox
-# Job carries. It must match `SANDBOX_RUNTIME_CLASS` in
-# `crates/task-execution/src/kubernetes.rs`.
+# Handler name and RuntimeClass name used by the sandbox profile.
 sandbox_runtime_name: labweaver-sandbox
 sandbox_runtime_runtime_type: io.containerd.runsc.v1
 sandbox_runtime_default_runtime_name: runc

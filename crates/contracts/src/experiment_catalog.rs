@@ -350,15 +350,6 @@ pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     reg!("ExperimentMemberPage", crate::platform::Page<CourseMember>);
     reg!("ExperimentGroupPage", crate::platform::Page<Group>);
     reg!("ExperimentAppealPage", crate::platform::Page<Appeal>);
-    // Remove old course/evaluation routes rather than publish a conflicting path-template alias.
-    if let Some(paths) = doc["paths"].as_object_mut() {
-        paths.retain(|p, _| {
-            !p.starts_with("/api/v1/courses")
-                && !p.starts_with("/api/v1/experiments")
-                && !p.starts_with("/api/v1/evaluations")
-                && !p.starts_with("/api/v1/submissions")
-        });
-    }
     for r in EXPERIMENT_ROUTES {
         let mut parameters = Vec::new();
         for segment in r.path.split('/') {

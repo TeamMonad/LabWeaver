@@ -12,16 +12,8 @@ use crate::{CatalogDomain, PersistenceError};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Domain {
-    /// Control Service state.
-    Control,
     /// Access Service state.
     Access,
-    /// Environment Service state.
-    Environment,
-    /// Agent Service state.
-    Agent,
-    /// Evaluation Service state.
-    Evaluation,
     /// Resource Service state.
     Resource,
     /// Supervisor-owned project, client and operation facts.
@@ -49,11 +41,7 @@ impl Domain {
     #[must_use]
     pub const fn schema(self) -> &'static str {
         match self {
-            Self::Control => "control",
             Self::Access => "access",
-            Self::Environment => "environment",
-            Self::Agent => "agent",
-            Self::Evaluation => "evaluation",
             Self::Resource => "resource",
             Self::Platform => "platform",
             Self::Sandbox => "sandbox",
@@ -66,11 +54,7 @@ impl Domain {
     #[must_use]
     pub const fn migration_role(self) -> &'static str {
         match self {
-            Self::Control => "lw_control_migration",
             Self::Access => "lw_access_migration",
-            Self::Environment => "lw_environment_migration",
-            Self::Agent => "lw_agent_migration",
-            Self::Evaluation => "lw_evaluation_migration",
             Self::Resource => "lw_resource_migration",
             Self::Platform => "lw_platform_migration",
             Self::Sandbox => "lw_sandbox_migration",
@@ -83,11 +67,7 @@ impl Domain {
     #[must_use]
     pub const fn owner_role(self) -> &'static str {
         match self {
-            Self::Control => "lw_control_owner",
             Self::Access => "lw_access_owner",
-            Self::Environment => "lw_environment_owner",
-            Self::Agent => "lw_agent_owner",
-            Self::Evaluation => "lw_evaluation_owner",
             Self::Resource => "lw_resource_owner",
             Self::Platform => "lw_platform_owner",
             Self::Sandbox => "lw_sandbox_owner",
@@ -100,11 +80,7 @@ impl Domain {
     #[must_use]
     pub const fn runtime_role(self) -> &'static str {
         match self {
-            Self::Control => "lw_control_runtime",
             Self::Access => "lw_access_runtime",
-            Self::Environment => "lw_environment_runtime",
-            Self::Agent => "lw_agent_runtime",
-            Self::Evaluation => "lw_evaluation_runtime",
             Self::Resource => "lw_resource_runtime",
             Self::Platform => "lw_platform_runtime",
             Self::Sandbox => "lw_sandbox_runtime",

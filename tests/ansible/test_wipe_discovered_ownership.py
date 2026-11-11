@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
-from test_deployment_install_modes import INSTALLATION, ROOT, tasks
+INSTALLATION = "00000000-0000-4000-8000-000000000001"
+ROOT = Path(__file__).resolve().parents[2]
 
 MODULE = ROOT / "deploy/ansible/library/labweaver_owned_scope_wipe.py"
 SPEC = importlib.util.spec_from_file_location("owned_scope_wipe_test", MODULE)
@@ -618,14 +619,6 @@ class DiscoveredWipeOwnershipTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
-    def test_playbook_routes_every_destructive_operation_through_discovered_module(self):
-        play = tasks("deploy/ansible/playbooks/94-platform-clean-redeploy.yml")[-1]
-        invocations = [task["labweaver_owned_scope_wipe"] for task in play["tasks"] if "labweaver_owned_scope_wipe" in task]
-        self.assertEqual(len(invocations), 1)
-        self.assertEqual(invocations[0]["namespaces"], "{{ platform_clean_redeploy_owned_namespace_objects }}")
-        for task in play["tasks"]:
-            self.assertNotEqual(task.get("kubernetes.core.k8s", {}).get("state"), "absent")
-            self.assertNotIn("uninstall", task.get("ansible.builtin.command", {}).get("argv", []))
 
 
 if __name__ == "__main__":

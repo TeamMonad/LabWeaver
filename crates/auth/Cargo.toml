@@ -9,7 +9,6 @@ rust-version.workspace = true
 [dependencies]
 base64.workspace = true
 chacha20poly1305.workspace = true
-contracts = { path = "../contracts" }
 http.workspace = true
 jsonwebtoken.workspace = true
 jwt-authorizer.workspace = true
@@ -18,12 +17,8 @@ openidconnect.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
-schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
-sha2.workspace = true
-sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
