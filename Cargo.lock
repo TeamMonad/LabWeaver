@@ -6851,6 +6851,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "task-io"
+version = "0.1.0"
+dependencies = [
+ "axum 0.8.9",
+ "cap-std",
+ "futures-util",
+ "nix",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
 name = "telemetry"
 version = "0.1.0"
 dependencies = [

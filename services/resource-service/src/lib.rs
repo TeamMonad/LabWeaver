@@ -28,6 +28,8 @@ pub mod controllers;
 pub mod costing;
 pub mod credits;
 pub mod execution;
+pub mod images;
+pub mod kubevirt;
 pub mod messaging;
 pub mod model_costing;
 pub mod network;
@@ -39,6 +41,7 @@ pub mod storage;
 #[path = "../../storage_health.rs"]
 pub mod storage_health;
 pub mod store;
+pub mod task;
 
 pub use process::{ResourceProcessRuntime, ResourceProcessRuntimeError};
 
