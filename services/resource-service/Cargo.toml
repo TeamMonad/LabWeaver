@@ -50,3 +50,7 @@ testcontainers = { version = "=0.25.0", features = ["blocking", "properties-conf
 testcontainers-modules = { version = "0.13.0", features = ["postgres"] }
 tower.workspace = true
 tokio-util.workspace = true
+
+[[test]]
+name = "billing_postgres"
+path = "tests/billing_postgres.rs"
