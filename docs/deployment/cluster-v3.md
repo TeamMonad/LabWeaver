@@ -187,8 +187,9 @@ migration 镜像启动一个 `backoffLimit:0`、有时限的独立 Job；使用�
 coordinator/六个 migration Secret 与 cluster/release/commit/build 身份，新建
 Job/attempt ID，不带管理员 kubeconfig。命令返回真实 Job 退出码。
 执行的是 canonical `lw-migrate resolve --attempt ... --reason ...`：持有全局 release
-锁，所有 domain 必须为 Ready/Behind，不接受部分迁移/未知状态；只更新指定失败
-attempt 的 resolved_at。JSON 审计报告保留在该 Job 日志，报告中记录 Job 名及回执。
+锁，所有 domain 必须为 Ready/Behind/Missing，不接受 Ahead/Incomplete/ChecksumMismatch
+或未知状态；只允许解决最新未解决的失败 attempt，并仅设置它的 resolved_at。JSON
+审计报告保留在该 Job 日志，报告中记录 Job 名及回执。
 此命令不应用业务迁移；解决成功后仍须显式 apply，失败 Job/历史继续保留。
 
 V0 `sandbox` apply 没有显式 `serviceConfigFiles` 时，从该 stage 的 profile、
