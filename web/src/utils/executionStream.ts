@@ -1,5 +1,5 @@
 import { sandboxExecutionEvents } from '@labweaver/client-sdk'
-import { ExecutionOutput, isExecutionStreamEvent } from '@/utils/executionOutput'
+import { ExecutionOutput, isExecutionEvent } from '@/utils/executionOutput'
 
 export type ExecutionStreamStatus =
   | 'connecting'
@@ -88,7 +88,7 @@ export async function followExecution(options: FollowExecutionOptions): Promise<
           options.onStatus('streaming')
         }
         const event = parseEvent(data)
-        if (!isExecutionStreamEvent(event)) continue
+        if (!isExecutionEvent(event)) continue
         if (output.apply(event)) {
           attempt = 0
           options.onOutput()
