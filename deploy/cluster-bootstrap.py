@@ -15,12 +15,17 @@ import secrets
 import ssl
 import subprocess
 import time
+import sys
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 import yaml
+# Upstream CRD enums contain plain '=' scalars; PyYAML's YAML 1.1 value resolver
+# assigns them a tag without a constructor. They are ordinary strings in YAML 1.2.
+yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.construct_scalar)
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = 'harbor.labweaver.2018wzh.top'
@@ -58,8 +63,9 @@ if receipt.get('oldBusinessCleared') is not True or not receipt.get('clusterUid'
 def run(argv, data=None, env=None):
     completed = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=ROOT)
     if completed.returncode:
-        # Never expose credentials or SQL in subprocess stderr.
-        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name)
+        # Preserve diagnostics only in the protected operator directory; never echo secrets.
+        save(private / ('failure-' + args.action + '.json'), {'program': Path(argv[0]).name, 'returncode': completed.returncode, 'stdout': completed.stdout.decode(errors='replace'), 'stderr': completed.stderr.decode(errors='replace')})
+        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + args.action + '.json')
     return completed.stdout
 
 def kubectl(*argv, data=None):
@@ -79,6 +85,12 @@ def save(path, value):
     with os.fdopen(fd, 'w') as stream:
         json.dump(value, stream, indent=2)
     os.chmod(path, 0o600)
+
+def private_exception(kind, value, tb):
+    save(private / ('exception-' + args.action + '.json'), {'traceback': ''.join(traceback.format_exception(kind, value, tb))})
+    print('Bootstrap ' + args.action + ' failed; inspect protected exception-' + args.action + '.json', file=sys.stderr)
+
+sys.excepthook = private_exception
 
 def credentials(name, factory):
     path = private / (name + '.json')
@@ -121,7 +133,8 @@ def apply(obj):
     kubectl('apply', '--server-side', '--force-conflicts', '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
 
 def namespace(name, stage=None):
-    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': 'baseline'}
+    # Only the shared node exporter needs host namespaces/hostPath.
+    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': 'privileged' if name == 'lw-monitoring' else 'baseline'}
     if stage:
         labels['labweaver.io/stage'] = stage
     apply({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}})
@@ -152,6 +165,11 @@ def helm(release, chart, ns, values):
     for obj in objects:
         metadata = obj['metadata']
         group = obj['apiVersion'].split('/')[0] if '/' in obj['apiVersion'] else ''
+        if obj['kind'] == 'CustomResourceDefinition' and get('customresourcedefinition', metadata['name']) is None:
+            metadata['annotations'] = {**(metadata.get('annotations') or {}), 'meta.helm.sh/release-name': release, 'meta.helm.sh/release-namespace': ns}
+            metadata.setdefault('labels', {})['app.kubernetes.io/managed-by'] = 'Helm'
+            apply(obj)
+            kubectl('wait', 'customresourcedefinition/' + metadata['name'], '--for=condition=Established', '--timeout=2m')
         crd = crds.get((group, obj['kind']))
         if crd and get('customresourcedefinition', crd) is None:
             continue
@@ -171,7 +189,7 @@ def helm(release, chart, ns, values):
                 if meta.get('namespace'):
                     argv += ['-n', meta['namespace']]
                 kubectl(*argv)
-    run(['helm', 'upgrade', '--install', release, str(chart), '--namespace', ns, '--values', str(path), '--post-renderer', str(ROOT / 'deploy/helm-post-render.py'), '--wait', '--timeout', '15m'])
+    run(['helm', 'upgrade', '--install', release, str(chart), '--namespace', ns, '--values', str(path), '--post-renderer', str(ROOT / 'deploy/helm-post-render.py'), '--skip-crds', '--wait', '--timeout', '15m'])
 
 def http(url, method='GET', body=None, token=None, basic=None, form=False):
     if not url.startswith('https://'):
@@ -257,7 +275,18 @@ elif args.action == 'cilium':
         if len(agents) != 3:
             raise ValueError('all three Cilium agents are required')
         for agent in agents:
-            kubectl('-n', 'kube-system', 'exec', agent['metadata']['name'], '--', 'cilium-health', 'status', '--probe')
+            until = time.monotonic() + 120
+            while True:
+                try:
+                    status = kubectl('-n', 'kube-system', 'exec', agent['metadata']['name'], '--', 'cilium-health', 'status', '--probe').decode()
+                    if 'unreachable' in status.lower():
+                        raise RuntimeError('Cilium connectivity probe reports unreachable nodes')
+                    break
+                except RuntimeError:
+                    if time.monotonic() >= until:
+                        raise
+                    time.sleep(3)
+            save(private / ('cilium-connectivity-' + agent['spec']['nodeName'] + '.json'), {'podUid': agent['metadata']['uid'], 'status': status})
         if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
             raise ValueError('Cilium node CIDR matching did not activate')
     except Exception:
@@ -282,7 +311,7 @@ elif args.action == 'operators':
         'prometheusOperator': operator_values,
         'prometheus': {'prometheusSpec': {'image': pinned_image('prometheus'), 'retention': '7d', 'storageSpec': {'volumeClaimTemplate': {'spec': {'storageClassName': 'local-path', 'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '20Gi'}}}}}}},
         'alertmanager': {'alertmanagerSpec': {'image': pinned_image('alertmanager')}},
-        'prometheus-node-exporter': {'image': {**pinned_image('node_exporter'), 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
+        'prometheus-node-exporter': {'image': {**{k: v for k, v in pinned_image('node_exporter').items() if k != 'sha'}, 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
         'kube-state-metrics': {'image': pinned_image('kube_state_metrics')},
         'grafana': {'enabled': False},
     })
@@ -295,6 +324,22 @@ elif args.action == 'ingress':
         token = pairs['CLOUDFLARE_API_TOKEN'].strip().strip('\"\'')
     if not token or not config.get('acmeEmail'):
         raise ValueError('valid DNS-01 credential and ACME email are required; no TLS downgrade')
+    zones = http('https://api.cloudflare.com/client/v4/zones?name=2018wzh.top', token=token)
+    if not zones.get('success') or len(zones['result']) != 1:
+        raise ValueError('exactly one authorized Cloudflare zone is required')
+    dns_api = 'https://api.cloudflare.com/client/v4/zones/' + zones['result'][0]['id'] + '/dns_records'
+    for hostname in ('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'):
+        records = http(dns_api + '?name=' + urllib.parse.quote(hostname), token=token)
+        if not records.get('success') or len(records['result']) > 1:
+            raise ValueError('ambiguous public DNS record; operator diagnosis required')
+        record = {'type': 'A', 'name': hostname, 'content': '49.52.27.63', 'ttl': 300, 'proxied': False}
+        if records['result']:
+            existing = records['result'][0]
+            if any(existing.get(k) != v for k, v in record.items()):
+                if not http(dns_api + '/' + existing['id'], 'PUT', record, token=token).get('success'):
+                    raise ValueError('Cloudflare DNS update failed')
+        elif not http(dns_api, 'POST', record, token=token).get('success'):
+            raise ValueError('Cloudflare DNS creation failed')
     apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
@@ -366,6 +411,25 @@ elif args.action == 'harbor':
     path = private / 'harbor-ca.crt'
     path.write_bytes(chain)
     path.chmod(0o600)
+    # Harbor now exists: remove only the three retired business host mappings.
+    import re
+    coredns = get('configmap', 'coredns', 'kube-system')
+    corefile = coredns['data']['Corefile']
+    legacy = {'harbor.lab.lan', 'keycloak.labweaver.internal', 'portal.labweaver.internal'}
+    lines = []
+    for line in corefile.splitlines(keepends=True):
+        fields = line.split()
+        if len(fields) > 1 and legacy.intersection(fields[1:]):
+            aliases = [host for host in fields[1:] if host not in legacy]
+            if aliases:
+                lines.append('    ' + fields[0] + ' ' + ' '.join(aliases) + '\n')
+        else:
+            lines.append(line)
+    cleaned = re.sub(r'(?m)^\s*hosts\s*\{\s*fallthrough\s*\}\s*', '', ''.join(lines))
+    if cleaned != corefile:
+        apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'coredns', 'namespace': 'kube-system'}, 'data': {**coredns['data'], 'Corefile': cleaned}})
+        kubectl('-n', 'kube-system', 'rollout', 'restart', 'deployment/coredns')
+        kubectl('-n', 'kube-system', 'rollout', 'status', 'deployment/coredns', '--timeout=3m')
 
 elif args.action == 'identity':
     namespace('lw-identity')
@@ -374,7 +438,7 @@ elif args.action == 'identity':
     secret('lw-postgres-provisioner', 'lw-identity', {'username': 'keycloak', 'password': shared['keycloakDatabase']})
     secret('lw-keycloak', 'lw-identity', {'KC_BOOTSTRAP_ADMIN_USERNAME': 'admin', 'KC_BOOTSTRAP_ADMIN_PASSWORD': shared['keycloakAdmin'], 'KC_DB_URL': 'jdbc:postgresql://business-db-rw.lw-identity.svc:5432/labweaver', 'KC_DB_USERNAME': 'keycloak', 'KC_DB_PASSWORD': shared['keycloakDatabase']})
     cert('keycloak', 'lw-identity', ['keycloak', 'keycloak.lw-identity.svc'])
-    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
+    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'BackendTLSPolicy', 'metadata': {'name': 'keycloak', 'namespace': 'lw-identity'}, 'spec': {'targetRefs': [{'group': '', 'kind': 'Service', 'name': 'keycloak', 'sectionName': 'https'}], 'validation': {'hostname': 'keycloak.lw-identity.svc', 'caCertificateRefs': [{'group': '', 'kind': 'ConfigMap', 'name': 'stage-ca'}]}}})
     route('keycloak', 'lw-identity', 'keycloak.labweaver.2018wzh.top', 'keycloak', 8443)
 
@@ -444,6 +508,7 @@ elif args.action == 'stage':
                     raise
                 time.sleep(1)
         run([*mc_args, 'mb', '--ignore-existing', 'stage/artifacts'])
+        save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/artifacts'])))
         run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
         policy_path = private / ('s3-policy-' + STAGE + '.json')
         save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::artifacts']}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::artifacts/*']}]})
@@ -528,6 +593,7 @@ elif args.action == 'stage':
     users = [('admin', account['adminPassword'])]
     if STAGE != 'prod':
         users += [('user-' + str(i + 1), p) for i, p in enumerate(account['testPasswords'])]
+    user_ids = {}
     for username, password in users:
         found = http(admin_url + '/users?exact=true&username=' + username, token=token)
         if not found:
@@ -537,6 +603,12 @@ elif args.action == 'stage':
         if username == 'admin':
             role = http(admin_url + '/roles/platform_admin', token=token)
             http(admin_url + '/users/' + found[0]['id'] + '/role-mappings/realm', 'POST', [role], token=token)
+        user_ids[username] = found[0]['id']
+    identities = {'realmId': http(admin_url, token=token)['id'], 'clients': {d['clientId']: registered[d['clientId']]['id'] for d in client_defs}, 'users': user_ids, 'credentialSha256': {name: hashlib.sha256((private / name).read_bytes()).hexdigest() for name in ('v3-shared.json', 'v3-registry-robot.json', 'v3-' + STAGE + '.json', 'v3-' + STAGE + '-clients.json')}}
+    identity_path = private / ('identities-' + STAGE + '.json')
+    if identity_path.exists() and json.loads(private_file(identity_path).read_text()) != identities:
+        raise ValueError('bootstrap re-run changed a recorded identity or credential')
+    save(identity_path, identities)
     # Service startup inputs are protected Secrets; product-specific config is supplied by its owner.
     for service, domain in [('resource-service', 'resource'), ('resource-worker', 'resource'), ('sandbox-service', 'sandbox'), ('supervisor-service', 'platform'), ('workspace-service', 'workspace'), ('experiment-service', 'experiment'), ('access-gateway', 'access')]:
         audience = 'labweaver-' + ('supervisor' if domain == 'platform' else ('access-gateway' if domain == 'access' else domain))
@@ -612,6 +684,9 @@ elif args.action == 'verify':
             run(remote)
         else:
             run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
+    from cluster_bootstrap_checks import verify
+    if STAGE != 'prod':
+        verify(kubectl, get, apply, wait, private, STAGE, reference)
     output = ROOT / '.tmp/cluster' / STAGE
     output.mkdir(parents=True, exist_ok=True)
     (output / 'bootstrap.json').write_text(json.dumps({'stage': STAGE, 'registry': REGISTRY, 'clusterUid': receipt['clusterUid'], 'registryPushPullVerified': True, 'oidcDiscoveryVerified': True, 'probeImage': reference}))

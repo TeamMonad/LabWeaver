@@ -12,7 +12,7 @@ spec:
   bootstrap:
     initdb:
       database: labweaver
-      owner: lw_provisioner
+      owner: {{ .Values.postgres.owner }}
       secret: {name: lw-postgres-provisioner}
   storage: {storageClass: {{ .Values.postgres.storageClass }}, size: {{ .Values.postgres.size }}}
   affinity:

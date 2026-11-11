@@ -62,6 +62,9 @@ cargo xtask cluster bootstrap --stage dev
    RuntimeClass 保留 UID/handler，scheduling 只选择实际验证 handler 的两 worker 标签。
 2. 从唯一版本锁校验 CNPG 和 kube-prometheus-stack **93.1.1** chart SHA-256，安装
    一次共享 operator/真实 Prometheus 指标栈。监控镜像也按 lock digest 固定，未使用 latest。
+   `lw-monitoring` 是唯一允许 hostNetwork/hostPath 的新基础设施 Namespace，以运行
+   upstream node-exporter；业务/项目 Namespace 仍 enforce baseline。CRD 先按 UID
+   接管/标记再由 Helm 跳过独立 crds 目录安装，失败重跑不会留下无主的新 CRD。
 3. 在 `.97` 对 PCI `0000:af:00.0`、`10de:1db5`、仅含该 GPU 的 IOMMU 组10及无
    compute 进程进行核验，再只绑定该设备至 vfio-pci。不同组、伴随设备、活跃进程或
    意外驱动立即停止，不重启、不卸载全机 NVIDIA 驱动、不停止模型服务。
@@ -86,6 +89,16 @@ cargo xtask cluster bootstrap --stage dev
 9. 校验 OIDC discovery 的精确 issuer，真实登录 Harbor、推送测试镜像并取得 digest，
    本机和三个实际 CRI 都按该 digest 拉取。全部成功才写 `.tmp/cluster/<stage>/bootstrap.json`。
    Bootstrap 不构建或运行新业务镜像。
+   dev/test 同时执行真实双 worker gVisor/Pod 连接探针、worker SA 的跨 stage
+   Namespace create/delete 与 RoleBinding 负例、own-stage 正例，以及 cAdvisor CPU
+   样本、TLS wildcard、CREATEDB 和 VFIO/allocatable 检查；临时对象使用 UID
+   precondition 回收。生产 bootstrap 不运行这些可变更的 dev/test 验收探针。
+
+受保护目录的 `identities-<stage>.json` 保存首次 realm/client/user ID 和凭据摘要，
+后续 bootstrap 必须保持一致；不重建用户/密码、不轮换已有 robot/client secret。
+`acceptance-<stage>.json`、`s3-bucket-<stage>.json` 和 Cilium 连接回执是机器证据；
+失败的 subprocess 输出/异常只写同目录 `failure-<action>.json` /
+`exception-<action>.json`，终端只显示 Ansible task 名，不输出 Secret。
 
 共享组件有新建和保留对象 UID 接管路径；没有归属证据的同名对象会失败，不捏造
 installation-id。旧系统角色/playbook 中仍被基础设施维护消费者引用的配置清单保留，
