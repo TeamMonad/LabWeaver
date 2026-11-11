@@ -227,17 +227,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ansible-rs"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "552f8da9b2906619b6e90a2c3e0d62ba3c127fcf8f7375a93324f95eec24d2ce"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8093,23 +8082,12 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "ansible-rs",
- "async-nats",
- "bollard",
  "clap",
  "contracts",
- "futures-util",
- "jsonschema",
- "persistence-sqlx",
  "serde",
- "serde_jcs",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
- "sqlx",
  "tempfile",
- "time",
- "tokio",
  "uuid",
 ]
 

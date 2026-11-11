@@ -41,48 +41,12 @@ pnpm --dir web test
 
 按改动替换 Rust 包名。修改公共契约后重新生成 Schema、OpenAPI 和 Web SDK，不手改生成文件。契约、权限、持久化与计量变更扩大本地集成检查；遇到构建锁等待，不启动另一套竞争构建。
 
-### CLI 可执行测试夹具
+### 集群工作流
 
-`xtask/tests/fixtures/deploy-tools/` 保存部署工具身份测试使用的固定脚本；Git 必须保留它们的可执行位。测试只读取和执行这些文件，不在测试进程中创建、覆盖或修改脚本。更新期望版本时同步修改夹具输出。
+旧 GitHub 工作流、Kind 本地集成、package/Bundle 及其部署工具版本夹具已退场。
+现在使用 [v3 集群手册](../deployment/cluster-v3.md) 的六个 cluster 子命令，
+本机只编译，行为在 lw-dev/lw-test 的真实 Job 中运行。镜像依赖仍由唯一版本锁固定。
 
-不要在并行测试中先写临时可执行文件再启动它。其他测试的 fork 子进程可能继承仍可写的文件描述符；即使写入线程已同步并关闭自己的描述符，子进程关闭继承的描述符之前，执行该文件仍可能得到 Linux `ETXTBSY`（`Text file busy`）。预先检出的只读夹具消除这条写入窗口，不需要生产命令重试、测试串行化或要求所有进程启动路径共同持锁。
-
-### CI 影响范围与分支
-
-Rust 工作流先运行 `ci-scope` 及其真实 Git 差异测试。仅根 README、`docs/` 下 Markdown，以及 `web/` 下已知的手写源文件、配置和静态资产，可以不运行 Rust 全仓检查。此时 `rust-gate` 和 `postgres-persistence-gate` 标记为 skipped，但不代表执行通过；`rust-merge-gate` 会在 `if: always()` 下汇总 scope 与两个 Rust job，作为合并依据。scope 失败、必需 Rust job 失败或取消都会使聚合 job 失败，只有 scope 成功且明确无需 Rust 时才成功。
-
-生成 SDK、Rust、共享契约、权限、计费、持久化、迁移、部署输入、工作流、scope 工具或测试发生变化时，仍运行原完整 Rust 检查。未知路径、未知文件类型、缺少比较提交、空差异、首次 push 或 Git 读取失败也选择完整检查。
-
-选择器不按 crate 或反向依赖图缩小 Rust 检查范围，也不调用 `cargo metadata`。任何 Cargo、共享 crate、契约、权限、计量、持久化、迁移、部署输入、工作流、选择器及其测试改动都直接选择完整 workspace；因此不会因依赖图不完整而漏掉传递依赖。只有上文列明的安全路径可以跳过 Rust 工作区，无法明确归类时一律选择完整检查。
-
-PR 比较 merge-base 到 head。push 比较 before 到 after，包含中间所有提交。删除和跨目录重命名保留旧路径，不能通过把 Rust 文件移入 Web 目录跳过检查。
-
-本地验证选择器：
-
-```sh
-python3 -m unittest discover -s tests/ci
-EVENT_NAME=pull_request BASE_SHA=$(git rev-parse origin/develop) HEAD_SHA=$(git rev-parse HEAD) python3 tools/ci_scope.py
-```
-
-Rust、Web、Playwright、Ansible 和 Platform Images 对所有目标分支的 PR 检查；push 仅覆盖 main/develop。Platform Images 仍按其影响路径触发，在命中时为 main/develop 以及堆叠 PR 生成并验证 OCI 构建产物。镜像 CI 不推送运行镜像、不创建 Release，也不部署。Local Integration 保留人工触发。
-
-Web 工作流在 `web/**`（包括 `web/fixtures/**`）或自身工作流文件变更时运行检查。除生产前端检查外，还运行 `pnpm --dir web typecheck:fixtures` 和 `pnpm --dir web build:fixtures`，分别检查 fixture 预览的类型和实际构建。提交相关变更前在本地运行这两条命令；fixture 预览通过不代表真实后端旅程验收通过。
-
-Platform Images 的路径范围还包括 `web/**`（Web 镜像上下文由 `cargo xtask package-prepare` 生成）、Rust builder 复制的 `.cargo/`、`migrations/`、`vendor/`、`rust-toolchain.toml`、`rustfmt.toml` 和影响构建上下文的 `.dockerignore`。仅修改这些输入时仍需检查镜像构建。
-
-离线 Alpine APK 的文件名、下载地址和 SHA-256 在 `xtask/src/platform_images.rs` 的 `ALPINE_V3_21_PKGS` 中锁定。更新包时，先检查全部锁定地址是否仍可下载，再对实际下载文件计算 SHA-256；保持校验启用。`musl-dev` 精确依赖同 revision 的 `musl`，因此两者必须一起锁定并传给 gateway builder 的 `apk add --no-network`，不能假设按 digest 固定的 Rust 基础镜像已包含新 revision。`containers/Containerfile.web` 的本地 Work fixture 也消费这份 APK 闭包。更新后运行 `cargo xtask package-prepare` 和受影响镜像构建；基础镜像 digest 未变时，不改 `deploy/versions.lock.yml`。
-
-离线 Debian bookworm DEB 在同一文件的 `DEBIAN_BOOKWORM_PKGS` 中锁定。安全仓库淘汰旧 revision 导致 404 时，同步刷新文件名、URL 和实际下载文件的 SHA-256，不关闭校验、不增加镜像源。每次刷新检查 Debian 与 Alpine 两张表的全部 URL，并用 `dpkg-deb -f <deb> Depends` 检查新包与其余锁定包、基础镜像的依赖关系。`libssl3` 与 `openssl` 同步锁定为 `3.0.22-1~deb12u2`；前者要求 `libc6 (>= 2.34)`，后者还要求 `libssl3 (>= 3.0.9)`。重新运行 `cargo xtask package-prepare`，再使用 `containers/Containerfile.rust` 固定的 `NODE_BUILDER` 镜像，在 `docker run --rm --network none` 中挂载 `containers/debian-bookworm-pkgs` 到 `/vendor/debian`，按 Containerfile 的 `apt-get install --yes --no-install-recommends -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/dev/null ./*.deb` 离线安装完整闭包；下载成功不代表依赖闭包可安装。
-
-使用已有 Ansible 测试依赖，在本地检查所有 PR 目标和 main/develop push 的构建输入路径覆盖：
-
-```sh
-python3 -m unittest discover -s tests/ansible -p test_ci_image_events.py
-```
-
-该测试读取实际 Containerfile 的 Rust builder 输入和工作流过滤条件。它不执行 GitHub 事件、不构建或推送镜像，也不能替代真实 main 事件验收。
-
-CI 成功不表示 v3 验收完成，也不授权停止服务、清空数据或切换真实环境。
 
 ### Agent 镜像导入测试超时
 

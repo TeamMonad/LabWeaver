@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Add one runtime handler or one Harbor host, preserving unrelated node configuration."""
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+HOST = 'harbor.labweaver.2018wzh.top'
+action = sys.argv[1]
+
+def write(path, content, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text() == content:
+        return False
+    temporary = path.with_suffix(path.suffix + '.lw-tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(content)
+    os.chmod(temporary, mode)
+    temporary.replace(path)
+    return True
+
+if action in ('runtime', 'verify-runtime'):
+    config_file = Path('/etc/containerd/config.toml')
+    effective = tomllib.loads(subprocess.check_output(['containerd', 'config', 'dump'], text=True))
+    if effective.get('version') != 4:
+        raise SystemExit('expected existing containerd v2 config version 4; do not replace CRI')
+    plugin = effective['plugins']['io.containerd.cri.v1.runtime']['containerd']
+    if plugin['default_runtime_name'] == 'labweaver-sandbox':
+        raise SystemExit('gVisor must not become the default host runtime')
+    if action == 'verify-runtime':
+        if plugin['runtimes']['labweaver-sandbox']['runtime_type'] != 'io.containerd.runsc.v1':
+            raise SystemExit('runtime handler mismatch')
+        if effective['plugins']['io.containerd.cri.v1.images']['registry']['config_path'] != '/etc/containerd/certs.d':
+            raise SystemExit('registry config_path mismatch')
+        raise SystemExit(0)
+    # Never rewrite existing handler/default/CNI configuration. Add a single TOML import.
+    text = config_file.read_text()
+    parsed = tomllib.loads(text)
+    dropin = '/etc/containerd/labweaver-v3.toml'
+    imports = parsed.get('imports', [])
+    changed = False
+    if dropin not in imports:
+        imports.append(dropin)
+        line = 'imports = ' + json.dumps(imports)
+        if 'imports' in parsed:
+            text, count = re.subn(r'(?ms)^imports\s*=\s*\[.*?\]', line, text, count=1)
+            if count != 1:
+                raise SystemExit('unsupported imports syntax; require operator repair')
+        else:
+            text = line + '\n' + text
+        tomllib.loads(text)
+        changed |= write(config_file, text, 0o644)
+    override = "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.labweaver-sandbox]\nruntime_type = 'io.containerd.runsc.v1'\nsandboxer = 'podsandbox'\n[plugins.'io.containerd.cri.v1.images'.registry]\nconfig_path = '/etc/containerd/certs.d'\n"
+    existing_path = effective['plugins']['io.containerd.cri.v1.images'].get('registry', {}).get('config_path', '')
+    if existing_path not in ('', '/etc/containerd/certs.d'):
+        raise SystemExit('unreviewed registry config_path; do not replace it')
+    changed |= write(dropin, override, 0o644)
+    print('changed' if changed else 'unchanged')
+else:
+    robot = json.loads(Path('/var/tmp/lw-v3-registry.json').read_text())
+    auth = base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()
+    ca = Path('/var/tmp/lw-v3-harbor-ca.crt').read_text()
+    if action == 'containerd-registry':
+        directory = Path('/etc/containerd/certs.d') / HOST
+        write(directory / 'ca.crt', ca, 0o644)
+        write(directory / 'hosts.toml', 'server = "https://' + HOST + '"\n[host."https://' + HOST + '"]\ncapabilities = ["pull", "resolve"]\nca = "' + str(directory / 'ca.crt') + '"\n[host."https://' + HOST + '".header]\nauthorization = ["Basic ' + auth + '"]\n')
+    elif action == 'crio-registry':
+        write('/etc/containers/certs.d/' + HOST + '/ca.crt', ca, 0o644)
+        write('/etc/containers/registries.conf.d/99-labweaver-v3.conf', '[[registry]]\nlocation = "' + HOST + '"\ninsecure = false\n', 0o644)
+        effective = tomllib.loads(subprocess.check_output(['crio', 'config'], text=True))
+        current = effective.get('crio', {}).get('image', {}).get('global_auth_file') or '/var/lib/kubelet/config.json'
+        existing = json.loads(Path(current).read_text()) if Path(current).is_file() else {}
+        existing.setdefault('auths', {})[HOST] = {'auth': auth}
+        write('/etc/crio/labweaver-auth.json', json.dumps(existing))
+        write('/etc/crio/crio.conf.d/99-labweaver-v3-registry.conf', '[crio.image]\nglobal_auth_file = "/etc/crio/labweaver-auth.json"\n', 0o644)
+    else:
+        raise SystemExit('unsupported node configuration action')

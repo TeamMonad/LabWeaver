@@ -1,0 +1,11 @@
+apiVersion: v2
+name: labweaver-foundation
+description: Explicitly enabled stage dependencies; shared operators are bootstrap-owned
+version: 0.1.0
+type: application
+dependencies:
+  - name: harbor
+    alias: registry
+    version: 1.19.1
+    repository: https://helm.goharbor.io
+    condition: registry.enabled

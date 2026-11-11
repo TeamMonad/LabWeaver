@@ -1,0 +1,12 @@
+stage: prod
+features: sandbox
+replicas: 2
+workerReplicas: 2
+portalHostname: portal.labweaver.2018wzh.top
+runtimeBaseHostname: runtime.labweaver.2018wzh.top
+issuer: https://keycloak.labweaver.2018wzh.top/realms/lw-prod
+postgres: {enabled: true, instances: 2, storageClass: local-path, size: 50Gi}
+minio: {enabled: true, storageClass: nfs-rwx, size: 500Gi}
+identity: {enabled: false}
+registry: {enabled: false}
+billingSeedEnabled: false

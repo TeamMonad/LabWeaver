@@ -1,0 +1,175 @@
+# v3 集群工作流（代码入口，执行需先满足维护门槛）
+
+唯一业务部署入口是 `cargo xtask cluster` 的六个子命令。本文描述实现的
+执行顺序及输入，不表示集群已 bootstrap、部署或通过验收。首次旧业务清理
+必须由维护工作包完成；本入口不执行 wipe、reset、磁盘格式化、主 CNI 更换，
+也不管理宿主 Ollama、Strata、WireGuard、代理隧道。
+
+## 受保护输入
+
+在集成工作树根执行。先安装 `deploy/ansible/requirements.yml` 中的 collection，
+本机需要 Rust、Docker/Buildx、Helm、kubectl、Ansible、Python3 + PyYAML/Jinja2、SSH。
+版本真源为 `deploy/versions.lock.yml`。不要把生产密钥、生成密码或管理 kubeconfig
+放入构建上下文。所有秘密输入/输出均在仓库外 `0700` 目录、`0600` 文件中。
+
+```sh
+export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-cluster
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+export KUBECONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/admin.conf
+export LABWEAVER_ANSIBLE_INVENTORY=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-hosts.yaml
+export LABWEAVER_BOOTSTRAP_VARS=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-bootstrap.yaml
+export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
+```
+
+参考 inventory 为 `deploy/ansible/inventories/v3/hosts.yaml.example`。节点名、UID
+必须填写维护清单的实际值，不能因 IP 相同或名字相似认领另一对象。不要使用旧部署账号。
+`LABWEAVER_BOOTSTRAP_VARS` 为以下非秘密 locator/配置（路径指向受保护文件）：
+
+- `privateDir`：仓库外 `0700` 目录，建议上例 `rebuild-inputs/v3`。生成的新 Harbor
+  管理员/robot、Keycloak 管理员、分环境 DB/S3/用户密码只保存于这里和 Kubernetes Secret。
+- `cleanupReceipt`：维护完成后保存的 JSON，含 `clusterUid`（kube-system UID）、
+  `oldBusinessCleared: true`、`retainedObjects: [{kind,namespace?,name,uid}]`。
+  必须包括现有 `labweaver-public-entry` ConfigMap/DaemonSet、`labweaver-sandbox`
+  RuntimeClass、KubeVirt，以及需要接管的既有 operator/Helm 对象。没有该证据即拒绝接管。
+  本工具不会制造清理凭证，也不会把 Terminating 当作已删除。
+- `cloudflareTokenFile`：保留的 DNS-01 凭据文件，支持纯 token 或
+  `CLOUDFLARE_API_TOKEN=...` dotenv；不执行文件中的 shell。
+- `acmeEmail`：实际 ACME 联系邮箱；`gatewayVip`：盘点后可用的 MetalLB 地址。
+- `nodes`：三个实际节点的 `{address,user,criEndpoint}`。控制面 `.63` 必须使用
+  `unix:///var/run/crio/crio.sock`；`.97/.158` 使用现有 containerd endpoint，不能切 CRI。
+- `serviceConfigFiles`：按 `dev/test/prod` 分组的各服务真实启动配置文件路径。
+  `sandbox` 需要 resource-service、resource-worker、sandbox-service、supervisor-service、
+  access-gateway；`full` 还需要 workspace-service、experiment-service。配置遵循对应
+  服务的 Rust 启动契约，不由 xtask 猜测或生成另一份业务配置模型。文件写入服务专属
+  Secret 并挂载为 `/etc/labweaver/config.yaml`。缺任何必需文件时 apply 拒绝部署。
+
+服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
+调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
+服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor
+管理 client 只有 realm-management 的 manage-clients/view-clients，不授予 realm/user 管理。
+
+## Bootstrap 的实际顺序
+
+```sh
+cargo xtask cluster bootstrap --stage dev
+```
+
+1. 校验私有输入、kube-system UID、权威 cleanup receipt、API `/readyz`、三个 Ready
+   节点和 Cilium/CoreDNS/cert-manager。旧业务 Namespace 或 `lw-env-*` 仍存在就停止。
+   只建立当前 stage Namespace 及共享 `lw-ingress/lw-registry/lw-identity/lw-monitoring`。
+2. 从唯一版本锁校验 CNPG 和 kube-prometheus-stack **93.1.1** chart SHA-256，安装
+   一次共享 operator/真实 Prometheus 指标栈。监控镜像也按 lock digest 固定，未使用 latest。
+3. 在 `.97` 对 PCI `0000:af:00.0`、`10de:1db5`、仅含该 GPU 的 IOMMU 组10及无
+   compute 进程进行核验，再只绑定该设备至 vfio-pci。不同组、伴随设备、活跃进程或
+   意外驱动立即停止，不重启、不卸载全机 NVIDIA 驱动、不停止模型服务。
+4. `82-public-ingress.yml` 在 **lw-ingress** 建 DNS-01 证书和 Cilium Gateway。
+   复用保留监听器的 UID，更新转发目标并移除其旧 installation-id 门禁；不重建监听器。
+   DNS/TLS 凭据缺失不回退自签/HTTP。证书覆盖门户以及三个独立 runtime wildcard。
+5. `95-harbor.yml` 以 foundation 的真实条件 Harbor 子 chart 在 **lw-registry** 安装
+   Harbor，归档及全部组件镜像均复用版本锁。registry/trivy 使用 nfs-rwx，DB/redis
+   使用 local-path；生成独立管理员和 robot。Gateway 到 Harbor 的 TLS 同样校验 SAN/CA。
+6. `.97/.158` 只安装锁定 runsc/shim、添加具体 handler/registry config_path，不更换
+   containerd、不修改默认 runtime/CNI。将同一 Harbor CA 和 robot 分发到两 worker
+   `hosts.toml` 及 `.63` CRI-O `registries.conf.d/certs.d` 和合并的 auth 文件，不覆盖其他
+   registry 凭据。核验实际 handler 后才标记 worker、以记录 UID 接管 RuntimeClass。
+7. 在 **lw-identity** 建真实 Keycloak 和独立身份 DB，然后为当前 stage 建 CA、业务
+   PostgreSQL/S3、独立 realm/client、初始管理员及凭据。生产不创建两普通用户、测试
+   consumer 或 CREATEDB 账号；dev/test 先创建验证用户和 client，两个业务 consumer
+   必须在业务服务部署后由 Supervisor API 创建，不预造 client 后让 Supervisor 强行接管。
+8. stage worker 的 RBAC 与 ValidatingAdmissionPolicy 先于 worker 授权安装；namespaced
+   计算权限仅以项目 RoleBinding 授予，集群写入按 SA、`lw-{stage}-*` 名字、stage 标签
+   及 oldObject/newObject 双向限制。DELETE 不因 object=null 绕过；唯一可创建的
+   RoleBinding 只能绑定自身 SA 到固定 project role，不能写任意 RBAC。
+9. 校验 OIDC discovery 的精确 issuer，真实登录 Harbor、推送测试镜像并取得 digest，
+   本机和三个实际 CRI 都按该 digest 拉取。全部成功才写 `.tmp/cluster/<stage>/bootstrap.json`。
+   Bootstrap 不构建或运行新业务镜像。
+
+共享组件有新建和保留对象 UID 接管路径；没有归属证据的同名对象会失败，不捏造
+installation-id。旧系统角色/playbook 中仍被基础设施维护消费者引用的配置清单保留，
+它们不是 v3 业务部署入口，不得用旧 `site.yml`/wipe/playbook 恢复已清退业务。
+
+## Build / apply / promote
+
+```sh
+cargo xtask cluster build --stage dev
+cargo xtask cluster apply --stage dev --features sandbox
+cargo xtask cluster promote --from dev --to test --features sandbox
+cargo xtask cluster promote --from test --to prod --features full
+```
+
+提升前分别 bootstrap 目标 stage。`sandbox` 只部署 Resource API/worker、Sandbox、
+Supervisor、Gateway、Web；`full` 增加 Workspace/Experiment。API/gateway/web：dev/test
+各1副本，prod 2副本且跨 worker；生产 Resource worker 2副本，共用 namespaced Lease
+由 Resource 实现选主。生产 CNPG 两实例分布两个 worker 的独立 local-path PVC，开发/
+测试各1实例。MinIO 和共享目录使用 `.158` NFS，有明确存储单点。
+
+apply 先协调 stage 依赖、装载真实服务启动配置，再提交**单个** `backoffLimit:0`
+迁移 Job。镜像包含 B1 的 `lw-migrate apply`，传入 coordinator + 六个 owner migration
+login URL，以及 cluster/release/commit/build/job/attempt 身份；不是一个全权 DATABASE_URL。
+DB 业务运行账号和迁移账号分离。成功后才以同一 digest 清单执行应用 Helm 更新，失败
+保留真实 Job 和数据库，不切应用、不清库、不降级数据。promote 只变目标配置，不重建。
+
+## 测试数据库、身份与 Job
+
+```sh
+cargo xtask cluster test --stage dev --suite contracts
+cargo xtask cluster test --stage dev --suite sandbox
+cargo xtask cluster test --stage test --suite web
+```
+
+suite：contracts/sandbox/workspace/experiment/credits/network/vm/gpu/recovery/web。
+prod 在读取运行输入前即拒绝 full suite。Job 有 activeDeadlineSeconds、零重试、不挂
+Docker socket、不带 cluster-admin；命令返回 runner 的实际容器退出码，Job/pod/digest
+输出不包含日志或秘密。完整日志保留 Kubernetes，按授权读取。
+
+suite Job 前，operator helper `deploy/cluster-verification.py` 以真实 dev/test 管理员
+短期 token，从实际 `/api/v1/clusters` 选取唯一集群（多项时要求配置
+`verificationClusterId`），以稳定幂等键创建专属计费项目和两个 consumer。Supervisor
+自行创建有标记的 Keycloak client；等待 operation succeeded 后，仅从其返回的
+`/var/lib/labweaver/supervisor-credentials` 私有持久挂载读取 `0600` 回执，写入验证
+Secret，不输出秘密。没有实际注册集群、业务 API 或受保护回执时测试入口停止，
+不生成假 ID/空凭据。Job 不获得此 operator 的 kubeconfig。该私有目录必须在
+Supervisor 实际配置中设置为上述路径，生产不运行这套 dev/test consumer 预置。
+
+Rust runner 的实际路径/用例清单来自 Cargo JSON + binary `--list`，不是文件名猜测。
+每用例以 `lw-test-database` 的 **CREATEDB 且非 superuser/CREATEROLE/replication**
+账号创建独立数据库，finally 删除自己生成的库；业务测试只消费
+`LABWEAVER_TEST_DATABASE_URL`，没有 Docker/testcontainers 回退。B1 代码中需要自己
+创建 case DB 的用例可以使用同一个受限 CREATEDB 连接。
+
+空的 `lw_test_template` 单独按 canonical migration 升级，不从含业务数据的数据库
+克隆。模板保留 canonical owner；仅在模板本地把六 schema 和 platform_meta 的对象
+权限授予 lw_test，不授予任何全局 owner/runtime role membership。迁移后设置模板标记
+并禁止连接；runner 通过 `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template` 克隆。
+生产不创建模板和测试角色。
+
+`lw-verification-auth/auth.json` 保存 dev/test 两普通用户、管理员、两个真实 consumer
+client 的受保护凭据。dev/test-only verification client 允许 password grant，runner
+每用例向真正 Keycloak 换短期 token，写临时 `0600` token 文件并传给：
+`LABWEAVER_TEST_USER_A_TOKEN_FILE`、`...USER_B...`、`...ADMIN...`，以及
+`LABWEAVER_TEST_OIDC_ISSUER/CA_FILE/ALLOWED_CLIENT_IDS/SERVICE_CLIENT_IDS`。
+它不伪造 principal；生产不创建 password verification client。浏览器仍测真正 BFF PKCE。
+Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页面当业务验收。
+
+## 有界生产 canary
+
+```sh
+cargo xtask cluster smoke --stage prod
+```
+
+先通过真实管理员业务 API 为专属 verification 项目/服务身份配置最小权限和少量
+Credits，并把其实际 ID/短期 token 获取凭据保存到 `lw-smoke-auth/auth.json`：
+`{issuer,clientId,clientSecret,verificationProjectId,smokeOnly:true,profile?,clusterId?,caFile?}`。
+不能发明项目 UUID、写 principal 或给普通脚本生产管理员凭据；缺该真实前提则拒绝运行。
+
+canary 仅此项目：OIDC discovery/token、创建一个 Sandbox、执行生成一个文件、发布并
+按稳定认证路径下载/核对 SHA-256、finally 删除并读回 deleted。它不列出/清理其他项目，
+不改节点/配额/组件、不做故障注入；跨域 S3 presign 跳转移除 Authorization，禁止 HTTP
+降级。账务仍由真实业务服务记录，不绕过费率/余额规则。
+
+## 容量和未验收边界
+
+profile 的 5GiB 等 PVC 数值是**申请容量，非 NFS 硬上限**。共享池可被单个获授权
+写入耗尽，需在 UI/容量观测中如实显示。缺 Prometheus 样本为 unavailable，不造零。
+`.158` NFS 与单控制面/同站点仍有单点；本包没有备份恢复验收、第二真实集群、MIG 或
+厂商授权 vGPU 验收。固定 images/charts 的语法通过不等于真实拉取、登录或业务成功。

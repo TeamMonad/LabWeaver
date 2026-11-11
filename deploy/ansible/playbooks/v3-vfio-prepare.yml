@@ -1,0 +1,49 @@
+---
+- name: Prepare only the authorized V100 before any stage database is created
+  hosts: workers
+  gather_facts: false
+  become: true
+  serial: 1
+  tasks:
+    - name: Observe the exact V100 worker Node
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        api_version: v1
+        kind: Node
+        name: "{{ kubernetes_node_name }}"
+      register: v3_v100_node
+      delegate_to: localhost
+      become: false
+      when: ansible_host == '49.52.27.97'
+    - name: Refuse a replaced or address-mismatched V100 worker
+      ansible.builtin.assert:
+        that:
+          - v3_v100_node.resources | length == 1
+          - v3_v100_node.resources[0].metadata.uid == kubernetes_node_uid
+          - ansible_host in (v3_v100_node.resources[0].status.addresses | map(attribute='address') | list)
+      when: ansible_host == '49.52.27.97'
+    - name: Copy the exact-device VFIO maintenance helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/v3-vfio-prepare.py"
+        dest: /var/tmp/lw-v3-vfio-prepare.py
+        mode: '0700'
+      when: ansible_host == '49.52.27.97'
+    - name: Verify IOMMU group and idle state then bind only the authorized V100
+      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-vfio-prepare.py]}
+      register: v3_vfio
+      changed_when: "v3_vfio.stdout | trim == 'changed'"
+      when: ansible_host == '49.52.27.97'
+    - name: Mark VFIO-prepared worker for VM capability observation
+      kubernetes.core.k8s:
+        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        definition:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: "{{ kubernetes_node_name }}"
+            uid: "{{ v3_v100_node.resources[0].metadata.uid }}"
+            resourceVersion: "{{ v3_v100_node.resources[0].metadata.resourceVersion }}"
+            labels: {labweaver.io/v100-vfio-prepared: 'true'}
+      delegate_to: localhost
+      become: false
+      when: ansible_host == '49.52.27.97'

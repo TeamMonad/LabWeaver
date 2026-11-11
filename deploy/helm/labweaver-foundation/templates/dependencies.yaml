@@ -1,0 +1,105 @@
+{{- if and .Values.postgres.enabled .Values.postgres.image }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: business-db
+  labels: {labweaver.io/stage: {{ .Values.stage | quote }}}
+spec:
+  instances: {{ .Values.postgres.instances }}
+  imageName: {{ .Values.postgres.image | quote }}
+  enableSuperuserAccess: true
+  superuserSecret: {name: lw-postgres-superuser}
+  bootstrap:
+    initdb:
+      database: labweaver
+      owner: lw_provisioner
+      secret: {name: lw-postgres-provisioner}
+  storage: {storageClass: {{ .Values.postgres.storageClass }}, size: {{ .Values.postgres.size }}}
+  affinity:
+    nodeSelector: {labweaver.io/worker: "true"}
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+  resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+{{- end }}
+{{- if and .Values.minio.enabled .Values.minio.image }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: object-store}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: {{ .Values.minio.storageClass }}
+  resources: {requests: {storage: {{ .Values.minio.size }}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: minio}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata: {labels: {app: minio, labweaver.io/stage: {{ .Values.stage | quote }}}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {labweaver.io/worker: "true"}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: minio
+          image: {{ .Values.minio.image | quote }}
+          args: [server, /data, --certs-dir, /run/tls]
+          ports: [{name: https, containerPort: 9000}]
+          envFrom: [{secretRef: {name: lw-minio-root}}]
+          readinessProbe: {tcpSocket: {port: https}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 2Gi}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: tls, mountPath: /run/tls, readOnly: true}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: object-store}}, {name: tls, secret: {secretName: minio-tls, items: [{key: tls.crt, path: public.crt}, {key: tls.key, path: private.key}]}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: minio}
+spec: {selector: {app: minio}, ports: [{name: https, port: 9000, targetPort: https}]}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: minio}
+spec:
+  secretName: minio-tls
+  issuerRef: {name: stage-ca, kind: Issuer}
+  dnsNames: [minio, {{ printf "minio.%s.svc" .Release.Namespace | quote }}]
+{{- end }}
+{{- if and .Values.identity.enabled .Values.identity.image }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: keycloak}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: keycloak}}
+  template:
+    metadata: {labels: {app: keycloak}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: keycloak
+          image: {{ .Values.identity.image | quote }}
+          args: [start, --https-port=8443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-headers=xforwarded]
+          env:
+            - {name: KC_HOSTNAME, value: {{ printf "https://%s" .Values.identity.hostname | quote }}}
+            - {name: KC_DB, value: postgres}
+          envFrom: [{secretRef: {name: lw-keycloak}}]
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe: {tcpSocket: {port: https}, initialDelaySeconds: 10, periodSeconds: 5}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tls, mountPath: /run/tls, readOnly: true}]
+      volumes: [{name: tls, secret: {secretName: keycloak-tls}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: keycloak}
+spec: {selector: {app: keycloak}, ports: [{name: https, port: 8443, targetPort: https}]}
+{{- end }}

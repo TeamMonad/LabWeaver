@@ -1,0 +1,37 @@
+---
+- name: Validate completed cleanup and install locked shared operators
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Check required stage and explicit operator configuration
+      ansible.builtin.assert:
+        that:
+          - stage in ['dev', 'test', 'prod']
+          - lookup('ansible.builtin.env', 'LABWEAVER_BOOTSTRAP_VARS') | length > 0
+          - lookup('ansible.builtin.env', 'KUBECONFIG') | length > 0
+    - name: Validate cleanup receipt and reconcile shared operators
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", "{{ item }}", --stage, "{{ stage }}", --config, "{{ lookup('ansible.builtin.env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      loop: [prepare, operators]
+      no_log: true
+      changed_when: true
+
+- import_playbook: v3-vfio-prepare.yml
+- import_playbook: 82-public-ingress.yml
+- import_playbook: 95-harbor.yml
+- import_playbook: v3-node-prerequisites.yml
+
+- name: Create shared identity then isolated stage dependencies and verify access
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Reconcile identity stage and authenticated registry OIDC checks
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", "{{ item }}", --stage, "{{ stage }}", --config, "{{ lookup('ansible.builtin.env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      loop: [identity, stage, verify]
+      no_log: true
+      changed_when: true

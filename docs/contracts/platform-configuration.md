@@ -102,7 +102,7 @@ Control 通知消费者从实际加载的 Bundle 快照读取 `expiryReminderSec
 
 `registeredBundle` 只指向当前 desired 最后登记的归档。保存新 desired 后该字段为空，必须重新导出并登记。按历史 desired revision 查询仍可读取最后登记事实。重新登记不会改变在途尝试绑定的原摘要；其结果与当前新登记分别保存。登记 GET 的 ETag 是登记事实 revision，应用请求应使用当前 status 的 aggregate revision。
 
-管理版本已通过 [Bundle 导入/导出入口](../deployment/encrypted-bundle.md#管理设置导出与导入) 进入整体加密归档。导入生成同一 `UpdatePlatformConfigurationRequest`，使用目标安装的 revision，保留现有管理员鉴权与冲突语义。导入不复制源安装的 applied 或执行历史，也不自动部署。
+旧 Bundle 导入/导出工具已经在 v3 切换中移除；新的部署入口见 [v3 集群工作流](../deployment/cluster-v3.md)。本页旧 Control 配置协议不再是 v3 部署状态真源。
 
 派生管理版本提供给获准消费者。执行者必须核对所执行 Bundle 与不可变 desired 快照，不能只把请求摘要抄成已观察结果。配置保存不会自动改变所有服务的运行策略，消费者和真实执行观察器仍须接入后才能宣称配置已生效。
 
@@ -132,7 +132,7 @@ Helm 现在从认证打开后的同一 Bundle values 生成不可变 Control 配
 
 成功还须满足同 Bundle 派生副本数、唯一 Pod UID/name/instanceId、全部 revision/settings/ciphertext一致，观察不早于该尝试且不超过30秒，接收进程自己的 Pod UID与当前启动 instanceId在证据中。缺副本、重复身份、旧版、错来源、跨 namespace、陈旧观察或重启前接收实例证据均拒绝。失败仍保留最后验证的 applied 与原失败历史；没有额外副本表或生命周期。
 
-获准原执行者用只读工具[收集实际副本](../deployment/encrypted-bundle.md#control-挂载与副本观察)，在观察前后读取 Deployment/ReplicaSet/Pod并核代次、归属和活跃集合，逐个从实际 Pod地址取得HTTPS响应。Ready、命令退出或重复访问负载均衡入口不能替代完整观察。角色须已有这些读取权限、Control Pod网络路径、现有TLS CA和原apply权限；工具不配置真实凭据、授予权限或修改网络。
+旧 Control 副本观察 CLI 已移除。本页保留旧协议语义，不表示 v3 仍运行该执行器；v3 operation 与真实资源观察按各新服务的契约实现。
 
 外部执行者负责 roster 和每个 peer 读回的真实性。报告接收者核对完整性、时限及自身实际快照，不能独立证明别的 Pod 在读取后的每一时刻都保持该状态。观察是一次有时限的事实，后续漂移仍需实际重新观察；不新增长期监控状态机。
 

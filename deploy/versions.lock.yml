@@ -229,3 +229,32 @@ platform_vm_bases:
     seed_data_volume_name: cirros-0-6-v1-seed
     storage_class_name: local-path
     storage_request: 1Gi
+cluster_tooling:
+  prometheus:
+    chart: 93.1.1
+    chart_url: https://github.com/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-93.1.1/kube-prometheus-stack-93.1.1.tgz
+    chart_sha256: b34c1267e469ef1ab5d39028d682d6b106eca7e98231e3bf4c0faf9922875ae3
+    source: https://github.com/prometheus-community/helm-charts/tree/kube-prometheus-stack-93.1.1/charts/kube-prometheus-stack
+    images:
+      operator: quay.io/prometheus-operator/prometheus-operator@sha256:9c2490af910d58ec2abd77642d340e30bd5e2de5c80fd19ab4b49e28dc7bbb83
+      reloader: quay.io/prometheus-operator/prometheus-config-reloader@sha256:39bdbade0c64f7c38bb6d18d6f602b14ad489bc189b709dc9266b49e6647aac1
+      admission: quay.io/prometheus-operator/admission-webhook@sha256:5a5b2a9302e2373fc5ff5979d4d773690e05ab072b1ad49eb985529042199f3f
+      prometheus: quay.io/prometheus/prometheus@sha256:9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
+      alertmanager: quay.io/prometheus/alertmanager@sha256:39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b
+      node_exporter: quay.io/prometheus/node-exporter@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+      kube_state_metrics: registry.k8s.io/kube-state-metrics/kube-state-metrics@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+      certgen: ghcr.io/jkroepke/kube-webhook-certgen@sha256:8009b04f9873f7279b5adee37fdd03b6a9aa7b6751d4f69fde2683010e41cd1f
+    image_sources:
+      operator: quay.io/prometheus-operator/prometheus-operator:v0.95.1
+      reloader: quay.io/prometheus-operator/prometheus-config-reloader:v0.95.1
+      admission: quay.io/prometheus-operator/admission-webhook:v0.95.1
+      prometheus: quay.io/prometheus/prometheus:v3.16.0-distroless
+      alertmanager: quay.io/prometheus/alertmanager:v0.34.2
+      node_exporter: quay.io/prometheus/node-exporter:v1.12.1
+      kube_state_metrics: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0
+      certgen: ghcr.io/jkroepke/kube-webhook-certgen:1.11.1
+  playwright:
+    version: 1.61.1
+    image: mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48
+    source: https://mcr.microsoft.com/v2/playwright/manifests/v1.61.1-noble
+  harbor_chart_url: https://helm.goharbor.io/harbor-1.19.1.tgz

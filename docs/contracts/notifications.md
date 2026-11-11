@@ -38,7 +38,7 @@ Control 先校验 CloudEvent 的 owner/source/type/schema/项目绑定及领域�
 
 ## 可选邮件
 
-唯一配置源为加密 Bundle `notifications.smtp.*`，见[部署说明](../deployment/encrypted-bundle.md)。不提供该段时邮件状态 `disabled`，站内通知、未读与已读完整工作。配置错误在 Bundle 校验阶段拒绝并报告具体字段；运行时仍校验 Secret 文件和 TLS 配置。
+旧加密 Bundle 配置入口已经移除。v3 服务启动配置通过受保护 Secret 文件注入，见 [部署说明](../deployment/cluster-v3.md)；本页旧 Access/Control 邮件行为不表示已迁入新服务。
 
 收件人来自真实 OIDC callback 的 `email`，且 `email_verified` 必须是布尔 `true`。每次登录覆盖；缺失、未验证或被 IdP 撤回时清空旧值。不接受客户端地址、username 推导、Bundle 地址映射。PII 单独存于 Access；Control 仅可 SELECT `access.notification_recipients` 视图，不能读取底表或写地址；普通 actor/session API 不增加邮箱字段。
 

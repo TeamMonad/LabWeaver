@@ -1,77 +1,16 @@
-{{- if .Values.portalRoute.enabled }}
-{{- $routeNamespace := required "portalRoute.namespace is required" .Values.portalRoute.namespace }}
-{{- $routeName := required "portalRoute.name is required" .Values.portalRoute.name }}
-{{- $runtimeBase := required "runtimeRoute.baseHostname is required" .Values.runtimeRoute.baseHostname }}
-{{- if or (eq $runtimeBase .Values.portalRoute.hostname) (hasSuffix (printf ".%s" $runtimeBase) .Values.portalRoute.hostname) }}
-{{- fail "portalRoute.hostname must differ from and lie outside the runtime base zone" }}
-{{- end }}
-{{- $_ := required "runtimeRoute.tlsSecretName is required" .Values.runtimeRoute.tlsSecretName }}
----
-apiVersion: gateway.networking.k8s.io/v1beta1
-kind: ReferenceGrant
-metadata:
-  name: {{ $routeName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "labweaver.labels" . | nindent 4 }}
-spec:
-  from:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      namespace: {{ $routeNamespace }}
-  to:
-    - group: ""
-      kind: Service
-      name: access-service
-    - group: ""
-      kind: Service
-      name: web
----
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
-metadata:
-  name: {{ $routeName }}
-  namespace: {{ $routeNamespace }}
-  labels:
-    {{- include "labweaver.labels" . | nindent 4 }}
+metadata: {name: portal}
 spec:
-  hostnames:
-    - {{ required "portalRoute.hostname is required" .Values.portalRoute.hostname | quote }}
-  parentRefs:
-    - name: {{ required "portalRoute.gatewayName is required" .Values.portalRoute.gatewayName }}
-      sectionName: {{ required "portalRoute.gatewaySectionName is required" .Values.portalRoute.gatewaySectionName }}
+  parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: https}]
+  hostnames: [{{ .Values.portalHostname | quote }}]
   rules:
-    {{- if .Values.objectStoreRoute.enabled }}
     - matches:
-        - path:
-            type: PathPrefix
-            value: {{ required "objectStoreRoute.pathPrefix is required" .Values.objectStoreRoute.pathPrefix | quote }}
-      backendRefs:
-        # Route uploads through the existing Web Nginx object-store proxy.
-        # The retained Cilium Gateway controller does not reconcile
-        # BackendTLSPolicy, so sending the request directly to MinIO would
-        # make the Gateway speak plaintext to MinIO's TLS port and return 503.
-        - name: web
-          namespace: {{ .Release.Namespace }}
-          port: 8080
-    {{- end }}
-    - matches:
-        - path: {type: PathPrefix, value: /api}
-        - path: {type: PathPrefix, value: /auth}
-      backendRefs:
-        - name: access-service
-          namespace: {{ .Release.Namespace }}
-          port: 8080
-    - matches:
-        - path: {type: PathPrefix, value: /connect}
-      backendRefs:
-        - name: access-service
-          namespace: {{ .Release.Namespace }}
-          port: 8080
-    - matches:
-        - path: {type: PathPrefix, value: /}
-      backendRefs:
-        - name: web
-          namespace: {{ .Release.Namespace }}
-          port: 8080
-{{- end }}
+        - {path: {type: PathPrefix, value: /api}}
+        - {path: {type: PathPrefix, value: /auth}}
+        - {path: {type: PathPrefix, value: /connect}}
+        - {path: {type: PathPrefix, value: /mcp}}
+        - {path: {type: PathPrefix, value: /.well-known}}
+      backendRefs: [{name: access-gateway, port: 8443}]
+    - matches: [{path: {type: PathPrefix, value: /}}]
+      backendRefs: [{name: web, port: 8080}]

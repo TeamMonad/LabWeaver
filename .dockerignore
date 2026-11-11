@@ -12,12 +12,10 @@
 !vendor/**
 !web/**
 !xtask/**
-!examples/
-!examples/security-controlled/
-!examples/security-controlled/**
-!tools/claude-fixture/**
-!tools/local-dev/
-!tools/local-dev/playwright-entrypoint.sh
+!examples/**
+!packages/**
+!tests/fixtures/**
+!runtime-images/**
 web/node_modules
 web/dist
 web/.auth

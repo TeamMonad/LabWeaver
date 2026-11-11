@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+"""Concrete v3 bootstrap operations, called only by the allowlisted Ansible playbooks.
+
+Operator configuration and generated credentials live outside Git. Every retained
+object adoption is fenced by its observed UID; a cleanup receipt never authorizes a wipe.
+"""
+import argparse
+import base64
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import ssl
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = 'harbor.labweaver.2018wzh.top'
+IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
+DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('action', choices=('prepare', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'template-open', 'template-seal', 'service-configs'))
+parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
+parser.add_argument('--config', type=Path, required=True)
+parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
+args = parser.parse_args()
+STAGE = args.stage
+NS = 'lw-' + STAGE
+
+def private_file(path):
+    path = Path(path)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError('private input must be an absolute regular 0600 file')
+    if path.resolve().is_relative_to(ROOT):
+        raise ValueError('credentials must be outside the repository')
+    return path
+
+config = yaml.safe_load(private_file(args.config).read_text())
+private = Path(config['privateDir'])
+if not private.is_absolute() or private.resolve().is_relative_to(ROOT):
+    raise ValueError('privateDir must be absolute and outside the repository')
+private.mkdir(mode=0o700, parents=True, exist_ok=True)
+if private.is_symlink() or private.stat().st_mode & 0o077:
+    raise ValueError('privateDir must be a protected 0700 directory')
+lock = yaml.safe_load((ROOT / 'deploy/versions.lock.yml').read_text())
+receipt = json.loads(private_file(config['cleanupReceipt']).read_text())
+if receipt.get('oldBusinessCleared') is not True or not receipt.get('clusterUid'):
+    raise ValueError('bootstrap requires the completed authoritative cleanup receipt')
+
+def run(argv, data=None, env=None):
+    completed = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=ROOT)
+    if completed.returncode:
+        # Never expose credentials or SQL in subprocess stderr.
+        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name)
+    return completed.stdout
+
+def kubectl(*argv, data=None):
+    kubeconfig = private_file(os.environ['KUBECONFIG'])
+    return run(['kubectl', '--kubeconfig', str(kubeconfig), *argv], data)
+
+def get(kind, name, namespace=None):
+    argv = ['get', kind, name, '--ignore-not-found', '-o', 'json']
+    if namespace:
+        argv += ['-n', namespace]
+    data = kubectl(*argv)
+    return json.loads(data) if data.strip() else None
+
+def save(path, value):
+    path = Path(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(value, stream, indent=2)
+    os.chmod(path, 0o600)
+
+def credentials(name, factory):
+    path = private / (name + '.json')
+    if path.exists():
+        return json.loads(private_file(path).read_text())
+    value = factory()
+    save(path, value)
+    return value
+
+shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
+
+# Check cluster identity on every invocation, including isolated 82/95 entrypoints.
+if get('namespace', 'kube-system')['metadata']['uid'] != receipt['clusterUid']:
+    raise ValueError('cleanup receipt belongs to another physical cluster')
+
+def adoptable(existing, desired):
+    meta = existing['metadata']
+    if meta.get('annotations', {}).get('labweaver.io/managed-by') == 'v3-bootstrap':
+        return
+    targets = receipt.get('retainedObjects', [])
+    if not any(t['kind'] == desired['kind'] and t.get('namespace', '') == meta.get('namespace', '') and t['name'] == meta['name'] and t['uid'] == meta['uid'] for t in targets):
+        raise ValueError('existing bootstrap target is not in the retained UID inventory')
+
+def apply(obj):
+    obj = copy.deepcopy(obj)
+    meta = obj['metadata']
+    existing = get(obj['kind'], meta['name'], meta.get('namespace'))
+    if existing:
+        adoptable(existing, obj)
+        meta['uid'] = existing['metadata']['uid']
+        meta['resourceVersion'] = existing['metadata']['resourceVersion']
+        if 'labweaver.io/installation-id' in existing['metadata'].get('annotations', {}):
+            patch = [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}, {'op': 'remove', 'path': '/metadata/annotations/labweaver.io~1installation-id'}]
+            argv = ['patch', obj['kind'], meta['name'], '--type=json', '-p', json.dumps(patch)]
+            if meta.get('namespace'):
+                argv += ['-n', meta['namespace']]
+            kubectl(*argv)
+            meta['resourceVersion'] = get(obj['kind'], meta['name'], meta.get('namespace'))['metadata']['resourceVersion']
+    meta.setdefault('annotations', {})['labweaver.io/managed-by'] = 'v3-bootstrap'
+    kubectl('apply', '--server-side', '--force-conflicts', '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
+
+def namespace(name, stage=None):
+    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': 'baseline'}
+    if stage:
+        labels['labweaver.io/stage'] = stage
+    apply({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}})
+
+def secret(name, ns, values, kind='Opaque'):
+    apply({'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': name, 'namespace': ns}, 'type': kind, 'stringData': values})
+
+def wait(kind, name, ns, condition='Ready', timeout='10m'):
+    kubectl('-n', ns, 'wait', kind + '/' + name, '--for=condition=' + condition, '--timeout=' + timeout)
+
+def download(url, digest, filename):
+    path = private / filename
+    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest.removeprefix('sha256:'):
+        with urllib.request.urlopen(url, timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest.removeprefix('sha256:'):
+            raise ValueError('upstream archive checksum mismatch')
+        path.write_bytes(data)
+        path.chmod(0o600)
+    return path
+
+def helm(release, chart, ns, values):
+    path = private / (release + '-' + ns + '-values.json')
+    save(path, values)
+    rendered = run(['helm', 'template', release, str(chart), '--namespace', ns, '--values', str(path), '--include-crds'])
+    objects = [obj for obj in yaml.safe_load_all(rendered) if obj]
+    crds = {(obj['spec']['group'], obj['spec']['names']['kind']): obj['metadata']['name'] for obj in objects if obj['kind'] == 'CustomResourceDefinition'}
+    for obj in objects:
+        metadata = obj['metadata']
+        group = obj['apiVersion'].split('/')[0] if '/' in obj['apiVersion'] else ''
+        crd = crds.get((group, obj['kind']))
+        if crd and get('customresourcedefinition', crd) is None:
+            continue
+        resource = obj['kind'] + ('.' + group if group else '')
+        existing = get(resource, metadata['name'], metadata.get('namespace', ns) if obj['kind'] not in ('Namespace', 'CustomResourceDefinition', 'ClusterRole', 'ClusterRoleBinding', 'ValidatingWebhookConfiguration', 'MutatingWebhookConfiguration', 'APIService') else None)
+        if existing:
+            adoptable(existing, obj)
+            if existing['metadata'].get('annotations', {}).get('labweaver.io/managed-by') != 'v3-bootstrap':
+                meta = existing['metadata']
+                patch = [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}]
+                if 'annotations' not in meta:
+                    patch.append({'op': 'add', 'path': '/metadata/annotations', 'value': {}})
+                patch.append({'op': 'add', 'path': '/metadata/annotations/labweaver.io~1managed-by', 'value': 'v3-bootstrap'})
+                if 'labweaver.io/installation-id' in meta.get('annotations', {}):
+                    patch.append({'op': 'remove', 'path': '/metadata/annotations/labweaver.io~1installation-id'})
+                argv = ['patch', resource, meta['name'], '--type=json', '-p', json.dumps(patch)]
+                if meta.get('namespace'):
+                    argv += ['-n', meta['namespace']]
+                kubectl(*argv)
+    run(['helm', 'upgrade', '--install', release, str(chart), '--namespace', ns, '--values', str(path), '--post-renderer', str(ROOT / 'deploy/helm-post-render.py'), '--wait', '--timeout', '15m'])
+
+def http(url, method='GET', body=None, token=None, basic=None, form=False):
+    if not url.startswith('https://'):
+        raise ValueError('all identity/registry requests must use server-authenticated TLS')
+    headers = {}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    if basic:
+        headers['Authorization'] = 'Basic ' + base64.b64encode((':'.join(basic)).encode()).decode()
+    if body is not None:
+        headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
+        body = (urllib.parse.urlencode(body) if form else json.dumps(body)).encode()
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context()) as response:
+        data = response.read()
+        return json.loads(data) if data else None
+
+def ca(ns):
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'stage-selfsigned', 'namespace': ns}, 'spec': {'selfSigned': {}}})
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Certificate', 'metadata': {'name': 'stage-ca', 'namespace': ns}, 'spec': {'isCA': True, 'commonName': ns + '-service-ca', 'secretName': 'stage-ca', 'issuerRef': {'name': 'stage-selfsigned'}}})
+    wait('certificate', 'stage-ca', ns)
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'stage-ca', 'namespace': ns}, 'spec': {'ca': {'secretName': 'stage-ca'}}})
+    certificate = base64.b64decode(get('secret', 'stage-ca', ns)['data']['tls.crt']).decode()
+    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'stage-ca', 'namespace': ns}, 'data': {'ca.crt': certificate}})
+    return certificate
+
+def cert(name, ns, dns, issuer='stage-ca'):
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Certificate', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'secretName': name + '-tls', 'dnsNames': dns, 'issuerRef': {'name': issuer}}})
+    wait('certificate', name, ns)
+
+def route(name, ns, hostname, backend, port):
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'namespace': 'lw-ingress', 'sectionName': 'https'}], 'hostnames': [hostname], 'rules': [{'backendRefs': [{'name': backend, 'port': port}]}]}})
+
+if args.action == 'prepare':
+    kubectl('get', '--raw=/readyz')
+    nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
+    if len(nodes) != 3 or not all(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) for n in nodes):
+        raise ValueError('all three inventoried nodes must be Ready')
+    names = {o['metadata']['name'] for o in json.loads(kubectl('get', 'namespaces', '-o', 'json'))['items']}
+    forbidden = {'labweaver-system', 'labweaver-data', 'labweaver-demo', 'labweaver-evaluation', 'labweaver-build', 'labweaver-llm', 'labweaver-gpu-license', 'keycloak-system', 'harbor'}
+    if names & forbidden or any(n.startswith('lw-env-') for n in names):
+        raise ValueError('old business namespaces remain; bootstrap never deletes them')
+    for name in ('cert-manager', 'cilium-operator', 'coredns'):
+        ns = 'cert-manager' if name == 'cert-manager' else 'kube-system'
+        kubectl('-n', ns, 'rollout', 'status', 'deployment/' + name, '--timeout=2m')
+    namespace(NS, STAGE)
+    for ns in ('lw-ingress', 'lw-registry', 'lw-identity', 'lw-monitoring'):
+        namespace(ns)
+
+elif args.action == 'runtimeclass':
+    apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': 'labweaver-sandbox'}, 'handler': 'labweaver-sandbox', 'scheduling': {'nodeSelector': {'labweaver.io/runsc-verified': 'true'}}})
+    # Keep all other KubeVirt configuration, adopting only the recorded KubeVirt UID.
+    virt = json.loads(kubectl('get', 'kubevirt', '-A', '-o', 'json'))['items']
+    if len(virt) != 1:
+        raise ValueError('one inventoried KubeVirt installation is required')
+    current = virt[0]
+    adoptable(current, current)
+    permitted = current['spec'].setdefault('configuration', {}).setdefault('permittedHostDevices', {}).setdefault('pciHostDevices', [])
+    entry = {'pciVendorSelector': '10DE:1DB5', 'resourceName': 'nvidia.com/Tesla_V100', 'externalResourceProvider': False}
+    existing = next((d for d in permitted if d['resourceName'] == entry['resourceName']), None)
+    if existing is not None and existing != entry:
+        raise ValueError('existing V100 hostDevice configuration differs from the authorized mapping')
+    if existing is None:
+        permitted.append(entry)
+    apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
+
+elif args.action == 'operators':
+    cnpg = lock['high_availability']['cnpg']
+    chart = download(cnpg['chart_url'], cnpg['chart_sha256'], 'cnpg.tgz')
+    namespace('cnpg-system')
+    helm('cnpg', chart, 'cnpg-system', {'image': {'repository': cnpg['image'].split('@')[0].rsplit(':', 1)[0], 'tag': cnpg['version'], 'digest': cnpg['image'].split('@')[1]}})
+    monitoring = lock['cluster_tooling']['prometheus']
+    chart = download(monitoring['chart_url'], monitoring['chart_sha256'], 'prometheus.tgz')
+    def pinned_image(key):
+        repository, digest = monitoring['images'][key].split('@')
+        registry, repository = repository.split('/', 1)
+        return {'registry': registry, 'repository': repository, 'sha': digest}
+    operator_values = {'image': pinned_image('operator'), 'prometheusConfigReloader': {'image': pinned_image('reloader')}, 'admissionWebhooks': {'deployment': {'image': pinned_image('admission')}, 'patch': {'image': pinned_image('certgen')}}}
+    helm('monitoring', chart, 'lw-monitoring', {
+        'crds': {'upgradeJob': {'enabled': False}},
+        'prometheusOperator': operator_values,
+        'prometheus': {'prometheusSpec': {'image': pinned_image('prometheus'), 'retention': '7d', 'storageSpec': {'volumeClaimTemplate': {'spec': {'storageClassName': 'local-path', 'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '20Gi'}}}}}}},
+        'alertmanager': {'alertmanagerSpec': {'image': pinned_image('alertmanager')}},
+        'prometheus-node-exporter': {'image': {**pinned_image('node_exporter'), 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
+        'kube-state-metrics': {'image': pinned_image('kube_state_metrics')},
+        'grafana': {'enabled': False},
+    })
+
+elif args.action == 'ingress':
+    token = private_file(config['cloudflareTokenFile']).read_text().strip()
+    # Accept the preserved dotenv locator without executing its content as shell.
+    if '=' in token:
+        pairs = dict(line.split('=', 1) for line in token.splitlines() if line and not line.startswith('#') and '=' in line)
+        token = pairs['CLOUDFLARE_API_TOKEN'].strip().strip('\"\'')
+    if not token or not config.get('acmeEmail'):
+        raise ValueError('valid DNS-01 credential and ACME email are required; no TLS downgrade')
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
+    # Namespaced issuer credentials must live beside the Issuer.
+    secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
+    dns = ['*.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top']
+    cert('public', 'lw-ingress', dns, 'public-acme')
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': [{'name': 'http', 'port': 80, 'protocol': 'HTTP', 'allowedRoutes': {'namespaces': {'from': 'All'}}}, {'name': 'https', 'port': 443, 'protocol': 'HTTPS', 'tls': {'mode': 'Terminate', 'certificateRefs': [{'name': 'public-tls'}]}, 'allowedRoutes': {'namespaces': {'from': 'All'}}}]}})
+    wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
+    # Reuse the existing hostNetwork listener and its exact UID, never delete/recreate it.
+    entry = get('configmap', 'labweaver-public-entry', 'labweaver-public-entry')
+    if not entry:
+        raise ValueError('preserved public-entry ConfigMap is required')
+    adoptable(entry, entry)
+    config_text = entry['data']['haproxy.cfg']
+    import re
+    for backend, port in (('gateway_http', 80), ('gateway_https', 443)):
+        pattern = r'(backend ' + backend + r'\n\s+server gateway )[^\s]+'
+        config_text, count = re.subn(pattern, lambda m: m[1] + config['gatewayVip'] + ':' + str(port), config_text)
+        if count != 1:
+            raise ValueError('preserved public-entry config layout differs from reviewed template')
+    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'labweaver-public-entry', 'namespace': 'labweaver-public-entry'}, 'data': {'haproxy.cfg': config_text}})
+    daemon = get('daemonset', 'labweaver-public-entry', 'labweaver-public-entry')
+    if not daemon:
+        raise ValueError('preserved public entry DaemonSet missing')
+    adoptable(daemon, daemon)
+    desired = {key: daemon[key] for key in ('apiVersion', 'kind', 'metadata', 'spec')}
+    desired['metadata'] = {key: daemon['metadata'][key] for key in ('name', 'namespace')}
+    desired['spec']['template'].setdefault('metadata', {}).setdefault('annotations', {})['labweaver.io/config-sha256'] = hashlib.sha256(config_text.encode()).hexdigest()
+    apply(desired)
+    kubectl('-n', 'labweaver-public-entry', 'rollout', 'status', 'daemonset/labweaver-public-entry', '--timeout=5m')
+
+elif args.action == 'harbor':
+    harbor = lock['harbor']
+    chart = download(lock['cluster_tooling']['harbor_chart_url'], harbor['chart_archive_sha256'], 'harbor.tgz')
+    ca('lw-registry')
+    cert('harbor-internal', 'lw-registry', ['harbor', 'harbor.lw-registry.svc'])
+    values = {'expose': {'type': 'clusterIP', 'tls': {'enabled': True, 'certSource': 'secret', 'secret': {'secretName': 'harbor-internal-tls'}}}, 'externalURL': 'https://' + REGISTRY, 'harborAdminPassword': shared['harborAdmin'], 'secretKey': shared['harborSecretKey'], 'persistence': {'persistentVolumeClaim': {key: {'storageClass': 'nfs-rwx' if key in ('registry', 'trivy') else 'local-path', 'accessMode': 'ReadWriteMany' if key in ('registry', 'trivy') else 'ReadWriteOnce'} for key in ('registry', 'trivy', 'database', 'redis', 'jobservice')}}, 'notary': {'enabled': False}}
+    # The existing role's reviewed upstream component identities remain the sole image pins.
+    paths = {'nginx': ('nginx',), 'portal': ('portal',), 'core': ('core',), 'jobservice': ('jobservice',), 'registry': ('registry', 'registry'), 'registryctl': ('registry', 'controller'), 'trivy': ('trivy',), 'database': ('database', 'internal'), 'redis': ('redis', 'internal'), 'exporter': ('exporter',)}
+    image_names = {'nginx': 'nginx-photon', 'portal': 'harbor-portal', 'core': 'harbor-core', 'jobservice': 'harbor-jobservice', 'registry': 'registry-photon', 'registryctl': 'harbor-registryctl', 'trivy': 'trivy-adapter-photon', 'database': 'harbor-db', 'redis': 'redis-photon', 'exporter': 'harbor-exporter'}
+    for key, path in paths.items():
+        target = values
+        for part in path:
+            target = target.setdefault(part, {})
+        target['image'] = {'repository': 'goharbor/' + image_names[key], 'tag': 'v' + harbor['app'] + '@' + harbor['images'][key]}
+    vendored = ROOT / 'deploy/helm/labweaver-foundation/charts/harbor-1.19.1.tgz'
+    if hashlib.sha256(vendored.read_bytes()).hexdigest() != harbor['chart_archive_sha256'].removeprefix('sha256:'):
+        raise ValueError('vendored Harbor dependency differs from versions.lock.yml')
+    helm('harbor', ROOT / 'deploy/helm/labweaver-foundation', 'lw-registry', {'postgres': {'enabled': False}, 'minio': {'enabled': False}, 'identity': {'enabled': False}, 'registry': {'enabled': True, **values}})
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'BackendTLSPolicy', 'metadata': {'name': 'harbor', 'namespace': 'lw-registry'}, 'spec': {'targetRefs': [{'group': '', 'kind': 'Service', 'name': 'harbor', 'sectionName': 'https'}], 'validation': {'hostname': 'harbor.lw-registry.svc', 'caCertificateRefs': [{'group': '', 'kind': 'ConfigMap', 'name': 'stage-ca'}]}}})
+    route('harbor', 'lw-registry', REGISTRY, 'harbor', 443)
+    # Wait for the HTTPS route and discovery, not merely Running Pods.
+    until = time.monotonic() + 180
+    while True:
+        try:
+            http('https://' + REGISTRY + '/api/v2.0/systeminfo')
+            break
+        except (urllib.error.URLError, TimeoutError):
+            if time.monotonic() >= until:
+                raise
+            time.sleep(3)
+    projects = http('https://' + REGISTRY + '/api/v2.0/projects?name=labweaver', basic=('admin', shared['harborAdmin']))
+    if not any(p['name'] == 'labweaver' for p in projects):
+        http('https://' + REGISTRY + '/api/v2.0/projects', 'POST', {'project_name': 'labweaver', 'metadata': {'public': 'false'}}, basic=('admin', shared['harborAdmin']))
+    if not (private / 'v3-registry-robot.json').exists():
+        robot = http('https://' + REGISTRY + '/api/v2.0/robots', 'POST', {'name': 'v3-bootstrap', 'description': 'LabWeaver v3 node and local build access', 'level': 'system', 'duration': -1, 'permissions': [{'kind': 'project', 'namespace': 'labweaver', 'access': [{'resource': 'repository', 'action': 'pull'}, {'resource': 'repository', 'action': 'push'}]}]}, basic=('admin', shared['harborAdmin']))
+        save(private / 'v3-registry-robot.json', {'username': robot['name'], 'password': robot['secret']})
+    # Public CA chain is reused verbatim on all CRIs, never insecure_skip_verify.
+    chain = base64.b64decode(get('secret', 'public-tls', 'lw-ingress')['data']['tls.crt'])
+    path = private / 'harbor-ca.crt'
+    path.write_bytes(chain)
+    path.chmod(0o600)
+
+elif args.action == 'identity':
+    namespace('lw-identity')
+    identity_ca = ca('lw-identity')
+    secret('lw-postgres-superuser', 'lw-identity', {'username': 'postgres', 'password': shared['keycloakPostgresSuperuser']})
+    secret('lw-postgres-provisioner', 'lw-identity', {'username': 'keycloak', 'password': shared['keycloakDatabase']})
+    secret('lw-keycloak', 'lw-identity', {'KC_BOOTSTRAP_ADMIN_USERNAME': 'admin', 'KC_BOOTSTRAP_ADMIN_PASSWORD': shared['keycloakAdmin'], 'KC_DB_URL': 'jdbc:postgresql://business-db-rw.lw-identity.svc:5432/labweaver', 'KC_DB_USERNAME': 'keycloak', 'KC_DB_PASSWORD': shared['keycloakDatabase']})
+    cert('keycloak', 'lw-identity', ['keycloak', 'keycloak.lw-identity.svc'])
+    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'BackendTLSPolicy', 'metadata': {'name': 'keycloak', 'namespace': 'lw-identity'}, 'spec': {'targetRefs': [{'group': '', 'kind': 'Service', 'name': 'keycloak', 'sectionName': 'https'}], 'validation': {'hostname': 'keycloak.lw-identity.svc', 'caCertificateRefs': [{'group': '', 'kind': 'ConfigMap', 'name': 'stage-ca'}]}}})
+    route('keycloak', 'lw-identity', 'keycloak.labweaver.2018wzh.top', 'keycloak', 8443)
+
+elif args.action == 'stage':
+    # Render admission before granting any worker permissions.
+    from jinja2 import Environment, StrictUndefined
+    template = (ROOT / 'deploy/ansible/templates/v3-stage-isolation.yaml.j2').read_text()
+    for obj in yaml.safe_load_all(Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE)):
+        apply(obj)
+    namespace(NS, STAGE)
+    stage_ca = ca(NS)
+    account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
+    secret('lw-postgres-superuser', NS, {'username': 'postgres', 'password': account['postgres']})
+    secret('lw-postgres-provisioner', NS, {'username': 'lw_provisioner', 'password': account['provisioner']})
+    secret('lw-minio-root', NS, {'MINIO_ROOT_USER': 'lw-root', 'MINIO_ROOT_PASSWORD': account['minioRoot']})
+    values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+    values['postgres']['image'] = lock['high_availability']['cnpg']['postgres_image']
+    values['minio']['image'] = lock['platform_foundation']['minio']
+    helm('labweaver-foundation', ROOT / 'deploy/helm/labweaver-foundation', NS, values)
+    wait('cluster.postgresql.cnpg.io', 'business-db', NS)
+    cluster = get('cluster.postgresql.cnpg.io', 'business-db', NS)
+    primary = cluster['status']['currentPrimary']
+    sql = (ROOT / 'migrations/bootstrap/0001_roles_and_schemas.sql').read_text()
+    # Bootstrap SQL is reentrant and checks existing role/schema owners (B1 owns its content).
+    for name, password in account['roles'].items():
+        if name == 'lw_test':
+            continue
+        sql += '\nALTER ROLE "' + name + '" PASSWORD \'' + password.replace("'", "''") + "';\n"
+    if STAGE != 'prod':
+        sql += "\nDO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='lw_test') THEN CREATE ROLE lw_test LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END $$;\n"
+        sql += "ALTER ROLE lw_test PASSWORD '" + account['roles']['lw_test'] + "';\n"
+    kubectl('-n', NS, 'exec', '-i', primary, '--', 'psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '-d', 'labweaver', data=sql.encode())
+    database_ca = base64.b64decode(get('secret', 'business-db-ca', NS)['data']['ca.crt']).decode()
+    secret('lw-database-ca', NS, {'ca.crt': database_ca})
+    def db_url(role):
+        return 'postgresql://' + role + ':' + urllib.parse.quote(account['roles'][role], safe='') + '@business-db-rw.' + NS + '.svc:5432/labweaver?sslmode=verify-full&sslrootcert=/run/database/ca.crt'
+    migration_env = {'LABWEAVER_COORDINATOR_DATABASE_URL': db_url('lw_release_coordinator')}
+    migration_env.update({f'LABWEAVER_{d.upper()}_MIGRATION_DATABASE_URL': db_url('lw_' + d + '_migration') for d in DOMAINS})
+    secret('lw-migration-database', NS, migration_env)
+    if STAGE != 'prod':
+        test_url = urllib.parse.urlsplit(db_url('lw_test'))._replace(path='/postgres')
+        secret('lw-test-database', NS, {'url': urllib.parse.urlunsplit(test_url)})
+    for name in ('verification', 'migration'):
+        apply({'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': name, 'namespace': NS}, 'automountServiceAccountToken': False})
+    # Object store credentials/bucket must be configured through the real MinIO Admin API.
+    mc_lock = lock['platform_foundation']['admin_tools']['minio_client']
+    mc = download(mc_lock['linux_amd64_url'], mc_lock['linux_amd64_sha256'], 'mc')
+    mc.chmod(0o700)
+    # Use a short-lived, stage-local port-forward only for the trusted bootstrap tool.
+    forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', NS, 'port-forward', '--address=127.0.0.1', 'service/minio', '19000:9000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        mc_dir = private / ('mc-' + STAGE)
+        mc_dir.mkdir(mode=0o700, exist_ok=True)
+        ca_dir = mc_dir / 'certs/CAs'
+        ca_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (ca_dir / 'stage.crt').write_text(stage_ca)
+        # TLS hostname remains minio.<stage>.svc via --resolve; no insecure mode.
+        endpoint = 'https://minio.' + NS + '.svc:19000'
+        mc_args = [str(mc), '--config-dir', str(mc_dir), '--resolve', 'minio.' + NS + '.svc:19000=127.0.0.1']
+        until = time.monotonic() + 30
+        while True:
+            try:
+                run([*mc_args, 'alias', 'set', 'stage', endpoint, 'lw-root', account['minioRoot']])
+                break
+            except RuntimeError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(1)
+        run([*mc_args, 'mb', '--ignore-existing', 'stage/artifacts'])
+        run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
+        policy_path = private / ('s3-policy-' + STAGE + '.json')
+        save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::artifacts']}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::artifacts/*']}]})
+        run([*mc_args, 'admin', 'policy', 'create', 'stage', 'artifacts-only', str(policy_path)])
+        run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'artifacts-only', '--user', account['s3Access']])
+    finally:
+        forward.terminate()
+        forward.wait(timeout=10)
+    secret('lw-artifact-store', NS, {'access-key': account['s3Access'], 'secret-key': account['s3Secret'], 'bucket': 'artifacts', 'endpoint': 'https://minio.' + NS + '.svc:9000'})
+    robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
+    secret('harbor-pull', NS, {'.dockerconfigjson': json.dumps({'auths': {REGISTRY: {'auth': base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()}}})}, 'kubernetes.io/dockerconfigjson')
+    # Register realm, clients, service audiences, and initial admin through HTTPS Keycloak Admin API.
+    token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
+    realms = http(IDENTITY + '/admin/realms', token=token)
+    if not any(r['realm'] == NS for r in realms):
+        http(IDENTITY + '/admin/realms', 'POST', {'realm': NS, 'enabled': True, 'sslRequired': 'all', 'registrationAllowed': False, 'attributes': {'labweaver-managed-by': 'v3-bootstrap'}}, token=token)
+    admin_url = IDENTITY + '/admin/realms/' + NS
+    if http(admin_url, token=token).get('attributes', {}).get('labweaver-managed-by') != 'v3-bootstrap':
+        raise ValueError('refusing to adopt an unowned Keycloak realm')
+    roles = http(admin_url + '/roles', token=token)
+    if not any(r['name'] == 'platform_admin' for r in roles):
+        http(admin_url + '/roles', 'POST', {'name': 'platform_admin'}, token=token)
+    clients = http(admin_url + '/clients', token=token)
+    portal = {'dev': 'dev', 'test': 'test', 'prod': 'portal'}[STAGE] + '.labweaver.2018wzh.top'
+    client_defs = [
+        {'clientId': 'labweaver-web', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + '/auth/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
+        {'clientId': 'labweaver-cli', 'publicClient': True, 'standardFlowEnabled': False, 'attributes': {'oauth2.device.authorization.grant.enabled': 'true'}},
+        {'clientId': 'labweaver-pi', 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['http://127.0.0.1:8765/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
+    ]
+    client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway')]
+    client_defs += [{'clientId': 'labweaver-smoke', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
+    client_defs += [{'clientId': 'labweaver-supervisor-admin', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
+    if STAGE != 'prod':
+        client_defs += [{'clientId': 'labweaver-verification', 'publicClient': False, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': True}]
+    client_secrets = {}
+    for definition in client_defs:
+        cid = definition['clientId']
+        password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
+        definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'defaultClientScopes': ['profile', 'email', 'roles']})
+        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
+        audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
+        if cid == 'labweaver-supervisor-admin':
+            audiences = ['realm-management']
+        definition['protocolMappers'] = [{'name': 'audience-' + audience, 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.custom.audience': audience, 'access.token.claim': 'true'}} for audience in audiences]
+        found = next((c for c in clients if c['clientId'] == cid), None)
+        if found:
+            definition['id'] = found['id']
+            http(admin_url + '/clients/' + found['id'], 'PUT', definition, token=token)
+        else:
+            http(admin_url + '/clients', 'POST', definition, token=token)
+            found = http(admin_url + '/clients?clientId=' + cid, token=token)[0]
+        if not definition['publicClient']:
+            client_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
+        if cid in ('labweaver-web', 'labweaver-cli', 'labweaver-pi', 'labweaver-verification'):
+            admin_role = http(admin_url + '/roles/platform_admin', token=token)
+            http(admin_url + '/clients/' + found['id'] + '/scope-mappings/realm', 'POST', [admin_role], token=token)
+    # Map only actual service call edges; audience alone does not confer invocation authority.
+    registered = {c['clientId']: c for c in http(admin_url + '/clients', token=token)}
+    invoke_roles = {}
+    for target in edges:
+        target_id = registered[target]['id']
+        role_url = admin_url + '/clients/' + target_id + '/roles'
+        if not any(r['name'] == 'invoke' for r in http(role_url, token=token)):
+            http(role_url, 'POST', {'name': 'invoke'}, token=token)
+        invoke_roles[target] = http(role_url + '/invoke', token=token)
+    for caller, targets in edges.items():
+        caller_id = registered[caller]['id']
+        service_user = http(admin_url + '/clients/' + caller_id + '/service-account-user', token=token)['id']
+        for target in targets:
+            target = 'labweaver-' + target
+            target_id = registered[target]['id']
+            role = invoke_roles[target]
+            http(admin_url + '/users/' + service_user + '/role-mappings/clients/' + target_id, 'POST', [role], token=token)
+            http(admin_url + '/clients/' + caller_id + '/scope-mappings/clients/' + target_id, 'POST', [role], token=token)
+    management_id = registered['realm-management']['id']
+    management_client = registered['labweaver-supervisor-admin']['id']
+    management_user = http(admin_url + '/clients/' + management_client + '/service-account-user', token=token)['id']
+    management_roles = [http(admin_url + '/clients/' + management_id + '/roles/' + role, token=token) for role in ('manage-clients', 'view-clients')]
+    http(admin_url + '/users/' + management_user + '/role-mappings/clients/' + management_id, 'POST', management_roles, token=token)
+    http(admin_url + '/clients/' + management_client + '/scope-mappings/clients/' + management_id, 'POST', management_roles, token=token)
+    save(private / ('v3-' + STAGE + '-clients.json'), client_secrets)
+    users = [('admin', account['adminPassword'])]
+    if STAGE != 'prod':
+        users += [('user-' + str(i + 1), p) for i, p in enumerate(account['testPasswords'])]
+    for username, password in users:
+        found = http(admin_url + '/users?exact=true&username=' + username, token=token)
+        if not found:
+            email = config['acmeEmail'] if username == 'admin' else username + '@verification.invalid'
+            http(admin_url + '/users', 'POST', {'username': username, 'enabled': True, 'email': email, 'emailVerified': True, 'firstName': 'LabWeaver', 'lastName': username, 'credentials': [{'type': 'password', 'value': password, 'temporary': False}]}, token=token)
+            found = http(admin_url + '/users?exact=true&username=' + username, token=token)
+        if username == 'admin':
+            role = http(admin_url + '/roles/platform_admin', token=token)
+            http(admin_url + '/users/' + found[0]['id'] + '/role-mappings/realm', 'POST', [role], token=token)
+    # Service startup inputs are protected Secrets; product-specific config is supplied by its owner.
+    for service, domain in [('resource-service', 'resource'), ('resource-worker', 'resource'), ('sandbox-service', 'sandbox'), ('supervisor-service', 'platform'), ('workspace-service', 'workspace'), ('experiment-service', 'experiment'), ('access-gateway', 'access')]:
+        audience = 'labweaver-' + ('supervisor' if domain == 'platform' else ('access-gateway' if domain == 'access' else domain))
+        incoming = ','.join(c for c, targets in edges.items() if audience.removeprefix('labweaver-') in targets)
+        secret(service + '-environment', NS, {'LABWEAVER_DATABASE_URL': db_url('lw_' + domain + '_runtime'), 'LABWEAVER_SERVICE_CLIENT_ID': audience, 'LABWEAVER_SERVICE_AUDIENCE': audience, 'LABWEAVER_SERVICE_ALLOWED_CLIENT_IDS': incoming, 'LABWEAVER_SERVICE_CLIENT_SECRET_FILE': '/etc/labweaver/service-client-secret'})
+    if STAGE != 'prod':
+        verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
+        secret('lw-verification-auth', NS, {'auth.json': json.dumps(verification)})
+
+elif args.action == 'service-configs':
+    services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
+    if args.features == 'full':
+        services += ['workspace-service', 'experiment-service']
+    configured = config.get('serviceConfigFiles', {}).get(STAGE, {})
+    # These are the real per-service startup contracts, not a second synthesized configuration schema.
+    # Refuse missing implementation inputs rather than booting with guessed/mock settings.
+    sources = {service: private_file(configured[service]) for service in services}
+    client_secrets = json.loads(private_file(private / ('v3-' + STAGE + '-clients.json')).read_text())
+    for service, source in sources.items():
+        client = 'labweaver-' + service.removesuffix('-service')
+        if service == 'resource-worker':
+            client = 'labweaver-resource'
+        values = {'config.yaml': source.read_text(), 'service-client-secret': client_secrets[client]}
+        if service == 'supervisor-service':
+            values['keycloak-admin-client-id'] = 'labweaver-supervisor-admin'
+            values['keycloak-admin-client-secret'] = client_secrets['labweaver-supervisor-admin']
+        secret(service + '-configuration', NS, values)
+
+elif args.action in ('template-open', 'template-seal'):
+    if STAGE == 'prod':
+        raise ValueError('test template is forbidden in prod')
+    cluster = get('cluster.postgresql.cnpg.io', 'business-db', NS)
+    primary = cluster['status']['currentPrimary']
+    def postgres(database, statement):
+        return kubectl('-n', NS, 'exec', '-i', primary, '--', 'psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align', '-d', database, data=statement.encode())
+    exists = postgres('postgres', "SELECT datname FROM pg_database WHERE datname='lw_test_template';").strip()
+    if args.action == 'template-open':
+        if not exists:
+            postgres('postgres', 'CREATE DATABASE lw_test_template OWNER postgres;')
+        else:
+            postgres('postgres', 'ALTER DATABASE lw_test_template ALLOW_CONNECTIONS true;')
+        postgres('lw_test_template', (ROOT / 'migrations/bootstrap/0001_roles_and_schemas.sql').read_text())
+    else:
+        if not exists:
+            raise ValueError('migrated test template is missing')
+        statements = []
+        for schema in (*DOMAINS, 'platform_meta'):
+            statements += [f'GRANT USAGE, CREATE ON SCHEMA {schema} TO lw_test;', f'GRANT ALL ON ALL TABLES IN SCHEMA {schema} TO lw_test;', f'GRANT ALL ON ALL SEQUENCES IN SCHEMA {schema} TO lw_test;', f'GRANT ALL ON ALL FUNCTIONS IN SCHEMA {schema} TO lw_test;']
+        postgres('lw_test_template', '\n'.join(statements))
+        postgres('postgres', 'ALTER DATABASE lw_test_template IS_TEMPLATE true; ALTER DATABASE lw_test_template ALLOW_CONNECTIONS false;')
+
+elif args.action == 'verify':
+    discovery = http(IDENTITY + '/realms/' + NS + '/.well-known/openid-configuration')
+    if discovery['issuer'] != IDENTITY + '/realms/' + NS:
+        raise ValueError('OIDC realm isolation mismatch')
+    robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
+    docker_dir = private / 'docker'
+    docker_dir.mkdir(mode=0o700, exist_ok=True)
+    run(['docker', '--config', str(docker_dir), 'login', REGISTRY, '--username', robot['username'], '--password-stdin'], robot['password'].encode())
+    source = lock['test_images']['busybox']
+    target = REGISTRY + '/labweaver/bootstrap-probe:' + uuid.uuid4().hex
+    run(['docker', '--config', str(docker_dir), 'pull', '--platform=linux/amd64', source])
+    run(['docker', '--config', str(docker_dir), 'tag', source, target])
+    run(['docker', '--config', str(docker_dir), 'push', target])
+    inspect = json.loads(run(['docker', '--config', str(docker_dir), 'image', 'inspect', target]))[0]
+    digest = next(d.split('@')[1] for d in inspect['RepoDigests'] if d.startswith(REGISTRY + '/labweaver/bootstrap-probe@'))
+    reference = REGISTRY + '/labweaver/bootstrap-probe@' + digest
+    run(['docker', '--config', str(docker_dir), 'pull', reference])
+    # Require all three real CRIs to pull the same pushed digest with their own configuration.
+    for node in config['nodes']:
+        remote = ['sudo', '-n', 'crictl', '--runtime-endpoint', node['criEndpoint'], 'pull', reference]
+        if node['address'] == '49.52.27.63':
+            run(remote)
+        else:
+            run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
+    output = ROOT / '.tmp/cluster' / STAGE
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'bootstrap.json').write_text(json.dumps({'stage': STAGE, 'registry': REGISTRY, 'clusterUid': receipt['clusterUid'], 'registryPushPullVerified': True, 'oidcDiscoveryVerified': True, 'probeImage': reference}))
+    # Do not write secrets to the receipt or copy them to the repository Docker configuration.
+
+print(json.dumps({'stage': STAGE, 'step': args.action, 'clusterUid': receipt['clusterUid']}))

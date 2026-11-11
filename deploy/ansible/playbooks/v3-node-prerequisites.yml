@@ -1,0 +1,128 @@
+---
+- name: Verify worker-only gVisor without changing CRI or main CNI
+  hosts: workers
+  gather_facts: false
+  become: true
+  serial: 1
+  vars:
+    v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
+  tasks:
+    - name: Restrict runtime maintenance to the two authorized workers
+      ansible.builtin.assert:
+        that: ["ansible_host in ['49.52.27.97', '49.52.27.158']"]
+    - name: Require the existing containerd CRI endpoint
+      ansible.builtin.command:
+        argv: [crictl, --runtime-endpoint, unix:///run/containerd/containerd.sock, info]
+      changed_when: false
+    - name: Download checksum-verified runsc archive
+      ansible.builtin.get_url:
+        url: "{{ v3_lock.gvisor.linux_amd64_url }}"
+        dest: /var/tmp/lw-gvisor.tar.bz2
+        checksum: "sha512:{{ v3_lock.gvisor.linux_amd64_sha512 }}"
+        mode: '0600'
+    - name: Extract runsc and its matching shim without replacing containerd
+      ansible.builtin.unarchive:
+        src: /var/tmp/lw-gvisor.tar.bz2
+        dest: /usr/local/bin
+        remote_src: true
+        extra_opts: [--no-same-owner]
+    - name: Verify runsc release
+      ansible.builtin.command: {argv: [/usr/local/bin/runsc, --version]}
+      register: v3_runsc
+      changed_when: false
+    - name: Reject a different runsc release
+      ansible.builtin.assert:
+        that: ["v3_lock.gvisor.version | regex_replace('^release-', '') in v3_runsc.stdout"]
+    - name: Copy targeted runtime configuration helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/v3-node-config.py"
+        dest: /var/tmp/lw-v3-node-config.py
+        mode: '0700'
+    - name: Add only the named handler and registry config path
+      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-node-config.py, runtime]}
+      register: v3_runtime_config
+      changed_when: "v3_runtime_config.stdout | trim == 'changed'"
+    - name: Reload containerd only when its managed drop-in changed
+      ansible.builtin.systemd_service: {name: containerd, state: restarted}
+      when: v3_runtime_config.changed
+    - name: Verify handler in effective containerd config
+      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-node-config.py, verify-runtime]}
+      changed_when: false
+
+- name: Install Harbor trust and credentials for each existing CRI
+  hosts: k8s_cluster
+  gather_facts: false
+  become: true
+  serial: 1
+  vars:
+    v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
+  tasks:
+    - name: Restrict distribution to the authorized three nodes
+      ansible.builtin.assert:
+        that: ["ansible_host in ['49.52.27.63', '49.52.27.97', '49.52.27.158']"]
+    - name: Copy targeted configuration helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/v3-node-config.py"
+        dest: /var/tmp/lw-v3-node-config.py
+        mode: '0700'
+    - name: Create protected registry configuration input
+      ansible.builtin.copy:
+        content: "{{ lookup('file', v3_private ~ '/v3-registry-robot.json') }}"
+        dest: /var/tmp/lw-v3-registry.json
+        mode: '0600'
+      no_log: true
+    - name: Copy the same Harbor CA chain to all three nodes
+      ansible.builtin.copy:
+        src: "{{ v3_private }}/harbor-ca.crt"
+        dest: /var/tmp/lw-v3-harbor-ca.crt
+        mode: '0600'
+    - name: Install per-registry trust without changing CRI
+      ansible.builtin.command:
+        argv: [python3, /var/tmp/lw-v3-node-config.py, "{{ 'crio-registry' if ansible_host == '49.52.27.63' else 'containerd-registry' }}"]
+      no_log: true
+      changed_when: true
+    - name: Reload CRI-O registry configuration without restarting model services
+      ansible.builtin.systemd_service: {name: crio, state: reloaded}
+      when: ansible_host == '49.52.27.63'
+    - name: Remove temporary credential transfer input
+      ansible.builtin.file: {path: /var/tmp/lw-v3-registry.json, state: absent}
+      no_log: true
+
+- name: Adopt retained RuntimeClass by recorded UID and label only verified workers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read exact inventoried workers before any Node patch
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        api_version: v1
+        kind: Node
+        name: "{{ hostvars[item].kubernetes_node_name }}"
+      loop: "{{ groups['workers'] }}"
+      register: v3_nodes
+    - name: Reject missing replaced or address-mismatched Node identities
+      ansible.builtin.assert:
+        that:
+          - item.resources | length == 1
+          - item.resources[0].metadata.uid == hostvars[item.item].kubernetes_node_uid
+          - hostvars[item.item].ansible_host in (item.resources[0].status.addresses | map(attribute='address') | list)
+      loop: "{{ v3_nodes.results }}"
+    - name: Label verified worker nodes
+      kubernetes.core.k8s:
+        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: "{{ item.resources[0].metadata.name }}"
+            uid: "{{ item.resources[0].metadata.uid }}"
+            resourceVersion: "{{ item.resources[0].metadata.resourceVersion }}"
+            labels: {labweaver.io/worker: 'true', labweaver.io/runsc-verified: 'true'}
+      loop: "{{ v3_nodes.results }}"
+    - name: Reconcile RuntimeClass through the UID-fenced bootstrap helper
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", runtimeclass, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      changed_when: true

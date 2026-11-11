@@ -6,9 +6,9 @@ LabWeaver 使用 Ansible 调用 Helm 和 Kubernetes 模块。应用安装面向�
 
 ## 配置
 
-可携带配置使用[加密 Bundle](encrypted-bundle.md)。它从同一目录派生应用与独立 Resource profile 的对象、Helm values 和角色 vars。可选 infrastructure profile 携带静态 inventory、SSH/控制器凭据引用、Vault 密码和身份 locator。xtask 在 Bundle 执行中使用派生 inventory，不再查找另一份环境 inventory 或 Vault 密码。
-
-Cluster network、identity、verify、admin tools、foundation、Harbor、sandbox runtime 和 BuildKit 角色从 `labweaver_versions_lock_file` 读取 Bundle 的版本锁。应用和 Resource 使用各自已派生的版本锁路径。旧入口未设置这些字段时仍读仓库版本锁；这不能证明旧调用者已经迁入 Bundle。
+v3 配置使用仓库外的受保护 inventory、bootstrap locator 和服务启动配置文件，
+不再经过加密 Bundle 或独立 Resource package。版本唯一真源为 `deploy/versions.lock.yml`。
+详见 [v3 集群工作流](cluster-v3.md)。本页保留的旧 role 说明不是 v3 部署入口。
 
 Inventory 声明目标集群、命名空间、存储类、镜像引用和依赖端点。数据库、NATS、Keycloak、对象存储和 Registry 可以使用已有实例；部署前检查所需能力与权限，缺失配置直接报错。配置样例使用项目相对路径或 Secret 挂载位置，不包含个人机器路径和私有拓扑。
 
@@ -112,11 +112,11 @@ Cilium 的 chart 版本和 agent 镜像摘要直接读取 `deploy/versions.lock.
 
 ## 公网域名与证书
 
-`82-public-ingress.yml` 用 cert-manager 为公网域名签发并挂载 TLS 证书，默认 `selfsigned`（本地自签名，可离线使用），通过 `public_ingress_tls_mode: acme` 切换为 Let's Encrypt。通配符证书必须走 DNS-01，本仓使用 Cloudflare solver；`acme` 依赖控制器能直连 `acme-v02.api.letsencrypt.org` 与 `api.cloudflare.com`。
-
-发布的主机名由 `public_ingress_routes` 声明：根域与 `portal.` 指向 `labweaver-system/web:8080`，`keycloak.` 指向 `keycloak-system/labweaver-keycloak-http:8080`，`harbor.` 指向 `harbor/harbor:80`。角色创建独立的 `labweaver-public` Gateway（Cilium，专用 VIP）。节点自身公网地址无法直接命中 Gateway VIP：Cilium 的 tc-ingress eBPF 在 netfilter DNAT 之前解析 VIP，因此 firewalld/iptables 的 forward-port 不可用；改为 `hostNetwork` HAProxy DaemonSet 绑定节点 80/443，并把 OpenSSH 的 2222 端口单独转发到 `public_ingress_ssh_gateway_vip`，走 socket 路径由 Cilium socket LB 解析。HTTP(S) 与 OpenSSH 使用各自已审核的 VIP，不能把 SSH 转发到 HTTP Gateway VIP。该 DaemonSet 位于单独的 `public_ingress_entry_namespace`（默认 `labweaver-public-entry`），只为 host listener 这一项基础设施能力开启 PodSecurity privileged；应用命名空间保持原有隔离。不改动既有内部 Gateway。
-
-Cloudflare API Token 只从 root-only locator（`/var/lib/labweaver/.private/tls/cloudflare.env`）读取并直接写入 `cert-manager` 命名空间的 Secret，使用 `no_log`，不进入 Git、日志或报告。证书与 Gateway 就绪后角色会 readback `Certificate Ready` 与 Gateway VIP 才通过。
+`82-public-ingress.yml` 已切为 lw-ingress 的 DNS-01 TLS/Cilium Gateway 入口，
+`95-harbor.yml` 只在 lw-registry 安装锁定 Harbor。门户分别为 dev/test/portal，
+运行应用使用对应独立 runtime wildcard；没有 DNS-01 凭据时不会开放未加密入口。
+保留 labweaver-public-entry 的节点监听器，按盘点 UID 接管并更新转发目标，不重新创建。
+Cloudflare 凭据仍只读受保护 locator、通过 no_log 流转，Secret 不进入 Git/日志/报告。
 
 ## 维护
 

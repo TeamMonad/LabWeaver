@@ -1,0 +1,19 @@
+stage: dev
+postgres:
+  enabled: true
+  instances: 1
+  image: ""
+  storageClass: local-path
+  size: 20Gi
+minio:
+  enabled: true
+  image: ""
+  storageClass: nfs-rwx
+  size: 100Gi
+identity:
+  enabled: false
+  image: ""
+  hostname: keycloak.labweaver.2018wzh.top
+registry:
+  enabled: false
+  # Harbor is installed by 95-harbor.yml from the checksum-verified upstream chart.

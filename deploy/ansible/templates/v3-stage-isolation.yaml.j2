@@ -1,0 +1,129 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-{{ stage }}-worker-boundary}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces]
+      - apiGroups: [kubeovn.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [vpcs, subnets]
+      - apiGroups: [kueue.x-k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [clusterqueues, resourceflavors]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: worker-identity
+      expression: request.userInfo.username == 'system:serviceaccount:lw-{{ stage }}:resource-worker'
+  validations:
+    - expression: >-
+        (object == null || (object.metadata.name.startsWith('lw-{{ stage }}-') &&
+        has(object.metadata.labels) && 'labweaver.io/stage' in object.metadata.labels &&
+        object.metadata.labels['labweaver.io/stage'] == '{{ stage }}')) &&
+        (oldObject == null || (oldObject.metadata.name.startsWith('lw-{{ stage }}-') &&
+        has(oldObject.metadata.labels) && 'labweaver.io/stage' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['labweaver.io/stage'] == '{{ stage }}'))
+      message: Worker cannot create, relabel, update, or delete another stage's objects.
+    - expression: >-
+        request.resource.resource != 'namespaces' ||
+        ((object == null || (object.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
+        'labweaver.io/project-id' in object.metadata.labels &&
+        object.metadata.name == 'lw-{{ stage }}-p-' + object.metadata.labels['labweaver.io/project-id'].replace('-', '') &&
+        object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'baseline')) &&
+        (oldObject == null || (oldObject.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
+        'labweaver.io/project-id' in oldObject.metadata.labels &&
+        oldObject.metadata.name == 'lw-{{ stage }}-p-' + oldObject.metadata.labels['labweaver.io/project-id'].replace('-', ''))))
+      message: Project namespaces require immutable stage/project identity and baseline PodSecurity.
+    - expression: >-
+        request.resource.resource != 'rolebindings' ||
+        (request.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
+        [object, oldObject].all(o, o == null ||
+          (o.metadata.name == 'lw-{{ stage }}-worker' &&
+           o.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+           o.roleRef.kind == 'ClusterRole' && o.roleRef.name == 'lw-resource-project' &&
+           size(o.subjects) == 1 && o.subjects[0].kind == 'ServiceAccount' &&
+           o.subjects[0].name == 'resource-worker' && o.subjects[0].namespace == 'lw-{{ stage }}')))
+      message: Worker may only bind its own SA to the fixed project resource role.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-{{ stage }}-worker-boundary}
+spec:
+  policyName: lw-{{ stage }}-worker-boundary
+  validationActions: [Deny]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lw-{{ stage }}-worker-bootstrap}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [kubeovn.io]
+    resources: [vpcs, subnets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues, resourceflavors]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [lw-resource-project]
+    verbs: [bind]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: lw-{{ stage }}-worker-bootstrap}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-{{ stage }}-worker-bootstrap}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lw-resource-project}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, persistentvolumeclaims, resourcequotas, limitranges, events]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+  - apiGroups: [apps]
+    resources: [statefulsets, deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io, cilium.io, k8s.cni.cncf.io, kueue.x-k8s.io, kubevirt.io, cdi.kubevirt.io]
+    resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: resource-leader, namespace: lw-{{ stage }}}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [resource-worker]
+    verbs: [get, update, patch]
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: resource-worker, namespace: lw-{{ stage }}}
+spec: {}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: resource-leader, namespace: lw-{{ stage }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: resource-leader}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]

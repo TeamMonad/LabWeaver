@@ -1,0 +1,832 @@
+//! Stage-scoped cluster workflows. No cluster command has a local-cluster fallback.
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use clap::{Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{AppError, repository_root};
+
+const REGISTRY: &str = "harbor.labweaver.2018wzh.top";
+const COMPONENTS: &[&str] = &[
+    "resource-service",
+    "sandbox-service",
+    "supervisor-service",
+    "workspace-service",
+    "experiment-service",
+    "access-gateway",
+    "web",
+    "test-runner",
+    "web-test-runner",
+    "migration",
+    "python-data",
+];
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Stage {
+    Dev,
+    Test,
+    Prod,
+}
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Test => "test",
+            Self::Prod => "prod",
+        }
+    }
+    fn namespace(self) -> String {
+        format!("lw-{}", self.name())
+    }
+    fn allow_test(self) -> Result<(), AppError> {
+        if self == Self::Prod {
+            return Err(invalid("full test suites refuse prod; use smoke"));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Features {
+    Sandbox,
+    Full,
+}
+impl Features {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Full => "full",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Suite {
+    Contracts,
+    Sandbox,
+    Workspace,
+    Experiment,
+    Credits,
+    Network,
+    Vm,
+    Gpu,
+    Recovery,
+    Web,
+}
+impl Suite {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Contracts => "contracts",
+            Self::Sandbox => "sandbox",
+            Self::Workspace => "workspace",
+            Self::Experiment => "experiment",
+            Self::Credits => "credits",
+            Self::Network => "network",
+            Self::Vm => "vm",
+            Self::Gpu => "gpu",
+            Self::Recovery => "recovery",
+            Self::Web => "web",
+        }
+    }
+}
+#[derive(Debug, Subcommand)]
+pub(crate) enum ClusterCommand {
+    /// Reconcile locked shared infrastructure, then isolated stage dependencies and identity.
+    Bootstrap {
+        #[arg(long)]
+        stage: Stage,
+    },
+    /// Build locally with locked builders, push Harbor images, and record immutable digests.
+    Build {
+        #[arg(long)]
+        stage: Stage,
+    },
+    /// Install stage dependencies, run one migration Job, then deploy recorded digests.
+    Apply {
+        #[arg(long)]
+        stage: Stage,
+        #[arg(long)]
+        features: Features,
+    },
+    /// Run a bounded real suite Job in dev/test; never prod.
+    Test {
+        #[arg(long)]
+        stage: Stage,
+        #[arg(long)]
+        suite: Suite,
+    },
+    /// Run only the dedicated verification project's bounded sandbox canary.
+    Smoke {
+        #[arg(long)]
+        stage: Stage,
+    },
+    /// Deploy the source digest set with target configuration, without building or copying data.
+    Promote {
+        #[arg(long)]
+        from: Stage,
+        #[arg(long)]
+        to: Stage,
+        #[arg(long)]
+        features: Features,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DigestManifest {
+    schema_version: u32,
+    stage: Stage,
+    source_commit: String,
+    images: BTreeMap<String, String>,
+}
+impl DigestManifest {
+    fn validate(&self) -> Result<(), AppError> {
+        if self.schema_version != 1
+            || self.source_commit.len() != 40
+            || !hex(&self.source_commit)
+            || self.images.len() != COMPONENTS.len()
+        {
+            return Err(invalid("invalid digest manifest identity/components"));
+        }
+        for component in COMPONENTS {
+            let reference = self
+                .images
+                .get(*component)
+                .ok_or_else(|| invalid("missing image component"))?;
+            let prefix = format!("{REGISTRY}/labweaver/{component}@sha256:");
+            let digest = reference
+                .strip_prefix(&prefix)
+                .ok_or_else(|| invalid("image must use approved Harbor repository and digest"))?;
+            if digest.len() != 64 || !hex(digest) {
+                return Err(invalid("invalid sha256 image digest"));
+            }
+        }
+        Ok(())
+    }
+    fn promoted(&self, from: Stage, to: Stage) -> Result<Self, AppError> {
+        self.validate()?;
+        if self.stage != from
+            || !matches!(
+                (from, to),
+                (Stage::Dev, Stage::Test) | (Stage::Test, Stage::Prod)
+            )
+        {
+            return Err(invalid(
+                "promotion only permits dev -> test or test -> prod, with matching source stage",
+            ));
+        }
+        let mut promoted = self.clone();
+        promoted.stage = to;
+        Ok(promoted)
+    }
+}
+fn hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn invalid(detail: impl Into<String>) -> AppError {
+    AppError::Io {
+        role: "cluster workflow",
+        detail: detail.into(),
+    }
+}
+fn io(error: impl std::fmt::Display) -> AppError {
+    invalid(error.to_string())
+}
+fn run_command(command: &mut Command) -> Result<String, AppError> {
+    let output = command.output().map_err(io)?;
+    if !output.status.success() {
+        // Commands with credentials use stdin/files, never arguments. Do not echo subprocess output:
+        // dependency diagnostics may contain credentials even when their argv does not.
+        return Err(AppError::ExternalCommand {
+            role: "cluster subprocess",
+            code: output.status.code(),
+            detail: Some(command.get_program().to_string_lossy().into_owned()),
+        });
+    }
+    String::from_utf8(output.stdout).map_err(io)
+}
+fn command(root: &Path, program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.current_dir(root);
+    c
+}
+fn required(name: &str) -> Result<String, AppError> {
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid(format!("{name} is required")))
+}
+fn kube(root: &Path) -> Result<Command, AppError> {
+    let config = required("KUBECONFIG")?;
+    if !Path::new(&config).is_absolute() || !Path::new(&config).is_file() {
+        return Err(invalid("KUBECONFIG must be an explicit absolute file"));
+    }
+    let mut c = command(root, "kubectl");
+    c.args(["--kubeconfig", &config]);
+    Ok(c)
+}
+fn stdin_json(mut command: Command, value: &Value) -> Result<(), AppError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().map_err(io)?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| invalid("missing stdin"))?
+        .write_all(&serde_json::to_vec(value).map_err(io)?)
+        .map_err(io)?;
+    let status = child.wait().map_err(io)?;
+    if !status.success() {
+        return Err(AppError::ExternalCommand {
+            role: "apply cluster object",
+            code: status.code(),
+            detail: None,
+        });
+    }
+    Ok(())
+}
+fn state_dir(root: &Path, stage: Stage) -> PathBuf {
+    root.join(".tmp/cluster").join(stage.name())
+}
+fn manifest_path(root: &Path, stage: Stage) -> PathBuf {
+    state_dir(root, stage).join("digests.json")
+}
+fn load_manifest(root: &Path, stage: Stage) -> Result<DigestManifest, AppError> {
+    let m: DigestManifest =
+        serde_json::from_slice(&fs::read(manifest_path(root, stage)).map_err(io)?).map_err(io)?;
+    m.validate()?;
+    if m.stage != stage {
+        return Err(invalid("digest manifest stage mismatch"));
+    }
+    Ok(m)
+}
+fn save_manifest(root: &Path, manifest: &DigestManifest) -> Result<(), AppError> {
+    manifest.validate()?;
+    fs::create_dir_all(state_dir(root, manifest.stage)).map_err(io)?;
+    let path = manifest_path(root, manifest.stage);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(manifest).map_err(io)?).map_err(io)?;
+    fs::rename(tmp, &path).map_err(io)?;
+    println!("{}", path.display());
+    Ok(())
+}
+fn lock(root: &Path) -> Result<serde_yaml::Value, AppError> {
+    serde_yaml::from_slice(&fs::read(root.join("deploy/versions.lock.yml")).map_err(io)?)
+        .map_err(io)
+}
+fn locked<'a>(lock: &'a serde_yaml::Value, path: &[&str]) -> Result<&'a str, AppError> {
+    let mut v = lock;
+    for key in path {
+        v = &v[*key];
+    }
+    v.as_str()
+        .ok_or_else(|| invalid(format!("missing version lock {}", path.join("."))))
+}
+fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
+    let inventory = required("LABWEAVER_ANSIBLE_INVENTORY")?;
+    let vars = required("LABWEAVER_BOOTSTRAP_VARS")?;
+    // All credentials stay in protected operator files; bootstrap refuses to guess old inventories.
+    let mut c = command(root, "ansible-playbook");
+    c.env("ANSIBLE_ROLES_PATH", root.join("deploy/ansible/roles"))
+        .args([
+            "-i",
+            &inventory,
+            "deploy/ansible/playbooks/v3-bootstrap.yml",
+            "--extra-vars",
+            &format!("@{vars}"),
+            "--extra-vars",
+            &format!("stage={}", stage.name()),
+        ]);
+    run_command(&mut c)?;
+    Ok(())
+}
+fn build(root: &Path, stage: Stage) -> Result<(), AppError> {
+    let versions = lock(root)?;
+    let docker_config = required("DOCKER_CONFIG")?;
+    if !Path::new(&docker_config).is_absolute()
+        || !Path::new(&docker_config).join("config.json").is_file()
+    {
+        return Err(invalid(
+            "DOCKER_CONFIG must point to bootstrap's protected Harbor login directory",
+        ));
+    }
+    // Bootstrap writes this receipt only after authenticated registry push/pull and OIDC discovery.
+    let receipt: Value = serde_json::from_slice(
+        &fs::read(state_dir(root, stage).join("bootstrap.json")).map_err(io)?,
+    )
+    .map_err(io)?;
+    if receipt["stage"] != stage.name()
+        || receipt["registry"] != REGISTRY
+        || receipt["oidcDiscoveryVerified"] != true
+        || receipt["registryPushPullVerified"] != true
+    {
+        return Err(invalid(
+            "bootstrap verification receipt is missing or invalid",
+        ));
+    }
+    let commit = run_command(command(root, "git").args(["rev-parse", "HEAD"]))?
+        .trim()
+        .to_owned();
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io)?
+        .as_nanos();
+    let builder = format!("lw-v3-{}-{epoch}", stage.name());
+    run_command(command(root, "docker").args([
+        "buildx",
+        "create",
+        "--name",
+        &builder,
+        "--driver",
+        "docker-container",
+        "--driver-opt",
+        &format!(
+            "image={}",
+            locked(&versions, &["platform_images", "buildkit_image"])?
+        ),
+    ]))?;
+    let result = (|| {
+        let mut images = BTreeMap::new();
+        fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
+        for component in COMPONENTS {
+            let target = match *component {
+                "web" => "web",
+                "test-runner" => "test-runner",
+                "web-test-runner" => "web-test-runner",
+                "migration" => "migration",
+                "supervisor-service" => "supervisor",
+                _ => "service",
+            };
+            let metadata = state_dir(root, stage).join(format!("{component}-build.json"));
+            let tag = format!("{REGISTRY}/labweaver/{component}:{commit}-{epoch}");
+            let mut c = command(root, "docker");
+            let dockerfile = if *component == "python-data" {
+                "runtime-images/python-data/Containerfile"
+            } else {
+                "containers/Containerfile.cluster"
+            };
+            c.args([
+                "buildx",
+                "build",
+                "--builder",
+                &builder,
+                "--platform",
+                "linux/amd64",
+                "--file",
+                dockerfile,
+                "--tag",
+                &tag,
+                "--push",
+                "--metadata-file",
+            ])
+            .arg(&metadata);
+            if *component != "python-data" {
+                c.args(["--target", target]);
+            }
+            for (name, value) in [
+                (
+                    "RUST_BUILDER",
+                    locked(&versions, &["platform_images", "bases", "rust_builder"])?,
+                ),
+                (
+                    "RUST_RUNTIME",
+                    locked(&versions, &["platform_images", "bases", "rust_runtime"])?,
+                ),
+                (
+                    "NODE_BUILDER",
+                    locked(&versions, &["platform_images", "bases", "node_builder"])?,
+                ),
+                (
+                    "WEB_RUNTIME",
+                    locked(&versions, &["platform_images", "bases", "web_runtime"])?,
+                ),
+                (
+                    "PLAYWRIGHT",
+                    locked(&versions, &["cluster_tooling", "playwright", "image"])?,
+                ),
+                (
+                    "PNPM_VERSION",
+                    locked(&versions, &["platform_images", "pnpm"])?,
+                ),
+                ("SERVICE", component),
+                ("SOURCE_COMMIT", &commit),
+            ] {
+                c.args(["--build-arg", &format!("{name}={value}")]);
+            }
+            c.arg(".");
+            run_command(&mut c)?;
+            let data: Value =
+                serde_json::from_slice(&fs::read(metadata).map_err(io)?).map_err(io)?;
+            let digest = data["containerimage.digest"]
+                .as_str()
+                .ok_or_else(|| invalid("BuildKit did not return image digest"))?;
+            images.insert(
+                (*component).to_owned(),
+                format!("{REGISTRY}/labweaver/{component}@{digest}"),
+            );
+        }
+        save_manifest(
+            root,
+            &DigestManifest {
+                schema_version: 1,
+                stage,
+                source_commit: commit,
+                images,
+            },
+        )
+    })();
+    let cleanup = run_command(command(root, "docker").args(["buildx", "rm", &builder]));
+    result?;
+    cleanup?;
+    Ok(())
+}
+fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result<(), AppError> {
+    let _ = kube(root)?;
+    let mut c = command(root, "helm");
+    c.args([
+        "upgrade",
+        "--install",
+        chart,
+        &format!("deploy/helm/{chart}"),
+        "--namespace",
+        &stage.namespace(),
+        "--values",
+        &format!("deploy/profiles/{}.yaml", stage.name()),
+        "--wait",
+        "--timeout",
+        "15m",
+    ]);
+    c.args(["--kubeconfig", &required("KUBECONFIG")?]);
+    // No --create-namespace: only bootstrap may establish stage boundaries.
+    if let Some(path) = values {
+        c.arg("--values").arg(path);
+    }
+    if chart == "labweaver-foundation" {
+        let versions = lock(root)?;
+        c.args([
+            "--set-string",
+            &format!(
+                "postgres.image={}",
+                locked(&versions, &["high_availability", "cnpg", "postgres_image"])?
+            ),
+            "--set-string",
+            &format!(
+                "minio.image={}",
+                locked(&versions, &["platform_foundation", "minio"])?
+            ),
+        ]);
+        c.arg("--post-renderer")
+            .arg(root.join("deploy/helm-post-render.py"));
+    }
+    run_command(&mut c)?;
+    Ok(())
+}
+fn apply(
+    root: &Path,
+    stage: Stage,
+    features: Features,
+    manifest: &DigestManifest,
+) -> Result<(), AppError> {
+    manifest.validate()?;
+    if manifest.stage != stage {
+        return Err(invalid("apply stage mismatch"));
+    }
+    let values = state_dir(root, stage).join("release-values.json");
+    fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
+    fs::write(&values, serde_json::to_vec_pretty(&json!({"images":manifest.images, "features":features.name(), "sourceCommit":manifest.source_commit})).map_err(io)?).map_err(io)?;
+    helm(root, stage, "labweaver-foundation", None)?;
+    run_command(command(root, "python3").args([
+        "deploy/cluster-bootstrap.py",
+        "service-configs",
+        "--stage",
+        stage.name(),
+        "--features",
+        features.name(),
+        "--config",
+        &required("LABWEAVER_BOOTSTRAP_VARS")?,
+    ]))?;
+    if stage != Stage::Prod {
+        template_step(root, stage, "template-open")?;
+    }
+    // One fresh non-retrying Job; no application update follows a migration failure.
+    job(
+        root,
+        stage,
+        manifest,
+        "migration",
+        &["python3", "/workspace/containers/cluster-migrate.py"],
+        900,
+        false,
+    )?;
+    if stage != Stage::Prod {
+        template_step(root, stage, "template-seal")?;
+    }
+    helm(root, stage, "labweaver", Some(&values))
+}
+fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError> {
+    run_command(command(root, "python3").args([
+        "deploy/cluster-bootstrap.py",
+        action,
+        "--stage",
+        stage.name(),
+        "--config",
+        &required("LABWEAVER_BOOTSTRAP_VARS")?,
+    ]))?;
+    Ok(())
+}
+fn job(
+    root: &Path,
+    stage: Stage,
+    manifest: &DigestManifest,
+    kind: &str,
+    args: &[&str],
+    deadline: u64,
+    smoke: bool,
+) -> Result<(), AppError> {
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io)?
+        .as_nanos();
+    let name = format!("lw-{}-{kind}-{epoch}", stage.name());
+    let image_key = match kind {
+        "migration" => "migration",
+        "web" => "web-test-runner",
+        _ => "test-runner",
+    };
+    let image = manifest
+        .images
+        .get(image_key)
+        .ok_or_else(|| invalid("runner image missing"))?;
+    let account = if kind == "migration" {
+        "migration"
+    } else {
+        "verification"
+    };
+    let mut env = vec![
+        json!({"name":"LABWEAVER_STAGE","value":stage.name()}),
+        json!({"name":"LABWEAVER_BASE_URL","value":portal(stage)}),
+        json!({"name":"LABWEAVER_VERIFICATION_AUTH_FILE","value":"/run/verification/auth.json"}),
+    ];
+    if kind == "migration" {
+        let mut get = kube(root)?;
+        get.args([
+            "get",
+            "namespace",
+            "kube-system",
+            "-o",
+            "jsonpath={.metadata.uid}",
+        ]);
+        let cluster_uid = run_command(&mut get)?;
+        for (key, value) in [
+            ("LABWEAVER_CLUSTER_UID", cluster_uid),
+            ("LABWEAVER_RELEASE_ID", uuid::Uuid::now_v7().to_string()),
+            ("LABWEAVER_GIT_COMMIT", manifest.source_commit.clone()),
+            (
+                "LABWEAVER_BUILD_DIGEST",
+                image.rsplit('@').next().unwrap_or("").to_owned(),
+            ),
+            ("LABWEAVER_JOB_ID", uuid::Uuid::now_v7().to_string()),
+            ("LABWEAVER_ATTEMPT_ID", uuid::Uuid::now_v7().to_string()),
+            (
+                "LABWEAVER_MIGRATIONS_ROOT",
+                "/workspace/migrations".to_owned(),
+            ),
+        ] {
+            env.push(json!({"name":key,"value":value}));
+        }
+    } else if !smoke {
+        env.push(json!({"name":"LABWEAVER_TEST_DATABASE_URL","valueFrom":{"secretKeyRef":{"name":"lw-test-database","key":"url"}}}));
+        env.push(json!({"name":"LABWEAVER_TEST_DATABASE_TEMPLATE","value":"lw_test_template"}));
+    }
+    if smoke {
+        env.push(json!({"name":"LABWEAVER_SMOKE_ONLY","value":"1"}));
+    }
+    let env_from = if kind == "migration" {
+        vec![json!({"secretRef":{"name":"lw-migration-database"}})]
+    } else {
+        Vec::<Value>::new()
+    };
+    let definition = json!({
+        "apiVersion":"batch/v1", "kind":"Job",
+        "metadata":{"name":name,"namespace":stage.namespace(),"labels":{"labweaver.io/stage":stage.name(),"labweaver.io/verification":"true"}},
+        "spec":{"backoffLimit":0,"activeDeadlineSeconds":deadline,"ttlSecondsAfterFinished":86400,"template":{
+            "metadata":{"labels":{"labweaver.io/stage":stage.name()}},
+            "spec":{"restartPolicy":"Never","serviceAccountName":account,"automountServiceAccountToken":false,
+                "imagePullSecrets":[{"name":"harbor-pull"}],
+                "securityContext":{"runAsNonRoot":true,"runAsUser":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+                "containers":[{"name":"runner","image":image,"command":args,"env":env,"envFrom":env_from,
+                    "resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}},
+                    "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+                    "volumeMounts":[{"name":"auth","mountPath":"/run/verification","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"database-ca","mountPath":"/run/database","readOnly":true}]}],
+                "volumes":[{"name":"auth","secret":{"secretName":if smoke {"lw-smoke-auth"} else {"lw-verification-auth"},"optional":kind == "migration"}},{"name":"tmp","emptyDir":{}},{"name":"database-ca","secret":{"secretName":"lw-database-ca"}}]
+            }
+        }}
+    });
+    let mut create = kube(root)?;
+    create.args(["create", "-f", "-"]);
+    stdin_json(create, &definition)?;
+    let expires = Instant::now() + Duration::from_secs(deadline + 90);
+    loop {
+        let mut get = kube(root)?;
+        get.args([
+            "-n",
+            &stage.namespace(),
+            "get",
+            "pods",
+            "-l",
+            &format!("job-name={name}"),
+            "-o",
+            "json",
+        ]);
+        let pods: Value = serde_json::from_str(&run_command(&mut get)?).map_err(io)?;
+        for pod in pods["items"].as_array().into_iter().flatten() {
+            for container in pod["status"]["containerStatuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(code) = container["state"]["terminated"]["exitCode"].as_i64() {
+                    // Test output may contain user data: leave logs in Kubernetes for authorized readers.
+                    println!(
+                        "job={}/{} pod={} image={} exitCode={code}",
+                        stage.namespace(),
+                        name,
+                        pod["metadata"]["name"].as_str().unwrap_or("unknown"),
+                        image
+                    );
+                    if code == 0 {
+                        return Ok(());
+                    }
+                    return Err(AppError::ExternalCommand {
+                        role: "cluster test Job",
+                        code: i32::try_from(code).ok(),
+                        detail: None,
+                    });
+                }
+            }
+        }
+        let mut get_job = kube(root)?;
+        get_job.args(["-n", &stage.namespace(), "get", "job", &name, "-o", "json"]);
+        let state: Value = serde_json::from_str(&run_command(&mut get_job)?).map_err(io)?;
+        if state["status"]["conditions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["type"] == "Failed" && c["status"] == "True")
+        {
+            return Err(invalid(format!(
+                "Job {name} failed before a container exit code was available"
+            )));
+        }
+        if Instant::now() >= expires {
+            return Err(invalid(format!("Job {name} observation deadline exceeded")));
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+fn portal(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Dev => "https://dev.labweaver.2018wzh.top",
+        Stage::Test => "https://test.labweaver.2018wzh.top",
+        Stage::Prod => "https://portal.labweaver.2018wzh.top",
+    }
+}
+pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
+    let root = repository_root();
+    match workflow {
+        ClusterCommand::Bootstrap { stage } => bootstrap(&root, stage),
+        ClusterCommand::Build { stage } => {
+            if stage == Stage::Prod {
+                return Err(invalid("production only receives promoted digests"));
+            }
+            build(&root, stage)
+        }
+        ClusterCommand::Apply { stage, features } => {
+            apply(&root, stage, features, &load_manifest(&root, stage)?)
+        }
+        ClusterCommand::Test { stage, suite } => {
+            stage.allow_test()?;
+            let m = load_manifest(&root, stage)?;
+            run_command(command(&root, "python3").args([
+                "deploy/cluster-verification.py",
+                "--stage",
+                stage.name(),
+            ]))?;
+            let kind = if matches!(suite, Suite::Web) {
+                "web"
+            } else {
+                "test"
+            };
+            job(
+                &root,
+                stage,
+                &m,
+                kind,
+                &[
+                    "python3",
+                    "/workspace/containers/cluster-tests.py",
+                    suite.name(),
+                ],
+                3600,
+                false,
+            )
+        }
+        ClusterCommand::Smoke { stage } => job(
+            &root,
+            stage,
+            &load_manifest(&root, stage)?,
+            "smoke",
+            &["python3", "/workspace/containers/cluster-smoke.py"],
+            600,
+            true,
+        ),
+        ClusterCommand::Promote { from, to, features } => {
+            let promoted = load_manifest(&root, from)?.promoted(from, to)?;
+            apply(&root, to, features, &promoted)?;
+            save_manifest(&root, &promoted)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn manifest() -> DigestManifest {
+        DigestManifest {
+            schema_version: 1,
+            stage: Stage::Dev,
+            source_commit: "a".repeat(40),
+            images: COMPONENTS
+                .iter()
+                .map(|c| {
+                    (
+                        (*c).into(),
+                        format!("{REGISTRY}/labweaver/{c}@sha256:{}", "b".repeat(64)),
+                    )
+                })
+                .collect(),
+        }
+    }
+    #[test]
+    fn production_rejects_suites_before_loading_credentials() {
+        assert!(Stage::Prod.allow_test().is_err());
+        assert!(Stage::Dev.allow_test().is_ok());
+        assert!(Stage::Test.allow_test().is_ok());
+    }
+    #[test]
+    fn manifests_reject_tags_foreign_registries_and_missing_components() {
+        let mut m = manifest();
+        assert!(m.validate().is_ok());
+        m.images
+            .insert("web".into(), format!("{REGISTRY}/labweaver/web:current"));
+        assert!(m.validate().is_err());
+        m = manifest();
+        m.images.insert(
+            "web".into(),
+            format!("other.invalid/labweaver/web@sha256:{}", "b".repeat(64)),
+        );
+        assert!(m.validate().is_err());
+        m = manifest();
+        m.images.remove("migration");
+        assert!(m.validate().is_err());
+        m = manifest();
+        m.images.insert("surprise".into(), "x".into());
+        assert!(m.validate().is_err());
+    }
+    #[test]
+    fn promotion_preserves_every_digest_without_a_builder() {
+        let source = manifest();
+        let promoted = source.promoted(Stage::Dev, Stage::Test).unwrap();
+        assert_eq!(promoted.images, source.images);
+        assert_eq!(promoted.source_commit, source.source_commit);
+        assert_eq!(promoted.stage, Stage::Test);
+        let prod = promoted.promoted(Stage::Test, Stage::Prod).unwrap();
+        assert_eq!(prod.images, source.images);
+        assert!(source.promoted(Stage::Dev, Stage::Prod).is_err());
+        assert!(source.promoted(Stage::Test, Stage::Prod).is_err());
+    }
+    #[test]
+    fn digest_manifest_roundtrip_and_stage_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let m = manifest();
+        save_manifest(root.path(), &m).unwrap();
+        assert_eq!(load_manifest(root.path(), Stage::Dev).unwrap(), m);
+        fs::create_dir_all(state_dir(root.path(), Stage::Test)).unwrap();
+        fs::copy(
+            manifest_path(root.path(), Stage::Dev),
+            manifest_path(root.path(), Stage::Test),
+        )
+        .unwrap();
+        assert!(load_manifest(root.path(), Stage::Test).is_err());
+    }
+}

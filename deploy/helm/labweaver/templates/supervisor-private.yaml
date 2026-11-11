@@ -1,0 +1,9 @@
+{{- if index .Values.images "supervisor-service" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: supervisor-private}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: nfs-rwx
+  resources: {requests: {storage: 5Gi}}
+{{- end }}

@@ -1,7 +1,19 @@
 ---
-- import_playbook: 00-preflight.yml
-
-- name: Reconcile Harbor and its public route
-  hosts: control_plane
+- name: Rebuild locked Harbor in lw-registry without restoring the old installation
+  hosts: localhost
+  connection: local
   gather_facts: false
-  roles: [harbor, platform_harbor_route]
+  become: false
+  tasks:
+    - name: Install checksum-verified Harbor and authenticated HTTPS route
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../../cluster-bootstrap.py"
+          - harbor
+          - --stage
+          - "{{ stage }}"
+          - --config
+          - "{{ lookup('ansible.builtin.env', 'LABWEAVER_BOOTSTRAP_VARS') }}"
+      no_log: true
+      changed_when: true

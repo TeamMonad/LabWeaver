@@ -15,7 +15,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import ha_foundation as ha
-import test_bundle_infrastructure as fixtures
 
 ROLE = ROOT / "deploy/ansible/roles/identity_foundation"
 
@@ -99,60 +98,6 @@ def source_token_requests():
 
 
 class IdentityHATests(unittest.TestCase):
-    def test_local_realm_agent_control_roles_and_scope_mapping_enable_audience(self):
-        from test_local_dev import LocalDevBundleTests
-
-        applied = LocalDevBundleTests(methodName="runTest")._render_foundation_objects()
-        realm_config = next(
-            document for objects in applied for document in objects
-            if document.get("metadata", {}).get("name") == "keycloak-realm"
-        )
-        realm = json.loads(realm_config["data"]["workloads-realm.json"])
-        agent = next(client for client in realm["clients"] if client["clientId"] == "labweaver-agent")
-        account = next(user for user in realm["users"] if user.get("serviceAccountClientId") == "labweaver-agent")
-        self.assertFalse(agent["fullScopeAllowed"])
-        self.assertEqual(account["clientRoles"]["labweaver-control"], ["control.agent_run.read"])
-        self.assertIn(
-            {"client": "labweaver-agent", "roles": ["control.agent_run.read"]},
-            realm["clientScopeMappings"]["labweaver-control"],
-        )
-        self.assertTrue(any(
-            mapper["protocolMapper"] == "oidc-audience-resolve-mapper"
-            and mapper["config"]["access.token.claim"] == "true"
-            for mapper in agent["protocolMappers"]
-        ))
-
-    def test_runtime_service_scopes_have_matching_identity_grants_for_all_services(self):
-        values = yaml.safe_load((ROOT / "deploy/helm/labweaver/values.yaml").read_text())
-        assignments = self.context["identity_service_role_assignments"]
-        service_clients = {
-            service["client_id"]
-            for service in self.context["identity_service_clients"]
-        }
-        missing, declared_callers = missing_runtime_service_grants(values, assignments)
-        self.assertEqual(missing, [])
-        self.assertEqual(
-            declared_callers,
-            {"labweaver-access", "labweaver-agent", "labweaver-control",
-             "labweaver-environment", "labweaver-evaluation", "labweaver-resource"},
-        )
-        self.assertTrue(declared_callers <= service_clients)
-        native_requests = source_token_requests()
-        self.assertIn(("labweaver-agent", "labweaver-control", "control.agent_run.read"), native_requests)
-        for caller, target, role in native_requests:
-            self.assertTrue(
-                any(item["caller"] == caller and item["target"] == target and role in item["roles"] for item in assignments),
-                f"native token request {caller} -> {target}: {role} has no identity grant",
-            )
-        without_agent_control = [
-            item for item in assignments
-            if not (item["caller"] == "labweaver-agent" and item["target"] == "labweaver-control")
-        ]
-        missing_without_grant, _ = missing_runtime_service_grants(values, without_agent_control)
-        self.assertIn(
-            ("labweaver-agent", "labweaver-control", "control.agent_run.read"),
-            missing_without_grant,
-        )
 
     def test_agent_control_grant_is_rendered_for_control_audience(self):
         # Reuse the identity-template regression from 721b0a0c's
@@ -346,32 +291,3 @@ class IdentityHATests(unittest.TestCase):
         raw["backup"].update(retentionDays=7, archiveTimeoutSeconds=60, baseBackupSchedule="0 15 1 * * *")
         self.assertEqual(ha.validate_identity(raw)["backup"]["retentionDays"], 7)
 
-    def test_bundle_fails_closed_before_execution_and_preserves_separate_backup(self):
-        fixture = fixtures.BundleInfrastructureTests(methodName="runTest")
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        source = fixture.fixture
-        variables = fixture.inventory["all"]["vars"]
-        variables["identity_foundation_enabled"] = True
-        fixture.save()
-        with self.assertRaisesRegex(fixtures.bundle.BundleError, "identity_foundation_ha"):
-            fixtures.bundle.load_bundle(source.root)
-        variables["identity_foundation_ha"] = configuration()
-        fixture.save()
-        with self.assertRaisesRegex(fixtures.bundle.BundleError, "backup_access_key"):
-            fixtures.bundle.load_bundle(source.root)
-        (source.root / "secrets/identity.yaml").write_text(yaml.safe_dump({"backup_access_key": "external-boundary-key", "backup_secret_key": "external-boundary-secret", "backup_ca_crt": "external-boundary-ca"}))
-        (source.root / source.model["versions"]["lockFile"]).write_bytes((ROOT / "deploy/versions.lock.yml").read_bytes())
-        fixtures.bundle.load_bundle(source.root)
-        original = copy.deepcopy(variables["identity_foundation_ha"])
-        del variables["identity_foundation_ha"]["backup"]["endpoint"]
-        fixture.save()
-        with self.assertRaisesRegex(fixtures.bundle.BundleError, "identity_foundation_ha.backup.endpoint"):
-            fixtures.bundle.load_bundle(source.root)
-        variables["identity_foundation_ha"] = original
-        variables["platform_foundation_ha"] = {"backup": {"destination": original["backup"]["destination"] + "nested/"}}
-        fixture.save()
-        # Exercise the same Bundle boundary directly; the business profile here is
-        # intentionally incomplete because this test isolates destination ownership.
-        with self.assertRaisesRegex(fixtures.bundle.BundleError, "identity_foundation_ha.backup.destination"):
-            fixtures.bundle._identity_ha_configuration(source.model, {"config/inventory.yaml": (source.root / "config/inventory.yaml").read_bytes(), "secrets/identity.yaml": (source.root / "secrets/identity.yaml").read_bytes()})

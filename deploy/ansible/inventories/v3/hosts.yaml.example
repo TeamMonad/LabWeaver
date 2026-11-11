@@ -1,0 +1,23 @@
+---
+# Copy outside Git, protect as 0600, and fill actual Kubernetes names/UIDs from inventory.
+all:
+  children:
+    control_plane:
+      hosts:
+        v1-cp-63:
+          ansible_host: 49.52.27.63
+          ansible_user: wzh
+          ansible_connection: local
+    workers:
+      hosts:
+        worker97:
+          ansible_host: 49.52.27.97
+          ansible_user: dase
+          # kubernetes_node_name and kubernetes_node_uid are REQUIRED observed inventory values.
+        worker158:
+          ansible_host: 49.52.27.158
+          ansible_user: dase
+    k8s_cluster:
+      children:
+        control_plane: {}
+        workers: {}

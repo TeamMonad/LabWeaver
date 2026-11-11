@@ -1,5 +1,8 @@
 # LabWeaver 部署与运维手册
 
+> v3 的当前入口与保护边界见 [v3 集群工作流](cluster-v3.md)。本页其余旧 v1
+> 基础设施维护笔记不是 v3 部署或清库授权；不要据此恢复旧业务或执行旧安装流程。
+
 本手册描述当前仓库对应的 v1 集群入口。它覆盖首次安装、应用增量部署、配置恢复、GPU 节点维护、故障排查和用户操作。命令名以 `xtask/src/main.rs`、`deploy/ansible/playbooks/` 和对应 Ansible role 为准；私有清单、证书、令牌、口令和用户内容只放在受保护的私有目录，不复制到仓库或普通日志。
 
 应用层由 Control、Access、Environment、Agent、Evaluation、Resource、Web 和 OpenSSH Gateway 组成。Environment 管环境对象，Resource 管申请、租约、容量和费用，Evaluation 管评测任务；部署操作不能绕过这些业务边界。
@@ -92,55 +95,12 @@ bundle 并按第 4 节部署，不能只改 Pod 环境变量。
 
 ## 2. 首次安装和基础层
 
-### 2.1 统一安装入口与模式
+### 2.1 当前安装入口
 
-新装、采用既有集群、升级与显式清空使用同一个加密 Bundle 的 `deploy` 子命令。先生成并加密 Bundle，在 `config/bundle.yaml` 的 `target` 中配置稳定的 `installationId`（小写 UUID，升级/中断重试不得更换）。其中 `resource.target` 仍独立声明 namespace/release；平台和 Resource 由同一个安装 ID 绑定。入口先解密并完整校验 Bundle，xtask 只接受该运行目录的清单；每个模式在集群修改前执行完整 `00-preflight.yml`。预检、归属或依赖失败时停止，不用额外旗标强制接管资源。
+旧 Bundle/deploy/approval-proof 入口已经移除。v3 使用
+`cargo xtask cluster bootstrap|build|apply|test|smoke|promote`，实际执行顺序、
+清理完成门槛与受保护输入见 [v3 集群手册](cluster-v3.md)。bootstrap 不执行 wipe。
 
-```sh
-python tools/deployment_bundle.py deploy --archive .private/installation.age \
-  --identity .private/operator-age-key.txt --env v1 --mode install --yes
-
-python tools/deployment_bundle.py deploy --archive .private/installation.age \
-  --identity .private/operator-age-key.txt --env v1 --mode adopt --yes
-
-python tools/deployment_bundle.py deploy --archive .private/installation.age \
-  --identity .private/operator-age-key.txt --env v1 --mode upgrade --stage services --yes
-```
-
-`--stage all|preflight|infrastructure|identity|storage|services|route` 选择重入的阶段；入口不持久记录阶段成功事实。中断后先从目标集群核对 Helm release、身份与业务状态，再用同一个安装 ID 重试该阶段。`adopt` 不直接运行整站 `site.yml`；缺失的归属标记或发现不相符的 namespace/对象/release 时拒绝覆盖，已有但没有安装 ID 的旧实例需要人工审查与单独迁移，不会自动认领。`upgrade` 不重装基础设施或 BuildKit，也不触发清空；应用迁移仍是前向操作，回退前先检查 schema 与拟回退应用版本是否兼容。
-
-首装 `configurationMode: initial_settings` 分两步完成：
-
-1. 运行 `--mode install`，入口部署基础设施及初始服务后，在配置阶段明确返回 `LW_PLATFORM_CONFIGURATION_ADMIN_INITIALIZATION_REQUIRED`。这不是安装回滚，也不是已应用或已验证；Work 准入保持失败关闭。不要重置数据库或把该诊断改成成功。
-2. 真实平台管理员从门户登录并通过原 API 保存零 revision 的设置，导出 Control 创建的真实版本，以 `managed_version` 重建并重新加密相同安装 ID 的 Bundle，登记该实际密文并提交 apply。把返回的 attempt ID 设为 `LABWEAVER_PLATFORM_CONFIGURATION_APPLY_ID`，在该归档的 `exec` 中运行 `cargo xtask deploy --env v1 --stage configuration --yes`。只有原 attempt 完整观察成功才得到 verified applied。没有服务账户管理员初始化入口；执行器不会替管理员提交 desired/登记/apply。
-
-应用阶段先读取并校验 Bundle 输入，在受限工作目录暂存 chart/values，再用最终参数渲染完整 Helm 清单并核验每个写入目标。全部通过后才执行 SQL baseline/Access seed、NATS、MinIO、Harbor 和 Keycloak 的业务写入以及后续集群协调；最终 chart 的冲突不能留到迁移之后才发现。Resource 配置对象和 NATS Secret 始终使用 Bundle 中的准确目标 namespace，不回退到 `labweaver-system`。同一 namespace 中的平台与 Resource sibling release 分别读取准确 metadata，核对 name、namespace、安装 ID 后才将其根对象及 owner UID 子链视为本安装对象；不按 release 名前缀认领。
-
-应用阶段核对 portal、evaluation、authoring、data namespace 及其实际写入的 Secret、策略、ServiceAccount、Gateway/Service 和路由；最终 Helm 清单还覆盖跨 namespace 对象与集群 RBAC。仅配置内容或 NetworkPolicy spec 相同不代表允许认领。Deployment → ReplicaSet → Pod 等控制器子对象沿已观测的 owner UID 回溯到已核验的安装根对象，不能靠名称或标签推测，父对象缺失、UID 更换或循环引用均拒绝。基础服务的失败 revision 恢复仅处理安装 ID 相符的既定 StatefulSet，并以 Pod UID 前置条件防止删除并发替换出的对象。
-
-Harbor 新 namespace 仅在 API 明确返回 NotFound 时以 `create` 写入安装 ID；已有 namespace 不补写缺失 ID。已有 Harbor Helm release 须具有准确 name/namespace，且保存的 `labweaverInstallationId` 与 Bundle 相同。Identity 同样检查 namespace、凭据、证书目标、CNPG Cluster/备份、RBAC、工作负载与配置的安装 ID；role-only provisioning 也不绕过检查。既有无 ID 的实例不会自动迁移。以上检查不替代真实集群上的首次安装、重入与升级验证。
-
-应用阶段还运行平台配置的真实执行器，不能仅凭 Helm 就绪宣布平台配置生效。先由平台管理员保存 desired、导出并加密对应管理 Bundle、登记实际密文并提交 apply intent。Bundle 的 `configurationExecutor` 引用同一归档中的 `labweaver-deployment-executor` Secret；身份 foundation 的该服务账户只获得 Control 的 `control.platform_configuration.apply` 角色。必须确认既有 Control caller allowlist 接受该客户端，且操作者 kubeconfig 可以读取 Deployment/ReplicaSet/Pod 并对准确的 Control Pod 做 port-forward。未配置身份、没有真实 intent、版本/两摘要不一致或任一副本不可达时，执行器失败关闭；不授予它管理员或网关转发角色来解决授权错误。
-
-`all`/`services` 在既有服务部署前报告 validating/applying，部署后报告 verifying，并用 Control 的真实 loaded endpoint 观察完整稳定副本集合后才报告 succeeded。单独重入 `configuration` 阶段使用 `cargo xtask deploy --env <环境> --stage configuration --yes`，在同一认证 Bundle `exec` 内运行；它只写 Control 的 `control-service-config`，再通过现有 chart 更新管理配置投影并按对象摘要重启服务，不重装基础层，也不改写应用阶段绑定包镜像的其他 ConfigMap。所绑定尝试已 succeeded 时，重入只重新观察实际副本，不再部署或报告；需要再次写入时由管理员提交新的应用尝试。Control/Access/Agent/Evaluation/build executor 的 NATS endpoint 从既有 Secret 挂载读取，不能复制进 ConfigMap。失败的阶段错误保留稳定诊断码；部署失败后若失败报告也无法写入 Control，入口同时给出两个诊断码，尝试保持 unverified。先查询原 attempt 和真实集群结果，再对同一版本决定重新请求应用；不要修改数据库的 applied 字段、复制摘要冒充 loaded，或关闭 TLS/副本校验。
-
-新装分支的 Cilium、MetalLB、NFS CSI、Local Path、cert-manager、KubeVirt/CDI 与 FastAPI-DLS 在首次集群变更前读取完整已配置 manifest/最终 Helm 渲染清单并核验安装归属。基础设施 Helm release 保存 `labweaverInstallationId`，post-renderer 为其根对象写入同一安装 ID；基础设施 Gateway 的生产者也写入该 ID，应用入口不为无 ID Gateway 补标。`kube-system` 等共享 namespace 只允许既定对象/字段协调，不据 namespace 名认领其内容。GPU/KubeVirt 节点标签使用独立字段归属标记及 UID/resourceVersion JSON Patch 测试；过期 GPU 标签清理不接受其他安装的布尔管理标签。旧入口对象的删除同时携带已观测 UID/resourceVersion。Sandbox 先验证 RuntimeClass/安装边界；stamp 读取错误与服务状态查询错误均不能当作缺失或已停止。
-
-Cilium 的 CRD 按锁定 chart 对应的 upstream tag 完整枚举，作为独立目标核验归属、写入安装 ID 并等待 Established；operator 禁止绕过该边界自行创建 CRD。离线 Bundle 可用 `cluster_network_cilium_crd_files` 提供匹配该版本的完整 CRD manifest 定位符。GatewayClass 显式参与最终清单，不因安装前尚未存在 Gateway API 而漏出预检查。
-
-清空仅能在另行授权的维护窗口执行，必须指定目标、范围和原 Bundle 安装 ID；先完成独立备份与数据处置审批。入口发现所有服务中的可删除 namespaced API 类型并完整分页读取，包括 Gateway、CDI 与其他 CR；发现/读取错误或外来对象在删除前阻断流程，不使用固定类型白名单。PV 缺少 `labweaver.io/installation-id` 时不会依赖 `claimRef` 推测归属。Helm 存储的 name/namespace、安装 ID、revision、UID/resourceVersion 与载荷指纹用于核验 release；从存储 manifest/hooks 找出命中的集群级及跨 namespace 对象，保留 Helm 通常保留的 CRD、范围外 Namespace 和 keep-policy 对象（已授权整 namespace 清空中的子对象不因 keep 标记获豁免）。wipe 不调用按名称卸载的 `helm uninstall`，每次 API DELETE 前重查范围与存储身份，并在 DELETE 上使用对象 UID/resourceVersion 前置条件；保护中的 PV 在 namespace 删除已提交后等待回收。外国 `lw-env-*` namespace 不因名称相似被选中，无标记旧安装不能自动采用或清空。
-
-范围外的 release 对象按已核验的 live UID 汇总所有存储 revision 和 API 版本别名后再决定保留：任一 revision、任一别名或当前对象声明 `helm.sh/resource-policy: keep` 都优先于其他删除候选，枚举顺序不改变结果。每个 UID 至多生成一个删除候选，使用一个已观察的 API 路径及该 UID/resourceVersion 前置条件；保留结果列出该 UID 的全部已观察别名路径。Namespace/CRD 仍遵守上述保留边界。保留不豁免安装归属校验，不一致的别名观察直接失败，也不取消其他目标的 revision 指纹和 UID/resourceVersion 删除前置条件。
-
-Kubernetes 不提供“namespace 全部子对象快照 + namespace 删除”的跨资源事务，子对象插入不会改变 namespace 自身的 resourceVersion；上述重查与对象前置条件不能宣称消除该间隙。维护窗口必须阻止并行 Helm 升级及其他范围内写入，真实集群的中断恢复和并发控制仍需现场验收。本计划编写阶段不执行清空：
-
-```sh
-python tools/deployment_bundle.py deploy --archive .private/installation.age \
-  --identity .private/operator-age-key.txt --env v1 --mode wipe \
-  --target labweaver --scope platform --yes
-```
-
-仅使用 `validate`、`seal` 或不带 `--yes` 的部署命令不会修改集群；不带 `--mode` 的 `cargo xtask deploy --infra` 已拒绝。产品镜像包部署是单独的 `cargo xtask deploy --env ... --package-manifest ...` 路径，不是本节的安装/采用入口。
 
 ### 2.2 预检
 
@@ -321,25 +281,11 @@ python tools/render_resource_bundle.py \
 
 渲染器使用独占创建，不覆盖已有输出；配置变更应使用新的、受保护的 bundle 文件名，并在 profile 部署后删除不再引用的临时副本。
 
-### 3.2 打包和校验
+### 3.2 镜像构建和提升
 
-打包要求源码树干净，并使用锁定的工具和 digest 镜像：
+使用 [digest 镜像工作流](platform-images.md)。生产只提升同一批镜像，不重新构建，
+迁移失败不切应用、不自动回滚或清空数据库。
 
-```sh
-cargo xtask package --env v1 --release <platform-release> --profile platform --yes
-cargo xtask package --env v1 --release <resource-release> --profile resource --yes
-
-cargo xtask package-validate \
-  --manifest <platform-package-manifest> --mode static
-cargo xtask package-validate \
-  --manifest <platform-package-manifest> --mode connected --env v1
-cargo xtask package-validate \
-  --manifest <resource-package-manifest> --mode static
-cargo xtask package-validate \
-  --manifest <resource-package-manifest> --mode connected --env v1
-```
-
-`platform` profile 包含除 Resource 外的服务；`resource` profile 只包含 Resource。不要使用可变 tag 代替 manifest 中的 digest，也不要用本地构建结果跳过 connected 校验。
 
 ### 3.3 迁移边界
 
