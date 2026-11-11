@@ -56,4 +56,5 @@ try:
 finally:
     command("docker", "logs", name)
     command("docker", "rm", "--force", name)
+command(sys.executable, str(Path(__file__).with_name("run_grade_behavior.py")), image)
 print("ALL local runtime behavior checks passed (Docker/runc, NOT gVisor or cluster acceptance)")
