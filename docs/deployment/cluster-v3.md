@@ -312,3 +312,17 @@ stage relabel/绑定另一个 SA/抢占生产 Lease 前缀拒绝，以及自身 
 只创建一个本 stage 临时项目 Namespace，按观察 UID precondition 删除并等待不存在；
 不向测试容器发 admin kubeconfig，不触碰测试/生产对象，不把 dry-run 声称为实体部署。
 该 case 与 Rust 用例一起计入真实 passed/failed 统计，保留 Namespace UID 供核对。
+
+首次业务 apply 成功后，operator 运行 `python3 deploy/cluster-verification.py
+--stage dev --seed-profile`，通过真实管理员 API 用 If-Match/幂等键固定 python-data
+运行镜像，并创建真实 consumer，将凭据写验证 Secret；CLI consumer 凭据仅写
+bootstrap 的私有目录 `cli-consumer-dev.json`（0600），不会打印秘密。
+
+失败迁移的日志使用 `deploy/cluster-job-diagnostics.py --stage dev --job <name>
+--output-dir <protected directory>` 采集。原始日志只存 0600 文件；工具从本 stage
+迁移 Secret 提取精确数据库 URL/口令并生成脱敏副本，终端只输出 Pod UID、imageID、
+退出状态和 locator。失败 Job 保留，不清库、不绕过 migration gate 部署应用。
+
+CLI 手动脚本先核对真实 workspace 文件的 CSV/PNG/ZIP 与执行退出/超时/取消，
+再发布和下载工件。workspace 文件读取与工件下载分别记录，后者失败会明确令整个
+scenario 失败；不会把内部文件 API 成功冒充公共工件 302 下载成功。

@@ -114,13 +114,10 @@ print(monthly.to_json())'''
         second = cli('exec', '--sandbox', sandbox, '--wait', '--', 'python', '-c', program)
         result['round2'] = second
         assert second['state'] == 'succeeded' and second['exitCode'] == 0, second
-        published = cli('artifacts', 'publish', sandbox, 'summary.csv', 'chart.png', 'report.md', 'monthly.csv', 'monthly-report.md', 'archive.zip')
-        for artifact in published['items']:
-            target = work / artifact['name']
-            cli('artifacts', 'download', artifact['artifactId'], '--output', str(target))
-            digest = hashlib.sha256(target.read_bytes()).hexdigest()
-            assert digest == artifact['sha256'], artifact
-            result['artifacts'].append({'artifactId': artifact['artifactId'], 'name': artifact['name'], 'sha256': digest})
+        paths = ['summary.csv', 'chart.png', 'report.md', 'monthly.csv', 'monthly-report.md', 'archive.zip']
+        for path in paths:
+            cli('files', 'get', sandbox, path, '--output', str(work / path))
+        result['workspaceFileSha256'] = {path: hashlib.sha256((work / path).read_bytes()).hexdigest() for path in paths}
         assert (work / 'summary.csv').read_text().splitlines() == ['category,value', 'A,6.0', 'B,3.0']
         assert (work / 'monthly.csv').read_text().splitlines() == ['month,value', '2026-01,2.0', '2026-02,7.0']
         result['png'] = valid_png((work / 'chart.png').read_bytes())
@@ -147,6 +144,14 @@ print(monthly.to_json())'''
         time.sleep(2)
         assert cli('files', 'read', sandbox, 'cancel-output')['sha256'] == before
         result['cancelOutputStopped'] = True
+        result['executionLifecyclePassed'] = True
+        published = cli('artifacts', 'publish', sandbox, *paths)
+        result['artifacts'] = [{'artifactId': item['artifactId'], 'name': item['name'], 'sha256': item['sha256']} for item in published['items']]
+        for artifact in published['items']:
+            assert result['workspaceFileSha256'][artifact['name']] == artifact['sha256'], artifact
+            target = work / ('published-' + artifact['name'])
+            cli('artifacts', 'download', artifact['artifactId'], '--output', str(target))
+            assert hashlib.sha256(target.read_bytes()).hexdigest() == artifact['sha256'], artifact
     result['passed'] = True
 except BaseException as error:
     result['passed'] = False
