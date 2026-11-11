@@ -26,6 +26,8 @@ pub mod environment;
 pub mod evaluation;
 pub mod events;
 pub mod execution;
+pub mod experiment;
+pub mod experiment_catalog;
 pub mod foundation;
 pub mod http;
 pub mod manual_templates;
