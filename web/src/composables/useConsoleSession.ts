@@ -1,5 +1,4 @@
 import { computed, reactive, ref } from 'vue'
-import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
 import { createWebSocketConsoleSocket, type ConsoleSocket, type ConsoleSocketFactory } from '@/console/socket'
 import { makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 
@@ -12,10 +11,16 @@ export type ConsoleSessionStatus =
   | 'denied'
   | 'error'
 
+/** Where to open the WebSocket: a Gateway connect location, never a credential URL. */
+export interface ConsoleTarget {
+  connectUrl: string
+  subprotocol?: string
+}
+
 export function useConsoleSession() {
   const status = ref<ConsoleSessionStatus>('idle')
   const diagnostic = ref<DiagnosticViewModel | null>(null)
-  const capability = ref<ConsoleCapabilitySchema | null>(null)
+  const target = ref<ConsoleTarget | null>(null)
   let socket: ConsoleSocket | null = null
 
   const isOpen = computed(() => status.value === 'open')
@@ -25,27 +30,30 @@ export function useConsoleSession() {
     onDataHandlers.push(handler)
   }
 
-  async function connect(cap: ConsoleCapabilitySchema, injectedFactory?: ConsoleSocketFactory) {
+  async function connect(next: ConsoleTarget, injectedFactory?: ConsoleSocketFactory) {
     disconnect()
-    capability.value = cap
+    target.value = next
     diagnostic.value = null
     status.value = 'connecting'
     const factory = injectedFactory ?? createWebSocketConsoleSocket
-    socket = factory(cap.connectionLocator, cap.websocketSubprotocol, {
+    const opened = factory(next.connectUrl, next.subprotocol, {
       onStateChange(state, code) {
+        // Events of a socket this session already replaced change nothing.
+        if (socket !== opened) return
         if (state === 'open') {
           status.value = 'open'
         } else if (state === 'closed') {
           status.value = code === 'CONSOLE_DENIED' ? 'denied' : code === 'CONSOLE_EXPIRED' ? 'expired' : 'closed'
         } else if (state === 'error') {
           status.value = 'error'
-          diagnostic.value = makeDiagnostic(code ?? 'CONSOLE_UPSTREAM_UNAVAILABLE', '控制台上游不可用。', true)
+          diagnostic.value = makeDiagnostic(code ?? 'CONSOLE_UPSTREAM_UNAVAILABLE', '终端连接不可用。', true)
         }
       },
       onData(data) {
-        onDataHandlers.forEach((h) => h(data))
+        if (socket === opened) onDataHandlers.forEach((h) => h(data))
       },
     })
+    socket = opened
   }
 
   function send(data: string | ArrayBuffer) {
@@ -57,15 +65,16 @@ export function useConsoleSession() {
   }
 
   function disconnect() {
-    socket?.close()
+    const closing = socket
     socket = null
+    closing?.close()
     status.value = 'idle'
   }
 
   return reactive({
     status,
     diagnostic,
-    capability,
+    target,
     isOpen,
     connect,
     disconnect,
