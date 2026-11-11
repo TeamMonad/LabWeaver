@@ -1,6 +1,11 @@
 //! Resource REST operation catalog, shared with generated SDK consumers.
 use crate::platform_catalog::{PlatformRoute, register};
-use crate::resource::*;
+use crate::resource::{
+    Artifact, CancelExecution, ContainerResourceSpec, CreateExecution, CreateResource,
+    CreateTerminal, Execution, ExecutionEvent, FileList, FileText, FileWrite, Page,
+    PublishArtifacts, PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics,
+    ResourceOperation, Terminal, TerminalHandoff, UpdateResource,
+};
 use serde_json::{Value, json};
 macro_rules! route {
     ($id:literal,$method:literal,$path:literal,$body:expr,$response:literal,$status:literal,$revision:literal,$list:literal,$internal:literal) => {
@@ -315,6 +320,17 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!(
+        "connectTerminal",
+        "post",
+        "/api/v1/terminals/{terminalId}/connect",
+        None,
+        "TerminalHandoff",
+        200,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -342,6 +358,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("ArtifactPage", Page<Artifact>);
     schema!("CreateTerminal", CreateTerminal);
     schema!("Terminal", Terminal);
+    schema!("TerminalHandoff", TerminalHandoff);
     schema!("ResourceMetrics", ResourceMetrics);
     schema!("ContainerResourceSpec", ContainerResourceSpec);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
@@ -376,7 +393,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if route.id == "streamResourceExecutionEvents" {
             parameters.push(query("after", json!({"type":"string"})));
             parameters
-                .push(json!({"name":"Last-Event-ID","in":"header","schema":{"type":"string"}}));
+                .push(json!({"name":"Last-Event-ID","in":"header","required":false,"schema":{"type":"string"}}));
         }
         if ["getResourceFiles", "putResourceFile"].contains(&route.id) {
             parameters.push(query("path", json!({"type":"string"})));
@@ -391,10 +408,11 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                     json!({"type":"integer","minimum":1,"maximum":200,"default":50}),
                 ));
             } else {
-                parameters.push(json!({"name":"If-Match","in":"header","schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
+                parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
             }
         }
-        if route.method != "get" && !route.internal {
+        // Credential handoffs create no business operation and are deliberately one-use.
+        if route.method != "get" && !route.internal && route.id != "connectTerminal" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
         if route.if_match {

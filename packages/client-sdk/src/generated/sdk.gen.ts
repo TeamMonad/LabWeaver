@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape, urlSearchParamsBodySerializer } from './client/index.js';
 import { client } from './client.gen.js';
-import type { AcceptMembershipInvitationData, AcceptMembershipInvitationErrors, AcceptMembershipInvitationResponses, AppendProjectEnvironmentCandidateDecisionData, AppendProjectEnvironmentCandidateDecisionErrors, AppendProjectEnvironmentCandidateDecisionResponses, AppendProjectEvaluationCandidateDecisionData, AppendProjectEvaluationCandidateDecisionErrors, AppendProjectEvaluationCandidateDecisionResponses, ApplyPlatformConfigurationData, ApplyPlatformConfigurationErrors, ApplyPlatformConfigurationResponses, ApproveProjectWorkConfigurationRunData, ApproveProjectWorkConfigurationRunErrors, ApproveProjectWorkConfigurationRunResponses, ApproveResourceRequestData, ApproveResourceRequestErrors, ApproveResourceRequestResponses, BeginOidcLoginData, BeginOidcLoginErrors, CancelEnvironmentOperationData, CancelEnvironmentOperationErrors, CancelEnvironmentOperationResponses, CancelPlatformImageUploadData, CancelPlatformImageUploadErrors, CancelPlatformImageUploadResponses, CancelProjectAgentRunData, CancelProjectAgentRunErrors, CancelProjectAgentRunResponses, CancelProjectCandidateBuildData, CancelProjectCandidateBuildErrors, CancelProjectCandidateBuildResponses, CancelProjectProblemPackageUploadData, CancelProjectProblemPackageUploadErrors, CancelProjectProblemPackageUploadResponses, CancelResourceRequestData, CancelResourceRequestErrors, CancelResourceRequestResponses, CompleteOidcLoginData, CompleteOidcLoginErrors, CompletePlatformImageUploadData, CompletePlatformImageUploadErrors, CompletePlatformImageUploadResponses, CompleteProjectAuthoringApprovalData, CompleteProjectAuthoringApprovalErrors, CompleteProjectAuthoringApprovalResponses, CompleteProjectProblemPackageUploadData, CompleteProjectProblemPackageUploadErrors, CompleteProjectProblemPackageUploadResponses, ConsumeOidcBackchannelLogoutData, ConsumeOidcBackchannelLogoutErrors, ConsumeOidcBackchannelLogoutResponses, CreateAccessGrantData, CreateAccessGrantErrors, CreateAccessGrantResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreateCourseExperimentData, CreateCourseExperimentErrors, CreateCourseExperimentResponses, CreateCourseLlmPolicyData, CreateCourseLlmPolicyErrors, CreateCourseLlmPolicyResponses, CreateCourseMembershipInvitationData, CreateCourseMembershipInvitationErrors, CreateCourseMembershipInvitationResponses, CreateCreditAdminOperationData, CreateCreditAdminOperationErrors, CreateCreditAdminOperationResponses, CreateEnvironmentData, CreateEnvironmentErrors, CreateEnvironmentResponses, CreateEnvironmentTemplateReleaseData, CreateEnvironmentTemplateReleaseErrors, CreateEnvironmentTemplateReleaseResponses, CreateEvaluationReleaseData, CreateEvaluationReleaseErrors, CreateEvaluationReleaseResponses, CreateExperimentGroupData, CreateExperimentGroupErrors, CreateExperimentGroupResponses, CreatePlatformImageUploadData, CreatePlatformImageUploadErrors, CreatePlatformImageUploadResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateProjectAgentRunData, CreateProjectAgentRunErrors, CreateProjectAgentRunResponses, CreateProjectLlmPolicyData, CreateProjectLlmPolicyErrors, CreateProjectLlmPolicyResponses, CreateProjectMembershipInvitationData, CreateProjectMembershipInvitationErrors, CreateProjectMembershipInvitationResponses, CreateProjectProblemPackageUploadData, CreateProjectProblemPackageUploadErrors, CreateProjectProblemPackageUploadResponses, CreateProjectResourceChargeAdjustmentData, CreateProjectResourceChargeAdjustmentErrors, CreateProjectResourceChargeAdjustmentResponses, CreateProjectResourceRequestData, CreateProjectResourceRequestErrors, CreateProjectResourceRequestResponses, CreateProjectWorkConfigurationRunData, CreateProjectWorkConfigurationRunErrors, CreateProjectWorkConfigurationRunResponses, CreateResourceGpuCatalogEntryData, CreateResourceGpuCatalogEntryErrors, CreateResourceGpuCatalogEntryResponses, CreateResourceRateData, CreateResourceRateErrors, CreateResourceRateResponses, CreateResourceRequestData, CreateResourceRequestErrors, CreateResourceRequestResponses, CreateSshPublicKeyData, CreateSshPublicKeyErrors, CreateSshPublicKeyResponses, DeleteEnvironmentData, DeleteEnvironmentErrors, DeleteEnvironmentResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteSshPublicKeyData, DeleteSshPublicKeyErrors, DeleteSshPublicKeyResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DisablePlatformImageData, DisablePlatformImageErrors, DisablePlatformImageResponses, EndResourceRateData, EndResourceRateErrors, EndResourceRateResponses, EstimateProjectBuildCostData, EstimateProjectBuildCostErrors, EstimateProjectBuildCostResponses, EstimateProjectResourceCostData, EstimateProjectResourceCostErrors, EstimateProjectResourceCostResponses, FreezeSubmissionData, FreezeSubmissionErrors, FreezeSubmissionResponses, GetAccessGrantData, GetAccessGrantErrors, GetAccessGrantResponses, GetActiveCourseLlmPolicyData, GetActiveCourseLlmPolicyErrors, GetActiveCourseLlmPolicyResponses, GetActiveProjectLlmPolicyData, GetActiveProjectLlmPolicyErrors, GetActiveProjectLlmPolicyResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCourseCalendarData, GetCourseCalendarErrors, GetCourseCalendarResponses, GetCourseExperimentData, GetCourseExperimentErrors, GetCourseExperimentResponses, GetCourseStudentViewData, GetCourseStudentViewErrors, GetCourseStudentViewResponses, GetEnvironmentData, GetEnvironmentErrors, GetEnvironmentOperationData, GetEnvironmentOperationErrors, GetEnvironmentOperationResponses, GetEnvironmentResponses, GetEnvironmentTemplateReleaseData, GetEnvironmentTemplateReleaseErrors, GetEnvironmentTemplateReleaseResponses, GetEvaluationReleaseData, GetEvaluationReleaseErrors, GetEvaluationReleaseResponses, GetFrozenSubmissionData, GetFrozenSubmissionErrors, GetFrozenSubmissionResponses, GetMembershipInvitationData, GetMembershipInvitationErrors, GetMembershipInvitationResponses, GetNotificationUnreadCountData, GetNotificationUnreadCountErrors, GetNotificationUnreadCountResponses, GetOwnProjectEvaluationResultData, GetOwnProjectEvaluationResultErrors, GetOwnProjectEvaluationResultResponses, GetOwnProjectEvaluationTaskForSubmissionData, GetOwnProjectEvaluationTaskForSubmissionErrors, GetOwnProjectEvaluationTaskForSubmissionResponses, GetOwnProjectEvaluationTaskProgressData, GetOwnProjectEvaluationTaskProgressErrors, GetOwnProjectEvaluationTaskProgressResponses, GetPlatformConfigurationApplyData, GetPlatformConfigurationApplyErrors, GetPlatformConfigurationApplyResponses, GetPlatformConfigurationBundleData, GetPlatformConfigurationBundleErrors, GetPlatformConfigurationBundleResponses, GetPlatformConfigurationData, GetPlatformConfigurationErrors, GetPlatformConfigurationResponses, GetPlatformConfigurationVersionData, GetPlatformConfigurationVersionErrors, GetPlatformConfigurationVersionResponses, GetPlatformImageUploadData, GetPlatformImageUploadErrors, GetPlatformImageUploadResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetProjectAgentCapabilityData, GetProjectAgentCapabilityErrors, GetProjectAgentCapabilityResponses, GetProjectAgentRunData, GetProjectAgentRunDiagnosticsData, GetProjectAgentRunDiagnosticsErrors, GetProjectAgentRunDiagnosticsResponses, GetProjectAgentRunErrors, GetProjectAgentRunResponses, GetProjectAgentTaskProgressData, GetProjectAgentTaskProgressErrors, GetProjectAgentTaskProgressResponses, GetProjectAuthoringApprovalData, GetProjectAuthoringApprovalErrors, GetProjectAuthoringApprovalResponses, GetProjectAvailableActionsData, GetProjectAvailableActionsErrors, GetProjectAvailableActionsResponses, GetProjectBuildCostData, GetProjectBuildCostErrors, GetProjectBuildCostResponses, GetProjectCandidateBuildData, GetProjectCandidateBuildErrors, GetProjectCandidateBuildResponses, GetProjectCreditsData, GetProjectCreditsErrors, GetProjectCreditsResponses, GetProjectEnvironmentCandidateData, GetProjectEnvironmentCandidateErrors, GetProjectEnvironmentCandidateResponses, GetProjectEvaluationCandidateData, GetProjectEvaluationCandidateErrors, GetProjectEvaluationCandidateResponses, GetProjectLlmPolicyOptionsData, GetProjectLlmPolicyOptionsErrors, GetProjectLlmPolicyOptionsResponses, GetProjectManualTemplateOptionsData, GetProjectManualTemplateOptionsErrors, GetProjectManualTemplateOptionsResponses, GetProjectProblemPackageData, GetProjectProblemPackageErrors, GetProjectProblemPackageResponses, GetProjectProblemPackageUploadData, GetProjectProblemPackageUploadErrors, GetProjectProblemPackageUploadResponses, GetProjectResourceBudgetData, GetProjectResourceBudgetErrors, GetProjectResourceBudgetResponses, GetProjectRubricModelInputRulesData, GetProjectRubricModelInputRulesErrors, GetProjectRubricModelInputRulesResponses, GetProjectWorkConfigurationPlanData, GetProjectWorkConfigurationPlanErrors, GetProjectWorkConfigurationPlanResponses, GetResourceLeaseData, GetResourceLeaseErrors, GetResourceLeaseResponses, GetResourceRequestData, GetResourceRequestErrors, GetResourceRequestResponses, GetResourceRuntimeAuthorizationData, GetResourceRuntimeAuthorizationErrors, GetResourceRuntimeAuthorizationResponses, ImportCourseRosterData, ImportCourseRosterErrors, ImportCourseRosterResponses, IssueConsoleCapabilityData, IssueConsoleCapabilityErrors, IssueConsoleCapabilityResponses, IssueCsrfTokenData, IssueCsrfTokenErrors, IssueCsrfTokenResponses, ListConsoleCapabilitiesData, ListConsoleCapabilitiesErrors, ListConsoleCapabilitiesResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListCourseMembershipInvitationsData, ListCourseMembershipInvitationsErrors, ListCourseMembershipInvitationsResponses, ListCourseMembershipsData, ListCourseMembershipsErrors, ListCourseMembershipsResponses, ListEnvironmentAccessGrantsData, ListEnvironmentAccessGrantsErrors, ListEnvironmentAccessGrantsResponses, ListEnvironmentEndpointsData, ListEnvironmentEndpointsErrors, ListEnvironmentEndpointsResponses, ListEnvironmentOperationsData, ListEnvironmentOperationsErrors, ListEnvironmentOperationsResponses, ListEnvironmentsData, ListEnvironmentsErrors, ListEnvironmentsResponses, ListEnvironmentTemplateReleasesData, ListEnvironmentTemplateReleasesErrors, ListEnvironmentTemplateReleasesResponses, ListEvaluationReleasesData, ListEvaluationReleasesErrors, ListEvaluationReleasesResponses, ListExperimentGroupsData, ListExperimentGroupsErrors, ListExperimentGroupsResponses, ListIncomingMembershipInvitationsData, ListIncomingMembershipInvitationsErrors, ListIncomingMembershipInvitationsResponses, ListNotificationsData, ListNotificationsErrors, ListNotificationsResponses, ListOrganizationUsersData, ListOrganizationUsersErrors, ListOrganizationUsersResponses, ListOwnProjectEvaluationResultsData, ListOwnProjectEvaluationResultsErrors, ListOwnProjectEvaluationResultsResponses, ListPlatformImagesData, ListPlatformImagesErrors, ListPlatformImagesResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListProjectAgentRunsData, ListProjectAgentRunsErrors, ListProjectAgentRunsResponses, ListProjectCreditHoldsData, ListProjectCreditHoldsErrors, ListProjectCreditHoldsResponses, ListProjectCreditLedgerData, ListProjectCreditLedgerErrors, ListProjectCreditLedgerResponses, ListProjectMembershipInvitationsData, ListProjectMembershipInvitationsErrors, ListProjectMembershipInvitationsResponses, ListProjectResourceChargesData, ListProjectResourceChargesErrors, ListProjectResourceChargesResponses, ListProjectResourceLeasesData, ListProjectResourceLeasesErrors, ListProjectResourceLeasesResponses, ListProjectResourceRequestsData, ListProjectResourceRequestsErrors, ListProjectResourceRequestsResponses, ListProjectResourceUsageData, ListProjectResourceUsageErrors, ListProjectResourceUsageResponses, ListProjectTemplateImagesData, ListProjectTemplateImagesErrors, ListProjectTemplateImagesResponses, ListResourceGpuCatalogData, ListResourceGpuCatalogErrors, ListResourceGpuCatalogResponses, ListResourceLeasesData, ListResourceLeasesErrors, ListResourceLeasesResponses, ListResourceRatesData, ListResourceRatesErrors, ListResourceRatesResponses, ListResourceRequestsData, ListResourceRequestsErrors, ListResourceRequestsResponses, ListSshPublicKeysData, ListSshPublicKeysErrors, ListSshPublicKeysResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, MaintainProjectRubricModelInputRuleData, MaintainProjectRubricModelInputRuleErrors, MaintainProjectRubricModelInputRuleResponses, MarkNotificationReadData, MarkNotificationReadErrors, MarkNotificationReadResponses, RecoverEnvironmentData, RecoverEnvironmentErrors, RecoverEnvironmentResponses, RegisterPlatformConfigurationBundleData, RegisterPlatformConfigurationBundleErrors, RegisterPlatformConfigurationBundleResponses, RegisterPlatformImageData, RegisterPlatformImageErrors, RegisterPlatformImageResponses, RejectResourceRequestData, RejectResourceRequestErrors, RejectResourceRequestResponses, RemoveCourseMembershipData, RemoveCourseMembershipErrors, RemoveCourseMembershipResponses, RenewAccessGrantData, RenewAccessGrantErrors, RenewAccessGrantResponses, RenewResourceLeaseData, RenewResourceLeaseErrors, RenewResourceLeaseResponses, RepinPlatformImageData, RepinPlatformImageErrors, RepinPlatformImageResponses, ResetEnvironmentData, ResetEnvironmentErrors, ResetEnvironmentResponses, ResizeAndApproveResourceRequestData, ResizeAndApproveResourceRequestErrors, ResizeAndApproveResourceRequestResponses, RestartEnvironmentData, RestartEnvironmentErrors, RestartEnvironmentResponses, RetryEnvironmentData, RetryEnvironmentErrors, RetryEnvironmentResponses, RetryProjectAgentRunTrackData, RetryProjectAgentRunTrackErrors, RetryProjectAgentRunTrackResponses, RetryResourceRequestData, RetryResourceRequestErrors, RetryResourceRequestResponses, RevokeAccessGrantData, RevokeAccessGrantErrors, RevokeAccessGrantResponses, RevokeMembershipInvitationData, RevokeMembershipInvitationErrors, RevokeMembershipInvitationResponses, RevokeResourceLeaseData, RevokeResourceLeaseErrors, RevokeResourceLeaseResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartEnvironmentData, StartEnvironmentErrors, StartEnvironmentResponses, StopEnvironmentData, StopEnvironmentErrors, StopEnvironmentResponses, StreamProjectEventsData, StreamProjectEventsErrors, StreamProjectEventsResponse, StreamProjectEventsResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdateCourseCalendarData, UpdateCourseCalendarErrors, UpdateCourseCalendarResponses, UpdatePlatformConfigurationData, UpdatePlatformConfigurationErrors, UpdatePlatformConfigurationResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpgradeEnvironmentTemplateData, UpgradeEnvironmentTemplateErrors, UpgradeEnvironmentTemplateResponses, UpsertProjectResourceBudgetData, UpsertProjectResourceBudgetErrors, UpsertProjectResourceBudgetResponses, WithdrawEnvironmentTemplateReleaseData, WithdrawEnvironmentTemplateReleaseErrors, WithdrawEnvironmentTemplateReleaseResponses, WithdrawEvaluationReleaseData, WithdrawEvaluationReleaseErrors, WithdrawEvaluationReleaseResponses } from './types.gen.js';
+import type { AcceptMembershipInvitationData, AcceptMembershipInvitationErrors, AcceptMembershipInvitationResponses, AppendProjectEnvironmentCandidateDecisionData, AppendProjectEnvironmentCandidateDecisionErrors, AppendProjectEnvironmentCandidateDecisionResponses, AppendProjectEvaluationCandidateDecisionData, AppendProjectEvaluationCandidateDecisionErrors, AppendProjectEvaluationCandidateDecisionResponses, ApplyPlatformConfigurationData, ApplyPlatformConfigurationErrors, ApplyPlatformConfigurationResponses, ApproveProjectWorkConfigurationRunData, ApproveProjectWorkConfigurationRunErrors, ApproveProjectWorkConfigurationRunResponses, ApproveResourceRequestData, ApproveResourceRequestErrors, ApproveResourceRequestResponses, BeginOidcLoginData, BeginOidcLoginErrors, CancelEnvironmentOperationData, CancelEnvironmentOperationErrors, CancelEnvironmentOperationResponses, CancelPlatformImageUploadData, CancelPlatformImageUploadErrors, CancelPlatformImageUploadResponses, CancelProjectAgentRunData, CancelProjectAgentRunErrors, CancelProjectAgentRunResponses, CancelProjectCandidateBuildData, CancelProjectCandidateBuildErrors, CancelProjectCandidateBuildResponses, CancelProjectProblemPackageUploadData, CancelProjectProblemPackageUploadErrors, CancelProjectProblemPackageUploadResponses, CancelResourceExecutionData, CancelResourceExecutionErrors, CancelResourceExecutionResponses, CancelResourceOperationData, CancelResourceOperationErrors, CancelResourceOperationResponses, CancelResourceRequestData, CancelResourceRequestErrors, CancelResourceRequestResponses, CompleteOidcLoginData, CompleteOidcLoginErrors, CompletePlatformImageUploadData, CompletePlatformImageUploadErrors, CompletePlatformImageUploadResponses, CompleteProjectAuthoringApprovalData, CompleteProjectAuthoringApprovalErrors, CompleteProjectAuthoringApprovalResponses, CompleteProjectProblemPackageUploadData, CompleteProjectProblemPackageUploadErrors, CompleteProjectProblemPackageUploadResponses, ConnectTerminalData, ConnectTerminalErrors, ConnectTerminalResponses, ConsumeOidcBackchannelLogoutData, ConsumeOidcBackchannelLogoutErrors, ConsumeOidcBackchannelLogoutResponses, CreateAccessGrantData, CreateAccessGrantErrors, CreateAccessGrantResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreateCourseExperimentData, CreateCourseExperimentErrors, CreateCourseExperimentResponses, CreateCourseLlmPolicyData, CreateCourseLlmPolicyErrors, CreateCourseLlmPolicyResponses, CreateCourseMembershipInvitationData, CreateCourseMembershipInvitationErrors, CreateCourseMembershipInvitationResponses, CreateCreditAdminOperationData, CreateCreditAdminOperationErrors, CreateCreditAdminOperationResponses, CreateEnvironmentData, CreateEnvironmentErrors, CreateEnvironmentResponses, CreateEnvironmentTemplateReleaseData, CreateEnvironmentTemplateReleaseErrors, CreateEnvironmentTemplateReleaseResponses, CreateEvaluationReleaseData, CreateEvaluationReleaseErrors, CreateEvaluationReleaseResponses, CreateExperimentGroupData, CreateExperimentGroupErrors, CreateExperimentGroupResponses, CreatePlatformImageUploadData, CreatePlatformImageUploadErrors, CreatePlatformImageUploadResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateProjectAgentRunData, CreateProjectAgentRunErrors, CreateProjectAgentRunResponses, CreateProjectLlmPolicyData, CreateProjectLlmPolicyErrors, CreateProjectLlmPolicyResponses, CreateProjectMembershipInvitationData, CreateProjectMembershipInvitationErrors, CreateProjectMembershipInvitationResponses, CreateProjectProblemPackageUploadData, CreateProjectProblemPackageUploadErrors, CreateProjectProblemPackageUploadResponses, CreateProjectResourceChargeAdjustmentData, CreateProjectResourceChargeAdjustmentErrors, CreateProjectResourceChargeAdjustmentResponses, CreateProjectResourceRequestData, CreateProjectResourceRequestErrors, CreateProjectResourceRequestResponses, CreateProjectWorkConfigurationRunData, CreateProjectWorkConfigurationRunErrors, CreateProjectWorkConfigurationRunResponses, CreateResourceData, CreateResourceErrors, CreateResourceExecutionData, CreateResourceExecutionErrors, CreateResourceExecutionResponses, CreateResourceGpuCatalogEntryData, CreateResourceGpuCatalogEntryErrors, CreateResourceGpuCatalogEntryResponses, CreateResourceRateData, CreateResourceRateErrors, CreateResourceRateResponses, CreateResourceRequestData, CreateResourceRequestErrors, CreateResourceRequestResponses, CreateResourceResponses, CreateResourceTerminalData, CreateResourceTerminalErrors, CreateResourceTerminalResponses, CreateSshPublicKeyData, CreateSshPublicKeyErrors, CreateSshPublicKeyResponses, DeleteEnvironmentData, DeleteEnvironmentErrors, DeleteEnvironmentResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteResourceData, DeleteResourceErrors, DeleteResourceResponses, DeleteSshPublicKeyData, DeleteSshPublicKeyErrors, DeleteSshPublicKeyResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DisablePlatformImageData, DisablePlatformImageErrors, DisablePlatformImageResponses, DownloadArtifactData, DownloadArtifactErrors, EndResourceRateData, EndResourceRateErrors, EndResourceRateResponses, EstimateProjectBuildCostData, EstimateProjectBuildCostErrors, EstimateProjectBuildCostResponses, EstimateProjectResourceCostData, EstimateProjectResourceCostErrors, EstimateProjectResourceCostResponses, FreezeSubmissionData, FreezeSubmissionErrors, FreezeSubmissionResponses, GetAccessGrantData, GetAccessGrantErrors, GetAccessGrantResponses, GetActiveCourseLlmPolicyData, GetActiveCourseLlmPolicyErrors, GetActiveCourseLlmPolicyResponses, GetActiveProjectLlmPolicyData, GetActiveProjectLlmPolicyErrors, GetActiveProjectLlmPolicyResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCourseCalendarData, GetCourseCalendarErrors, GetCourseCalendarResponses, GetCourseExperimentData, GetCourseExperimentErrors, GetCourseExperimentResponses, GetCourseStudentViewData, GetCourseStudentViewErrors, GetCourseStudentViewResponses, GetEnvironmentData, GetEnvironmentErrors, GetEnvironmentOperationData, GetEnvironmentOperationErrors, GetEnvironmentOperationResponses, GetEnvironmentResponses, GetEnvironmentTemplateReleaseData, GetEnvironmentTemplateReleaseErrors, GetEnvironmentTemplateReleaseResponses, GetEvaluationReleaseData, GetEvaluationReleaseErrors, GetEvaluationReleaseResponses, GetFrozenSubmissionData, GetFrozenSubmissionErrors, GetFrozenSubmissionResponses, GetMembershipInvitationData, GetMembershipInvitationErrors, GetMembershipInvitationResponses, GetNotificationUnreadCountData, GetNotificationUnreadCountErrors, GetNotificationUnreadCountResponses, GetOwnProjectEvaluationResultData, GetOwnProjectEvaluationResultErrors, GetOwnProjectEvaluationResultResponses, GetOwnProjectEvaluationTaskForSubmissionData, GetOwnProjectEvaluationTaskForSubmissionErrors, GetOwnProjectEvaluationTaskForSubmissionResponses, GetOwnProjectEvaluationTaskProgressData, GetOwnProjectEvaluationTaskProgressErrors, GetOwnProjectEvaluationTaskProgressResponses, GetPlatformConfigurationApplyData, GetPlatformConfigurationApplyErrors, GetPlatformConfigurationApplyResponses, GetPlatformConfigurationBundleData, GetPlatformConfigurationBundleErrors, GetPlatformConfigurationBundleResponses, GetPlatformConfigurationData, GetPlatformConfigurationErrors, GetPlatformConfigurationResponses, GetPlatformConfigurationVersionData, GetPlatformConfigurationVersionErrors, GetPlatformConfigurationVersionResponses, GetPlatformImageUploadData, GetPlatformImageUploadErrors, GetPlatformImageUploadResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetProjectAgentCapabilityData, GetProjectAgentCapabilityErrors, GetProjectAgentCapabilityResponses, GetProjectAgentRunData, GetProjectAgentRunDiagnosticsData, GetProjectAgentRunDiagnosticsErrors, GetProjectAgentRunDiagnosticsResponses, GetProjectAgentRunErrors, GetProjectAgentRunResponses, GetProjectAgentTaskProgressData, GetProjectAgentTaskProgressErrors, GetProjectAgentTaskProgressResponses, GetProjectAuthoringApprovalData, GetProjectAuthoringApprovalErrors, GetProjectAuthoringApprovalResponses, GetProjectAvailableActionsData, GetProjectAvailableActionsErrors, GetProjectAvailableActionsResponses, GetProjectBuildCostData, GetProjectBuildCostErrors, GetProjectBuildCostResponses, GetProjectCandidateBuildData, GetProjectCandidateBuildErrors, GetProjectCandidateBuildResponses, GetProjectCreditsData, GetProjectCreditsErrors, GetProjectCreditsResponses, GetProjectEnvironmentCandidateData, GetProjectEnvironmentCandidateErrors, GetProjectEnvironmentCandidateResponses, GetProjectEvaluationCandidateData, GetProjectEvaluationCandidateErrors, GetProjectEvaluationCandidateResponses, GetProjectLlmPolicyOptionsData, GetProjectLlmPolicyOptionsErrors, GetProjectLlmPolicyOptionsResponses, GetProjectManualTemplateOptionsData, GetProjectManualTemplateOptionsErrors, GetProjectManualTemplateOptionsResponses, GetProjectProblemPackageData, GetProjectProblemPackageErrors, GetProjectProblemPackageResponses, GetProjectProblemPackageUploadData, GetProjectProblemPackageUploadErrors, GetProjectProblemPackageUploadResponses, GetProjectResourceBudgetData, GetProjectResourceBudgetErrors, GetProjectResourceBudgetResponses, GetProjectRubricModelInputRulesData, GetProjectRubricModelInputRulesErrors, GetProjectRubricModelInputRulesResponses, GetProjectWorkConfigurationPlanData, GetProjectWorkConfigurationPlanErrors, GetProjectWorkConfigurationPlanResponses, GetResourceData, GetResourceErrors, GetResourceExecutionData, GetResourceExecutionErrors, GetResourceExecutionResponses, GetResourceFilesData, GetResourceFilesErrors, GetResourceFilesResponses, GetResourceLeaseData, GetResourceLeaseErrors, GetResourceLeaseResponses, GetResourceManifestData, GetResourceManifestErrors, GetResourceManifestResponses, GetResourceMetricsData, GetResourceMetricsErrors, GetResourceMetricsResponses, GetResourceOperationData, GetResourceOperationErrors, GetResourceOperationResponses, GetResourceRequestData, GetResourceRequestErrors, GetResourceRequestResponses, GetResourceResponses, GetResourceRuntimeAuthorizationData, GetResourceRuntimeAuthorizationErrors, GetResourceRuntimeAuthorizationResponses, GetResourceTerminalData, GetResourceTerminalErrors, GetResourceTerminalResponses, ImportCourseRosterData, ImportCourseRosterErrors, ImportCourseRosterResponses, IssueConsoleCapabilityData, IssueConsoleCapabilityErrors, IssueConsoleCapabilityResponses, IssueCsrfTokenData, IssueCsrfTokenErrors, IssueCsrfTokenResponses, ListConsoleCapabilitiesData, ListConsoleCapabilitiesErrors, ListConsoleCapabilitiesResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListCourseMembershipInvitationsData, ListCourseMembershipInvitationsErrors, ListCourseMembershipInvitationsResponses, ListCourseMembershipsData, ListCourseMembershipsErrors, ListCourseMembershipsResponses, ListEnvironmentAccessGrantsData, ListEnvironmentAccessGrantsErrors, ListEnvironmentAccessGrantsResponses, ListEnvironmentEndpointsData, ListEnvironmentEndpointsErrors, ListEnvironmentEndpointsResponses, ListEnvironmentOperationsData, ListEnvironmentOperationsErrors, ListEnvironmentOperationsResponses, ListEnvironmentsData, ListEnvironmentsErrors, ListEnvironmentsResponses, ListEnvironmentTemplateReleasesData, ListEnvironmentTemplateReleasesErrors, ListEnvironmentTemplateReleasesResponses, ListEvaluationReleasesData, ListEvaluationReleasesErrors, ListEvaluationReleasesResponses, ListExperimentGroupsData, ListExperimentGroupsErrors, ListExperimentGroupsResponses, ListIncomingMembershipInvitationsData, ListIncomingMembershipInvitationsErrors, ListIncomingMembershipInvitationsResponses, ListNotificationsData, ListNotificationsErrors, ListNotificationsResponses, ListOrganizationUsersData, ListOrganizationUsersErrors, ListOrganizationUsersResponses, ListOwnProjectEvaluationResultsData, ListOwnProjectEvaluationResultsErrors, ListOwnProjectEvaluationResultsResponses, ListPlatformImagesData, ListPlatformImagesErrors, ListPlatformImagesResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListProjectAgentRunsData, ListProjectAgentRunsErrors, ListProjectAgentRunsResponses, ListProjectCreditHoldsData, ListProjectCreditHoldsErrors, ListProjectCreditHoldsResponses, ListProjectCreditLedgerData, ListProjectCreditLedgerErrors, ListProjectCreditLedgerResponses, ListProjectMembershipInvitationsData, ListProjectMembershipInvitationsErrors, ListProjectMembershipInvitationsResponses, ListProjectResourceChargesData, ListProjectResourceChargesErrors, ListProjectResourceChargesResponses, ListProjectResourceLeasesData, ListProjectResourceLeasesErrors, ListProjectResourceLeasesResponses, ListProjectResourceRequestsData, ListProjectResourceRequestsErrors, ListProjectResourceRequestsResponses, ListProjectResourceUsageData, ListProjectResourceUsageErrors, ListProjectResourceUsageResponses, ListProjectTemplateImagesData, ListProjectTemplateImagesErrors, ListProjectTemplateImagesResponses, ListResourceArtifactsData, ListResourceArtifactsErrors, ListResourceArtifactsResponses, ListResourceExecutionsData, ListResourceExecutionsErrors, ListResourceExecutionsResponses, ListResourceGpuCatalogData, ListResourceGpuCatalogErrors, ListResourceGpuCatalogResponses, ListResourceLeasesData, ListResourceLeasesErrors, ListResourceLeasesResponses, ListResourceRatesData, ListResourceRatesErrors, ListResourceRatesResponses, ListResourceRequestsData, ListResourceRequestsErrors, ListResourceRequestsResponses, ListResourcesData, ListResourcesErrors, ListResourcesResponses, ListSshPublicKeysData, ListSshPublicKeysErrors, ListSshPublicKeysResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, MaintainProjectRubricModelInputRuleData, MaintainProjectRubricModelInputRuleErrors, MaintainProjectRubricModelInputRuleResponses, MarkNotificationReadData, MarkNotificationReadErrors, MarkNotificationReadResponses, PublishResourceArtifactsData, PublishResourceArtifactsErrors, PublishResourceArtifactsResponses, PutResourceFileData, PutResourceFileErrors, PutResourceFileResponses, PutResourceManifestData, PutResourceManifestErrors, PutResourceManifestResponses, RecoverEnvironmentData, RecoverEnvironmentErrors, RecoverEnvironmentResponses, RegisterPlatformConfigurationBundleData, RegisterPlatformConfigurationBundleErrors, RegisterPlatformConfigurationBundleResponses, RegisterPlatformImageData, RegisterPlatformImageErrors, RegisterPlatformImageResponses, RejectResourceRequestData, RejectResourceRequestErrors, RejectResourceRequestResponses, RemoveCourseMembershipData, RemoveCourseMembershipErrors, RemoveCourseMembershipResponses, RenewAccessGrantData, RenewAccessGrantErrors, RenewAccessGrantResponses, RenewResourceLeaseData, RenewResourceLeaseErrors, RenewResourceLeaseResponses, RepinPlatformImageData, RepinPlatformImageErrors, RepinPlatformImageResponses, ResetEnvironmentData, ResetEnvironmentErrors, ResetEnvironmentResponses, ResizeAndApproveResourceRequestData, ResizeAndApproveResourceRequestErrors, ResizeAndApproveResourceRequestResponses, RestartEnvironmentData, RestartEnvironmentErrors, RestartEnvironmentResponses, RetryEnvironmentData, RetryEnvironmentErrors, RetryEnvironmentResponses, RetryProjectAgentRunTrackData, RetryProjectAgentRunTrackErrors, RetryProjectAgentRunTrackResponses, RetryResourceRequestData, RetryResourceRequestErrors, RetryResourceRequestResponses, RevokeAccessGrantData, RevokeAccessGrantErrors, RevokeAccessGrantResponses, RevokeMembershipInvitationData, RevokeMembershipInvitationErrors, RevokeMembershipInvitationResponses, RevokeResourceLeaseData, RevokeResourceLeaseErrors, RevokeResourceLeaseResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartEnvironmentData, StartEnvironmentErrors, StartEnvironmentResponses, StartResourceData, StartResourceErrors, StartResourceResponses, StopEnvironmentData, StopEnvironmentErrors, StopEnvironmentResponses, StopResourceData, StopResourceErrors, StopResourceResponses, StreamProjectEventsData, StreamProjectEventsErrors, StreamProjectEventsResponse, StreamProjectEventsResponses, StreamResourceExecutionEventsData, StreamResourceExecutionEventsErrors, StreamResourceExecutionEventsResponse, StreamResourceExecutionEventsResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdateCourseCalendarData, UpdateCourseCalendarErrors, UpdateCourseCalendarResponses, UpdatePlatformConfigurationData, UpdatePlatformConfigurationErrors, UpdatePlatformConfigurationResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpdateResourceData, UpdateResourceErrors, UpdateResourceResponses, UpgradeEnvironmentTemplateData, UpgradeEnvironmentTemplateErrors, UpgradeEnvironmentTemplateResponses, UpsertProjectResourceBudgetData, UpsertProjectResourceBudgetErrors, UpsertProjectResourceBudgetResponses, WithdrawEnvironmentTemplateReleaseData, WithdrawEnvironmentTemplateReleaseErrors, WithdrawEnvironmentTemplateReleaseResponses, WithdrawEvaluationReleaseData, WithdrawEvaluationReleaseErrors, WithdrawEvaluationReleaseResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -501,6 +501,27 @@ export const registerPlatformConfigurationBundle = <ThrowOnError extends boolean
         'Content-Type': 'application/octet-stream',
         ...options.headers
     }
+});
+
+export const getArtifact = <ThrowOnError extends boolean = false>(options: Options<GetArtifactData, ThrowOnError>): RequestResult<GetArtifactResponses, GetArtifactErrors, ThrowOnError> => (options.client ?? client).get<GetArtifactResponses, GetArtifactErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/artifacts/{artifactId}',
+    ...options
+});
+
+export const downloadArtifact = <ThrowOnError extends boolean = false>(options: Options<DownloadArtifactData, ThrowOnError>): RequestResult<unknown, DownloadArtifactErrors, ThrowOnError> => (options.client ?? client).get<unknown, DownloadArtifactErrors, ThrowOnError>({
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/artifacts/{artifactId}/download',
+    ...options
 });
 
 /**
@@ -2944,6 +2965,303 @@ export const endResourceRate = <ThrowOnError extends boolean = false>(options: O
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+export const listResources = <ThrowOnError extends boolean = false>(options?: Options<ListResourcesData, ThrowOnError>): RequestResult<ListResourcesResponses, ListResourcesErrors, ThrowOnError> => (options?.client ?? client).get<ListResourcesResponses, ListResourcesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources',
+    ...options
+});
+
+export const createResource = <ThrowOnError extends boolean = false>(options: Options<CreateResourceData, ThrowOnError>): RequestResult<CreateResourceResponses, CreateResourceErrors, ThrowOnError> => (options.client ?? client).post<CreateResourceResponses, CreateResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getResourceOperation = <ThrowOnError extends boolean = false>(options: Options<GetResourceOperationData, ThrowOnError>): RequestResult<GetResourceOperationResponses, GetResourceOperationErrors, ThrowOnError> => (options.client ?? client).get<GetResourceOperationResponses, GetResourceOperationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/operations/{id}',
+    ...options
+});
+
+export const cancelResourceOperation = <ThrowOnError extends boolean = false>(options: Options<CancelResourceOperationData, ThrowOnError>): RequestResult<CancelResourceOperationResponses, CancelResourceOperationErrors, ThrowOnError> => (options.client ?? client).post<CancelResourceOperationResponses, CancelResourceOperationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/operations/{id}/cancel',
+    ...options
+});
+
+export const deleteResource = <ThrowOnError extends boolean = false>(options: Options<DeleteResourceData, ThrowOnError>): RequestResult<DeleteResourceResponses, DeleteResourceErrors, ThrowOnError> => (options.client ?? client).delete<DeleteResourceResponses, DeleteResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}',
+    ...options
+});
+
+export const getResource = <ThrowOnError extends boolean = false>(options: Options<GetResourceData, ThrowOnError>): RequestResult<GetResourceResponses, GetResourceErrors, ThrowOnError> => (options.client ?? client).get<GetResourceResponses, GetResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}',
+    ...options
+});
+
+export const updateResource = <ThrowOnError extends boolean = false>(options: Options<UpdateResourceData, ThrowOnError>): RequestResult<UpdateResourceResponses, UpdateResourceErrors, ThrowOnError> => (options.client ?? client).patch<UpdateResourceResponses, UpdateResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const listResourceArtifacts = <ThrowOnError extends boolean = false>(options: Options<ListResourceArtifactsData, ThrowOnError>): RequestResult<ListResourceArtifactsResponses, ListResourceArtifactsErrors, ThrowOnError> => (options.client ?? client).get<ListResourceArtifactsResponses, ListResourceArtifactsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/artifacts',
+    ...options
+});
+
+export const publishResourceArtifacts = <ThrowOnError extends boolean = false>(options: Options<PublishResourceArtifactsData, ThrowOnError>): RequestResult<PublishResourceArtifactsResponses, PublishResourceArtifactsErrors, ThrowOnError> => (options.client ?? client).post<PublishResourceArtifactsResponses, PublishResourceArtifactsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/artifacts',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const listResourceExecutions = <ThrowOnError extends boolean = false>(options: Options<ListResourceExecutionsData, ThrowOnError>): RequestResult<ListResourceExecutionsResponses, ListResourceExecutionsErrors, ThrowOnError> => (options.client ?? client).get<ListResourceExecutionsResponses, ListResourceExecutionsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/executions',
+    ...options
+});
+
+export const createResourceExecution = <ThrowOnError extends boolean = false>(options: Options<CreateResourceExecutionData, ThrowOnError>): RequestResult<CreateResourceExecutionResponses, CreateResourceExecutionErrors, ThrowOnError> => (options.client ?? client).post<CreateResourceExecutionResponses, CreateResourceExecutionErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/executions',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getResourceExecution = <ThrowOnError extends boolean = false>(options: Options<GetResourceExecutionData, ThrowOnError>): RequestResult<GetResourceExecutionResponses, GetResourceExecutionErrors, ThrowOnError> => (options.client ?? client).get<GetResourceExecutionResponses, GetResourceExecutionErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/executions/{executionId}',
+    ...options
+});
+
+export const cancelResourceExecution = <ThrowOnError extends boolean = false>(options: Options<CancelResourceExecutionData, ThrowOnError>): RequestResult<CancelResourceExecutionResponses, CancelResourceExecutionErrors, ThrowOnError> => (options.client ?? client).post<CancelResourceExecutionResponses, CancelResourceExecutionErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/executions/{executionId}/cancel',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const streamResourceExecutionEvents = <ThrowOnError extends boolean = false>(options: Options<StreamResourceExecutionEventsData, ThrowOnError, StreamResourceExecutionEventsResponse>): Promise<ServerSentEventsResult<StreamResourceExecutionEventsResponses>> => (options.client ?? client).sse.get<StreamResourceExecutionEventsResponses, StreamResourceExecutionEventsErrors, ThrowOnError>({
+    responseType: 'text',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/executions/{executionId}/events',
+    ...options
+});
+
+export const getResourceFiles = <ThrowOnError extends boolean = false>(options: Options<GetResourceFilesData, ThrowOnError>): RequestResult<GetResourceFilesResponses, GetResourceFilesErrors, ThrowOnError> => (options.client ?? client).get<GetResourceFilesResponses, GetResourceFilesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/files',
+    ...options
+});
+
+export const putResourceFile = <ThrowOnError extends boolean = false>(options: Options<PutResourceFileData, ThrowOnError>): RequestResult<PutResourceFileResponses, PutResourceFileErrors, ThrowOnError> => (options.client ?? client).put<PutResourceFileResponses, PutResourceFileErrors, ThrowOnError>({
+    bodySerializer: null,
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/files',
+    ...options,
+    headers: {
+        'Content-Type': 'application/octet-stream',
+        ...options.headers
+    }
+});
+
+export const getResourceManifest = <ThrowOnError extends boolean = false>(options: Options<GetResourceManifestData, ThrowOnError>): RequestResult<GetResourceManifestResponses, GetResourceManifestErrors, ThrowOnError> => (options.client ?? client).get<GetResourceManifestResponses, GetResourceManifestErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/manifest',
+    ...options
+});
+
+export const putResourceManifest = <ThrowOnError extends boolean = false>(options: Options<PutResourceManifestData, ThrowOnError>): RequestResult<PutResourceManifestResponses, PutResourceManifestErrors, ThrowOnError> => (options.client ?? client).put<PutResourceManifestResponses, PutResourceManifestErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/manifest',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getResourceMetrics = <ThrowOnError extends boolean = false>(options: Options<GetResourceMetricsData, ThrowOnError>): RequestResult<GetResourceMetricsResponses, GetResourceMetricsErrors, ThrowOnError> => (options.client ?? client).get<GetResourceMetricsResponses, GetResourceMetricsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/metrics',
+    ...options
+});
+
+export const startResource = <ThrowOnError extends boolean = false>(options: Options<StartResourceData, ThrowOnError>): RequestResult<StartResourceResponses, StartResourceErrors, ThrowOnError> => (options.client ?? client).post<StartResourceResponses, StartResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/start',
+    ...options
+});
+
+export const stopResource = <ThrowOnError extends boolean = false>(options: Options<StopResourceData, ThrowOnError>): RequestResult<StopResourceResponses, StopResourceErrors, ThrowOnError> => (options.client ?? client).post<StopResourceResponses, StopResourceErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/stop',
+    ...options
+});
+
+export const createResourceTerminal = <ThrowOnError extends boolean = false>(options: Options<CreateResourceTerminalData, ThrowOnError>): RequestResult<CreateResourceTerminalResponses, CreateResourceTerminalErrors, ThrowOnError> => (options.client ?? client).post<CreateResourceTerminalResponses, CreateResourceTerminalErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/resources/{id}/terminals',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getResourceTerminal = <ThrowOnError extends boolean = false>(options: Options<GetResourceTerminalData, ThrowOnError>): RequestResult<GetResourceTerminalResponses, GetResourceTerminalErrors, ThrowOnError> => (options.client ?? client).get<GetResourceTerminalResponses, GetResourceTerminalErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/terminals/{terminalId}',
+    ...options
+});
+
+export const connectTerminal = <ThrowOnError extends boolean = false>(options: Options<ConnectTerminalData, ThrowOnError>): RequestResult<ConnectTerminalResponses, ConnectTerminalErrors, ThrowOnError> => (options.client ?? client).post<ConnectTerminalResponses, ConnectTerminalErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/terminals/{terminalId}/connect',
+    ...options
 });
 
 /**

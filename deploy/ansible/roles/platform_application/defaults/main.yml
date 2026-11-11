@@ -212,7 +212,6 @@ platform_application_configuration_manifest: "{{ playbook_dir }}/../../config/pl
 platform_application_nats_credential_validator: "{{ playbook_dir }}/../../../tools/validate_nats_user_credentials.py"
 platform_application_required_configmaps:
   - control-service-config
-  - access-service-config
   - agent-service-config
   - build-executor-config
   - environment-service-config
@@ -223,7 +222,6 @@ platform_application_required_configmaps:
   - web-config
 platform_application_required_secrets:
   - control-service-secrets
-  - access-service-secrets
   - agent-service-secrets
   - build-executor-secrets
   - environment-service-secrets
@@ -282,7 +280,6 @@ platform_application_vm_base_max_capacity_bytes: 137438953472
 platform_application_container_images: "{{ platform_application_lock.platform_container_images }}"
 platform_application_workloads:
   - control-service
-  - access-service
   - agent-service
   - build-executor
   - environment-service
@@ -293,7 +290,6 @@ platform_application_workloads:
   - openssh-gateway
   - web
 platform_application_components:
-  - access-service
   - agent-service
   - authoring-sandbox
   - control-service

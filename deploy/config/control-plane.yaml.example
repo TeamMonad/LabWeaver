@@ -6,10 +6,6 @@ gateway_tls:
   bind_addr: "0.0.0.0:9444"
   server_certificate_file: "/etc/labweaver/secrets/tls.crt"
   server_key_file: "/etc/labweaver/secrets/tls.key"
-access_service:
-  base_url: "https://access-service:9443/"
-  ca_certificate_file: "/etc/labweaver/secrets/mtls-ca.pem"
-  timeout_milliseconds: 2000
 agent_service:
   base_url: "https://agent-service:9445/"
   ca_certificate_file: "/etc/labweaver/secrets/mtls-ca.pem"

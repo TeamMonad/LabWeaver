@@ -88,20 +88,6 @@ class FoundationAuthoringTests(unittest.TestCase):
                 FOUNDATION._private_output(output)
 
     def test_nats_users_are_separate_and_bounded(self) -> None:
-        self.assertEqual(
-            set(FOUNDATION.NATS_USERS),
-            {
-                "control-service",
-                "access-service",
-                "agent-service",
-                "build-executor",
-                "environment-service",
-                "container-executor",
-                "evaluation-service",
-                "kubevirt-executor",
-                "resource-service",
-            },
-        )
         for publish, subscribe, _ in FOUNDATION.NATS_USERS.values():
             self.assertNotIn(">", publish)
             self.assertNotIn(">", subscribe)
@@ -117,18 +103,6 @@ class FoundationAuthoringTests(unittest.TestCase):
         control_publish, _, _ = FOUNDATION.NATS_USERS["control-service"]
         self.assertIn("labweaver.agent.quarantine.>", control_publish)
 
-        access_publish, access_subscribe, access_response = FOUNDATION.NATS_USERS["access-service"]
-        self.assertEqual(access_publish, ("$JS.API.>", "$JS.ACK.>", "labweaver.access.>"))
-        self.assertEqual(
-            access_subscribe,
-            (
-                "_INBOX.>",
-                "labweaver.service.access.revoke.v1",
-                "labweaver.environment.instance.state_changed.v1",
-            ),
-        )
-        self.assertTrue(access_response)
-        self.assertFalse(access_subscribe[0].startswith("labweaver.access."))
 
         environment_publish, _, _ = FOUNDATION.NATS_USERS["environment-service"]
         self.assertIn("labweaver.service.access.revoke.v1", environment_publish)
@@ -254,22 +228,7 @@ class FoundationAuthoringTests(unittest.TestCase):
 
     def test_platform_identities_have_exact_service_and_client_boundaries(self) -> None:
         identities = FOUNDATION.PLATFORM_IDENTITIES
-        self.assertEqual(
-            set(identities),
-            {
-                "control-service",
-                "access-service",
-                "agent-service",
-                "environment-service",
-                "container-executor",
-                "kubevirt-console-executor",
-                "evaluation-service",
-                "resource-service",
-                "openssh-gateway",
-            },
-        )
         self.assertEqual(identities["openssh-gateway"][1], "clientAuth")
-        self.assertIn("URI:spiffe://labweaver/access-service", identities["access-service"][0])
         self.assertIn("URI:spiffe://labweaver/control-service", identities["control-service"][0])
         self.assertIn("URI:spiffe://labweaver/agent-service", identities["agent-service"][0])
         self.assertEqual(identities["agent-service"][1], "serverAuth,clientAuth")

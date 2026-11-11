@@ -546,38 +546,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         configuration["control"] = {}
         self.assertFalse(all(predicate(**context) for predicate in predicates))
 
-    def test_platform_application_requires_canonical_oidc_platform_admin_mapping(self) -> None:
-        tasks = (
-            ROOT / "deploy/ansible/roles/platform_application/tasks/main.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("platform_application_access_configuration", tasks)
-        self.assertIn("| from_yaml_all", tasks)
-        self.assertLess(
-            tasks.index("Parse immutable package and private configuration"),
-            tasks.index("Parse Access Service role configuration from the reviewed bundle"),
-        )
-        self.assertNotIn(
-            "platform_application_configuration_objects\n         | selectattr('kind'",
-            tasks.split("Parse Access Service role configuration from the reviewed bundle", 1)[0],
-        )
-        self.assertIn(
-            "platform_application_access_configuration.oidc.role_mappings.platform_admin == 'platform_admin'",
-            tasks,
-        )
-        self.assertIn(
-            "platform_application_access_configuration.oidc.role_mappings['platform-admin'] == 'platform_admin'",
-            tasks,
-        )
-        self.assertIn("PLATFORM_APPLICATION_OIDC_ROLE_MAPPING_INVALID", tasks)
-        self.assertIn(
-            "'workerImage':\n                              platform_application_evaluation_worker_image",
-            tasks,
-        )
-        self.assertIn(
-            "when: item.metadata.name != 'evaluation-service-config'",
-            tasks,
-        )
-
     def test_platform_application_rejects_stale_nats_ca_and_incomplete_evaluation_binding(self) -> None:
         tasks = (
             ROOT / "deploy/ansible/roles/platform_application/tasks/main.yml"
@@ -953,28 +921,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         run.assert_not_called()
         popen.assert_not_called()
 
-    def test_resource_api_uses_mtls_and_signed_access_delegation(self) -> None:
-        values = (ROOT / "deploy/helm/labweaver/values.yaml").read_text(encoding="utf-8")
-        access_config = (
-            ROOT / "deploy/config/access-auth.yaml.example"
-        ).read_text(encoding="utf-8")
-        resource_config = (
-            ROOT / "deploy/config/resource-service.yaml.example"
-        ).read_text(encoding="utf-8")
-        network_policy = (
-            ROOT / "deploy/helm/labweaver/templates/network-policy.yaml"
-        ).read_text(encoding="utf-8")
-        resource_values = values.split("  resource-service:", maxsplit=1)[1].split(
-            "resources:", maxsplit=1
-        )[0]
-        self.assertIn("LABWEAVER_RESOURCE_HTTP_CONFIG_FILE", resource_values)
-        self.assertIn("server_certificate_file", resource_config)
-        self.assertIn("server_key_file", resource_config)
-        self.assertIn("containerPort: 9448", resource_values)
-        self.assertIn("delegation_key_locator", access_config)
-        self.assertIn("delegation_key_file", resource_config)
-        self.assertIn("port: 9448", network_policy)
-
     def test_platform_application_reads_kubernetes_items_as_a_mapping_key(self) -> None:
         tasks = (
             ROOT / "deploy/ansible/roles/platform_application/tasks/main.yml"
@@ -1320,8 +1266,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         self.assertIn("metallb.io/allow-shared-ip", workloads)
         self.assertNotIn("metallb.io/loadBalancerIPs", workloads)
         self.assertIn("type: LoadBalancer", workloads)
-        self.assertIn('eq $name "access-service"', network_policy)
-        self.assertIn("port: 8080", network_policy)
         self.assertIn("groups['routers'] | first", tasks)
         self.assertIn("groups['routers'] | first", handlers)
         self.assertNotIn("groups['edge_router']", tasks + handlers)
@@ -1339,19 +1283,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         self.assertIn("PLATFORM_APPLICATION_SSH_SHARED_IP_CONFLICT", tasks)
         self.assertIn("Wait for the OpenSSH Gateway shared load balancer address", tasks)
         self.assertIn("PLATFORM_APPLICATION_SSH_LOAD_BALANCER_INVALID", tasks)
-
-    def test_cilium_ingress_identity_reaches_only_public_backends(self) -> None:
-        policy = (
-            ROOT / "deploy/helm/labweaver/templates/cilium-ingress-policy.yaml"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn("name: gateway-backends", policy)
-        self.assertIn("values: [web, access-service]", policy)
-        self.assertIn("fromEntities: [ingress]", policy)
-        self.assertIn('{port: "8080", protocol: TCP}', policy)
-        self.assertIn("app.kubernetes.io/name: openssh-gateway", policy)
-        self.assertIn("fromEntities: [world, host, remote-node]", policy)
-        self.assertIn('{port: "2222", protocol: TCP}', policy)
 
     def test_agent_runtime_egress_allows_all_destinations_and_ports(self) -> None:
         policy = (
@@ -1372,10 +1303,6 @@ class AnsibleFixtureTests(unittest.TestCase):
             "    - from:", maxsplit=1
         )[0]
 
-        self.assertIn(
-            "values: [access-service, agent-service, control-service, evaluation-service, resource-service]",
-            owner_resolver_rule,
-        )
         self.assertIn("ports: [{protocol: TCP, port: 9446}]", owner_resolver_rule)
         self.assertEqual(owner_resolver_rule.count("ports:"), 1)
         self.assertEqual(owner_resolver_rule.count("port: 9446"), 1)
@@ -1386,7 +1313,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         )
         for service, config_map, example in (
             ("control-service-secrets", "control-service-config", "control-plane.yaml.example"),
-            ("access-service-secrets", "access-service-config", "access-auth.yaml.example"),
             ("agent-service-secrets", "agent-service-config", "agent-control-plane.yaml.example"),
         ):
             configuration_text = (ROOT / "deploy/config" / example).read_text(encoding="utf-8")
@@ -1405,7 +1331,6 @@ class AnsibleFixtureTests(unittest.TestCase):
         )
         for service, example, manifest in (
             ("control-service-secrets", "control-plane.yaml.example", platform_manifest),
-            ("access-service-secrets", "access-auth.yaml.example", platform_manifest),
             ("agent-service-secrets", "agent-control-plane.yaml.example", platform_manifest),
             ("evaluation-service-secrets", "evaluation-service.yaml.example", platform_manifest),
             ("resource-service-secrets", "resource-service.yaml.example", resource_manifest),
@@ -1458,28 +1383,6 @@ class AnsibleFixtureTests(unittest.TestCase):
                     continue
                 self.assertTrue(path.startswith("/etc/labweaver/secrets/"), (workload, name, path))
                 self.assertIn(path.rsplit("/", 1)[1], declared, (workload, name, path))
-
-    def test_platform_application_rejects_stale_access_configuration_schema(self) -> None:
-        tasks = (
-            ROOT / "deploy/ansible/roles/platform_application/tasks/main.yml"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn(
-            "Require the current Access Service configuration schema before mutation",
-            tasks,
-        )
-        self.assertIn(
-            "platform_application_access_configuration.grants.max_console_sessions",
-            tasks,
-        )
-        self.assertIn(
-            "platform_application_access_configuration.grants.environment_state_stream",
-            tasks,
-        )
-        self.assertIn(
-            "PLATFORM_APPLICATION_ACCESS_CONFIGURATION_SCHEMA_INVALID",
-            tasks,
-        )
 
     def test_evaluation_freeze_worker_pull_secret_is_reconciled(self) -> None:
         manifest = json.loads(

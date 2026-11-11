@@ -344,6 +344,12 @@ pub struct Terminal {
     pub session: String,
     pub created_at: UtcTimestamp,
 }
+/// Gateway-issued, cookie-bound one-use terminal connection location (never a credential URL).
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalHandoff {
+    pub connect_url: String,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceMetrics {

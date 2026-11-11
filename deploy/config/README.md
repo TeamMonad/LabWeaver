@@ -98,7 +98,7 @@ workers can share their single node.
 Copy and specialize the examples as follows:
 
 - `control-plane.yaml.example` → `control-service-config/config.yaml`
-- `access-auth.yaml.example` → `access-service-config/config.yaml`
+- `access-gateway.yaml.example` → stage Gateway YAML (`LABWEAVER_GATEWAY_CONFIG`)
  - `agent-control-plane.yaml.example` → `agent-service-config/config.yaml`
  - `anthropic-model` → `agent-service-config/anthropic-model` (copy exactly)
  - `model-gateway-upstream-url`, `model-gateway-upstream-key`, `model-gateway-signing-key` → `agent-service-secrets/` (mode `0600`)
@@ -114,14 +114,11 @@ The KubeVirt provider's `gatewayNamespace` must match the
 `openssh-gateway` is deployed in that namespace. The default application
 namespace is `labweaver-system`; `gatewayPodLabel` remains `openssh-gateway`.
 
-The Resource API is exposed over its server TLS listener. Access calls use a short-lived Keycloak
-service JWT with the `resource.api.invoke` permission and the configured Access client ID, then
-carry a short-lived signed user delegation for user scope. The Access and Resource private bundles
-must contain the same generated `resource-delegation-key` under their respective Secret objects;
-the key is a root-owned `0600` input and is never written to this repository, a report or a log.
-Actor and role HTTP headers are not an identity mechanism. Internal Resource routes require a
-service JWT with the route permission; Task resource routes additionally require a configured task
-owner client ID (Evaluation and Agent authoring share the one-shot Task boundary).
+The v3 Gateway and owning services use server-authenticated TLS and dual JWTs:
+`Authorization` is the Gateway's target-audience client-credentials token and
+`X-Labweaver-Caller-Token` is the original verified `labweaver-api` access token.
+Inbound caller-token, Cookie, CSRF and forwarding headers are stripped. No HMAC
+user-delegation key or unsigned actor header is used by the v3 Gateway.
 
 The Agent service owns the Anthropic-compatible egress gateway. Put its upstream URL, upstream API
 key and HMAC signing key only in the three mounted Secret files named above. The worker receives
@@ -316,3 +313,62 @@ The frozen `f6e16444ddfaefc3b63c058a40a42393201d253a` worker logic can be reused
 Record the coordinator and Environment profile commits separately in combined validation.
 This configuration does not establish a pure unchanged-f6 full-chain result.
 Image build/import, real Secret configuration, policy changes and deployment need separate approval.
+
+## v3 HTTP/BFF/WS Gateway
+
+`access-gateway` replaces the former Access HTTP process and SSH-only gateway.
+Use `access-gateway.yaml.example` with stage-specific origins, service URLs and
+Secret references. The browser client must be confidential, support authorization
+code + PKCE, and have the exact HTTPS `/auth/callback` redirect. Configure its
+access tokens for audience `labweaver-api`; the Gateway service client needs
+`invoke` on each configured target audience. Credentials and the encryption
+keyring must be shared across Gateway replicas, mounted as protected regular
+files, and never placed in this YAML. Keyring format is `key-id:base64url-32-byte-key`
+(one key per line); retain previous keys while their encrypted sessions remain.
+
+Only the configured Portal Host serves authentication, APIs, MCP and terminal
+handoffs. Runtime application domains are distinct (`dev.runtime.…`,
+`test.runtime.…`, `runtime.…`); they never receive a Domain-scoped platform cookie
+or Portal APIs. Unknown/runtime Hosts are rejected without setting platform
+cookies. The V0 Gateway has no arbitrary runtime-HTTP target/proxy facility.
+
+Routes are configured as HTTPS origin + audience + path prefixes + enabled flag.
+Projects/client administration/user-operations go to Supervisor; resources,
+artifacts and terminals go to Resource; sandboxes/profiles/MCP go to Sandbox.
+Workspace and Experiment prefixes remain disabled until deployed. SSE, file
+uploads/downloads and redirect responses stream without collecting the body.
+Protected-resource OAuth metadata and unauthenticated MCP challenges are passed
+through to Sandbox without manufacturing caller identity.
+
+Browser sessions retain encrypted access/refresh tokens and logout hints only in
+`access`; random session/CSRF/handoff secrets are stored as SHA-256 digests outside
+the encrypted payload. Cookie flags are `__Host-`, Secure, HttpOnly, Path=/,
+SameSite=Lax, with no Domain. Writes require exact Origin and a session-specific
+`X-CSRF-Token`. `/api/v1/auth/session` and `/api/v1/auth/csrf` expose the same stable
+issuer/subject-derived actorId, preserving the Web client's session epoch fence;
+cookie rotation never accepts the previous session's CSRF token. Refresh is
+claimed in a short DB update, performed outside the transaction, and checks the
+same issuer/subject/client before replacing the encrypted credential.
+
+`POST /api/v1/terminals/{id}/connect` authorizes with Resource and issues a 30-second,
+single-use host-only cookie. `/connect/terminals/{id}` consumes it atomically and
+re-authorizes before opening Resource's TLS WS stream. No token appears in URLs.
+Binary input and validated resize frames pass through; ping/attach/resize never
+renew Sandbox idle time. Resource owns genuine-input activity persistence and
+the bounded callback to Sandbox. Resource authorization is rechecked every
+three seconds; loss of project rights, deletion or BFF logout closes the bridge.
+The old SSH authorized-keys utility, grant database and Access-only suites are
+removed; persistent tmux sessions remain Resource-owned.
+
+Gateway tests compile locally and run only in a stage test Job with
+`LABWEAVER_TEST_DATABASE_URL`/`LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`.
+The template must contain catalog migrations including access migration 2.
+`sessions.rs` ports baseline `274bdeac` browser-binding/concurrent redemption,
+expiry, encrypted credential storage and revocation behavior to the new schema.
+`gateway.rs` additionally needs `LABWEAVER_TEST_GATEWAY_CONFIG`, real user A/B token
+files, a viewer token file and `LABWEAVER_TEST_VIEWER_TERMINAL_ID` naming a real
+terminal in that viewer's project. It verifies dual-JWT replacement, CSRF/actor
+rotation, missing/forbidden terminal handoffs, and runtime-host separation.
+The real Keycloak navigation case also needs `LABWEAVER_TEST_USER_A_USERNAME` and
+`LABWEAVER_TEST_USER_A_PASSWORD_FILE`; it completes the actual authorization-code
+exchange (PKCE), wrong-browser rejection, two-tab rotation, replay and RP logout.
