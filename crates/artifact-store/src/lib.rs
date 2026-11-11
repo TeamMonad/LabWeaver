@@ -12,7 +12,7 @@ use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::{ByteStream, DateTime};
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart, ObjectLockMode};
-use contracts::http::PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES;
+const MULTIPART_PART_SIZE_BYTES: u64 = 64 * 1024 * 1024;
 use contracts::{ArtifactId, ArtifactRef, UtcTimestamp};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -812,8 +812,8 @@ impl S3ImmutableObjectStore {
             return Err(ObjectStoreError::ObjectIdentityInvalid);
         }
         let part_count = size_bytes
-            .checked_add(PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES - 1)
-            .and_then(|value| value.checked_div(PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES))
+            .checked_add(MULTIPART_PART_SIZE_BYTES - 1)
+            .and_then(|value| value.checked_div(MULTIPART_PART_SIZE_BYTES))
             .and_then(|value| u32::try_from(value).ok())
             .ok_or(ObjectStoreError::ObjectTooLarge)?;
         let remaining = expires_at.get() - now.get();
@@ -865,7 +865,7 @@ impl S3ImmutableObjectStore {
         }
         Ok(PlatformImageMultipartUpload {
             upload_id: upload_id.to_owned(),
-            part_size_bytes: PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES,
+            part_size_bytes: MULTIPART_PART_SIZE_BYTES,
             part_count,
             parts,
             expires_at,
@@ -1108,8 +1108,8 @@ impl ImmutableObjectStore for S3ImmutableObjectStore {
             return Err(ObjectStoreError::ObjectIdentityInvalid);
         }
         let expected_part_count = size_bytes
-            .checked_add(PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES - 1)
-            .and_then(|value| value.checked_div(PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES))
+            .checked_add(MULTIPART_PART_SIZE_BYTES - 1)
+            .and_then(|value| value.checked_div(MULTIPART_PART_SIZE_BYTES))
             .and_then(|value| usize::try_from(value).ok())
             .ok_or(ObjectStoreError::ObjectTooLarge)?;
         if parts.len() != expected_part_count
@@ -1128,10 +1128,10 @@ impl ImmutableObjectStore for S3ImmutableObjectStore {
             || observed.iter().enumerate().any(|(index, observed)| {
                 let expected_size = if index + 1 == expected_part_count {
                     size_bytes
-                        - PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES
+                        - MULTIPART_PART_SIZE_BYTES
                             * u64::try_from(expected_part_count - 1).unwrap_or_default()
                 } else {
-                    PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES
+                    MULTIPART_PART_SIZE_BYTES
                 };
                 observed.part_number != parts[index].part_number
                     || observed.etag != parts[index].etag
@@ -1830,12 +1830,12 @@ impl ObjectStoreError {
 
 #[cfg(test)]
 mod tests {
+    use super::MULTIPART_PART_SIZE_BYTES;
     use aws_sdk_s3::error::{ErrorMetadata, SdkError};
     use aws_sdk_s3::operation::put_object::PutObjectError;
     use aws_sdk_s3::types::{BucketVersioningStatus, VersioningConfiguration};
     use aws_smithy_runtime_api::http::{Response, StatusCode};
     use aws_smithy_types::body::SdkBody;
-    use contracts::http::PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES;
     use contracts::{ArtifactRef, UtcTimestamp};
     use sha2::{Digest, Sha256};
     use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -2298,13 +2298,13 @@ mod tests {
         // production 64 MiB boundary so MinIO enforces the same minimum-part behavior as S3.
         let mut image_config = store.config.clone();
         image_config.upload_ttl_seconds = 600;
-        image_config.max_object_bytes = PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES * 2;
+        image_config.max_object_bytes = MULTIPART_PART_SIZE_BYTES * 2;
         let image_store = S3ImmutableObjectStore {
             config: image_config,
             client: client.clone(),
         };
         let image_key = "problem-packages/platform-image-uploads/multipart-e2e.tar";
-        let image_part_size = PLATFORM_IMAGE_UPLOAD_PART_SIZE_BYTES;
+        let image_part_size = MULTIPART_PART_SIZE_BYTES;
         let image_tail = b"platform-image-tail".to_vec();
         let image_tail_size = u64::try_from(image_tail.len())?;
         let image_size = image_part_size + image_tail_size;

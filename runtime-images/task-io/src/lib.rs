@@ -83,12 +83,15 @@ fn validate_url(value: &str) -> Result<(), Error> {
     Ok(())
 }
 /// Create the transfer client with strict TLS and no capability redirects.
+///
+/// # Errors
+/// Returns an error if the configured CA cannot be read/parsed or the TLS client cannot be built.
 pub fn client() -> Result<reqwest::Client, Error> {
     // A redirect must not send a signed capability to an unexpected endpoint.
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(86400));
+        .timeout(std::time::Duration::from_hours(24));
     if let Some(path) = std::env::var_os("LW_TASK_CA_FILE") {
         let bytes = std::fs::read(path)?;
         for certificate in reqwest::Certificate::from_pem_bundle(&bytes)? {
@@ -99,6 +102,9 @@ pub fn client() -> Result<reqwest::Client, Error> {
 }
 /// Init runs before untrusted code. Capability-scoped filesystem operations also
 /// prevent a preexisting symlink from escaping the assigned input directory.
+///
+/// # Errors
+/// Returns an error on an invalid URL/path/digest, failed transfer, size/hash mismatch or filesystem failure.
 pub async fn download(
     client: &reqwest::Client,
     root: &Path,
@@ -166,6 +172,9 @@ pub async fn download(
 
 /// Hash the same byte stream sent to object storage; never buffer a whole file.
 /// The result root is mounted read-only in the sidecar, never in student space.
+///
+/// # Errors
+/// Returns an error for an invalid source or capability, failed transfer or changed file size.
 pub async fn upload(
     client: &reqwest::Client,
     root: &Path,
@@ -213,6 +222,9 @@ pub async fn upload(
 }
 
 /// Trusted grader marker only; arbitrary student files are not completion facts.
+///
+/// # Errors
+/// Returns an error for an invalid/unreadable completion marker or an expired wait deadline.
 pub async fn wait_for_completion(root: &Path, timeout_seconds: u64) -> Result<Completion, Error> {
     let marker = root.join(".lw-grader-complete.json");
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);

@@ -1,6 +1,0 @@
-# Resource Service HTTPS API. Browser calls use a signed Access delegation;
-# internal service calls use a Keycloak service JWT.
-bind_addr: "0.0.0.0:9448"
-server_certificate_file: "/etc/labweaver/secrets/tls.crt"
-server_key_file: "/etc/labweaver/secrets/tls.key"
-delegation_key_file: "/etc/labweaver/secrets/resource-delegation-key"

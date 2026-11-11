@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
+const MAX_CURSOR_LENGTH: usize = 1024;
+
 /// Invalid, noncanonical, tampered or out-of-scope continuation.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid cursor")]
@@ -47,7 +49,7 @@ pub fn encode_cursor<T: Serialize>(
         signature: URL_SAFE_NO_PAD.encode(hmac_sha256(current, &payload)),
     };
     let value = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&signed).map_err(|_| CursorError)?);
-    if value.len() > contracts::http::MAX_CURSOR_LENGTH {
+    if value.len() > MAX_CURSOR_LENGTH {
         return Err(CursorError);
     }
     Ok(value)
@@ -64,7 +66,7 @@ pub fn decode_cursor<T: DeserializeOwned + Serialize>(
     scope: &impl Serialize,
     value: &str,
 ) -> Result<T, CursorError> {
-    if value.is_empty() || value.len() > contracts::http::MAX_CURSOR_LENGTH {
+    if value.is_empty() || value.len() > MAX_CURSOR_LENGTH {
         return Err(CursorError);
     }
     let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| CursorError)?;

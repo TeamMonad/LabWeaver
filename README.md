@@ -9,15 +9,15 @@ LabWeaver 是通用资源与 Sandbox 平台，服务教学、科研、环境配�
 使用仓库固定的 Rust 工具链与前端 package scripts。优先运行受影响范围：
 
 ```sh
-cargo check -p control-service --locked
+cargo check -p resource-service --locked
 cargo test -p contracts --locked
 pnpm --dir web typecheck
 pnpm --dir web test
 ```
 
-启动真实业务服务需要显式配置数据库、OIDC、消息与对象存储；模型和集群执行可以在外部边界替换。缺少配置必须明确失败，不启动模拟业务产品。
+启动真实业务服务需要显式配置数据库、OIDC、TLS 和对象存储。缺少配置必须明确失败，不启动模拟业务产品。
 
-一次性 Kind 开发环境的准备、启动和清理见[本地六服务开发环境](docs/development/local-stack.md)。
+本机编译、集群行为验证及按 digest 提升见 [v3 集群工作流](docs/deployment/cluster-v3.md)。
 
 ## 文档
 
@@ -27,7 +27,6 @@ pnpm --dir web test
 - [服务边界](docs/architecture/service-boundaries.md)
 - [数据所有权](docs/architecture/data-ownership.md)
 - [资源占用与费用](docs/architecture/resource-accounting.md)
-- [批准的实验包与执行](docs/architecture/approved-execution.md)
 - [访问边界](docs/architecture/access-trust-boundary.md)
 - [v3 架构决定](docs/adr/0015-v3-project-work-resource-platform.md)
 - [开发与测试](docs/development/README.md)

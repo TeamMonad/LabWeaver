@@ -1,22 +1,29 @@
 # 服务边界
 
-六个业务服务独立构建、部署，共享具体基础设施实现。Worker 是所属领域的进程角色，不形成新的业务服务。本文定义 v3 目标边界，实施进度在 Issue #180 的 PR 中维护。
+LabWeaver 保留六个独立构建与部署的服务域，公共契约来自 Rust，客户端只消费 `@labweaver/client-sdk`。浏览器入口经 Gateway；内部请求使用目标服务 audience 的短期服务 JWT，并携带经过验证的原始 Caller token，经验证 CA/SAN 的 TLS 传输。普通读取不经过消息队列。长期动作在所属领域持久受理，以稳定 operation ID 查询和恢复，不建立跨领域的全局操作真源。
 
-| 服务 | 权威职责 | 不负责 |
-| --- | --- | --- |
-| Control | 项目、课程、材料、模板版本、完整实验包发布批准 | 环境运行、资源分配、确定性评分 |
-| Access | 用户与服务身份接入、成员范围授权、访问授予、会话与撤销 | 环境调度、课程主数据、租约状态 |
-| Environment | 环境实例、配置操作、端点、运行资源和回收 | 资源审批、费率、成绩 |
-| Agent | 意图解析、隔离候选生成、配置和镜像构建验证、Work 排障 | 自行发布共享实验、确定成绩、平台管理权限 |
-| Evaluation | 提交收集、冻结文件和实时 Probe、评测任务、确定性评分与反馈 | 第二套环境平台或发布审批 |
-| Resource | 资源目录、配额、管理员审批、租约、GPU 分配授权、用量与费用 | 环境启停、软件配置、支付平台 |
+## Resource
 
-Project 是基本归属，Course 为可选教学关联。Work 与 Experiment 使用同一 Environment 生命周期；用途、执行后端、资源与权限组合表达。一次性任务不需要创建长期环境。
+`resource-service` 是 Kubernetes/KubeVirt 资源、执行、文件、终端和工件物理目录的唯一权威。API 与每集群 worker 是同一 crate 的不同进程角色；worker 观察原生对象及 UID/代次，更新查询投影，真实回读删除结果。Resource 同时拥有真实用量、不可变费率、Credits 账户及账目；场景不能绕过其 owner/profile 限制。
 
-Resource 持久化分配决定和租约；Environment 唯一管理环境 Namespace、Quota、PVC、容器与 VM 对象。Evaluation 管理其获授权执行范围内的一次性任务 Job，并通过统一 execution backend 创建、观察、取消与清理；准入来自 Resource 的 Task 租约，执行身份与清理确认见 [ADR 0016](../adr/0016-task-resource-admission-and-kubernetes-execution.md)。不得由两个服务竞争写同一 Kubernetes 对象字段。
+## Sandbox
 
-同步查询和即时授权直接调用所属服务。长任务使用所属领域的持久状态、Outbox、幂等与条件更新。复用现有操作 DTO、SSE 和页面组件，不增加 Operation Service 或通用 Saga。
+`sandbox-service` 保存会话、外部绑定、规格版本、TTL、操作与 Resource ID 关联。REST 与 MCP 共用同一应用和持久操作。执行、文件、终端、工件复用 Resource；重新创建是显式的新会话代次，读取不会偷偷恢复已删除的工作目录。
 
-内部 HTTP 通过 Keycloak 服务身份和 TLS，用户范围授权由 Access 独立判断。NATS、SSH、OIDC 和工件完整性按各自实际用途保留，不因删除开发证明机制而取消。
+## Supervisor
 
-实验包批准与任务执行见[批准的实验包与执行](approved-execution.md)，GPU 分配和费用规则见[资源与计费](resource-accounting.md)。
+`supervisor-service` 拥有项目、成员、外部调用方、技术项目映射、设置和操作汇总投影。它管理本环境 Keycloak client 并校验项目归属，不复制资源 spec、执行结果或账目。管理员表单通过对应业务域执行动作。
+
+## Workspace
+
+`workspace-service` 拥有多资源组合、模板版本、依赖进度、升级预览和原生 pi 会话关联。它通过稳定 Resource ID 编排同项目同集群资源，真实执行由 Resource 负责。项目共享卷与单个 Workspace 的专属资源按显式删除策略区分。
+
+## Experiment
+
+`experiment-service` 拥有课程、课程成员及小组、实验发布、assignment、冻结提交、评测尝试、成绩调整和申诉。评测输入是不可变归档；一次尝试对应一次真实任务，基础设施失败不伪造零分。教师/助教/学生只是课程角色，不是全站角色切换。
+
+## Access Gateway
+
+`access-gateway` 拥有浏览器 OIDC Authorization Code + PKCE、host-only Secure Cookie、CSRF、连接交接及 HTTP/WebSocket/流式代理。只在 `access` schema 保存身份会话和交接事实；对象权限与业务状态始终由所属领域校验。运行入口与门户注册域隔离，令牌不放 URL。
+
+部署与验证门槛见 [v3 集群工作流](../deployment/cluster-v3.md)。本文描述代码职责，不代表全部硬件与生产旅程已经验收。
