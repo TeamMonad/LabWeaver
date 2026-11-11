@@ -27,6 +27,55 @@ export type AgentWorkExecutionIntentMetadata = AgentWorkExecutionIntentMetadataS
 
 export type AgentWorkExecutionIntentQuery = AgentWorkExecutionIntentQuerySchema;
 
+export type Appeal = {
+    actor: string;
+    actorIssuer: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    regradeAttemptId?: string | null;
+    request: string;
+    resolvedAt?: UtcTimestamp | null;
+    resolvedBy?: string | null;
+    resolvedIssuer?: string | null;
+    response?: string | null;
+    status: string;
+    submissionId: string;
+};
+
+export type Artifact = {
+    artifactId: string;
+    createdAt: UtcTimestamp;
+    downloadUrl: string;
+    expiresAt: UtcTimestamp;
+    mediaType: string;
+    name: string;
+    projectId: string;
+    resourceId: string;
+    sha256: string;
+    size: number;
+};
+
+/**
+ * Page
+ */
+export type ArtifactPage = {
+    items: Array<Artifact>;
+    nextCursor?: string | null;
+};
+
+export type Assignment = {
+    clusterId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    preview: boolean;
+    projectId: string;
+    releaseId: string;
+    status: string;
+    workspaceId?: string | null;
+};
+
+export type AssignmentMode = 'individual' | 'group';
+
 export type AuthSession = AuthSessionSchema;
 
 export type AuthoringPublicationAdmissionBinding = AuthoringPublicationAdmissionBindingSchema;
@@ -36,6 +85,15 @@ export type AuthoringPublicationAdmissionQuery = AuthoringPublicationAdmissionQu
 export type AuthorizationDecision = AuthorizationDecisionSchema;
 
 export type AuthorizationDecisionRequest = AuthorizationDecisionRequestSchema;
+
+/**
+ * CancelExecution
+ */
+export type CancelExecution = {
+    cancelReason?: CancelReason | null;
+};
+
+export type CancelReason = 'session_deleted' | 'max_lifetime';
 
 export type Consumer = {
     allowedProfiles: Array<string>;
@@ -72,13 +130,58 @@ export type ConsumerSettings = {
     maxActiveSandboxes?: number;
 };
 
+export type ContainerProfile = {
+    cpu: string;
+    diskGib: number;
+    egressExtra?: Array<EgressEndpoint>;
+    imageDigest: string;
+    maxTimeoutSeconds: number;
+    memory: string;
+    name: string;
+    runtimeClass: string;
+};
+
+/**
+ * ContainerResourceSpec
+ *
+ * Authorized container profile snapshot. Scenario service identity is required
+ * to submit a snapshot; direct project callers use server-configured defaults.
+ */
+export type ContainerResourceSpec = {
+    env?: {
+        [key: string]: string;
+    };
+    maxExpiresAt?: UtcTimestamp | null;
+    ports?: Array<number>;
+    profile?: ContainerProfile | null;
+    volumes?: Array<VolumeMount>;
+};
+
 export type ContainerWorkExecutionQuery = ContainerWorkExecutionQuerySchema;
 
 export type ContainerWorkExecutionReceipt = ContainerWorkExecutionReceiptSchema;
 
 export type ContainerWorkExecutionRequest = ContainerWorkExecutionRequestSchema;
 
+export type Course = {
+    billingProjectId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    name: string;
+};
+
 export type CourseCalendar = CourseCalendarSchema;
+
+export type CourseMember = {
+    courseId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    issuer: string;
+    role: CourseRole;
+    subjectId: string;
+};
+
+export type CourseRole = 'teacher' | 'assistant' | 'student';
 
 export type CourseRosterImportRequest = CourseRosterImportRequestSchema;
 
@@ -101,6 +204,17 @@ export type CreateConsumer = {
 };
 
 /**
+ * CreateExecution
+ */
+export type CreateExecution = {
+    argv?: Array<string> | null;
+    cwd?: string;
+    executionId?: string | null;
+    shell?: string | null;
+    timeoutSeconds?: number;
+};
+
+/**
  * CreatePlatformProject
  */
 export type CreatePlatformProject = {
@@ -108,11 +222,36 @@ export type CreatePlatformProject = {
     name: string;
 };
 
+/**
+ * CreateResource
+ */
+export type CreateResource = {
+    clusterId: string;
+    kind: ResourceKind;
+    owner: ResourceOwner;
+    projectId: string;
+    spec: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+};
+
+/**
+ * CreateTerminal
+ */
+export type CreateTerminal = {
+    [key: string]: never;
+};
+
 export type CsrfTokenResponse = CsrfTokenResponseSchema;
 
 export type DeletedObject = {
     deleted: boolean;
     id?: string;
+};
+
+export type EgressEndpoint = {
+    cidr: string;
+    port: number;
 };
 
 export type EnvironmentExecutionBinding = EnvironmentExecutionBindingSchema;
@@ -125,13 +264,554 @@ export type EnvironmentWorkConfigurationTarget = EnvironmentWorkConfigurationTar
 
 export type EnvironmentWorkConfigurationTargetQuery = EnvironmentWorkConfigurationTargetQuerySchema;
 
+export type Evaluation = {
+    createdAt: UtcTimestamp;
+    diagnosticCode?: string | null;
+    id: string;
+    resourceId?: string | null;
+    result?: EvaluationResult | null;
+    sourceReleaseId: string;
+    status: string;
+    submissionId: string;
+    targetReleaseId: string;
+};
+
 export type EvaluationRelease = EvaluationReleaseSchema;
+
+export type EvaluationResult = {
+    artifacts: Array<ResultArtifact>;
+    feedback: string;
+    score: Score;
+    tests: Array<TestResult>;
+    verdict: Verdict;
+    version: string;
+};
 
 export type EvaluationRun = EvaluationRunSchema;
 
 export type EvaluationRunTaskProgress = EvaluationRunTaskProgressSchema;
 
+export type Execution = {
+    argv?: Array<string> | null;
+    cancelReason?: CancelReason | null;
+    cancelRequested: boolean;
+    createdAt: UtcTimestamp;
+    cwd: string;
+    diagnosticCode?: string | null;
+    executionId: string;
+    exitCode?: number | null;
+    finishedAt?: UtcTimestamp | null;
+    outputAvailable: boolean;
+    resourceId: string;
+    shell?: string | null;
+    startedAt?: UtcTimestamp | null;
+    state: ExecutionState;
+    stderr: OutputPreview;
+    stdout: OutputPreview;
+    timeoutSeconds: number;
+};
+
+/**
+ * ExecutionEvent
+ */
+export type ExecutionEvent = {
+    data: string;
+    id: string;
+    offset: number;
+    type: string;
+} | {
+    data: string;
+    id: string;
+    offset: number;
+    type: string;
+} | {
+    cancelReason?: CancelReason | null;
+    diagnosticCode?: string | null;
+    exitCode?: number | null;
+    id: string;
+    state: ExecutionState;
+    type: string;
+} | {
+    cancelReason?: CancelReason | null;
+    diagnosticCode?: string | null;
+    exitCode?: number | null;
+    id: string;
+    state: ExecutionState;
+    type: string;
+};
+
+/**
+ * Page
+ */
+export type ExecutionPage = {
+    items: Array<Execution>;
+    nextCursor?: string | null;
+};
+
+export type ExecutionState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted';
+
+export type Experiment = {
+    courseId?: string | null;
+    createdAt: UtcTimestamp;
+    id: string;
+    projectId: string;
+    title: string;
+};
+
+/**
+ * Accepted
+ */
+export type ExperimentAccepted = {
+    objectId: string;
+    operationId: string;
+    status: string;
+    statusUrl: string;
+};
+
+/**
+ * AdjustGrade
+ */
+export type ExperimentAdjustGrade = {
+    earned: string;
+    reason: string;
+};
+
+/**
+ * GradeAdjustment
+ */
+export type ExperimentAdjustment = {
+    actor: string;
+    actorIssuer: string;
+    attemptId: string;
+    createdAt: UtcTimestamp;
+    earned: string;
+    id: string;
+    previousGrade: Score;
+    reason: string;
+};
+
+/**
+ * Appeal
+ */
+export type ExperimentAppeal = {
+    actor: string;
+    actorIssuer: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    regradeAttemptId?: string | null;
+    request: string;
+    resolvedAt?: UtcTimestamp | null;
+    resolvedBy?: string | null;
+    resolvedIssuer?: string | null;
+    response?: string | null;
+    status: string;
+    submissionId: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentAppealPage = {
+    items: Array<Appeal>;
+    nextCursor?: string | null;
+};
+
+/**
+ * Assignment
+ */
+export type ExperimentAssignment = {
+    clusterId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    preview: boolean;
+    projectId: string;
+    releaseId: string;
+    status: string;
+    workspaceId?: string | null;
+};
+
+/**
+ * Page
+ */
+export type ExperimentAssignmentPage = {
+    items: Array<Assignment>;
+    nextCursor?: string | null;
+};
+
+/**
+ * Course
+ */
+export type ExperimentCourse = {
+    billingProjectId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    name: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentCoursePage = {
+    items: Array<Course>;
+    nextCursor?: string | null;
+};
+
+/**
+ * CreateExperiment
+ */
+export type ExperimentCreate = {
+    courseId?: string | null;
+    projectId: string;
+    title: string;
+};
+
+/**
+ * CreateAppeal
+ */
+export type ExperimentCreateAppeal = {
+    request: string;
+};
+
+/**
+ * CreateAssignment
+ */
+export type ExperimentCreateAssignment = {
+    clusterId: string;
+    groupId?: string | null;
+    parameters?: {
+        [key: string]: unknown;
+    };
+    projectId: string;
+    releaseId: string;
+    subject?: Subject | null;
+};
+
+/**
+ * CreateCourse
+ */
+export type ExperimentCreateCourse = {
+    billingProjectId: string;
+    name: string;
+};
+
+/**
+ * CreateEvaluation
+ */
+export type ExperimentCreateEvaluation = {
+    submissionId: string;
+};
+
+/**
+ * CreateGroup
+ */
+export type ExperimentCreateGroup = {
+    members: Array<Subject>;
+    name: string;
+    projectId: string;
+};
+
+/**
+ * CreateSubmission
+ */
+export type ExperimentCreateSubmission = {
+    assignmentId: string;
+    paths: Array<string>;
+    resourceId: string;
+};
+
+/**
+ * Evaluation
+ */
+export type ExperimentEvaluation = {
+    createdAt: UtcTimestamp;
+    diagnosticCode?: string | null;
+    id: string;
+    resourceId?: string | null;
+    result?: EvaluationResult | null;
+    sourceReleaseId: string;
+    status: string;
+    submissionId: string;
+    targetReleaseId: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentEvaluationPage = {
+    items: Array<Evaluation>;
+    nextCursor?: string | null;
+};
+
+/**
+ * Grade
+ */
+export type ExperimentGrade = {
+    adjustmentId?: string | null;
+    assignmentId: string;
+    attemptId?: string | null;
+    pending: boolean;
+    score?: Score | null;
+    submissionId?: string | null;
+    supersededAdjustmentIds: Array<string>;
+};
+
+/**
+ * Page
+ */
+export type ExperimentGradePage = {
+    items: Array<Grade>;
+    nextCursor?: string | null;
+};
+
+/**
+ * Group
+ */
+export type ExperimentGroup = {
+    courseId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    members: Array<Subject>;
+    name: string;
+    projectId: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentGroupPage = {
+    items: Array<Group>;
+    nextCursor?: string | null;
+};
+
+/**
+ * CourseMember
+ */
+export type ExperimentMember = {
+    courseId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    issuer: string;
+    role: CourseRole;
+    subjectId: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentMemberPage = {
+    items: Array<CourseMember>;
+    nextCursor?: string | null;
+};
+
+/**
+ * Operation
+ */
+export type ExperimentOperation = {
+    action: string;
+    actor: string;
+    actorIssuer: string;
+    billingProjectId?: string | null;
+    clientId: string;
+    createdAt: UtcTimestamp;
+    intent?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    objectId: string;
+    operationId: string;
+    projectId?: string | null;
+    result?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    scope: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    status: OperationStatus;
+};
+
+/**
+ * Page
+ */
+export type ExperimentPage = {
+    items: Array<Experiment>;
+    nextCursor?: string | null;
+};
+
+/**
+ * PreviewExperiment
+ */
+export type ExperimentPreview = {
+    clusterId: string;
+    parameters?: {
+        [key: string]: unknown;
+    };
+    releaseId: string;
+};
+
+/**
+ * PublishRelease
+ */
+export type ExperimentPublishRelease = {
+    assignmentMode: AssignmentMode;
+    dueAt: UtcTimestamp;
+    grader: Grader;
+    instructions: string;
+    lateUntil?: UtcTimestamp | null;
+    materials: Array<string>;
+    opensAt: UtcTimestamp;
+    piEnabled: boolean;
+    piModelSettings?: PiModelSettings | null;
+    templateVersionId: string;
+    title: string;
+};
+
+/**
+ * Regrade
+ */
+export type ExperimentRegrade = {
+    targetReleaseId?: string | null;
+};
+
+/**
+ * Release
+ */
+export type ExperimentRelease = {
+    createdAt: UtcTimestamp;
+    experimentId: string;
+    id: string;
+    snapshot: PublishRelease;
+    version: number;
+};
+
+/**
+ * Page
+ */
+export type ExperimentReleasePage = {
+    items: Array<Release>;
+    nextCursor?: string | null;
+};
+
+/**
+ * ResolveAppeal
+ */
+export type ExperimentResolveAppeal = {
+    regrade: boolean;
+    response: string;
+    targetReleaseId?: string | null;
+};
+
+/**
+ * EvaluationResult
+ */
+export type ExperimentResult = {
+    artifacts: Array<ResultArtifact>;
+    feedback: string;
+    score: Score;
+    tests: Array<TestResult>;
+    verdict: Verdict;
+    version: string;
+};
+
+/**
+ * SetCourseMember
+ */
+export type ExperimentSetMember = {
+    issuer: string;
+    role: CourseRole;
+    subjectId: string;
+};
+
+/**
+ * Submission
+ */
+export type ExperimentSubmission = {
+    artifactId?: string | null;
+    assignmentId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    late: boolean;
+    manifest: Array<FrozenFile>;
+    releaseId: string;
+    status: string;
+};
+
+/**
+ * Page
+ */
+export type ExperimentSubmissionPage = {
+    items: Array<Submission>;
+    nextCursor?: string | null;
+};
+
+export type FileEntry = {
+    modifiedAt: UtcTimestamp;
+    name: string;
+    path: string;
+    size: number;
+    type: string;
+};
+
+/**
+ * FileList
+ */
+export type FileList = {
+    entries: Array<FileEntry>;
+    nextCursor?: string | null;
+};
+
+/**
+ * FileText
+ */
+export type FileText = {
+    path: string;
+    sha256: string;
+    text: string;
+};
+
+/**
+ * FileWrite
+ */
+export type FileWrite = {
+    path: string;
+    sha256: string;
+    size: number;
+};
+
+export type FrozenFile = {
+    artifactId: string;
+    path: string;
+    sha256: string;
+    size: number;
+};
+
 export type GeneratedArtifactRecord = GeneratedArtifactRecordSchema;
+
+export type Grade = {
+    adjustmentId?: string | null;
+    assignmentId: string;
+    attemptId?: string | null;
+    pending: boolean;
+    score?: Score | null;
+    submissionId?: string | null;
+    supersededAdjustmentIds: Array<string>;
+};
+
+export type Grader = {
+    argv: Array<string>;
+    image: string;
+    inputPaths: Array<string>;
+    resources: TaskResources;
+    resultPath: string;
+    timeoutSeconds: number;
+};
+
+export type Group = {
+    courseId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    members: Array<Subject>;
+    name: string;
+    projectId: string;
+};
 
 export type InternalAgentBuildCancellationRequest = InternalAgentBuildCancellationRequestSchema;
 
@@ -181,6 +861,23 @@ export type OperationStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 
 export type OrganizationUser = OrganizationUserSchema;
 
 export type OrganizationUserPage = OrganizationUserPageSchema;
+
+export type OutputPreview = {
+    nextOffset: number;
+    text: string;
+    truncated: boolean;
+};
+
+export type OwnerService = 'sandbox' | 'workspace' | 'experiment' | 'project';
+
+/**
+ * Strictly non-secret native pi defaults. Unknown fields (including apiKey) are rejected.
+ */
+export type PiModelSettings = {
+    baseUrl?: string | null;
+    model?: string | null;
+    provider?: string | null;
+};
 
 export type PlatformImageCatalog = PlatformImageCatalogSchema;
 
@@ -290,9 +987,153 @@ export type ProjectReference = {
 export type ProjectRole = 'owner' | 'editor' | 'viewer';
 
 /**
+ * PublishArtifacts
+ */
+export type PublishArtifacts = {
+    paths: Array<string>;
+    retentionSeconds?: number | null;
+};
+
+export type PublishRelease = {
+    assignmentMode: AssignmentMode;
+    dueAt: UtcTimestamp;
+    grader: Grader;
+    instructions: string;
+    lateUntil?: UtcTimestamp | null;
+    materials: Array<string>;
+    opensAt: UtcTimestamp;
+    piEnabled: boolean;
+    piModelSettings?: PiModelSettings | null;
+    templateVersionId: string;
+    title: string;
+};
+
+/**
+ * PublishedArtifacts
+ */
+export type PublishedArtifacts = {
+    items: Array<Artifact>;
+};
+
+export type Release = {
+    createdAt: UtcTimestamp;
+    experimentId: string;
+    id: string;
+    snapshot: PublishRelease;
+    version: number;
+};
+
+export type Resource = {
+    billingProjectId: string;
+    clusterId: string;
+    conditions: Array<ResourceCondition>;
+    createdAt: UtcTimestamp;
+    diagnosticCode?: string | null;
+    kind: ResourceKind;
+    lastObservedAt?: UtcTimestamp | null;
+    nativeConfig?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    owner: ResourceOwner;
+    projectId: string;
+    references: Array<ResourceRef>;
+    resourceId: string;
+    revision: number;
+    spec: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    status: ResourceStatus;
+};
+
+export type ResourceCondition = {
+    message?: string | null;
+    reason?: string | null;
+    status: string;
+    type: string;
+};
+
+export type ResourceKind = 'container' | 'vm' | 'task' | 'volume' | 'network';
+
+/**
+ * ResourceManifest
+ */
+export type ResourceManifest = {
+    manifest: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    resourceVersion: string;
+};
+
+/**
+ * ResourceMetrics
+ */
+export type ResourceMetrics = {
+    available: boolean;
+    cpuCores?: number | null;
+    memoryBytes?: number | null;
+    observedAt?: UtcTimestamp | null;
+};
+
+/**
+ * ResourceOperation
+ */
+export type ResourceOperation = {
+    action: string;
+    createdAt: UtcTimestamp;
+    detail?: string | null;
+    diagnosticCode?: string | null;
+    operationId: string;
+    projectId: string;
+    resourceId: string;
+    result?: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    status: OperationStatus;
+};
+
+export type ResourceOwner = {
+    ownerId: string;
+    ownerService: OwnerService;
+    projectId: string;
+};
+
+/**
+ * Page
+ */
+export type ResourcePage = {
+    items: Array<Resource>;
+    nextCursor?: string | null;
+};
+
+export type ResourceRef = {
+    apiVersion: string;
+    clusterId: string;
+    kind: string;
+    name: string;
+    namespace: string;
+    resourceId: string;
+    uid: string;
+};
+
+export type ResourceStatus = 'creating' | 'ready' | 'stopped' | 'deleting' | 'deleted' | 'failed' | 'unknown';
+
+export type ResultArtifact = {
+    mediaType: string;
+    path: string;
+};
+
+/**
  * Monotonic aggregate revision. Zero is never a persisted revision.
  */
 export type Revision = number;
+
+/**
+ * Exact decimal strings; the evaluator, never the platform or an LLM, determines scores.
+ */
+export type Score = {
+    earned: string;
+    max: string;
+};
 
 /**
  * SetBillingProject
@@ -312,7 +1153,48 @@ export type SetProjectMember = {
 
 export type StudentEvaluationResult = StudentEvaluationResultSchema;
 
+export type Subject = {
+    issuer: string;
+    subjectId: string;
+};
+
+export type Submission = {
+    artifactId?: string | null;
+    assignmentId: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    late: boolean;
+    manifest: Array<FrozenFile>;
+    releaseId: string;
+    status: string;
+};
+
 export type TaskAttemptProgress = TaskAttemptProgressSchema;
+
+export type TaskResources = {
+    cpu: string;
+    gpu?: string | null;
+    memory: string;
+};
+
+/**
+ * Terminal
+ */
+export type Terminal = {
+    createdAt: UtcTimestamp;
+    projectId: string;
+    resourceId: string;
+    session: string;
+    terminalId: string;
+};
+
+export type TestResult = {
+    feedback?: string | null;
+    name: string;
+    status: TestStatus;
+};
+
+export type TestStatus = 'passed' | 'failed' | 'skipped';
 
 export type UpdateCourseCalendar = UpdateCourseCalendarSchema;
 
@@ -322,6 +1204,15 @@ export type UpdateCourseCalendar = UpdateCourseCalendarSchema;
 export type UpdatePlatformProject = {
     description?: string | null;
     name: string;
+};
+
+/**
+ * UpdateResource
+ */
+export type UpdateResource = {
+    spec: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
 };
 
 /**
@@ -352,6 +1243,15 @@ export type UserOperationPage = {
  * UTC timestamp serialized with a literal `Z` and millisecond precision.
  */
 export type UtcTimestamp = string;
+
+export type Verdict = 'accepted' | 'wrong_answer' | 'partial' | 'runtime_error';
+
+export type VolumeMount = {
+    mountPath: string;
+    readOnly?: boolean;
+    resourceId: string;
+    subPath?: string | null;
+};
 
 export type WorkConfigurationAdmissionBinding = WorkConfigurationAdmissionBindingSchema;
 
@@ -2190,269 +3090,6 @@ export type CourseCalendarSchemaRevision = number;
  * UTC timestamp serialized with a literal `Z` and millisecond precision.
  */
 export type CourseCalendarSchemaUtcTimestamp = string;
-
-/**
- * CourseExperimentGroupView
- */
-export type CourseExperimentGroupViewSchema = {
-    experiment: CourseExperiment;
-    group: ExperimentGroup;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ActorId`.
- */
-export type CourseExperimentGroupViewSchemaActorId = string;
-
-export type CourseExperiment = {
-    courseId: CourseExperimentGroupViewSchemaCourseId;
-    createdAt: CourseExperimentGroupViewSchemaUtcTimestamp;
-    id: CourseExperimentId;
-    policy: ExperimentPolicy;
-    releaseId: CourseExperimentGroupViewSchemaReleaseId;
-    revision: CourseExperimentGroupViewSchemaRevision;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseExperimentId`.
- */
-export type CourseExperimentId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseId`.
- */
-export type CourseExperimentGroupViewSchemaCourseId = string;
-
-export type ExperimentGroup = {
-    createdAt: CourseExperimentGroupViewSchemaUtcTimestamp;
-    experimentId: CourseExperimentId;
-    id: ExperimentGroupId;
-    memberActorIds: Array<CourseExperimentGroupViewSchemaActorId>;
-    payerActorId: CourseExperimentGroupViewSchemaActorId;
-    payerConsent: boolean;
-    payerProjectId: CourseExperimentGroupViewSchemaProjectId;
-    revision: CourseExperimentGroupViewSchemaRevision;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ExperimentGroupId`.
- */
-export type ExperimentGroupId = string;
-
-export type ExperimentPolicy = 'individual' | 'group';
-
-/**
- * Strongly typed UUIDv7 identifier for `ProjectId`.
- */
-export type CourseExperimentGroupViewSchemaProjectId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `ReleaseId`.
- */
-export type CourseExperimentGroupViewSchemaReleaseId = string;
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type CourseExperimentGroupViewSchemaRevision = number;
-
-/**
- * UTC timestamp serialized with a literal `Z` and millisecond precision.
- */
-export type CourseExperimentGroupViewSchemaUtcTimestamp = string;
-
-/**
- * CourseExperiment
- */
-export type CourseExperimentSchema = {
-    courseId: CourseExperimentSchemaCourseId;
-    createdAt: CourseExperimentSchemaUtcTimestamp;
-    id: CourseExperimentSchemaCourseExperimentId;
-    policy: CourseExperimentSchemaExperimentPolicy;
-    releaseId: CourseExperimentSchemaReleaseId;
-    revision: CourseExperimentSchemaRevision;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseExperimentId`.
- */
-export type CourseExperimentSchemaCourseExperimentId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseId`.
- */
-export type CourseExperimentSchemaCourseId = string;
-
-export type CourseExperimentSchemaExperimentPolicy = 'individual' | 'group';
-
-/**
- * Strongly typed UUIDv7 identifier for `ReleaseId`.
- */
-export type CourseExperimentSchemaReleaseId = string;
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type CourseExperimentSchemaRevision = number;
-
-/**
- * UTC timestamp serialized with a literal `Z` and millisecond precision.
- */
-export type CourseExperimentSchemaUtcTimestamp = string;
-
-/**
- * CursorPage
- */
-export type CourseMembershipPageSchema = {
-    items: Array<CourseMembershipView>;
-    nextCursor?: string | null;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ActorId`.
- */
-export type CourseMembershipPageSchemaActorId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseId`.
- */
-export type CourseMembershipPageSchemaCourseId = string;
-
-/**
- * Course-local role grant with revision and expiry.
- */
-export type CourseMembership = {
-    /**
-     * Actor scope.
-     */
-    actorId: CourseMembershipPageSchemaActorId;
-    /**
-     * Course scope.
-     */
-    courseId: CourseMembershipPageSchemaCourseId;
-    /**
-     * Optional hard expiry.
-     */
-    expiresAt?: CourseMembershipPageSchemaUtcTimestamp | null;
-    /**
-     * Control-owned course responsibility, independent of platform identity.
-     */
-    objectRole?: CourseObjectRole;
-    /**
-     * Monotonic authorization revision.
-     */
-    revision: CourseMembershipPageSchemaRevision;
-    /**
-     * Role permitted by this course.
-     */
-    role: CourseMembershipPageSchemaPlatformRole;
-    /**
-     * Current lifecycle state.
-     */
-    state: MembershipState;
-};
-
-export type CourseMembershipView = {
-    displayName?: string | null;
-    membership: CourseMembership;
-    username?: string | null;
-};
-
-/**
- * Course responsibility does not change the actor's verified platform identity.
- */
-export type CourseObjectRole = 'instructor' | 'teaching_assistant' | 'participant';
-
-/**
- * Authoritative membership state owned by Control Service.
- */
-export type MembershipState = 'active' | 'suspended' | 'revoked';
-
-/**
- * Base role asserted by the configured OIDC issuer.
- */
-export type CourseMembershipPageSchemaPlatformRole = 'teacher' | 'student' | 'platform_admin';
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type CourseMembershipPageSchemaRevision = number;
-
-/**
- * UTC timestamp serialized with a literal `Z` and millisecond precision.
- */
-export type CourseMembershipPageSchemaUtcTimestamp = string;
-
-/**
- * CourseMembership
- *
- * Course-local role grant with revision and expiry.
- */
-export type CourseMembershipSchema = {
-    /**
-     * Actor scope.
-     */
-    actorId: CourseMembershipSchemaActorId;
-    /**
-     * Course scope.
-     */
-    courseId: CourseMembershipSchemaCourseId;
-    /**
-     * Optional hard expiry.
-     */
-    expiresAt?: CourseMembershipSchemaUtcTimestamp | null;
-    /**
-     * Control-owned course responsibility, independent of platform identity.
-     */
-    objectRole?: CourseMembershipSchemaCourseObjectRole;
-    /**
-     * Monotonic authorization revision.
-     */
-    revision: CourseMembershipSchemaRevision;
-    /**
-     * Role permitted by this course.
-     */
-    role: CourseMembershipSchemaPlatformRole;
-    /**
-     * Current lifecycle state.
-     */
-    state: CourseMembershipSchemaMembershipState;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ActorId`.
- */
-export type CourseMembershipSchemaActorId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseId`.
- */
-export type CourseMembershipSchemaCourseId = string;
-
-/**
- * Course responsibility does not change the actor's verified platform identity.
- */
-export type CourseMembershipSchemaCourseObjectRole = 'instructor' | 'teaching_assistant' | 'participant';
-
-/**
- * Authoritative membership state owned by Control Service.
- */
-export type CourseMembershipSchemaMembershipState = 'active' | 'suspended' | 'revoked';
-
-/**
- * Base role asserted by the configured OIDC issuer.
- */
-export type CourseMembershipSchemaPlatformRole = 'teacher' | 'student' | 'platform_admin';
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type CourseMembershipSchemaRevision = number;
-
-/**
- * UTC timestamp serialized with a literal `Z` and millisecond precision.
- */
-export type CourseMembershipSchemaUtcTimestamp = string;
 
 /**
  * CreditAccount
@@ -4627,7 +5264,7 @@ export type FrozenSubmissionSchema = {
     courseId?: FrozenSubmissionSchemaCourseId | null;
     derivedArchive?: FrozenSubmissionSchemaArtifactRef | null;
     environment: FrozenEnvironmentIdentity;
-    files: Array<FrozenFile>;
+    files: Array<FrozenSubmissionSchemaFrozenFile>;
     frozenAt: FrozenSubmissionSchemaUtcTimestamp;
     id: FrozenSubmissionSchemaFrozenSubmissionId;
     manifestRevision: FrozenSubmissionSchemaRevision;
@@ -4710,7 +5347,7 @@ export type FrozenEnvironmentIdentity = {
 /**
  * One immutable frozen file.
  */
-export type FrozenFile = {
+export type FrozenSubmissionSchemaFrozenFile = {
     mediaType: string;
     path: string;
     /**
@@ -5572,7 +6209,7 @@ export type CourseRosterImportResultSchemaRevision = number;
  */
 export type CourseStudentViewSchema = {
     calendar: CourseStudentViewSchemaCourseCalendar;
-    membership: CourseStudentViewSchemaCourseMembership;
+    membership: CourseMembership;
 };
 
 /**
@@ -5609,7 +6246,7 @@ export type CourseStudentViewSchemaCourseLatePolicy = 'hard_close' | 'allow_with
 /**
  * Course-local role grant with revision and expiry.
  */
-export type CourseStudentViewSchemaCourseMembership = {
+export type CourseMembership = {
     /**
      * Actor scope.
      */
@@ -5625,7 +6262,7 @@ export type CourseStudentViewSchemaCourseMembership = {
     /**
      * Control-owned course responsibility, independent of platform identity.
      */
-    objectRole?: CourseStudentViewSchemaCourseObjectRole;
+    objectRole?: CourseObjectRole;
     /**
      * Monotonic authorization revision.
      */
@@ -5637,18 +6274,18 @@ export type CourseStudentViewSchemaCourseMembership = {
     /**
      * Current lifecycle state.
      */
-    state: CourseStudentViewSchemaMembershipState;
+    state: MembershipState;
 };
 
 /**
  * Course responsibility does not change the actor's verified platform identity.
  */
-export type CourseStudentViewSchemaCourseObjectRole = 'instructor' | 'teaching_assistant' | 'participant';
+export type CourseObjectRole = 'instructor' | 'teaching_assistant' | 'participant';
 
 /**
  * Authoritative membership state owned by Control Service.
  */
-export type CourseStudentViewSchemaMembershipState = 'active' | 'suspended' | 'revoked';
+export type MembershipState = 'active' | 'suspended' | 'revoked';
 
 /**
  * Base role asserted by the configured OIDC issuer.
@@ -5753,41 +6390,6 @@ export type CreateAgentRunRequestSchemaProjectId = string;
  * Monotonic aggregate revision. Zero is never a persisted revision.
  */
 export type CreateAgentRunRequestSchemaRevision = number;
-
-/**
- * CreateCourseExperimentRequest
- */
-export type CreateCourseExperimentRequestSchema = {
-    policy: CreateCourseExperimentRequestSchemaExperimentPolicy;
-    releaseId: CreateCourseExperimentRequestSchemaReleaseId;
-};
-
-export type CreateCourseExperimentRequestSchemaExperimentPolicy = 'individual' | 'group';
-
-/**
- * Strongly typed UUIDv7 identifier for `ReleaseId`.
- */
-export type CreateCourseExperimentRequestSchemaReleaseId = string;
-
-/**
- * CreateCourseMembershipInvitation
- */
-export type CreateCourseMembershipInvitationSchema = {
-    expiresAt: CreateCourseMembershipInvitationSchemaUtcTimestamp;
-    membershipExpiresAt?: CreateCourseMembershipInvitationSchemaUtcTimestamp | null;
-    objectRole: CreateCourseMembershipInvitationSchemaCourseObjectRole;
-    username: string;
-};
-
-/**
- * Course responsibility does not change the actor's verified platform identity.
- */
-export type CreateCourseMembershipInvitationSchemaCourseObjectRole = 'instructor' | 'teaching_assistant' | 'participant';
-
-/**
- * UTC timestamp serialized with a literal `Z` and millisecond precision.
- */
-export type CreateCourseMembershipInvitationSchemaUtcTimestamp = string;
 
 /**
  * CreateEnvironmentRequest
@@ -6093,64 +6695,6 @@ export type CreateEnvironmentTemplateReleaseRequestSchemaVirtualMachineBaseDisk 
     capacityBytes: number;
     sourceRegistryDigest: string;
 };
-
-/**
- * CreateEvaluationReleaseRequest
- *
- * Public teacher command for publishing an exact approved Evaluation candidate.
- */
-export type CreateEvaluationReleaseRequestSchema = {
-    approvalId: CreateEvaluationReleaseRequestSchemaApprovalId;
-    candidateId: CreateEvaluationReleaseRequestSchemaCandidateId;
-    candidateRevision: CreateEvaluationReleaseRequestSchemaRevision;
-    courseId?: CreateEvaluationReleaseRequestSchemaCourseId | null;
-    projectId: CreateEvaluationReleaseRequestSchemaProjectId;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ApprovalId`.
- */
-export type CreateEvaluationReleaseRequestSchemaApprovalId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CandidateId`.
- */
-export type CreateEvaluationReleaseRequestSchemaCandidateId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `CourseId`.
- */
-export type CreateEvaluationReleaseRequestSchemaCourseId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `ProjectId`.
- */
-export type CreateEvaluationReleaseRequestSchemaProjectId = string;
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type CreateEvaluationReleaseRequestSchemaRevision = number;
-
-/**
- * CreateExperimentGroupRequest
- */
-export type CreateExperimentGroupRequestSchema = {
-    memberActorIds: Array<CreateExperimentGroupRequestSchemaActorId>;
-    payerActorId: CreateExperimentGroupRequestSchemaActorId;
-    payerConsent: boolean;
-    payerProjectId: CreateExperimentGroupRequestSchemaProjectId;
-};
-
-/**
- * Strongly typed UUIDv7 identifier for `ActorId`.
- */
-export type CreateExperimentGroupRequestSchemaActorId = string;
-
-/**
- * Strongly typed UUIDv7 identifier for `ProjectId`.
- */
-export type CreateExperimentGroupRequestSchemaProjectId = string;
 
 /**
  * CreatePlatformImageUploadRequest
@@ -12066,29 +12610,6 @@ export type WithdrawEnvironmentTemplateReleaseRequestSchema = {
 };
 
 /**
- * WithdrawEvaluationReleaseRequest
- *
- * Revision-fenced append-only Evaluation release withdrawal.
- */
-export type WithdrawEvaluationReleaseRequestSchema = {
-    expectedRevision: WithdrawEvaluationReleaseRequestSchemaRevision;
-    reasonCode: WithdrawEvaluationReleaseRequestSchemaDiagnosticCode;
-};
-
-/**
- * Stable machine-readable diagnostic code.
- *
- * Consumers must treat an unknown `LW_*` code as blocking. The newtype is intentionally open so
- * additive diagnostics do not force a wire-version change.
- */
-export type WithdrawEvaluationReleaseRequestSchemaDiagnosticCode = string;
-
-/**
- * Monotonic aggregate revision. Zero is never a persisted revision.
- */
-export type WithdrawEvaluationReleaseRequestSchemaRevision = number;
-
-/**
  * WorkConfigurationAdmissionBinding
  *
  * Control-owned Work configuration admission facts returned to a trusted downstream consumer.
@@ -16330,6 +16851,153 @@ export type RegisterPlatformConfigurationBundleResponses = {
 
 export type RegisterPlatformConfigurationBundleResponse = RegisterPlatformConfigurationBundleResponses[keyof RegisterPlatformConfigurationBundleResponses];
 
+export type ExperimentResolveAppealData = {
+    body: ExperimentResolveAppeal;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/appeals/{id}/resolve';
+};
+
+export type ExperimentResolveAppealErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentResolveAppealError = ExperimentResolveAppealErrors[keyof ExperimentResolveAppealErrors];
+
+export type ExperimentResolveAppealResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentAppeal;
+};
+
+export type ExperimentResolveAppealResponse = ExperimentResolveAppealResponses[keyof ExperimentResolveAppealResponses];
+
+export type GetArtifactData = {
+    body?: never;
+    path: {
+        artifactId: string;
+    };
+    query?: never;
+    url: '/api/v1/artifacts/{artifactId}';
+};
+
+export type GetArtifactErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetArtifactError = GetArtifactErrors[keyof GetArtifactErrors];
+
+export type GetArtifactResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Artifact;
+};
+
+export type GetArtifactResponse = GetArtifactResponses[keyof GetArtifactResponses];
+
+export type DownloadArtifactData = {
+    body?: never;
+    path: {
+        artifactId: string;
+    };
+    query?: never;
+    url: '/api/v1/artifacts/{artifactId}/download';
+};
+
+export type DownloadArtifactErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DownloadArtifactError = DownloadArtifactErrors[keyof DownloadArtifactErrors];
+
 export type IssueCsrfTokenData = {
     body?: never;
     path?: never;
@@ -16388,24 +17056,21 @@ export type GetAuthSessionResponses = {
 
 export type GetAuthSessionResponse = GetAuthSessionResponses[keyof GetAuthSessionResponses];
 
-export type GetCourseCalendarData = {
+export type ExperimentListCoursesData = {
     body?: never;
-    path: {
-        courseId: string;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
     };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/calendar';
+    url: '/api/v1/courses';
 };
 
-export type GetCourseCalendarErrors = {
+export type ExperimentListCoursesErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -16421,62 +17086,35 @@ export type GetCourseCalendarErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type GetCourseCalendarError = GetCourseCalendarErrors[keyof GetCourseCalendarErrors];
+export type ExperimentListCoursesError = ExperimentListCoursesErrors[keyof ExperimentListCoursesErrors];
 
-export type GetCourseCalendarResponses = {
+export type ExperimentListCoursesResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    200: CourseCalendarSchema;
+    200: ExperimentCoursePage;
 };
 
-export type GetCourseCalendarResponse = GetCourseCalendarResponses[keyof GetCourseCalendarResponses];
+export type ExperimentListCoursesResponse = ExperimentListCoursesResponses[keyof ExperimentListCoursesResponses];
 
-export type UpdateCourseCalendarData = {
-    body: UpdateCourseCalendarSchema;
+export type ExperimentCreateCourseData = {
+    body: ExperimentCreateCourse;
     headers: {
         'Idempotency-Key': string;
-        'If-Match': string;
     };
-    path: {
-        courseId: string;
-    };
+    path?: never;
     query?: never;
-    url: '/api/v1/courses/{courseId}/calendar';
+    url: '/api/v1/courses';
 };
 
-export type UpdateCourseCalendarErrors = {
+export type ExperimentCreateCourseErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -16492,61 +17130,37 @@ export type UpdateCourseCalendarErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type UpdateCourseCalendarError = UpdateCourseCalendarErrors[keyof UpdateCourseCalendarErrors];
+export type ExperimentCreateCourseError = ExperimentCreateCourseErrors[keyof ExperimentCreateCourseErrors];
 
-export type UpdateCourseCalendarResponses = {
+export type ExperimentCreateCourseResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    200: CourseCalendarSchema;
+    201: ExperimentCourse;
 };
 
-export type UpdateCourseCalendarResponse = UpdateCourseCalendarResponses[keyof UpdateCourseCalendarResponses];
+export type ExperimentCreateCourseResponse = ExperimentCreateCourseResponses[keyof ExperimentCreateCourseResponses];
 
-export type ListEvaluationReleasesData = {
+export type ExperimentListGroupsData = {
     body?: never;
     path: {
-        courseId: string;
+        id: string;
     };
     query?: {
         cursor?: string;
         limit?: number;
     };
-    url: '/api/v1/courses/{courseId}/evaluation-releases';
+    url: '/api/v1/courses/{id}/groups';
 };
 
-export type ListEvaluationReleasesErrors = {
+export type ExperimentListGroupsErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -16562,278 +17176,37 @@ export type ListEvaluationReleasesErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type ListEvaluationReleasesError = ListEvaluationReleasesErrors[keyof ListEvaluationReleasesErrors];
+export type ExperimentListGroupsError = ExperimentListGroupsErrors[keyof ExperimentListGroupsErrors];
 
-export type ListEvaluationReleasesResponses = {
+export type ExperimentListGroupsResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    200: {
-        items: Array<EvaluationReleaseSchema>;
-        nextCursor?: string | null;
-    };
+    200: ExperimentGroupPage;
 };
 
-export type ListEvaluationReleasesResponse = ListEvaluationReleasesResponses[keyof ListEvaluationReleasesResponses];
+export type ExperimentListGroupsResponse = ExperimentListGroupsResponses[keyof ExperimentListGroupsResponses];
 
-export type CreateEvaluationReleaseData = {
-    body: CreateEvaluationReleaseRequestSchema;
-    headers: {
-        'Idempotency-Key': string;
-        Origin: string;
-        'X-CSRF-Token': string;
-    };
-    path: {
-        courseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/evaluation-releases';
-};
-
-export type CreateEvaluationReleaseErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type CreateEvaluationReleaseError = CreateEvaluationReleaseErrors[keyof CreateEvaluationReleaseErrors];
-
-export type CreateEvaluationReleaseResponses = {
-    /**
-     * Successful response
-     */
-    201: EvaluationReleaseSchema;
-};
-
-export type CreateEvaluationReleaseResponse = CreateEvaluationReleaseResponses[keyof CreateEvaluationReleaseResponses];
-
-export type GetEvaluationReleaseData = {
-    body?: never;
-    path: {
-        courseId: string;
-        releaseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/evaluation-releases/{releaseId}';
-};
-
-export type GetEvaluationReleaseErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type GetEvaluationReleaseError = GetEvaluationReleaseErrors[keyof GetEvaluationReleaseErrors];
-
-export type GetEvaluationReleaseResponses = {
-    /**
-     * Successful response
-     */
-    200: EvaluationReleaseSchema;
-};
-
-export type GetEvaluationReleaseResponse = GetEvaluationReleaseResponses[keyof GetEvaluationReleaseResponses];
-
-export type WithdrawEvaluationReleaseData = {
-    body: WithdrawEvaluationReleaseRequestSchema;
-    headers: {
-        'Idempotency-Key': string;
-        'If-Match': string;
-        Origin: string;
-        'X-CSRF-Token': string;
-    };
-    path: {
-        courseId: string;
-        releaseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/evaluation-releases/{releaseId}/withdraw';
-};
-
-export type WithdrawEvaluationReleaseErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type WithdrawEvaluationReleaseError = WithdrawEvaluationReleaseErrors[keyof WithdrawEvaluationReleaseErrors];
-
-export type WithdrawEvaluationReleaseResponses = {
-    /**
-     * Successful response
-     */
-    200: EvaluationReleaseSchema;
-};
-
-export type WithdrawEvaluationReleaseResponse = WithdrawEvaluationReleaseResponses[keyof WithdrawEvaluationReleaseResponses];
-
-export type CreateCourseExperimentData = {
-    body: CreateCourseExperimentRequestSchema;
+export type ExperimentCreateGroupData = {
+    body: ExperimentCreateGroup;
     headers: {
         'Idempotency-Key': string;
     };
     path: {
-        courseId: string;
+        id: string;
     };
     query?: never;
-    url: '/api/v1/courses/{courseId}/experiments';
+    url: '/api/v1/courses/{id}/groups';
 };
 
-export type CreateCourseExperimentErrors = {
+export type ExperimentCreateGroupErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -16849,406 +17222,37 @@ export type CreateCourseExperimentErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type CreateCourseExperimentError = CreateCourseExperimentErrors[keyof CreateCourseExperimentErrors];
+export type ExperimentCreateGroupError = ExperimentCreateGroupErrors[keyof ExperimentCreateGroupErrors];
 
-export type CreateCourseExperimentResponses = {
+export type ExperimentCreateGroupResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    201: CourseExperimentSchema;
+    201: ExperimentGroup;
 };
 
-export type CreateCourseExperimentResponse = CreateCourseExperimentResponses[keyof CreateCourseExperimentResponses];
+export type ExperimentCreateGroupResponse = ExperimentCreateGroupResponses[keyof ExperimentCreateGroupResponses];
 
-export type GetCourseExperimentData = {
+export type ExperimentListMembersData = {
     body?: never;
     path: {
-        courseId: string;
-        experimentId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/experiments/{experimentId}';
-};
-
-export type GetCourseExperimentErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type GetCourseExperimentError = GetCourseExperimentErrors[keyof GetCourseExperimentErrors];
-
-export type GetCourseExperimentResponses = {
-    /**
-     * Successful response
-     */
-    200: CourseExperimentSchema;
-};
-
-export type GetCourseExperimentResponse = GetCourseExperimentResponses[keyof GetCourseExperimentResponses];
-
-export type ListExperimentGroupsData = {
-    body?: never;
-    path: {
-        courseId: string;
-        experimentId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/experiments/{experimentId}/groups';
-};
-
-export type ListExperimentGroupsErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type ListExperimentGroupsError = ListExperimentGroupsErrors[keyof ListExperimentGroupsErrors];
-
-export type ListExperimentGroupsResponses = {
-    /**
-     * Successful response
-     */
-    200: Array<CourseExperimentGroupViewSchema>;
-};
-
-export type ListExperimentGroupsResponse = ListExperimentGroupsResponses[keyof ListExperimentGroupsResponses];
-
-export type CreateExperimentGroupData = {
-    body: CreateExperimentGroupRequestSchema;
-    headers: {
-        'Idempotency-Key': string;
-    };
-    path: {
-        courseId: string;
-        experimentId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/experiments/{experimentId}/groups';
-};
-
-export type CreateExperimentGroupErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type CreateExperimentGroupError = CreateExperimentGroupErrors[keyof CreateExperimentGroupErrors];
-
-export type CreateExperimentGroupResponses = {
-    /**
-     * Successful response
-     */
-    201: CourseExperimentGroupViewSchema;
-};
-
-export type CreateExperimentGroupResponse = CreateExperimentGroupResponses[keyof CreateExperimentGroupResponses];
-
-export type CreateCourseLlmPolicyData = {
-    body: ProjectLlmEgressPolicySchema;
-    headers: {
-        'Idempotency-Key': string;
-        'If-Match'?: string;
-    };
-    path: {
-        courseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/llm-egress-policies';
-};
-
-export type CreateCourseLlmPolicyErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type CreateCourseLlmPolicyError = CreateCourseLlmPolicyErrors[keyof CreateCourseLlmPolicyErrors];
-
-export type CreateCourseLlmPolicyResponses = {
-    /**
-     * Successful response
-     */
-    201: ProjectLlmEgressPolicySchema;
-};
-
-export type CreateCourseLlmPolicyResponse = CreateCourseLlmPolicyResponses[keyof CreateCourseLlmPolicyResponses];
-
-export type GetActiveCourseLlmPolicyData = {
-    body?: never;
-    path: {
-        courseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/llm-egress-policies/active';
-};
-
-export type GetActiveCourseLlmPolicyErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type GetActiveCourseLlmPolicyError = GetActiveCourseLlmPolicyErrors[keyof GetActiveCourseLlmPolicyErrors];
-
-export type GetActiveCourseLlmPolicyResponses = {
-    /**
-     * Successful response
-     */
-    200: ProjectLlmEgressPolicySchema;
-};
-
-export type GetActiveCourseLlmPolicyResponse = GetActiveCourseLlmPolicyResponses[keyof GetActiveCourseLlmPolicyResponses];
-
-export type ListCourseMembershipInvitationsData = {
-    body?: never;
-    path: {
-        courseId: string;
+        id: string;
     };
     query?: {
         cursor?: string;
         limit?: number;
     };
-    url: '/api/v1/courses/{courseId}/member-invitations';
+    url: '/api/v1/courses/{id}/members';
 };
 
-export type ListCourseMembershipInvitationsErrors = {
+export type ExperimentListMembersErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -17264,61 +17268,37 @@ export type ListCourseMembershipInvitationsErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type ListCourseMembershipInvitationsError = ListCourseMembershipInvitationsErrors[keyof ListCourseMembershipInvitationsErrors];
+export type ExperimentListMembersError = ExperimentListMembersErrors[keyof ExperimentListMembersErrors];
 
-export type ListCourseMembershipInvitationsResponses = {
+export type ExperimentListMembersResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    200: MembershipInvitationPageSchema;
+    200: ExperimentMemberPage;
 };
 
-export type ListCourseMembershipInvitationsResponse = ListCourseMembershipInvitationsResponses[keyof ListCourseMembershipInvitationsResponses];
+export type ExperimentListMembersResponse = ExperimentListMembersResponses[keyof ExperimentListMembersResponses];
 
-export type CreateCourseMembershipInvitationData = {
-    body: CreateCourseMembershipInvitationSchema;
+export type ExperimentSetMemberData = {
+    body: ExperimentSetMember;
     headers: {
         'Idempotency-Key': string;
     };
     path: {
-        courseId: string;
+        id: string;
     };
     query?: never;
-    url: '/api/v1/courses/{courseId}/member-invitations';
+    url: '/api/v1/courses/{id}/members';
 };
 
-export type CreateCourseMembershipInvitationErrors = {
+export type ExperimentSetMemberErrors = {
     /**
      * RFC 9457 problem detail
      */
     400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -17334,318 +17314,19 @@ export type CreateCourseMembershipInvitationErrors = {
     /**
      * RFC 9457 problem detail
      */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
     503: ProblemDetails;
 };
 
-export type CreateCourseMembershipInvitationError = CreateCourseMembershipInvitationErrors[keyof CreateCourseMembershipInvitationErrors];
+export type ExperimentSetMemberError = ExperimentSetMemberErrors[keyof ExperimentSetMemberErrors];
 
-export type CreateCourseMembershipInvitationResponses = {
+export type ExperimentSetMemberResponses = {
     /**
-     * Successful response
+     * Authoritative teaching-domain response
      */
-    201: MembershipInvitationSchema;
+    200: ExperimentMember;
 };
 
-export type CreateCourseMembershipInvitationResponse = CreateCourseMembershipInvitationResponses[keyof CreateCourseMembershipInvitationResponses];
-
-export type ListCourseMembershipsData = {
-    body?: never;
-    path: {
-        courseId: string;
-    };
-    query?: {
-        cursor?: string;
-        limit?: number;
-    };
-    url: '/api/v1/courses/{courseId}/members';
-};
-
-export type ListCourseMembershipsErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type ListCourseMembershipsError = ListCourseMembershipsErrors[keyof ListCourseMembershipsErrors];
-
-export type ListCourseMembershipsResponses = {
-    /**
-     * Successful response
-     */
-    200: CourseMembershipPageSchema;
-};
-
-export type ListCourseMembershipsResponse = ListCourseMembershipsResponses[keyof ListCourseMembershipsResponses];
-
-export type RemoveCourseMembershipData = {
-    body: RemoveProjectMembershipRequestSchema;
-    headers: {
-        'Idempotency-Key': string;
-        'If-Match': string;
-    };
-    path: {
-        courseId: string;
-        actorId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/members/{actorId}';
-};
-
-export type RemoveCourseMembershipErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type RemoveCourseMembershipError = RemoveCourseMembershipErrors[keyof RemoveCourseMembershipErrors];
-
-export type RemoveCourseMembershipResponses = {
-    /**
-     * Successful response
-     */
-    200: CourseMembershipSchema;
-};
-
-export type RemoveCourseMembershipResponse = RemoveCourseMembershipResponses[keyof RemoveCourseMembershipResponses];
-
-export type ImportCourseRosterData = {
-    body: CourseRosterImportRequestSchema;
-    headers: {
-        'Idempotency-Key': string;
-    };
-    path: {
-        courseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/roster/import';
-};
-
-export type ImportCourseRosterErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type ImportCourseRosterError = ImportCourseRosterErrors[keyof ImportCourseRosterErrors];
-
-export type ImportCourseRosterResponses = {
-    /**
-     * Successful response
-     */
-    200: CourseRosterImportResultSchema;
-};
-
-export type ImportCourseRosterResponse = ImportCourseRosterResponses[keyof ImportCourseRosterResponses];
-
-export type GetCourseStudentViewData = {
-    body?: never;
-    path: {
-        courseId: string;
-    };
-    query?: never;
-    url: '/api/v1/courses/{courseId}/student-view';
-};
-
-export type GetCourseStudentViewErrors = {
-    /**
-     * RFC 9457 problem detail
-     */
-    400: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    401: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    403: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    404: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    409: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    410: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    412: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    422: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    429: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    500: ProblemDetails;
-    /**
-     * RFC 9457 problem detail
-     */
-    503: ProblemDetails;
-};
-
-export type GetCourseStudentViewError = GetCourseStudentViewErrors[keyof GetCourseStudentViewErrors];
-
-export type GetCourseStudentViewResponses = {
-    /**
-     * Successful response
-     */
-    200: CourseStudentViewSchema;
-};
-
-export type GetCourseStudentViewResponse = GetCourseStudentViewResponses[keyof GetCourseStudentViewResponses];
+export type ExperimentSetMemberResponse = ExperimentSetMemberResponses[keyof ExperimentSetMemberResponses];
 
 export type ListOrganizationUsersData = {
     body?: never;
@@ -18950,6 +18631,864 @@ export type UpgradeEnvironmentTemplateResponses = {
 };
 
 export type UpgradeEnvironmentTemplateResponse = UpgradeEnvironmentTemplateResponses[keyof UpgradeEnvironmentTemplateResponses];
+
+export type ExperimentListEvaluationsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/evaluations';
+};
+
+export type ExperimentListEvaluationsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListEvaluationsError = ExperimentListEvaluationsErrors[keyof ExperimentListEvaluationsErrors];
+
+export type ExperimentListEvaluationsResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentEvaluationPage;
+};
+
+export type ExperimentListEvaluationsResponse = ExperimentListEvaluationsResponses[keyof ExperimentListEvaluationsResponses];
+
+export type ExperimentEvaluateData = {
+    body: ExperimentCreateEvaluation;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/evaluations';
+};
+
+export type ExperimentEvaluateErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentEvaluateError = ExperimentEvaluateErrors[keyof ExperimentEvaluateErrors];
+
+export type ExperimentEvaluateResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentEvaluateResponse = ExperimentEvaluateResponses[keyof ExperimentEvaluateResponses];
+
+export type ExperimentGetEvaluationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/evaluations/{id}';
+};
+
+export type ExperimentGetEvaluationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentGetEvaluationError = ExperimentGetEvaluationErrors[keyof ExperimentGetEvaluationErrors];
+
+export type ExperimentGetEvaluationResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentEvaluation;
+};
+
+export type ExperimentGetEvaluationResponse = ExperimentGetEvaluationResponses[keyof ExperimentGetEvaluationResponses];
+
+export type ExperimentCancelEvaluationData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/evaluations/{id}/cancel';
+};
+
+export type ExperimentCancelEvaluationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentCancelEvaluationError = ExperimentCancelEvaluationErrors[keyof ExperimentCancelEvaluationErrors];
+
+export type ExperimentCancelEvaluationResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentCancelEvaluationResponse = ExperimentCancelEvaluationResponses[keyof ExperimentCancelEvaluationResponses];
+
+export type ExperimentRegradeData = {
+    body: ExperimentRegrade;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/evaluations/{id}/regrade';
+};
+
+export type ExperimentRegradeErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentRegradeError = ExperimentRegradeErrors[keyof ExperimentRegradeErrors];
+
+export type ExperimentRegradeResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentRegradeResponse = ExperimentRegradeResponses[keyof ExperimentRegradeResponses];
+
+export type ExperimentListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments';
+};
+
+export type ExperimentListErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListError = ExperimentListErrors[keyof ExperimentListErrors];
+
+export type ExperimentListResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentPage;
+};
+
+export type ExperimentListResponse = ExperimentListResponses[keyof ExperimentListResponses];
+
+export type ExperimentCreateData = {
+    body: ExperimentCreate;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/experiments';
+};
+
+export type ExperimentCreateErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentCreateError = ExperimentCreateErrors[keyof ExperimentCreateErrors];
+
+export type ExperimentCreateResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    201: Experiment;
+};
+
+export type ExperimentCreateResponse = ExperimentCreateResponses[keyof ExperimentCreateResponses];
+
+export type ExperimentGetOperationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/operations/{id}';
+};
+
+export type ExperimentGetOperationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentGetOperationError = ExperimentGetOperationErrors[keyof ExperimentGetOperationErrors];
+
+export type ExperimentGetOperationResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentOperation;
+};
+
+export type ExperimentGetOperationResponse = ExperimentGetOperationResponses[keyof ExperimentGetOperationResponses];
+
+export type ExperimentGetData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}';
+};
+
+export type ExperimentGetErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentGetError = ExperimentGetErrors[keyof ExperimentGetErrors];
+
+export type ExperimentGetResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: Experiment;
+};
+
+export type ExperimentGetResponse = ExperimentGetResponses[keyof ExperimentGetResponses];
+
+export type ExperimentListAssignmentsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments/{id}/assignments';
+};
+
+export type ExperimentListAssignmentsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListAssignmentsError = ExperimentListAssignmentsErrors[keyof ExperimentListAssignmentsErrors];
+
+export type ExperimentListAssignmentsResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentAssignmentPage;
+};
+
+export type ExperimentListAssignmentsResponse = ExperimentListAssignmentsResponses[keyof ExperimentListAssignmentsResponses];
+
+export type ExperimentCreateAssignmentData = {
+    body: ExperimentCreateAssignment;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}/assignments';
+};
+
+export type ExperimentCreateAssignmentErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentCreateAssignmentError = ExperimentCreateAssignmentErrors[keyof ExperimentCreateAssignmentErrors];
+
+export type ExperimentCreateAssignmentResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentCreateAssignmentResponse = ExperimentCreateAssignmentResponses[keyof ExperimentCreateAssignmentResponses];
+
+export type ExperimentGradebookData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments/{id}/gradebook';
+};
+
+export type ExperimentGradebookErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentGradebookError = ExperimentGradebookErrors[keyof ExperimentGradebookErrors];
+
+export type ExperimentGradebookResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentGradePage;
+};
+
+export type ExperimentGradebookResponse = ExperimentGradebookResponses[keyof ExperimentGradebookResponses];
+
+export type ExperimentExportGradebookData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments/{id}/gradebook/export';
+};
+
+export type ExperimentExportGradebookErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentExportGradebookError = ExperimentExportGradebookErrors[keyof ExperimentExportGradebookErrors];
+
+export type ExperimentExportGradebookResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: string;
+};
+
+export type ExperimentExportGradebookResponse = ExperimentExportGradebookResponses[keyof ExperimentExportGradebookResponses];
+
+export type ExperimentAdjustGradeData = {
+    body: ExperimentAdjustGrade;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        attemptId: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}/gradebook/{attemptId}';
+};
+
+export type ExperimentAdjustGradeErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentAdjustGradeError = ExperimentAdjustGradeErrors[keyof ExperimentAdjustGradeErrors];
+
+export type ExperimentAdjustGradeResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    201: ExperimentAdjustment;
+};
+
+export type ExperimentAdjustGradeResponse = ExperimentAdjustGradeResponses[keyof ExperimentAdjustGradeResponses];
+
+export type ExperimentPreviewData = {
+    body: ExperimentPreview;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}/preview';
+};
+
+export type ExperimentPreviewErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentPreviewError = ExperimentPreviewErrors[keyof ExperimentPreviewErrors];
+
+export type ExperimentPreviewResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentPreviewResponse = ExperimentPreviewResponses[keyof ExperimentPreviewResponses];
+
+export type ExperimentListReleasesData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments/{id}/releases';
+};
+
+export type ExperimentListReleasesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListReleasesError = ExperimentListReleasesErrors[keyof ExperimentListReleasesErrors];
+
+export type ExperimentListReleasesResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentReleasePage;
+};
+
+export type ExperimentListReleasesResponse = ExperimentListReleasesResponses[keyof ExperimentListReleasesResponses];
+
+export type ExperimentPublishReleaseData = {
+    body: ExperimentPublishRelease;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}/releases';
+};
+
+export type ExperimentPublishReleaseErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentPublishReleaseError = ExperimentPublishReleaseErrors[keyof ExperimentPublishReleaseErrors];
+
+export type ExperimentPublishReleaseResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    201: ExperimentRelease;
+};
+
+export type ExperimentPublishReleaseResponse = ExperimentPublishReleaseResponses[keyof ExperimentPublishReleaseResponses];
+
+export type ExperimentListSubmissionsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/experiments/{id}/submissions';
+};
+
+export type ExperimentListSubmissionsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListSubmissionsError = ExperimentListSubmissionsErrors[keyof ExperimentListSubmissionsErrors];
+
+export type ExperimentListSubmissionsResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentSubmissionPage;
+};
+
+export type ExperimentListSubmissionsResponse = ExperimentListSubmissionsResponses[keyof ExperimentListSubmissionsResponses];
+
+export type ExperimentSubmitData = {
+    body: ExperimentCreateSubmission;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/experiments/{id}/submissions';
+};
+
+export type ExperimentSubmitErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentSubmitError = ExperimentSubmitErrors[keyof ExperimentSubmitErrors];
+
+export type ExperimentSubmitResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    202: ExperimentAccepted;
+};
+
+export type ExperimentSubmitResponse = ExperimentSubmitResponses[keyof ExperimentSubmitResponses];
 
 export type ListSshPublicKeysData = {
     body?: never;
@@ -25632,6 +26171,1474 @@ export type EndResourceRateResponses = {
 };
 
 export type EndResourceRateResponse = EndResourceRateResponses[keyof EndResourceRateResponses];
+
+export type ListResourcesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+        projectId?: string;
+        clusterId?: string;
+        ownerId?: string;
+        kind?: 'container' | 'vm' | 'task' | 'volume' | 'network';
+    };
+    url: '/api/v1/resources';
+};
+
+export type ListResourcesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListResourcesError = ListResourcesErrors[keyof ListResourcesErrors];
+
+export type ListResourcesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ResourcePage;
+};
+
+export type ListResourcesResponse = ListResourcesResponses[keyof ListResourcesResponses];
+
+export type CreateResourceData = {
+    body: CreateResource;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/resources';
+};
+
+export type CreateResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateResourceError = CreateResourceErrors[keyof CreateResourceErrors];
+
+export type CreateResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type CreateResourceResponse = CreateResourceResponses[keyof CreateResourceResponses];
+
+export type GetResourceOperationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/operations/{id}';
+};
+
+export type GetResourceOperationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceOperationError = GetResourceOperationErrors[keyof GetResourceOperationErrors];
+
+export type GetResourceOperationResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ResourceOperation;
+};
+
+export type GetResourceOperationResponse = GetResourceOperationResponses[keyof GetResourceOperationResponses];
+
+export type CancelResourceOperationData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/operations/{id}/cancel';
+};
+
+export type CancelResourceOperationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CancelResourceOperationError = CancelResourceOperationErrors[keyof CancelResourceOperationErrors];
+
+export type CancelResourceOperationResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ResourceOperation;
+};
+
+export type CancelResourceOperationResponse = CancelResourceOperationResponses[keyof CancelResourceOperationResponses];
+
+export type DeleteResourceData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}';
+};
+
+export type DeleteResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteResourceError = DeleteResourceErrors[keyof DeleteResourceErrors];
+
+export type DeleteResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type DeleteResourceResponse = DeleteResourceResponses[keyof DeleteResourceResponses];
+
+export type GetResourceData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}';
+};
+
+export type GetResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceError = GetResourceErrors[keyof GetResourceErrors];
+
+export type GetResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Resource;
+};
+
+export type GetResourceResponse = GetResourceResponses[keyof GetResourceResponses];
+
+export type UpdateResourceData = {
+    body: UpdateResource;
+    headers: {
+        'Idempotency-Key': string;
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}';
+};
+
+export type UpdateResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateResourceError = UpdateResourceErrors[keyof UpdateResourceErrors];
+
+export type UpdateResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type UpdateResourceResponse = UpdateResourceResponses[keyof UpdateResourceResponses];
+
+export type ListResourceArtifactsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/resources/{id}/artifacts';
+};
+
+export type ListResourceArtifactsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListResourceArtifactsError = ListResourceArtifactsErrors[keyof ListResourceArtifactsErrors];
+
+export type ListResourceArtifactsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ArtifactPage;
+};
+
+export type ListResourceArtifactsResponse = ListResourceArtifactsResponses[keyof ListResourceArtifactsResponses];
+
+export type PublishResourceArtifactsData = {
+    body: PublishArtifacts;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/artifacts';
+};
+
+export type PublishResourceArtifactsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PublishResourceArtifactsError = PublishResourceArtifactsErrors[keyof PublishResourceArtifactsErrors];
+
+export type PublishResourceArtifactsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: PublishedArtifacts;
+};
+
+export type PublishResourceArtifactsResponse = PublishResourceArtifactsResponses[keyof PublishResourceArtifactsResponses];
+
+export type ListResourceExecutionsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/resources/{id}/executions';
+};
+
+export type ListResourceExecutionsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListResourceExecutionsError = ListResourceExecutionsErrors[keyof ListResourceExecutionsErrors];
+
+export type ListResourceExecutionsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ExecutionPage;
+};
+
+export type ListResourceExecutionsResponse = ListResourceExecutionsResponses[keyof ListResourceExecutionsResponses];
+
+export type CreateResourceExecutionData = {
+    body: CreateExecution;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: {
+        waitSeconds?: number;
+    };
+    url: '/api/v1/resources/{id}/executions';
+};
+
+export type CreateResourceExecutionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateResourceExecutionError = CreateResourceExecutionErrors[keyof CreateResourceExecutionErrors];
+
+export type CreateResourceExecutionResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: Execution;
+};
+
+export type CreateResourceExecutionResponse = CreateResourceExecutionResponses[keyof CreateResourceExecutionResponses];
+
+export type GetResourceExecutionData = {
+    body?: never;
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/executions/{executionId}';
+};
+
+export type GetResourceExecutionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceExecutionError = GetResourceExecutionErrors[keyof GetResourceExecutionErrors];
+
+export type GetResourceExecutionResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Execution;
+};
+
+export type GetResourceExecutionResponse = GetResourceExecutionResponses[keyof GetResourceExecutionResponses];
+
+export type CancelResourceExecutionData = {
+    body: CancelExecution;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/executions/{executionId}/cancel';
+};
+
+export type CancelResourceExecutionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CancelResourceExecutionError = CancelResourceExecutionErrors[keyof CancelResourceExecutionErrors];
+
+export type CancelResourceExecutionResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Execution;
+};
+
+export type CancelResourceExecutionResponse = CancelResourceExecutionResponses[keyof CancelResourceExecutionResponses];
+
+export type StreamResourceExecutionEventsData = {
+    body?: never;
+    headers?: {
+        'Last-Event-ID'?: string;
+    };
+    path: {
+        id: string;
+        executionId: string;
+    };
+    query?: {
+        after?: string;
+    };
+    url: '/api/v1/resources/{id}/executions/{executionId}/events';
+};
+
+export type StreamResourceExecutionEventsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type StreamResourceExecutionEventsError = StreamResourceExecutionEventsErrors[keyof StreamResourceExecutionEventsErrors];
+
+export type StreamResourceExecutionEventsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ExecutionEvent;
+};
+
+export type StreamResourceExecutionEventsResponse = StreamResourceExecutionEventsResponses[keyof StreamResourceExecutionEventsResponses];
+
+export type GetResourceFilesData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        path?: string;
+        view?: 'list' | 'content' | 'text';
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/resources/{id}/files';
+};
+
+export type GetResourceFilesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceFilesError = GetResourceFilesErrors[keyof GetResourceFilesErrors];
+
+export type GetResourceFilesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: FileList | FileText;
+};
+
+export type GetResourceFilesResponse = GetResourceFilesResponses[keyof GetResourceFilesResponses];
+
+export type PutResourceFileData = {
+    body: Blob | File;
+    headers: {
+        /**
+         * Optional lowercase content SHA256
+         */
+        'If-Match'?: string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: {
+        path?: string;
+    };
+    url: '/api/v1/resources/{id}/files';
+};
+
+export type PutResourceFileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PutResourceFileError = PutResourceFileErrors[keyof PutResourceFileErrors];
+
+export type PutResourceFileResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: FileWrite;
+};
+
+export type PutResourceFileResponse = PutResourceFileResponses[keyof PutResourceFileResponses];
+
+export type GetResourceManifestData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/manifest';
+};
+
+export type GetResourceManifestErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceManifestError = GetResourceManifestErrors[keyof GetResourceManifestErrors];
+
+export type GetResourceManifestResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ResourceManifest;
+};
+
+export type GetResourceManifestResponse = GetResourceManifestResponses[keyof GetResourceManifestResponses];
+
+export type PutResourceManifestData = {
+    body: ResourceManifest;
+    headers: {
+        'Idempotency-Key': string;
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/manifest';
+};
+
+export type PutResourceManifestErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PutResourceManifestError = PutResourceManifestErrors[keyof PutResourceManifestErrors];
+
+export type PutResourceManifestResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type PutResourceManifestResponse = PutResourceManifestResponses[keyof PutResourceManifestResponses];
+
+export type GetResourceMetricsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/metrics';
+};
+
+export type GetResourceMetricsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceMetricsError = GetResourceMetricsErrors[keyof GetResourceMetricsErrors];
+
+export type GetResourceMetricsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ResourceMetrics;
+};
+
+export type GetResourceMetricsResponse = GetResourceMetricsResponses[keyof GetResourceMetricsResponses];
+
+export type StartResourceData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/start';
+};
+
+export type StartResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type StartResourceError = StartResourceErrors[keyof StartResourceErrors];
+
+export type StartResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type StartResourceResponse = StartResourceResponses[keyof StartResourceResponses];
+
+export type StopResourceData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/stop';
+};
+
+export type StopResourceErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type StopResourceError = StopResourceErrors[keyof StopResourceErrors];
+
+export type StopResourceResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type StopResourceResponse = StopResourceResponses[keyof StopResourceResponses];
+
+export type CreateResourceTerminalData = {
+    body: CreateTerminal;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/terminals';
+};
+
+export type CreateResourceTerminalErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateResourceTerminalError = CreateResourceTerminalErrors[keyof CreateResourceTerminalErrors];
+
+export type CreateResourceTerminalResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: Terminal;
+};
+
+export type CreateResourceTerminalResponse = CreateResourceTerminalResponses[keyof CreateResourceTerminalResponses];
+
+export type ExperimentGetSubmissionData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/submissions/{id}';
+};
+
+export type ExperimentGetSubmissionErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentGetSubmissionError = ExperimentGetSubmissionErrors[keyof ExperimentGetSubmissionErrors];
+
+export type ExperimentGetSubmissionResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentSubmission;
+};
+
+export type ExperimentGetSubmissionResponse = ExperimentGetSubmissionResponses[keyof ExperimentGetSubmissionResponses];
+
+export type ExperimentListAppealsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/submissions/{id}/appeals';
+};
+
+export type ExperimentListAppealsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentListAppealsError = ExperimentListAppealsErrors[keyof ExperimentListAppealsErrors];
+
+export type ExperimentListAppealsResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    200: ExperimentAppealPage;
+};
+
+export type ExperimentListAppealsResponse = ExperimentListAppealsResponses[keyof ExperimentListAppealsResponses];
+
+export type ExperimentAppealData = {
+    body: ExperimentCreateAppeal;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/submissions/{id}/appeals';
+};
+
+export type ExperimentAppealErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ExperimentAppealError = ExperimentAppealErrors[keyof ExperimentAppealErrors];
+
+export type ExperimentAppealResponses = {
+    /**
+     * Authoritative teaching-domain response
+     */
+    201: ExperimentAppeal;
+};
+
+export type ExperimentAppealResponse = ExperimentAppealResponses[keyof ExperimentAppealResponses];
+
+export type GetResourceTerminalData = {
+    body?: never;
+    path: {
+        terminalId: string;
+    };
+    query?: never;
+    url: '/api/v1/terminals/{terminalId}';
+};
+
+export type GetResourceTerminalErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceTerminalError = GetResourceTerminalErrors[keyof GetResourceTerminalErrors];
+
+export type GetResourceTerminalResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Terminal;
+};
+
+export type GetResourceTerminalResponse = GetResourceTerminalResponses[keyof GetResourceTerminalResponses];
 
 export type ListUserOperationsData = {
     body?: never;

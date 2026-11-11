@@ -30,6 +30,9 @@ domains:
       - id: 1
         file: experiment/0001_baseline.sql
         sha256: 2975d1bdd5ebf8d5b6a98fbd2fc73f1b0fa52d45d5ec4500e83c849cadb6323e
+      - id: 2
+        file: experiment/0002_teaching_workflows.sql
+        sha256: 375da4e1af5dfb75fd069915cd50d37f802542a85d6787afcfc9830e8bd3069b
   - name: access
     migrations:
       - id: 1

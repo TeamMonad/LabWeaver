@@ -1,112 +1,351 @@
 //! Teaching, frozen submissions and deterministic evaluation contracts.
+use crate::UtcTimestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-use crate::UtcTimestamp;
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum CourseRole { Teacher, Assistant, Student }
+pub enum CourseRole {
+    Teacher,
+    Assistant,
+    Student,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum AssignmentMode { Individual, Group }
+pub enum AssignmentMode {
+    Individual,
+    Group,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Subject { pub issuer: String, pub subject_id: String }
+pub struct Subject {
+    pub issuer: String,
+    pub subject_id: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateCourse { pub name: String, pub billing_project_id: Uuid }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Course { pub id: Uuid, pub name: String, pub billing_project_id: Uuid, pub created_at: UtcTimestamp }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SetCourseMember { pub issuer: String, pub subject_id: String, pub role: CourseRole }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateGroup { pub name: String, pub project_id: Uuid, pub members: Vec<Subject> }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateExperiment { pub course_id: Option<Uuid>, pub project_id: Uuid, pub title: String }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Experiment { pub id: Uuid, pub course_id: Option<Uuid>, pub project_id: Uuid, pub title: String, pub created_at: UtcTimestamp }
-/// Strictly non-secret native pi defaults. Unknown fields (including apiKey) are rejected.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PiModelSettings { pub provider: Option<String>, pub base_url: Option<String>, pub model: Option<String> }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaskResources { pub cpu: String, pub memory: String, pub gpu: Option<String> }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Grader { pub image: String, pub argv: Vec<String>, pub resources: TaskResources, pub timeout_seconds: u32, pub input_paths: Vec<String>, pub result_path: String }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PublishRelease {
-    pub title: String, pub instructions: String, pub materials: Vec<Uuid>, pub template_version_id: Uuid,
-    pub assignment_mode: AssignmentMode, pub opens_at: UtcTimestamp, pub due_at: UtcTimestamp,
-    pub late_until: Option<UtcTimestamp>, pub pi_enabled: bool, pub pi_model_settings: Option<PiModelSettings>, pub grader: Grader,
+pub struct CreateCourse {
+    pub name: String,
+    pub billing_project_id: Uuid,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Release { pub id: Uuid, pub experiment_id: Uuid, pub version: i64, pub snapshot: PublishRelease, pub created_at: UtcTimestamp }
+pub struct Course {
+    pub id: Uuid,
+    pub name: String,
+    pub billing_project_id: Uuid,
+    pub created_at: UtcTimestamp,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateAssignment { pub release_id: Uuid, pub project_id: Uuid, pub cluster_id: Uuid, pub subject: Option<Subject>, pub group_id: Option<Uuid>, #[serde(default)] pub parameters: BTreeMap<String, serde_json::Value> }
+pub struct SetCourseMember {
+    pub issuer: String,
+    pub subject_id: String,
+    pub role: CourseRole,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PreviewExperiment { pub release_id: Uuid, pub cluster_id: Uuid, #[serde(default)] pub parameters: BTreeMap<String, serde_json::Value> }
+pub struct CreateGroup {
+    pub name: String,
+    pub project_id: Uuid,
+    pub members: Vec<Subject>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateExperiment {
+    pub course_id: Option<Uuid>,
+    pub project_id: Uuid,
+    pub title: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Assignment { pub id: Uuid, pub release_id: Uuid, pub project_id: Uuid, pub cluster_id: Uuid, pub workspace_id: Option<Uuid>, pub preview: bool, pub status: String, pub created_at: UtcTimestamp }
+pub struct Experiment {
+    pub id: Uuid,
+    pub course_id: Option<Uuid>,
+    pub project_id: Uuid,
+    pub title: String,
+    pub created_at: UtcTimestamp,
+}
+/// Strictly non-secret native pi defaults. Unknown fields (including apiKey) are rejected.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateSubmission { pub assignment_id: Uuid, pub resource_id: Uuid, pub paths: Vec<String> }
+pub struct PiModelSettings {
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskResources {
+    pub cpu: String,
+    pub memory: String,
+    pub gpu: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Grader {
+    pub image: String,
+    pub argv: Vec<String>,
+    pub resources: TaskResources,
+    pub timeout_seconds: u32,
+    pub input_paths: Vec<String>,
+    pub result_path: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishRelease {
+    pub title: String,
+    pub instructions: String,
+    pub materials: Vec<Uuid>,
+    pub template_version_id: Uuid,
+    pub assignment_mode: AssignmentMode,
+    pub opens_at: UtcTimestamp,
+    pub due_at: UtcTimestamp,
+    pub late_until: Option<UtcTimestamp>,
+    pub pi_enabled: bool,
+    pub pi_model_settings: Option<PiModelSettings>,
+    pub grader: Grader,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct FrozenFile { pub path: String, pub size: u64, pub sha256: String }
+pub struct Release {
+    pub id: Uuid,
+    pub experiment_id: Uuid,
+    pub version: i64,
+    pub snapshot: PublishRelease,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateAssignment {
+    pub release_id: Uuid,
+    pub project_id: Uuid,
+    pub cluster_id: Uuid,
+    pub subject: Option<Subject>,
+    pub group_id: Option<Uuid>,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, serde_json::Value>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviewExperiment {
+    pub release_id: Uuid,
+    pub cluster_id: Uuid,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, serde_json::Value>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Submission { pub id: Uuid, pub assignment_id: Uuid, pub release_id: Uuid, pub artifact_id: Option<Uuid>, pub manifest: Vec<FrozenFile>, pub late: bool, pub status: String, pub created_at: UtcTimestamp }
+pub struct Assignment {
+    pub id: Uuid,
+    pub release_id: Uuid,
+    pub project_id: Uuid,
+    pub cluster_id: Uuid,
+    pub workspace_id: Option<Uuid>,
+    pub preview: bool,
+    pub status: String,
+    pub created_at: UtcTimestamp,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateEvaluation { pub submission_id: Uuid }
+pub struct CreateSubmission {
+    pub assignment_id: Uuid,
+    pub resource_id: Uuid,
+    pub paths: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenFile {
+    pub artifact_id: Uuid,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Submission {
+    pub id: Uuid,
+    pub assignment_id: Uuid,
+    pub release_id: Uuid,
+    pub artifact_id: Option<Uuid>,
+    pub manifest: Vec<FrozenFile>,
+    pub late: bool,
+    pub status: String,
+    pub created_at: UtcTimestamp,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Regrade { pub target_release_id: Option<Uuid> }
+pub struct CreateEvaluation {
+    pub submission_id: Uuid,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Regrade {
+    pub target_release_id: Option<Uuid>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Verdict { Accepted, WrongAnswer, Partial, RuntimeError }
+pub enum Verdict {
+    Accepted,
+    WrongAnswer,
+    Partial,
+    RuntimeError,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum TestStatus { Passed, Failed, Skipped }
+pub enum TestStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
 /// Exact decimal strings; the evaluator, never the platform or an LLM, determines scores.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Score { pub earned: String, pub max: String }
+pub struct Score {
+    #[schemars(extend("pattern" = "^(0|[1-9][0-9]*)(\\.[0-9]{1,6})?$"))]
+    pub earned: String,
+    #[schemars(extend("pattern" = "^(0|[1-9][0-9]*)(\\.[0-9]{1,6})?$"))]
+    pub max: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TestResult { pub name: String, pub status: TestStatus, pub feedback: Option<String> }
+pub struct TestResult {
+    pub name: String,
+    pub status: TestStatus,
+    pub feedback: Option<String>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResultArtifact { pub path: String, pub media_type: String }
+pub struct ResultArtifact {
+    pub path: String,
+    pub media_type: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvaluationResult { pub version: String, pub verdict: Verdict, pub score: Score, pub tests: Vec<TestResult>, pub artifacts: Vec<ResultArtifact>, pub feedback: String }
+pub struct EvaluationResult {
+    #[schemars(extend("const" = "1"))]
+    pub version: String,
+    pub verdict: Verdict,
+    pub score: Score,
+    pub tests: Vec<TestResult>,
+    pub artifacts: Vec<ResultArtifact>,
+    pub feedback: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Evaluation { pub id: Uuid, pub submission_id: Uuid, pub source_release_id: Uuid, pub target_release_id: Uuid, pub resource_id: Option<Uuid>, pub status: String, pub diagnostic_code: Option<String>, pub result: Option<EvaluationResult>, pub created_at: UtcTimestamp }
+pub struct Evaluation {
+    pub id: Uuid,
+    pub submission_id: Uuid,
+    pub source_release_id: Uuid,
+    pub target_release_id: Uuid,
+    pub resource_id: Option<Uuid>,
+    pub status: String,
+    pub diagnostic_code: Option<String>,
+    pub result: Option<EvaluationResult>,
+    pub created_at: UtcTimestamp,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AdjustGrade { pub earned: String, pub reason: String }
+pub struct AdjustGrade {
+    pub earned: String,
+    pub reason: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateAppeal { pub request: String }
+pub struct CreateAppeal {
+    pub request: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResolveAppeal { pub response: String, pub regrade: bool, pub target_release_id: Option<Uuid> }
+pub struct ResolveAppeal {
+    pub response: String,
+    pub regrade: bool,
+    pub target_release_id: Option<Uuid>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Grade { pub assignment_id: Uuid, pub submission_id: Option<Uuid>, pub attempt_id: Option<Uuid>, pub score: Option<Score>, pub adjustment_id: Option<Uuid>, pub superseded_adjustment_ids: Vec<Uuid>, pub pending: bool }
+pub struct Grade {
+    pub assignment_id: Uuid,
+    pub submission_id: Option<Uuid>,
+    pub attempt_id: Option<Uuid>,
+    pub score: Option<Score>,
+    pub adjustment_id: Option<Uuid>,
+    pub superseded_adjustment_ids: Vec<Uuid>,
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseMember {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub issuer: String,
+    pub subject_id: String,
+    pub role: CourseRole,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+    pub members: Vec<Subject>,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeAdjustment {
+    pub id: Uuid,
+    pub attempt_id: Uuid,
+    pub earned: String,
+    pub reason: String,
+    pub actor: String,
+    pub actor_issuer: String,
+    pub previous_grade: Score,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Appeal {
+    pub id: Uuid,
+    pub submission_id: Uuid,
+    pub actor: String,
+    pub actor_issuer: String,
+    pub status: String,
+    pub request: String,
+    pub response: Option<String>,
+    pub regrade_attempt_id: Option<Uuid>,
+    pub resolved_by: Option<String>,
+    pub resolved_issuer: Option<String>,
+    pub resolved_at: Option<UtcTimestamp>,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Accepted {
+    pub operation_id: Uuid,
+    pub status: String,
+    pub status_url: String,
+    pub object_id: Uuid,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub operation_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub billing_project_id: Option<Uuid>,
+    pub scope: serde_json::Value,
+    pub actor: String,
+    pub actor_issuer: String,
+    pub client_id: String,
+    pub object_id: Uuid,
+    pub action: String,
+    pub status: crate::platform::OperationStatus,
+    pub result: Option<serde_json::Value>,
+    pub intent: Option<serde_json::Value>,
+    pub created_at: UtcTimestamp,
+}

@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 auth = { path = "../../crates/auth" }
+resource-client = { path = "../../crates/resource-client" }
 contracts = { path = "../../crates/contracts" }
 persistence = { path = "../../crates/persistence" }
 telemetry = { path = "../../crates/telemetry" }
@@ -31,6 +32,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+futures-util.workspace = true
 
 [lints]
 workspace = true

@@ -381,7 +381,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if route.id == "streamResourceExecutionEvents" {
             parameters.push(query("after", json!({"type":"string"})));
             parameters
-                .push(json!({"name":"Last-Event-ID","in":"header","schema":{"type":"string"}}));
+                .push(json!({"name":"Last-Event-ID","in":"header","required":false,"schema":{"type":"string"}}));
         }
         if ["getResourceFiles", "putResourceFile"].contains(&route.id) {
             parameters.push(query("path", json!({"type":"string"})));
@@ -396,7 +396,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                     json!({"type":"integer","minimum":1,"maximum":200,"default":50}),
                 ));
             } else {
-                parameters.push(json!({"name":"If-Match","in":"header","schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
+                parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
             }
         }
         if route.method != "get" && !route.internal {

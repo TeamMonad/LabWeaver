@@ -1,5 +1,13 @@
 -- Additive teaching-domain behavior; never clear deployed V0 data.
+ALTER TABLE experiment.operations ADD COLUMN scope jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE experiment.operations ADD COLUMN billing_project_id uuid REFERENCES platform.projects(id);
 ALTER TABLE experiment.courses ADD COLUMN revision bigint NOT NULL DEFAULT 1;
+ALTER TABLE experiment.course_memberships ADD COLUMN created_at timestamptz(3) NOT NULL DEFAULT now();
+ALTER TABLE experiment.grade_adjustments ADD COLUMN actor_issuer text NOT NULL DEFAULT '';
+ALTER TABLE experiment.appeals ADD COLUMN actor_issuer text NOT NULL DEFAULT '';
+ALTER TABLE experiment.appeals ADD COLUMN resolved_by text;
+ALTER TABLE experiment.appeals ADD COLUMN resolved_issuer text;
+ALTER TABLE experiment.appeals ADD COLUMN resolved_at timestamptz(3);
 ALTER TABLE experiment.groups ADD COLUMN created_at timestamptz(3) NOT NULL DEFAULT now();
 CREATE TABLE experiment.group_members(group_id uuid NOT NULL REFERENCES experiment.groups(id),issuer text NOT NULL,subject_id text NOT NULL,PRIMARY KEY(group_id,issuer,subject_id));
 ALTER TABLE experiment.assignments ADD COLUMN cluster_id uuid;
@@ -10,6 +18,7 @@ ALTER TABLE experiment.assignments ADD COLUMN preview boolean NOT NULL DEFAULT f
 ALTER TABLE experiment.assignments ADD COLUMN expires_at timestamptz;
 ALTER TABLE experiment.assignments ADD COLUMN status text NOT NULL DEFAULT 'creating';
 ALTER TABLE experiment.assignments ADD COLUMN request jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE experiment.assignments ADD COLUMN billing_project_id uuid REFERENCES platform.projects(id);
 CREATE UNIQUE INDEX assignments_personal ON experiment.assignments(release_id,subject_issuer,subject_id) WHERE NOT preview AND group_id IS NULL;
 CREATE UNIQUE INDEX assignments_group ON experiment.assignments(release_id,group_id) WHERE NOT preview AND group_id IS NOT NULL;
 ALTER TABLE experiment.submissions ALTER COLUMN artifact_id DROP NOT NULL;
