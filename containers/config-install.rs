@@ -1,6 +1,10 @@
 //! Copy projected configuration into process-owned 0600 files for strict secret readers.
-use std::{fs, io, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{fs, io, os::unix::fs::{DirBuilderExt, OpenOptionsExt}, path::Path};
 fn main() -> io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervisor-credentials")) {
+        fs::DirBuilder::new().recursive(true).mode(0o700)
+            .create("/var/lib/labweaver/supervisor-credentials")?;
+    }
     let destination = Path::new("/etc/labweaver");
     for entry in fs::read_dir("/run/config-source")? {
         let entry = entry?;

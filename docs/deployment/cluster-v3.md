@@ -372,3 +372,10 @@ dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 -I deploy/cluster
 手写脚本留在下载目录外。绝不从下载目录启动解释器/构建工具。读取下载内容的
 Python 使用 `python3 -I`，只有受信任的仓库 helper 目录被显式加入导入路径；
 CLI 每次下载也使用独立目录，不把工件、脚本或输入 CSV 混在同一目录。
+
+Supervisor 的配置 init container 还挂载其私有 PVC，以同一非 root UID 创建
+`/var/lib/labweaver/supervisor-credentials`（0700），然后才启动服务。不会因目录缺失
+而放宽服务权限校验，也不会 chmod/接管已存在的其他目录。应用启动故障可通过
+`python3 -I deploy/cluster-job-diagnostics.py --stage dev --pod <actual-pod-name>
+--output-dir <protected-directory>` 获取保护日志；脱敏副本覆盖该 Pod 挂载/引用的
+真实 stage Secret 值，终端只显示对象身份和日志 locator。

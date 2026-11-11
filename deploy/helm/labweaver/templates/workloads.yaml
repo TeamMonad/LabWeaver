@@ -34,11 +34,14 @@ spec:
       initContainers:
         - name: configuration
           image: {{ $image | quote }}
-          command: ["/usr/local/bin/lw-config-install"]
+          command: ["/usr/local/bin/lw-config-install"{{ if eq $name "supervisor-service" }}, "--supervisor-credentials"{{ end }}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:
             - {name: configuration-source, mountPath: /run/config-source, readOnly: true}
             - {name: configuration, mountPath: /etc/labweaver}
+            {{- if eq $name "supervisor-service" }}
+            - {name: supervisor-private, mountPath: /var/lib/labweaver}
+            {{- end }}
       {{- end }}
       containers:
         - name: service
