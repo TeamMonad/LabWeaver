@@ -1,0 +1,80 @@
+---
+# Run explicitly from bootstrap after shared operators. This playbook installs
+# shared Kueue once and reconciles only the requested stage's quota objects.
+- name: Install digest-locked Kueue and stage queues
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    versions: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../versions.lock.yml') | from_yaml }}"
+  tasks:
+    - name: Validate explicit stage and capacity inputs
+      ansible.builtin.assert:
+        that:
+          - stage in ['dev', 'test', 'prod']
+          - lookup('ansible.builtin.env', 'KUBECONFIG') | length > 0
+          - kueue_cpu_quota is defined
+          - kueue_memory_quota is defined
+          - kueue_node_labels is defined
+          - kueue_node_labels | length > 0
+          - kueue_gpu_flavors | default([]) is sequence
+    - name: Create temporary installation directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: lw-kueue-
+      register: kueue_tmp
+    - name: Verify and apply upstream installation
+      block:
+        - name: Download checksum-verified release
+          ansible.builtin.get_url:
+            url: "{{ versions.kueue.manifest_url }}"
+            checksum: "sha256:{{ versions.kueue.manifest_sha256 }}"
+            dest: "{{ kueue_tmp.path }}/upstream.yaml"
+            mode: '0600'
+        - name: Load verified objects
+          ansible.builtin.set_fact:
+            kueue_documents: "{{ lookup('ansible.builtin.file', kueue_tmp.path + '/upstream.yaml') | from_yaml_all | select | list }}"
+        - name: Apply upstream objects except unpinned controller Deployment
+          kubernetes.core.k8s:
+            state: present
+            apply: true
+            server_side_apply:
+              field_manager: labweaver-kueue-bootstrap
+            definition: "{{ item }}"
+          loop: "{{ kueue_documents | rejectattr('kind', 'equalto', 'Deployment') | list }}"
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+        - name: Install controller with exact image
+          kubernetes.core.k8s:
+            state: present
+            apply: true
+            server_side_apply:
+              field_manager: labweaver-kueue-bootstrap
+            definition: "{{ item | combine({'spec': {'template': {'spec': {'containers': [item.spec.template.spec.containers[0] | combine({'image': versions.kueue.image})]}}}}, recursive=True) }}"
+          loop: "{{ kueue_documents | selectattr('kind', 'equalto', 'Deployment') | list }}"
+          loop_control:
+            label: "{{ item.metadata.name }}"
+        - name: Wait for controller and webhook readiness
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: kueue-controller-manager
+            namespace: kueue-system
+            wait: true
+            wait_condition:
+              type: Available
+              status: 'True'
+            wait_timeout: 300
+        - name: Apply stage ResourceFlavors and ClusterQueue
+          kubernetes.core.k8s:
+            state: present
+            apply: true
+            server_side_apply:
+              field_manager: labweaver-kueue-bootstrap
+            definition: "{{ lookup('ansible.builtin.template', playbook_dir + '/../templates/v3-kueue-stage.yaml.j2') | from_yaml_all | select | list }}"
+      always:
+        - name: Remove exact temporary directory
+          ansible.builtin.file:
+            path: "{{ kueue_tmp.path }}"
+            state: absent
