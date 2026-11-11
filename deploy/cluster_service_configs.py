@@ -1,0 +1,81 @@
+"""Render protected V0 startup files from the deployed stage and immutable image receipt."""
+import base64
+import ipaddress
+import json
+from pathlib import Path
+import secrets
+import time
+import urllib.parse
+import uuid
+
+import yaml
+
+
+def render(root, stage, private, config, get, kubectl, save):
+    ns = 'lw-' + stage
+    profile = yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text())
+    manifest = json.loads((root / '.tmp/cluster' / stage / 'digests.json').read_text())
+    image = manifest['images']['python-data']
+    if manifest['stage'] != stage or not image.startswith('harbor.labweaver.2018wzh.top/labweaver/python-data@sha256:'):
+        raise ValueError('stage runtime image digest receipt required')
+    account = json.loads((private / ('v3-' + stage + '.json')).read_text())
+    clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())
+    identity_path = private / ('service-identity-' + stage + '.json')
+    if identity_path.exists():
+        identity = json.loads(identity_path.read_text())
+    else:
+        # UUIDv7 timestamp + version/variant + cryptographically random remaining bits.
+        value = (int(time.time() * 1000) << 80) | (7 << 76) | (secrets.randbits(12) << 64) | (2 << 62) | secrets.randbits(62)
+        identity = {'clusterId': str(uuid.UUID(int=value)), 'sessionKey': 'v1:' + secrets.token_urlsafe(32)}
+        save(identity_path, identity)
+    base = '/etc/labweaver/'
+    issuer = profile['issuer']
+    portal = 'https://' + profile['portalHostname']
+    service_url = lambda name: 'https://' + name + '.' + ns + '.svc:8443/'
+    if 'credentialKey' not in identity:
+        identity['credentialKey'] = 'v1:' + secrets.token_urlsafe(32)
+        save(identity_path, identity)
+    interactive = ['labweaver-web', 'labweaver-cli', 'labweaver-pi']
+    if stage != 'prod':
+        interactive.append('labweaver-verification')
+    stage_ca = base64.b64decode(get('secret', 'stage-ca', ns)['data']['tls.crt']).decode()
+    trust = Path('/etc/ssl/certs/ca-certificates.crt').read_text() + '\n' + stage_ca
+    kubeadm = yaml.safe_load(get('configmap', 'kubeadm-config', 'kube-system')['data']['ClusterConfiguration'])
+    cilium = get('configmap', 'cilium-config', 'kube-system')['data']
+    nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
+    node_cidrs = sorted({str(ipaddress.ip_network(a['address'] + ('/32' if ':' not in a['address'] else '/128'))) for n in nodes for a in n['status']['addresses'] if a['type'] == 'InternalIP'})
+    node_cidrs.append('49.52.27.0/24')
+    network = {'pod_cidrs': list(dict.fromkeys([kubeadm['networking']['podSubnet'], *cilium['cluster-pool-ipv4-cidr'].split(',')])), 'service_cidrs': kubeadm['networking']['serviceSubnet'].split(','), 'node_cidrs': node_cidrs, 'dns_namespace': 'kube-system', 'dns_service': 'kube-dns'}
+    runtime = get('runtimeclass', 'labweaver-sandbox')
+    selector = runtime['scheduling']['nodeSelector']
+    kubeconfig = {'apiVersion': 'v1', 'kind': 'Config', 'current-context': 'stage', 'clusters': [{'name': 'stage', 'cluster': {'server': 'https://kubernetes.default.svc:443', 'certificate-authority': '/run/kubernetes/ca.crt'}}], 'contexts': [{'name': 'stage', 'context': {'cluster': 'stage', 'user': 'worker', 'namespace': ns}}], 'users': [{'name': 'worker', 'user': {'tokenFile': '/run/kubernetes/token'}}]}
+    sources = {}
+    for service, domain in [('resource-service', 'resource'), ('resource-worker', 'resource'), ('sandbox-service', 'sandbox'), ('supervisor-service', 'platform'), ('access-gateway', 'access')]:
+        name = service.removesuffix('-service') if service != 'resource-worker' else 'resource'
+        outgoing = 'labweaver-' + name
+        database = 'postgresql://lw_' + domain + '_runtime:' + urllib.parse.quote(account['roles']['lw_' + domain + '_runtime'], safe='') + '@business-db-rw.' + ns + '.svc:5432/labweaver?sslmode=verify-full&sslrootcert=/run/database/ca.crt'
+        files = {'database-url': database, 'service-client-secret': clients[outgoing], 'ca.pem': trust}
+        settings = {'bindAddress': '0.0.0.0:8443', 'issuer': issuer, 'allowedClientIds': interactive, 'jwtAlgorithms': ['RS256'], 'caSecretRef': base + 'ca.pem', 'certificateSecretRef': '/run/tls/tls.crt', 'privateKeySecretRef': '/run/tls/tls.key', 'databaseUrlSecretRef': base + 'database-url', 'migrationsRoot': '/workspace/migrations'}
+        if domain == 'resource':
+            files.update({'kubeconfig': yaml.safe_dump(kubeconfig), 's3-access-key': account['s3Access'], 's3-secret-key': account['s3Secret']})
+            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'], 'gatewayClientIds': ['labweaver-access-gateway'], 'supervisorBase': service_url('supervisor-service'), 'scenarios': {'labweaver-sandbox': {'ownerService': 'sandbox', 'baseUrl': service_url('sandbox-service'), 'audience': 'labweaver-sandbox', 'operationPath': '/api/v1/sandboxes/operations/'}}, 'stage': stage, 'clusterId': identity['clusterId'], 'kubeconfigSecretRef': base + 'kubeconfig', 'apiServer': 'https://kubernetes.default.svc:443', 'accessBaseUrl': portal, 'defaultProfile': {'name': 'python-data', 'image_digest': image, 'cpu': '1', 'memory': '2Gi', 'disk_gib': 5, 'storage_class': 'nfs-rwx', 'runtime_class': 'labweaver-sandbox', 'runtime_node_selector': selector, 'egress_extra': [], 'max_timeout_seconds': 3600}, 'network': network, 'projectLimits': {'cpu': '8', 'memory': '16Gi', 'storage': '100Gi', 'pods': 10, 'claims': 10}, 'platformEndpoints': [], 'volumeStorageClass': 'nfs-rwx', 'stagingDirectory': '/tmp/artifact-staging', 'prometheusBase': 'http://monitoring-kube-prometheus-prometheus.lw-monitoring.svc:9090/', 's3': {'binding': ns + '-artifacts', 'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': 'artifacts', 'region': 'us-east-1', 'objectPrefix': 'resources/', 'uploadTtlSeconds': 300, 'maxObjectBytes': 1073741824, 'forcePathStyle': True, 'caBundleFile': base + 'ca.pem'}, 's3AccessKeySecretRef': base + 's3-access-key', 's3SecretKeySecretRef': base + 's3-secret-key'})
+            settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
+        elif domain == 'sandbox':
+            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'defaultClusterId': identity['clusterId'], 'pythonDataImageDigest': image})
+        elif domain == 'platform':
+            files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
+            settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'keycloakAdminBase': 'https://keycloak.labweaver.2018wzh.top/admin/realms/' + ns + '/', 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
+            directory = json.loads((private / ('directory-client-' + stage + '.json')).read_text())
+            files['directory-client-secret'] = directory['clientSecret']
+            files['credential-keyring'] = identity['credentialKey']
+            settings.update({'directoryClientId': directory['clientId'], 'directorySecretRef': base + 'directory-client-secret', 'credentialKeyringSecretRef': base + 'credential-keyring', 'activeCredentialKeyId': 'v1'})
+        else:
+            files.update({'browser-client-secret': clients['labweaver-web'], 'session-keyring': identity['sessionKey']})
+            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', ['/api/v1/projects', '/api/v1/admin/clients']), ('resource-service', 'labweaver-resource', ['/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts']), ('sandbox-service', 'labweaver-sandbox', ['/api/v1/sandboxes', '/api/v1/sandbox-profiles', '/mcp/sandbox', '/.well-known/oauth-protected-resource'])]]})
+            settings['web'] = {'upstream': 'https://web.' + ns + '.svc:8080/', 'caFile': base + 'ca.pem'}
+            settings['routes'][0]['prefixes'].append('/api/v1/directory')
+        files['config.yaml'] = yaml.safe_dump(settings, sort_keys=False)
+        path = private / (service + '-' + stage + '-config.json')
+        save(path, files)
+        sources[service] = files
+    return sources

@@ -20,8 +20,8 @@ spec:
         labweaver.io/runtime-config-sha256: {{ dict "features" $.Values.features | toJson | sha256sum | quote }}
         {{- end }}
     spec:
-      serviceAccountName: {{ if eq $name "resource-worker" }}resource-worker{{ else }}{{ $name }}{{ end }}
-      automountServiceAccountToken: {{ eq $name "resource-worker" }}
+      serviceAccountName: {{ if or (eq $name "resource-worker") (eq $name "resource-service") }}resource-worker{{ else }}{{ $name }}{{ end }}
+      automountServiceAccountToken: false
       imagePullSecrets: [{name: harbor-pull}]
       nodeSelector: {labweaver.io/worker: "true"}
       topologySpreadConstraints:
@@ -30,6 +30,16 @@ spec:
           whenUnsatisfiable: DoNotSchedule
           labelSelector: {matchLabels: {app: {{ $name }}}}
       securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, fsGroupChangePolicy: OnRootMismatch, seccompProfile: {type: RuntimeDefault}}
+      {{- if ne $name "web" }}
+      initContainers:
+        - name: configuration
+          image: {{ $image | quote }}
+          command: ["/usr/local/bin/lw-config-install"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: configuration-source, mountPath: /run/config-source, readOnly: true}
+            - {name: configuration, mountPath: /etc/labweaver}
+      {{- end }}
       containers:
         - name: service
           image: {{ $image | quote }}
@@ -37,7 +47,11 @@ spec:
           args: ["--mode", {{ $service.role | quote }}]
           {{- end }}
           ports: [{name: service, containerPort: {{ $service.port }}}]
-          readinessProbe: {tcpSocket: {port: service}, initialDelaySeconds: 3}
+          {{- if ne $name "resource-worker" }}
+          readinessProbe:
+            httpGet: {path: {{ if eq $name "web" }}/health/ready{{ else }}/readyz{{ end }}, port: service, scheme: HTTPS}
+            initialDelaySeconds: 3
+          {{- end }}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "2", memory: 2Gi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           env:
@@ -49,6 +63,13 @@ spec:
             - {name: LABWEAVER_SERVER_KEY_PATH, value: /run/tls/tls.key}
             - {name: LABWEAVER_SERVICE_CA_PATH, value: /run/tls/ca.crt}
             - {name: LABWEAVER_CONFIG_FILE, value: /etc/labweaver/config.yaml}
+            {{- if or (eq $name "resource-service") (eq $name "resource-worker") }}
+            - {name: LABWEAVER_RESOURCE_CONFIG, value: /etc/labweaver/config.yaml}
+            {{- else if eq $name "access-gateway" }}
+            - {name: LABWEAVER_GATEWAY_CONFIG, value: /etc/labweaver/config.yaml}
+            {{- else if ne $name "web" }}
+            - {name: {{ printf "LABWEAVER_%s_CONFIG" ($name | trimSuffix "-service" | upper) }}, value: /etc/labweaver/config.yaml}
+            {{- end }}
             {{- if eq $name "resource-worker" }}
             - {name: LABWEAVER_LEADER_ELECTION_LEASE, value: resource-worker}
             - {name: LABWEAVER_LEADER_ELECTION_NAMESPACE, value: {{ $.Release.Namespace | quote }}}
@@ -65,10 +86,14 @@ spec:
             {{- end }}
             - {name: tmp, mountPath: /tmp}
             {{- if eq $name "web" }}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
             - {name: runtime-config, mountPath: /usr/share/nginx/html/runtime-config.json, subPath: runtime-config.json, readOnly: true}
             {{- end }}
             {{- if ne $name "web" }}
             - {name: database-ca, mountPath: /run/database, readOnly: true}
+            {{- end }}
+            {{- if or (eq $name "resource-worker") (eq $name "resource-service") }}
+            - {name: kubernetes-identity, mountPath: /run/kubernetes, readOnly: true}
             {{- end }}
             {{- if eq $name "supervisor-service" }}
             - {name: supervisor-private, mountPath: /var/lib/labweaver}
@@ -78,14 +103,24 @@ spec:
         - name: tls
           secret:
             secretName: {{ if eq $name "access-gateway" }}{{ $.Values.gatewayTlsSecretName }}{{ else }}{{ $name }}-tls{{ end }}
-        - {name: configuration, secret: {secretName: {{ $name }}-configuration}}
+        - {name: configuration-source, secret: {secretName: {{ $name }}-configuration, defaultMode: 0440}}
+        - {name: configuration, emptyDir: {medium: Memory}}
         {{- end }}
         {{- if eq $name "web" }}
+        - {name: tls, secret: {secretName: web-tls, defaultMode: 0440}}
         - {name: runtime-config, configMap: {name: web-runtime-config}}
         {{- end }}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
         {{- if ne $name "web" }}
         - {name: database-ca, secret: {secretName: lw-database-ca}}
+        {{- end }}
+        {{- if or (eq $name "resource-worker") (eq $name "resource-service") }}
+        - name: kubernetes-identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
         {{- end }}
         {{- if eq $name "supervisor-service" }}
         - {name: supervisor-private, persistentVolumeClaim: {claimName: supervisor-private}}
@@ -114,7 +149,7 @@ metadata: {name: web-runtime-config}
 data:
   runtime-config.json: {{ dict "features" $.Values.features | toJson | quote }}
 {{- end }}
-{{- if and (ne $name "web") (ne $name "access-gateway") }}
+{{- if ne $name "access-gateway" }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate

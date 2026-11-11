@@ -18,8 +18,6 @@ const COMPONENTS: &[&str] = &[
     "resource-service",
     "sandbox-service",
     "supervisor-service",
-    "workspace-service",
-    "experiment-service",
     "access-gateway",
     "web",
     "test-runner",
@@ -106,6 +104,8 @@ pub(crate) enum ClusterCommand {
     Build {
         #[arg(long)]
         stage: Stage,
+        #[arg(long, default_value = "sandbox")]
+        features: Features,
     },
     /// Install stage dependencies, run one migration Job, then deploy recorded digests.
     Apply {
@@ -150,15 +150,16 @@ impl DigestManifest {
         if self.schema_version != 1
             || self.source_commit.len() != 40
             || !hex(&self.source_commit)
-            || self.images.len() != COMPONENTS.len()
+            || !COMPONENTS.iter().all(|component| self.images.contains_key(*component))
         {
             return Err(invalid("invalid digest manifest identity/components"));
         }
-        for component in COMPONENTS {
-            let reference = self
-                .images
-                .get(*component)
-                .ok_or_else(|| invalid("missing image component"))?;
+        for (component, reference) in &self.images {
+            if !COMPONENTS.contains(&component.as_str())
+                && !["workspace-service", "experiment-service"].contains(&component.as_str())
+            {
+                return Err(invalid("unknown image component"));
+            }
             let prefix = format!("{REGISTRY}/labweaver/{component}@sha256:");
             let digest = reference
                 .strip_prefix(&prefix)
@@ -205,6 +206,23 @@ fn run_command(command: &mut Command) -> Result<String, AppError> {
     if !output.status.success() {
         // Commands with credentials use stdin/files, never arguments. Do not echo subprocess output:
         // dependency diagnostics may contain credentials even when their argv does not.
+        if let Ok(directory) = std::env::var("LABWEAVER_CLUSTER_DIAGNOSTICS_DIR") {
+            use std::os::unix::fs::OpenOptionsExt;
+            let directory = Path::new(&directory);
+            use std::os::unix::fs::PermissionsExt;
+            if directory.is_absolute()
+                && !directory.starts_with(repository_root())
+                && fs::symlink_metadata(directory)
+                    .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
+            {
+                let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io)?.as_nanos();
+                let path = directory.join(format!("command-{stamp}.log"));
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(io)?;
+                file.write_all(&output.stdout).map_err(io)?;
+                file.write_all(&output.stderr).map_err(io)?;
+                eprintln!("Protected command diagnostics: {}", path.display());
+            }
+        }
         return Err(AppError::ExternalCommand {
             role: "cluster subprocess",
             code: output.status.code(),
@@ -313,7 +331,7 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     run_command(&mut c)?;
     Ok(())
 }
-fn build(root: &Path, stage: Stage) -> Result<(), AppError> {
+fn build(root: &Path, stage: Stage, features: Features) -> Result<(), AppError> {
     let versions = lock(root)?;
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
@@ -345,23 +363,26 @@ fn build(root: &Path, stage: Stage) -> Result<(), AppError> {
         .map_err(io)?
         .as_nanos();
     let builder = format!("lw-v3-{}-{epoch}", stage.name());
-    run_command(command(root, "docker").args([
-        "buildx",
-        "create",
-        "--name",
-        &builder,
-        "--driver",
-        "docker-container",
-        "--driver-opt",
-        &format!(
-            "image={}",
-            locked(&versions, &["platform_images", "buildkit_image"])?
-        ),
-    ]))?;
+    let mut create = command(root, "docker");
+    create.args([
+        "buildx", "create", "--name", &builder, "--driver", "docker-container",
+        "--driver-opt", &format!("image={}", locked(&versions, &["platform_images", "buildkit_image"])?),
+        "--driver-opt", "network=host",
+    ]);
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+        if let Ok(value) = std::env::var(name) {
+            create.args(["--driver-opt", &format!("\"env.{name}={}\"", value.replace('"', "\"\""))]);
+        }
+    }
+    run_command(&mut create)?;
     let result = (|| {
         let mut images = BTreeMap::new();
         fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
-        for component in COMPONENTS {
+        let mut components = COMPONENTS.to_vec();
+        if matches!(features, Features::Full) {
+            components.extend(["workspace-service", "experiment-service"]);
+        }
+        for component in &components {
             let target = match *component {
                 "web" => "web",
                 "test-runner" => "test-runner",
@@ -425,6 +446,11 @@ fn build(root: &Path, stage: Stage) -> Result<(), AppError> {
                 ("SOURCE_COMMIT", &commit),
             ] {
                 c.args(["--build-arg", &format!("{name}={value}")]);
+            }
+            for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+                if let Ok(value) = std::env::var(name) {
+                    c.args(["--build-arg", &format!("{name}={value}")]);
+                }
             }
             c.arg(".");
             run_command(&mut c)?;
@@ -504,10 +530,17 @@ fn apply(
     if manifest.stage != stage {
         return Err(invalid("apply stage mismatch"));
     }
+    if matches!(features, Features::Full)
+        && !["workspace-service", "experiment-service"].iter().all(|name| manifest.images.contains_key(*name))
+    {
+        return Err(invalid("full apply requires cluster build --features full"));
+    }
     let values = state_dir(root, stage).join("release-values.json");
     fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
     fs::write(&values, serde_json::to_vec_pretty(&json!({"images":manifest.images, "features":features.name(), "sourceCommit":manifest.source_commit})).map_err(io)?).map_err(io)?;
+    template_step(root, stage, "s3")?;
     helm(root, stage, "labweaver-foundation", None)?;
+    template_step(root, stage, "s3-cors")?;
     run_command(command(root, "python3").args([
         "deploy/cluster-bootstrap.py",
         "service-configs",
@@ -708,11 +741,11 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
     let root = repository_root();
     match workflow {
         ClusterCommand::Bootstrap { stage } => bootstrap(&root, stage),
-        ClusterCommand::Build { stage } => {
+        ClusterCommand::Build { stage, features } => {
             if stage == Stage::Prod {
                 return Err(invalid("production only receives promoted digests"));
             }
-            build(&root, stage)
+            build(&root, stage, features)
         }
         ClusterCommand::Apply { stage, features } => {
             apply(&root, stage, features, &load_manifest(&root, stage)?)

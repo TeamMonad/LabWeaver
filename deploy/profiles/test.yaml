@@ -7,7 +7,7 @@ runtimeBaseHostname: test.runtime.labweaver.2018wzh.top
 gatewayTlsSecretName: access-gateway-public-tls
 issuer: https://keycloak.labweaver.2018wzh.top/realms/lw-test
 postgres: {enabled: true, instances: 1, storageClass: local-path, size: 20Gi}
-minio: {enabled: true, storageClass: nfs-rwx, size: 100Gi}
+minio: {enabled: true, storageClass: nfs-rwx, size: 100Gi, publicHostname: s3.test.labweaver.2018wzh.top}
 identity: {enabled: false}
 registry: {enabled: false}
 billingSeedEnabled: false

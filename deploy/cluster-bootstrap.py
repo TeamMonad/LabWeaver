@@ -32,7 +32,7 @@ REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs'))
+parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -235,6 +235,73 @@ def public_issuer(ns):
     apply({'apiVersion': issuer['apiVersion'], 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': ns, 'annotations': {'labweaver.io/solver-config-sha256': hashlib.sha256(token.encode()).hexdigest()}}, 'spec': issuer['spec']})
     wait('issuer', 'public-acme', ns, timeout='2m')
 
+def public_dns(hostnames):
+    token = private_file(config['cloudflareTokenFile']).read_text().strip()
+    if '=' in token:
+        pairs = dict(line.split('=', 1) for line in token.splitlines() if line and not line.startswith('#') and '=' in line)
+        token = pairs['CLOUDFLARE_API_TOKEN'].strip().strip('\"\'')
+    if not token or not config.get('acmeEmail'):
+        raise ValueError('valid DNS-01 credential and ACME email are required; no TLS downgrade')
+    zones = http('https://api.cloudflare.com/client/v4/zones?name=2018wzh.top', token=token)
+    if not zones.get('success') or len(zones['result']) != 1:
+        raise ValueError('exactly one authorized Cloudflare zone is required')
+    dns_api = 'https://api.cloudflare.com/client/v4/zones/' + zones['result'][0]['id'] + '/dns_records'
+    for hostname in hostnames:
+        records = http(dns_api + '?name=' + urllib.parse.quote(hostname), token=token)
+        if not records.get('success') or len(records['result']) > 1:
+            raise ValueError('ambiguous public DNS record; operator diagnosis required')
+        record = {'type': 'A', 'name': hostname, 'content': '49.52.27.63', 'ttl': 300, 'proxied': False}
+        if records['result']:
+            existing = records['result'][0]
+            if any(existing.get(k) != v for k, v in record.items()):
+                if not http(dns_api + '/' + existing['id'], 'PUT', record, token=token).get('success'):
+                    raise ValueError('Cloudflare DNS update failed')
+        elif not http(dns_api, 'POST', record, token=token).get('success'):
+            raise ValueError('Cloudflare DNS creation failed')
+    return token
+
+def public_s3():
+    profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+    hostname = profile['minio']['publicHostname']
+    public_dns([hostname])
+    public_issuer(NS)
+    cert('minio-public', NS, [hostname], 'public-acme')
+    gateway = get('gateway', 'labweaver-public', 'lw-ingress')
+    listener = {'name': 's3-' + STAGE + '-tls', 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'Selector', 'selector': {'matchLabels': {'kubernetes.io/metadata.name': NS}}}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}}
+    gateway['spec']['listeners'] = [item for item in gateway['spec']['listeners'] if item['name'] != listener['name']] + [listener]
+    apply({'apiVersion': gateway['apiVersion'], 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': gateway['spec']})
+    wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
+    route('s3-' + STAGE, NS, hostname, 'minio', 9000)
+
+def directory_client():
+    token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
+    admin_url = IDENTITY + '/admin/realms/' + NS
+    client_id = 'labweaver-supervisor-directory'
+    found = http(admin_url + '/clients?clientId=' + client_id, token=token)
+    definition = {'clientId': client_id, 'enabled': True, 'protocol': 'openid-connect', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': False, 'fullScopeAllowed': False, 'defaultClientScopes': [], 'attributes': {'labweaver-managed-by': 'v3-directory'}, 'protocolMappers': [{'name': 'realm-management-audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.client.audience': 'realm-management', 'access.token.claim': 'true'}}]}
+    if found:
+        if len(found) != 1 or found[0].get('attributes', {}).get('labweaver-managed-by') != 'v3-directory':
+            raise ValueError('refusing to adopt an unowned directory client')
+        definition['id'] = found[0]['id']
+        http(admin_url + '/clients/' + found[0]['id'], 'PUT', definition, token=token)
+    else:
+        http(admin_url + '/clients', 'POST', definition, token=token)
+        found = http(admin_url + '/clients?clientId=' + client_id, token=token)
+    identity = found[0]['id']
+    management = http(admin_url + '/clients?clientId=realm-management', token=token)[0]['id']
+    user = http(admin_url + '/clients/' + identity + '/service-account-user', token=token)['id']
+    role = http(admin_url + '/clients/' + management + '/roles/view-users', token=token)
+    mappings = http(admin_url + '/users/' + user + '/role-mappings/clients/' + management, token=token)
+    if any(item['name'] != 'view-users' for item in mappings):
+        raise ValueError('directory service account has unexpected management roles')
+    http(admin_url + '/users/' + user + '/role-mappings/clients/' + management, 'POST', [role], token=token)
+    http(admin_url + '/clients/' + identity + '/scope-mappings/clients/' + management, 'POST', [role], token=token)
+    value = {'clientId': client_id, 'id': identity, 'clientSecret': http(admin_url + '/clients/' + identity + '/client-secret', token=token)['value']}
+    path = private / ('directory-client-' + STAGE + '.json')
+    if path.exists() and json.loads(private_file(path).read_text()) != value:
+        raise ValueError('directory identity or credential changed unexpectedly')
+    save(path, value)
+
 def remove_bootstrap(kind, name, ns):
     obj = get(kind, name, ns)
     if obj is None:
@@ -348,29 +415,7 @@ elif args.action == 'operators':
     helm('monitoring', chart, 'lw-monitoring', monitoring_values)
 
 elif args.action == 'ingress':
-    token = private_file(config['cloudflareTokenFile']).read_text().strip()
-    # Accept the preserved dotenv locator without executing its content as shell.
-    if '=' in token:
-        pairs = dict(line.split('=', 1) for line in token.splitlines() if line and not line.startswith('#') and '=' in line)
-        token = pairs['CLOUDFLARE_API_TOKEN'].strip().strip('\"\'')
-    if not token or not config.get('acmeEmail'):
-        raise ValueError('valid DNS-01 credential and ACME email are required; no TLS downgrade')
-    zones = http('https://api.cloudflare.com/client/v4/zones?name=2018wzh.top', token=token)
-    if not zones.get('success') or len(zones['result']) != 1:
-        raise ValueError('exactly one authorized Cloudflare zone is required')
-    dns_api = 'https://api.cloudflare.com/client/v4/zones/' + zones['result'][0]['id'] + '/dns_records'
-    for hostname in ('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', 'dev.runtime.labweaver.2018wzh.top', 'test.runtime.labweaver.2018wzh.top', 'runtime.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'):
-        records = http(dns_api + '?name=' + urllib.parse.quote(hostname), token=token)
-        if not records.get('success') or len(records['result']) > 1:
-            raise ValueError('ambiguous public DNS record; operator diagnosis required')
-        record = {'type': 'A', 'name': hostname, 'content': '49.52.27.63', 'ttl': 300, 'proxied': False}
-        if records['result']:
-            existing = records['result'][0]
-            if any(existing.get(k) != v for k, v in record.items()):
-                if not http(dns_api + '/' + existing['id'], 'PUT', record, token=token).get('success'):
-                    raise ValueError('Cloudflare DNS update failed')
-        elif not http(dns_api, 'POST', record, token=token).get('success'):
-            raise ValueError('Cloudflare DNS creation failed')
+    token = public_dns(('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', 'dev.runtime.labweaver.2018wzh.top', 'test.runtime.labweaver.2018wzh.top', 'runtime.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'))
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
     apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
@@ -378,6 +423,9 @@ elif args.action == 'ingress':
     hosts = {'portal-dev': 'dev.labweaver.2018wzh.top', 'portal-test': 'test.labweaver.2018wzh.top', 'portal-prod': 'portal.labweaver.2018wzh.top', 'runtime-dev': '*.dev.runtime.labweaver.2018wzh.top', 'runtime-test': '*.test.runtime.labweaver.2018wzh.top', 'runtime-prod': '*.runtime.labweaver.2018wzh.top', 'runtime-base-dev': 'dev.runtime.labweaver.2018wzh.top', 'runtime-base-test': 'test.runtime.labweaver.2018wzh.top', 'runtime-base-prod': 'runtime.labweaver.2018wzh.top', 'harbor-tls': REGISTRY, 'keycloak-tls': 'keycloak.labweaver.2018wzh.top'}
     for name, hostname in hosts.items():
         listeners.append({'name': name, 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'All'}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}})
+    previous = get('gateway', 'labweaver-public', 'lw-ingress')
+    if previous:
+        listeners.extend(item for item in previous['spec']['listeners'] if item['name'].startswith('s3-'))
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})
@@ -478,6 +526,25 @@ elif args.action == 'identity':
     remove_bootstrap('BackendTLSPolicy', 'keycloak', 'lw-identity')
     route('keycloak', 'lw-identity', 'keycloak.labweaver.2018wzh.top', 'keycloak', 8443)
 
+elif args.action == 's3':
+    public_s3()
+
+elif args.action == 's3-cors':
+    profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+    account = json.loads(private_file(private / ('v3-' + STAGE + '.json')).read_text())
+    mc_lock = lock['platform_foundation']['admin_tools']['minio_client']
+    mc = download(mc_lock['linux_amd64_url'], mc_lock['linux_amd64_sha256'], 'mc')
+    mc.chmod(0o700)
+    mc_dir = private / ('mc-public-' + STAGE)
+    mc_dir.mkdir(mode=0o700, exist_ok=True)
+    env = {**os.environ, 'NO_PROXY': os.environ.get('NO_PROXY', '') + ',' + profile['minio']['publicHostname'], 'no_proxy': os.environ.get('no_proxy', '') + ',' + profile['minio']['publicHostname']}
+    mc_args = [str(mc), '--config-dir', str(mc_dir)]
+    run([*mc_args, 'alias', 'set', 'stage', 'https://' + profile['minio']['publicHostname'], 'lw-root', account['minioRoot']], env=env)
+    run([*mc_args, 'version', 'enable', 'stage/artifacts'], env=env)
+    cors = '<CORSConfiguration><CORSRule><AllowedOrigin>https://' + profile['portalHostname'] + '</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><ExposeHeader>Content-Length</ExposeHeader><MaxAgeSeconds>300</MaxAgeSeconds></CORSRule></CORSConfiguration>'
+    run([*mc_args, 'cors', 'set', 'stage/artifacts', '-'], data=cors.encode(), env=env)
+    save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': profile['minio']['publicHostname'], 'portalOrigin': 'https://' + profile['portalHostname'], 'methods': ['GET', 'HEAD'], 'bucketVersioning': True})
+
 elif args.action == 'stage':
     # Render admission before granting any worker permissions.
     from jinja2 import Environment, StrictUndefined
@@ -489,6 +556,7 @@ elif args.action == 'stage':
     public_issuer(NS)
     values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
     cert('access-gateway-public', NS, [values['portalHostname'], '*.' + values['runtimeBaseHostname'], values['runtimeBaseHostname']], 'public-acme')
+    public_s3()
     account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
     secret('lw-postgres-superuser', NS, {'username': 'postgres', 'password': account['postgres']})
     secret('lw-postgres-provisioner', NS, {'username': 'lw_provisioner', 'password': account['provisioner']})
@@ -556,6 +624,7 @@ elif args.action == 'stage':
         forward.terminate()
         forward.wait(timeout=10)
     secret('lw-artifact-store', NS, {'access-key': account['s3Access'], 'secret-key': account['s3Secret'], 'bucket': 'artifacts', 'endpoint': 'https://minio.' + NS + '.svc:9000'})
+    run([sys.executable, str(ROOT / 'deploy/cluster-bootstrap.py'), 's3-cors', '--stage', STAGE, '--config', str(args.config)])
     robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
     secret('harbor-pull', NS, {'.dockerconfigjson': json.dumps({'auths': {REGISTRY: {'auth': base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()}}})}, 'kubernetes.io/dockerconfigjson')
     # Register realm, clients, service audiences, and initial admin through HTTPS Keycloak Admin API.
@@ -662,25 +731,32 @@ elif args.action == 'stage':
     if STAGE != 'prod':
         verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
         secret('lw-verification-auth', NS, {'auth.json': json.dumps(verification)})
+    directory_client()
 
 elif args.action == 'service-configs':
     services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
+    directory_client()
     if args.features == 'full':
         services += ['workspace-service', 'experiment-service']
     configured = config.get('serviceConfigFiles', {}).get(STAGE, {})
-    # These are the real per-service startup contracts, not a second synthesized configuration schema.
-    # Refuse missing implementation inputs rather than booting with guessed/mock settings.
-    sources = {service: private_file(configured[service]) for service in services}
-    client_secrets = json.loads(private_file(private / ('v3-' + STAGE + '-clients.json')).read_text())
-    for service, source in sources.items():
-        client = 'labweaver-' + service.removesuffix('-service')
-        if service == 'resource-worker':
-            client = 'labweaver-resource'
-        values = {'config.yaml': source.read_text(), 'service-client-secret': client_secrets[client]}
-        if service == 'supervisor-service':
-            values['keycloak-admin-client-id'] = 'labweaver-supervisor-admin'
-            values['keycloak-admin-client-secret'] = client_secrets['labweaver-supervisor-admin']
-        secret(service + '-configuration', NS, values)
+    if configured:
+        sources = {service: private_file(configured[service]) for service in services}
+        client_secrets = json.loads(private_file(private / ('v3-' + STAGE + '-clients.json')).read_text())
+        for service, source in sources.items():
+            client = 'labweaver-' + service.removesuffix('-service')
+            if service == 'resource-worker':
+                client = 'labweaver-resource'
+            values = {'config.yaml': source.read_text(), 'service-client-secret': client_secrets[client]}
+            if service == 'supervisor-service':
+                values['keycloak-admin-client-id'] = 'labweaver-supervisor-admin'
+                values['keycloak-admin-client-secret'] = client_secrets['labweaver-supervisor-admin']
+            secret(service + '-configuration', NS, values)
+    else:
+        if args.features != 'sandbox':
+            raise ValueError('full feature deployment requires explicit serviceConfigFiles')
+        from cluster_service_configs import render
+        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save).items():
+            secret(service + '-configuration', NS, values)
 
 elif args.action in ('template-open', 'template-seal'):
     if STAGE == 'prod':

@@ -11,7 +11,7 @@ COPY crates ./crates
 COPY services ./services
 COPY vendor ./vendor
 COPY xtask ./xtask
-COPY runtime-images/sandbox-runtime ./runtime-images/sandbox-runtime
+COPY runtime-images ./runtime-images
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \

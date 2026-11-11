@@ -158,6 +158,10 @@ cargo xtask cluster promote --from dev --to test --features sandbox
 cargo xtask cluster promote --from test --to prod --features full
 ```
 
+`cluster build` 默认 `--features sandbox`，只构建 V0 的九个镜像（Resource API/worker
+共用 resource-service）；`--features full` 才增加 Workspace/Experiment。full apply
+明确要求这两个额外 digest，不会以缺少的 crate 或假镜像填充 V0 清单。
+
 提升前分别 bootstrap 目标 stage。`sandbox` 只部署 Resource API/worker、Sandbox、
 Supervisor、Gateway、Web；`full` 增加 Workspace/Experiment。API/gateway/web：dev/test
 各1副本，prod 2副本且跨 worker；生产 Resource worker 2副本，共用 namespaced Lease
@@ -169,6 +173,36 @@ apply 先协调 stage 依赖、装载真实服务启动配置，再提交**单�
 login URL，以及 cluster/release/commit/build/job/attempt 身份；不是一个全权 DATABASE_URL。
 DB 业务运行账号和迁移账号分离。成功后才以同一 digest 清单执行应用 Helm 更新，失败
 保留真实 Job 和数据库，不切应用、不清库、不降级数据。promote 只变目标配置，不重建。
+
+V0 `sandbox` apply 没有显式 `serviceConfigFiles` 时，从该 stage 的 profile、
+bootstrap 保护文件、真实 kubeadm/Cilium CIDR、RuntimeClass selector 和本阶段
+`digests.json` 生成启动配置。配置及稳定 cluster UUIDv7/session key 只写仓库外
+0700/0600 目录与本 stage Secret；不会把管理 kubeconfig 复制进业务 Pod。
+Resource API 自身执行 Pod exec/文件流，因此经主代理明确批准与 worker 共用
+`lw-dev/resource-worker`（其他 stage 对应 namespace）的既有受准入约束 SA。
+两进程 kubeconfig 引用 projected `tokenFile` 和集群 CA，token 由 kubelet 按
+3600 秒寿命续转，不生成长期 token Secret、不导出 token、不使用 admin 身份。
+Secret 投影为 0440/fsGroup 可读，由同 UID 的短 init helper 复制到内存 emptyDir
+的 0600 文件，满足服务严格 Secret 文件权限；每服务设置其实际要求的配置环境变量。
+镜像保留 canonical `/workspace/migrations`，worker 不配置不存在的 TCP readiness。
+
+静态 Web nginx 在 Service 8080 使用 stage CA 的 `web-tls` 证书，SAN 含
+`web.<namespace>.svc`。Gateway 的专用 `web.upstream/web.caFile` 只代理匿名
+GET/HEAD 静态内容，剥离凭据；未知 API 不落入 SPA。业务 API 仍使用独立服务
+audience/Caller JWT 和严格 TLS。公开入口仍只在 access-gateway 终止公共证书。
+
+构建容器使用 host network 访问既有本机代理，显式保留大小写 proxy/NO_PROXY，
+不修改 Docker daemon、宿主代理或其他工作负载。`LABWEAVER_CLUSTER_DIAGNOSTICS_DIR`
+可指向仓库外既有 0700 目录，失败 subprocess 的 stdout/stderr 只以 0600 保存，
+终端只显示诊断文件 locator，不打印可能含凭据的诊断内容。
+
+工件下载保持授权后 302 到五分钟 presign，不经 Gateway 二次代理。各 stage S3
+公开主机为 `s3.dev.labweaver.2018wzh.top`、`s3.test.labweaver.2018wzh.top`、
+`s3.labweaver.2018wzh.top`。apply/bootstrap 只为当前 stage 建 Cloudflare DNS-01
+公共证书、追加同一 lw-ingress Gateway 的 SNI passthrough listener，并在 stage
+建 TLSRoute 到 MinIO:9000。MinIO 的默认证书仍为内部 Service SAN，公共证书挂
+独立 SNI certs 子目录；不把内部 S3 流量送公网、不放宽 CA 校验。桶开启 versioning，
+CORS 只允许该 stage portal origin 的 GET/HEAD，绝不使用任意 origin 或跨 stage Cookie。
 
 ## 测试数据库、身份与 Job
 

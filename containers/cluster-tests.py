@@ -39,6 +39,8 @@ if identity != 't':
     raise SystemExit('test database login must have CREATEDB, not superuser/CREATEROLE/replication')
 inventory = json.loads((ROOT / 'containers/test-inventory.json').read_text())
 count = 0
+failures = []
+exit_code = 0
 for binary, target in inventory.items():
     package = target['package']
     if package not in packages:
@@ -54,11 +56,14 @@ for binary, target in inventory.items():
         try:
             with verification_environment() as identity:
                 completed = subprocess.run([binary, '--exact', case, '--test-threads=1', '--include-ignored'], cwd=ROOT, env={**env, **identity})
-            if completed.returncode:
-                raise SystemExit(completed.returncode)
             count += 1
+            if completed.returncode:
+                failures.append({'package': package, 'binary': binary, 'test': case, 'exitCode': completed.returncode})
+                if not exit_code:
+                    exit_code = completed.returncode
         finally:
             sql(f'DROP DATABASE "{database}" WITH (FORCE);')
 if count == 0:
     raise SystemExit(f'no actual tests found for suite {suite}; refusing empty success')
-print(json.dumps({'suite': suite, 'cases': count, 'stage': os.environ['LABWEAVER_STAGE']}))
+print(json.dumps({'suite': suite, 'cases': count, 'passed': count - len(failures), 'failed': len(failures), 'failures': failures, 'stage': os.environ['LABWEAVER_STAGE']}), flush=True)
+raise SystemExit(exit_code)

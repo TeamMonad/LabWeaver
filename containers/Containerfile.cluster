@@ -9,11 +9,17 @@ WORKDIR /workspace
 COPY . .
 ARG SERVICE
 ARG SOURCE_COMMIT
-ENV CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-RUN cargo build --release --locked --package "${SERVICE}"
-RUN install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service
+ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/workspace/target \
+    cargo build --release --locked --package "${SERVICE}" \
+    && install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service
+RUN rustc --edition=2024 -O containers/config-install.rs -o /out/lw-config-install
 FROM ${RUST_RUNTIME} AS service
 COPY --from=rust-build /out/service /usr/local/bin/labweaver-service
+COPY --from=rust-build /out/lw-config-install /usr/local/bin/lw-config-install
+COPY migrations /workspace/migrations
 USER 65532:65532
 EXPOSE 8443
 ENTRYPOINT ["/usr/local/bin/labweaver-service"]
@@ -41,7 +47,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /workspace
 COPY . .
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
-ENV CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 RUN cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl && python3 containers/cluster-test-inventory.py /tmp/cargo-tests.jsonl
 RUN cargo build --release --locked -p persistence --bin lw-migrate && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
 # Keep all sources, migrations, fixtures and package directories at their original /workspace paths.
