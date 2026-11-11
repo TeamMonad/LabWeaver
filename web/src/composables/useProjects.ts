@@ -4,7 +4,7 @@ import {
   deletePlatformMember,
   deletePlatformProject,
   getPlatformProject,
-  listOrganizationUsers,
+  searchDirectoryUsers,
   listPlatformMembers,
   listPlatformProjects,
   setPlatformMember,
@@ -12,7 +12,7 @@ import {
   updatePlatformProject,
 } from '@labweaver/client-sdk'
 import type {
-  OrganizationUserPage,
+  DirectoryUser,
   PlatformProject,
   ProjectMember,
   ProjectReference,
@@ -28,13 +28,6 @@ import { readCursorPage } from '@/utils/cursorPagination'
 function diagnostic(error: unknown, fallbackCode: string, fallbackMessage: string): DiagnosticViewModel {
   const problem = extractProblemDetails(error)
   return makeDiagnostic(problem?.diagnosticCode ?? fallbackCode, problem?.detail ?? fallbackMessage, problem?.retryable ?? true, problem)
-}
-
-function directoryDiagnostic(error: unknown): DiagnosticViewModel {
-  const result = diagnostic(error, 'DIRECTORY_USERS_LIST_FAILED', '查找组织账号失败')
-  return result.code === 'LW_ACCESS_DIRECTORY_UNAVAILABLE'
-    ? { ...result, message: '平台账号目录暂时不可用，请稍后重试。已创建的项目和材料会保留。' }
-    : result
 }
 
 export interface ProjectMutationResult {
@@ -472,32 +465,35 @@ export function useProjectMemberships(projectId: Ref<string | null | undefined>)
   })
 }
 
-const ORGANIZATION_DIRECTORY_LIMIT = 25
+/** Longest query the directory accepts (supervisor-service `directory::search`). */
+const DIRECTORY_QUERY_MAX = 200
 
-/** Search the issuer directory for member selection; Keycloak results are bounded and never paged. */
-export function useOrganizationDirectoryUsers() {
-  const users = ref<AsyncState<OrganizationUserPage>>({ kind: 'idle' })
+/**
+ * Search the realm directory for member selection. Only platform
+ * administrators and owners of a current project may search; the server
+ * returns at most 50 users and never pages.
+ */
+export function useDirectoryUsers() {
+  const users = ref<AsyncState<DirectoryUser[]>>({ kind: 'idle' })
   let loadGeneration = 0
 
   async function load(search: string) {
     const generation = ++loadGeneration
     const query = search.trim()
-    if (query.length < 2 || query.length > 128) {
-      users.value = query.length > 128
-        ? { kind: 'error', diagnostic: makeDiagnostic('DIRECTORY_QUERY_TOO_LONG', '搜索内容不能超过 128 个字符。', false) }
+    if (query.length < 2 || query.length > DIRECTORY_QUERY_MAX) {
+      users.value = query.length > DIRECTORY_QUERY_MAX
+        ? { kind: 'error', diagnostic: makeDiagnostic('DIRECTORY_QUERY_TOO_LONG', `搜索内容不能超过 ${DIRECTORY_QUERY_MAX} 个字符。`, false) }
         : { kind: 'idle' }
       return
     }
     users.value = { kind: 'loading', message: '查找组织账号…' }
-    const result = await listOrganizationUsers({
-      query: { query, limit: ORGANIZATION_DIRECTORY_LIMIT },
-    })
+    const result = await searchDirectoryUsers({ query: { query } })
     if (generation !== loadGeneration) return
     if (result.error) {
-      users.value = { kind: 'error', diagnostic: directoryDiagnostic(result.error) }
+      users.value = { kind: 'error', diagnostic: diagnostic(result.error, 'DIRECTORY_USERS_LIST_FAILED', '查找组织账号失败') }
       return
     }
-    users.value = { kind: 'success', data: result.data }
+    users.value = result.data.length > 0 ? { kind: 'success', data: result.data } : { kind: 'empty' }
   }
 
   function clear() {

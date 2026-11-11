@@ -19,7 +19,7 @@
               <li v-for="project in data" :key="project.id">
                 <button type="button" class="project-item" :class="{ active: selectedId === project.id }" @click="select(project)">
                   <strong>{{ project.name }}</strong>
-                  <span><code>{{ shortId(project.id) }}</code> · 计费项目 {{ project.billingProjectId === project.id ? '本项目' : shortId(project.billingProjectId) }}</span>
+                  <span><code>{{ shortId(project.id) }}</code> · 你的角色 {{ EFFECTIVE_ROLE_LABEL[project.effectiveRole] }} · 计费项目 {{ project.billingProjectId === project.id ? '本项目' : shortId(project.billingProjectId) }}</span>
                 </button>
               </li>
             </ul>
@@ -58,15 +58,35 @@
         </div>
 
         <h3>成员</h3>
-        <form class="member-form" @submit.prevent="addMember">
-          <input v-model.trim="newMember.issuer" class="text-input mono" placeholder="身份签发方（issuer）" aria-label="身份签发方" />
-          <input v-model.trim="newMember.subjectId" class="text-input mono" placeholder="用户标识（subject）" aria-label="用户标识" data-testid="member-subject" />
-          <AppSelect v-model="newMember.role" aria-label="角色">
+        <form class="member-search" role="search" @submit.prevent="directory.load(searchText)">
+          <input v-model.trim="searchText" class="text-input" placeholder="按用户名、姓名或邮箱搜索组织账号" aria-label="搜索组织账号" data-testid="member-search" />
+          <AppSelect v-model="newMemberRole" aria-label="新成员角色">
             <option v-for="role in ROLES" :key="role" :value="role">{{ ROLE_LABEL[role] }}</option>
           </AppSelect>
-          <button type="submit" class="filled-button small" :disabled="!newMember.issuer || !newMember.subjectId || Boolean(members.acting)">添加成员</button>
+          <button type="submit" class="tonal-button small" :disabled="searchText.length < 2">搜索</button>
         </form>
-        <p class="hint">输入成员在身份系统中的签发方和用户标识（OIDC 的 iss 与 sub）。</p>
+        <p class="hint">至少输入 2 个字符。最多显示 50 个结果，结果过多时请输入更精确的关键词。</p>
+        <AsyncStateView v-if="directory.users.kind !== 'idle'" :state="directory.users" empty-text="没有找到匹配的账号。" @retry="directory.load(searchText)">
+          <template #success="{ data }">
+            <ul class="directory-results" aria-label="搜索结果">
+              <li v-for="user in data" :key="`${user.issuer}\u0000${user.subjectId}`" class="directory-user">
+                <span class="directory-user__name">
+                  <strong>{{ user.displayName || user.username }}</strong>
+                  <span>{{ user.username }}{{ user.email ? ` · ${user.email}` : '' }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="filled-button small"
+                  :disabled="Boolean(members.acting) || isMember(user)"
+                  :data-testid="`member-add-${user.username}`"
+                  @click="addMember(user)"
+                >
+                  {{ isMember(user) ? '已是成员' : `添加为 ${newMemberRole}` }}
+                </button>
+              </li>
+            </ul>
+          </template>
+        </AsyncStateView>
         <AsyncStateView :state="members.memberships" empty-text="没有成员。" @retry="members.load()">
           <template #success="{ data }">
             <DataTable :columns="memberColumns" :rows="data" aria-label="项目成员">
@@ -106,24 +126,27 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type { PlatformProject, ProjectRole } from '@labweaver/client-sdk'
+import type { DirectoryUser, EffectiveProjectRole, PlatformProject, ProjectRole } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
-import { useProjectMemberships, useProjects } from '@/composables/useProjects'
+import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { shortId } from '@/utils/format'
 
 const ROLES: ProjectRole[] = ['owner', 'editor', 'viewer']
 const ROLE_LABEL: Record<ProjectRole, string> = { owner: 'owner（所有者）', editor: 'editor（编辑者）', viewer: 'viewer（查看者）' }
+const EFFECTIVE_ROLE_LABEL: Record<EffectiveProjectRole, string> = { owner: 'owner', editor: 'editor', viewer: 'viewer', platform_admin: '平台管理员' }
 
 const projects = useProjects()
 const selectedId = ref<string | null>(null)
 const members = useProjectMemberships(selectedId)
 const newProject = reactive({ name: '', description: '' })
 const edit = reactive({ name: '', description: '' })
-const newMember = reactive<{ issuer: string; subjectId: string; role: ProjectRole }>({ issuer: '', subjectId: '', role: 'viewer' })
+const directory = useDirectoryUsers()
+const searchText = ref('')
+const newMemberRole = ref<ProjectRole>('viewer')
 const confirmDelete = ref(false)
 
 const memberColumns: DataTableColumn[] = [
@@ -139,17 +162,18 @@ const selected = computed<PlatformProject | null>(() => projects.projects.kind =
 
 function select(project: PlatformProject) {
   selectedId.value = project.id
+  directory.clear()
+}
+
+function isMember(user: DirectoryUser): boolean {
+  return members.memberships.kind === 'success'
+    && members.memberships.data.some((member) => member.issuer === user.issuer && member.subjectId === user.subjectId)
 }
 
 watch(selected, (project) => {
   edit.name = project?.name ?? ''
   edit.description = project?.description ?? ''
 }, { immediate: true })
-
-// Members of one realm share an issuer; prefill it from the members already listed.
-watch(() => members.memberships, (state) => {
-  if (state.kind === 'success' && !newMember.issuer) newMember.issuer = state.data[0]?.issuer ?? ''
-})
 
 async function createProject() {
   const created = await projects.create(newProject.name, newProject.description)
@@ -171,9 +195,8 @@ async function removeProject() {
   if (await projects.remove(project)) selectedId.value = null
 }
 
-async function addMember() {
-  const added = await members.add({ issuer: newMember.issuer, subjectId: newMember.subjectId, role: newMember.role })
-  if (added) newMember.subjectId = ''
+async function addMember(user: DirectoryUser) {
+  await members.add({ issuer: user.issuer, subjectId: user.subjectId, role: newMemberRole.value })
 }
 </script>
 
@@ -231,17 +254,45 @@ async function addMember() {
   gap: var(--space-2);
 }
 
-.member-form {
+.member-search {
   display: grid;
-  grid-template-columns: 1fr 1fr 180px auto;
+  grid-template-columns: 1fr 180px auto;
   gap: var(--space-2);
   align-items: center;
 }
 
 @media (max-width: 900px) {
-  .member-form {
+  .member-search {
     grid-template-columns: 1fr;
   }
+}
+
+.directory-results {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 320px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.directory-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.directory-user__name {
+  display: grid;
+  gap: 2px;
+}
+
+.directory-user__name span {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-body-small);
 }
 
 .project-list {

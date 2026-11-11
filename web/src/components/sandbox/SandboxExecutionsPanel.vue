@@ -1,8 +1,8 @@
 <template>
   <section class="executions-panel" aria-labelledby="sandbox-exec-title">
-    <h2 id="sandbox-exec-title">运行命令</h2>
+    <h2 id="sandbox-exec-title">{{ writable ? '运行命令' : '命令执行' }}</h2>
 
-    <form class="run-form" @submit.prevent="submit">
+    <form v-if="writable" class="run-form" @submit.prevent="submit">
       <fieldset class="mode">
         <legend class="field-label">方式</legend>
         <label><input v-model="mode" type="radio" value="argv" /> 参数列表（argv，不经过 Shell）</label>

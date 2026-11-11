@@ -5,21 +5,21 @@
       <p>全部项目中的 Sandbox 会话。CPU 与内存来自监控系统的实际观测；没有观测样本时显示“不可用”。</p>
     </header>
 
-    <form class="filters" role="search" aria-label="筛选会话" @submit.prevent>
+    <form class="filters" role="search" aria-label="筛选会话" @submit.prevent="load">
       <label class="field">
-        <span class="field-label">用户</span>
-        <input v-model.trim="filters.user" class="text-input" placeholder="操作人标识" data-testid="admin-filter-user" />
+        <span class="field-label">用户标识（subject）</span>
+        <input v-model.trim="filters.subjectId" class="text-input mono" placeholder="完整的用户标识" data-testid="admin-filter-user" @change="load" />
       </label>
       <label class="field">
         <span class="field-label">项目</span>
-        <AppSelect v-model="filters.projectId" aria-label="项目" data-testid="admin-filter-project">
+        <AppSelect v-model="filters.projectId" aria-label="项目" data-testid="admin-filter-project" @update:model-value="load">
           <option value="">全部项目</option>
           <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.name }}</option>
         </AppSelect>
       </label>
       <label class="field">
         <span class="field-label">状态</span>
-        <AppSelect v-model="filters.status" aria-label="状态" data-testid="admin-filter-status">
+        <AppSelect v-model="filters.status" aria-label="状态" data-testid="admin-filter-status" @update:model-value="load">
           <option value="">全部状态</option>
           <option v-for="(label, status) in SANDBOX_STATUS_LABEL" :key="status" :value="status">{{ label }}</option>
         </AppSelect>
@@ -27,15 +27,17 @@
       <button type="button" class="text-button small" :disabled="rows.kind === 'loading'" @click="load">刷新</button>
     </form>
 
-    <AsyncStateView :state="rows" empty-text="没有会话。" @retry="load">
+    <AsyncStateView :state="rows" empty-text="没有符合条件的会话。" @retry="load">
       <template #success="{ data }">
-        <DataTable :columns="columns" :rows="filtered(data)" aria-label="全部会话" empty-text="没有符合筛选条件的会话。">
+        <DataTable :columns="columns" :rows="data" aria-label="全部会话">
           <template #sandboxId="{ row }">
             <RouterLink :to="{ path: `/sandboxes/${row.sandbox.sandboxId}`, query: { projectId: row.sandbox.projectId } }"><code>{{ shortId(row.sandbox.sandboxId) }}</code></RouterLink>
           </template>
-          <template #user="{ row }">
-            <span v-if="row.actor">{{ row.actor }}</span>
-            <span v-else class="muted">{{ row.actorError ? '读取失败' : '读取中…' }}</span>
+          <template #owner="{ row }">
+            <span class="owner" :title="row.sandbox.issuer">
+              <code>{{ row.sandbox.subjectId }}</code>
+              <span v-if="row.sandbox.consumerId" class="muted">应用 {{ shortId(row.sandbox.consumerId) }}{{ row.sandbox.tenantId ? ` · 租户 ${row.sandbox.tenantId}` : '' }}</span>
+            </span>
           </template>
           <template #project="{ row }">{{ projectName(row.sandbox.projectId) }}</template>
           <template #status="{ row }">
@@ -86,7 +88,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { deleteSandbox, getResourceMetrics, getSandbox, getSandboxOperation, listSandboxes } from '@labweaver/client-sdk'
+import { deleteSandbox, getResourceMetrics, getSandbox, listSandboxes } from '@labweaver/client-sdk'
 import type { Sandbox, SandboxStatus } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -104,15 +106,12 @@ import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, metricsView, type MetricsView
 interface AdminRow {
   sandbox: Sandbox
   metrics: MetricsView
-  /** Actor of the sandbox's current operation (its creation, or its deletion once requested). */
-  actor: string | null
-  actorError: boolean
 }
 
 const projects = useProjects()
 const rows = ref<AsyncState<AdminRow[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
-const filters = reactive({ user: '', projectId: '', status: '' })
+const filters = reactive<{ subjectId: string; projectId: string; status: '' | SandboxStatus }>({ subjectId: '', projectId: '', status: '' })
 const deletions = reactive<Record<string, string>>({})
 const pendingDelete = shallowRef<Sandbox | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
@@ -121,7 +120,7 @@ let generation = 0
 
 const columns: DataTableColumn[] = [
   { key: 'sandboxId', title: '会话' },
-  { key: 'user', title: '最近操作人' },
+  { key: 'owner', title: '用户' },
   { key: 'project', title: '项目' },
   { key: 'status', title: '状态' },
   { key: 'cpu', title: 'CPU', align: 'end' },
@@ -136,13 +135,6 @@ function projectName(id: string) {
   return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
 }
 
-function filtered(data: AdminRow[]) {
-  const user = filters.user.toLowerCase()
-  return data.filter((row) => (!filters.projectId || row.sandbox.projectId === filters.projectId)
-    && (!filters.status || row.sandbox.status === filters.status)
-    && (!user || (row.actor ?? '').toLowerCase().includes(user)))
-}
-
 async function readMetrics(sandbox: Sandbox): Promise<MetricsView> {
   if (!sandbox.resourceId || sandbox.status === 'deleted') return metricsView(null)
   const result = await getResourceMetrics({ path: { id: sandbox.resourceId } })
@@ -150,17 +142,20 @@ async function readMetrics(sandbox: Sandbox): Promise<MetricsView> {
 }
 
 function enrich(sandbox: Sandbox): AdminRow {
-  const row = reactive<AdminRow>({ sandbox, metrics: metricsView(null), actor: null, actorError: false })
+  const row = reactive<AdminRow>({ sandbox, metrics: metricsView(null) })
   void readMetrics(sandbox).then((metrics) => { row.metrics = metrics })
-  void getSandboxOperation({ path: { id: sandbox.operationId } }).then((result) => {
-    if (result.error) row.actorError = true
-    else row.actor = result.data.actor
-  })
   return row
 }
 
+/** Filters are applied by the server, so every page is complete for them. */
 async function readPage(cursor: string | undefined) {
-  return readCursorPage((next) => listSandboxes({ query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
+  const query = {
+    limit: 50,
+    ...(filters.projectId ? { projectId: filters.projectId } : {}),
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.subjectId ? { subjectId: filters.subjectId } : {}),
+  }
+  return readCursorPage((next) => listSandboxes({ query: { ...query, ...(next ? { cursor: next } : {}) } }), cursor, seen)
 }
 
 async function load() {
@@ -249,6 +244,16 @@ void load()
 
 .field-label {
   font: var(--md-sys-label-medium);
+}
+
+.owner {
+  display: grid;
+  gap: 2px;
+  word-break: break-all;
+}
+
+.mono {
+  font-family: var(--md-sys-font-family-mono);
 }
 
 .expiry {

@@ -44,6 +44,12 @@
       终端 <code>{{ terminal.terminalId }}</code> · tmux 会话 <code>{{ terminal.session }}</code>
     </p>
     <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="terminal ? connect() : openTerminal()" />
+    <div v-if="terminal && session.status === 'expired'" class="panel-alert" role="alert" data-testid="terminal-expired">
+      <span>登录已过期，终端连接已关闭。tmux 会话仍在运行，重新登录后可以继续连接。</span>
+      <button type="button" class="filled-button small" @click="auth.login()">重新登录</button>
+    </div>
+    <p v-else-if="terminal && session.status === 'denied'" class="panel-alert" role="alert">当前账号已无权使用这个终端。</p>
+    <p v-else-if="goneNotice" class="panel-alert" role="alert">终端已不存在（会话已删除或终端已关闭）。可以重新打开一个新终端。</p>
     <XtermConsole
       v-if="terminal"
       ref="consoleRef"
@@ -59,6 +65,7 @@ import { connectTerminal, createSandboxTerminal, getResourceTerminal } from '@la
 import type { Terminal } from '@labweaver/client-sdk'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import XtermConsole from '@/components/console/XtermConsole.vue'
+import { useAuth } from '@/composables/useAuth'
 import { useConsoleSession } from '@/composables/useConsoleSession'
 import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
@@ -71,6 +78,8 @@ const props = defineProps<{
 }>()
 
 const session = useConsoleSession()
+const auth = useAuth()
+const goneNotice = ref(false)
 const terminal = shallowRef<Terminal | null>(null)
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
@@ -83,8 +92,9 @@ const STATUS_LABEL: Record<string, string> = {
   connecting: '连接中…',
   open: '已连接',
   closed: '已断开',
-  expired: '连接已过期',
+  expired: '登录已过期',
   denied: '无权连接',
+  gone: '终端已不存在',
   error: '连接失败',
 }
 const statusLabel = computed(() => (terminal.value ? STATUS_LABEL[session.status] : '未打开'))
@@ -132,6 +142,7 @@ async function openTerminal() {
       diagnostic.value = diagnosticFromError(result.error, 'SANDBOX_TERMINAL_CREATE_FAILED', '打开终端失败。')
       return
     }
+    goneNotice.value = false
     terminal.value = result.data
     rememberTerminal(result.data)
   } finally {
@@ -170,6 +181,13 @@ async function connect() {
 
 watch(() => session.status, (status) => {
   if (status === 'error' && session.diagnostic) diagnostic.value = session.diagnostic
+  if (status === 'gone') {
+    // The tmux session is gone with its terminal; a new one must be opened.
+    terminal.value = null
+    rememberTerminal(null)
+    goneNotice.value = true
+  }
+  if (status === 'open') goneNotice.value = false
 })
 
 void restoreTerminal()
@@ -198,6 +216,17 @@ onBeforeUnmount(() => session.disconnect())
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.panel-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
+  font: var(--md-sys-body-small);
 }
 
 .terminal-status,
