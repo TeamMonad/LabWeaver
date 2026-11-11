@@ -1,4 +1,8 @@
-use super::*;
+use super::{BillingError, BillingStore, MeterAllocation};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use time::OffsetDateTime;
+use uuid::Uuid;
 
 /// Native UID and incarnation must come from an observed Pod/VMI/Job/PVC, never a DB desired spec.
 /// Include retained PVCs as separate observations even when their compute is stopped.
@@ -78,7 +82,7 @@ impl BillingStore {
         Ok(())
     }
 
-    /// Durable pending settlement; rate_missing stays pending, unknown never becomes a zero charge.
+    /// Durable pending settlement; `rate_missing` stays pending, unknown never becomes a zero charge.
     /// Explicit interval ID also allows a missing-rate interval to be retried after configuration.
     pub async fn settle(&self, id: Uuid) -> Result<bool, BillingError> {
         let mut tx = self.pool.begin().await?;

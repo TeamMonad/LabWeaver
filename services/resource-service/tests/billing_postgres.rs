@@ -1,4 +1,4 @@
-//! Real PostgreSQL ledger behavior; executed only in the stage test runner.
+//! Real `PostgreSQL` ledger behavior; executed only in the stage test runner.
 #[path = "../../../crates/persistence/tests/support/mod.rs"]
 mod support;
 use resource_service::billing::{
@@ -41,7 +41,7 @@ async fn actor() -> TestResult<BillingActor> {
     headers.insert("authorization", value);
     let caller = verifier.authenticate(&headers).await?;
     Ok(BillingActor {
-        scope: persistence::MutationScope::User {
+        scope: persistence::mutation::MutationScope::User {
             issuer: caller.issuer.clone(),
             client_id: caller.client_id().into(),
             subject: caller.claims.sub.clone(),

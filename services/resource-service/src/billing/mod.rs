@@ -13,11 +13,12 @@ mod queries;
 pub use queries::ProjectHistory;
 
 use persistence::{
-    Domain, MutationDecision, MutationRequest, MutationResponse, MutationScope, PersistenceError,
+    Domain, PersistenceError,
+    mutation::{self, MutationDecision, MutationRequest, MutationResponse, MutationScope},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -160,7 +161,7 @@ async fn reserve(
         body,
         byte_sha256: None,
     };
-    match persistence::reserve_mutation(
+    match mutation::reserve_mutation(
         tx,
         Domain::Resource,
         &actor.scope,
@@ -186,7 +187,7 @@ async fn complete(
 ) -> Result<(), BillingError> {
     sqlx::query("INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,result,actor_issuer) VALUES($1,$2,$3,$1,$4,'succeeded',$5,$6)")
         .bind(id).bind(&actor.actor).bind(&actor.client_id).bind(route).bind(body).bind(match &actor.scope { MutationScope::User {issuer,..}|MutationScope::Delegated {issuer,..}=>issuer }).execute(&mut **tx).await?;
-    persistence::complete_mutation(
+    mutation::complete_mutation(
         tx,
         Domain::Resource,
         &actor.scope,

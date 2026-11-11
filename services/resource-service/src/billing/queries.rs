@@ -1,5 +1,10 @@
-use super::*;
+use super::{BillingError, BillingSettings, BillingStore, RateVersion};
 use contracts::platform::{ListQuery, Page, PagePosition};
+use persistence::mutation;
+use serde_json::Value;
+use sqlx::Row;
+use time::OffsetDateTime;
+use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub enum ProjectHistory {
@@ -20,7 +25,7 @@ impl BillingStore {
         let position = query
             .cursor
             .as_deref()
-            .map(persistence::decode_position)
+            .map(mutation::decode_position)
             .transpose()
             .map_err(|_| BillingError::Invalid)?;
         let (table, filter, body) = match kind {
@@ -60,7 +65,7 @@ impl BillingStore {
                     let at: OffsetDateTime = row.try_get("created_at")?;
                     let created_at =
                         contracts::UtcTimestamp::from_utc(at).map_err(|_| BillingError::Invalid)?;
-                    persistence::encode_position(&PagePosition {
+                    mutation::encode_position(&PagePosition {
                         created_at,
                         id: row.try_get("id")?,
                     })
@@ -81,7 +86,7 @@ impl BillingStore {
         let position = query
             .cursor
             .as_deref()
-            .map(persistence::decode_position)
+            .map(mutation::decode_position)
             .transpose()
             .map_err(|_| BillingError::Invalid)?;
         let mut rows=sqlx::query("SELECT *,credits_per_unit::text AS price FROM resource.rate_versions WHERE ($1::timestamptz IS NULL OR (created_at,id)<($1,$2)) ORDER BY created_at DESC,id DESC LIMIT $3").bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
@@ -93,7 +98,7 @@ impl BillingStore {
             rows.last()
                 .map(|row| {
                     let at: OffsetDateTime = row.try_get("created_at")?;
-                    persistence::encode_position(&PagePosition {
+                    mutation::encode_position(&PagePosition {
                         created_at: contracts::UtcTimestamp::from_utc(at)
                             .map_err(|_| BillingError::Invalid)?,
                         id: row.try_get("id")?,

@@ -1,5 +1,5 @@
 //! Authenticated readiness reads happen before opening any ledger transaction.
-use super::*;
+use super::BillingError;
 use contracts::platform::{BillingBinding, BillingBindings};
 
 pub struct BindingClients {
