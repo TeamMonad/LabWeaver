@@ -5417,20 +5417,19 @@ dependencies = [
 name = "resource-service"
 version = "0.1.0"
 dependencies = [
- "async-nats",
+ "artifact-store",
  "auth",
  "axum 0.8.9",
  "base64 0.22.1",
  "contracts",
  "futures-util",
+ "http 1.4.2",
  "hyper-util",
- "jsonwebtoken",
  "k8s-openapi",
  "kube",
  "persistence",
  "rcgen",
  "reqwest",
- "rust_decimal",
  "rustls 0.23.42",
  "rustls-pemfile 2.2.0",
  "sandbox-runtime",
@@ -5439,12 +5438,9 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "sqlx",
- "subtle",
- "task-execution",
+ "supervisor-service",
  "telemetry",
  "tempfile",
- "testcontainers",
- "testcontainers-modules",
  "thiserror 2.0.18",
  "time",
  "tokio",
@@ -7363,18 +7359,18 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
-version = "1.1.1+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
 ]
 
 [[package]]
 name = "toml_edit"
-version = "0.25.13+spec-1.1.0"
+version = "0.25.19+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6975367e4d2ef766d86af01ffad14b622fecc8d4357a998fbc4deb6e9bacaf9b"
+checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
 dependencies = [
  "indexmap 2.14.0",
  "toml_datetime",
@@ -7384,9 +7380,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.3+spec-1.1.0"
+version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
+checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow",
 ]
@@ -8208,9 +8204,9 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
-version = "1.0.4"
+version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]

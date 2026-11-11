@@ -562,7 +562,6 @@ impl S3ImmutableObjectStore {
     ) -> Result<PresignedDownload, ObjectStoreError> {
         self.validate_key(key)?;
         if version.trim().is_empty()
-            || expected_size == 0
             || expected_size > self.config.max_object_bytes
             || media_type.trim().is_empty()
             || media_type.bytes().any(|byte| byte.is_ascii_control())
@@ -656,6 +655,81 @@ impl S3ImmutableObjectStore {
         self.read_verified(key, &expected).await
     }
 
+    /// Uploads a private frozen file without buffering its contents in memory.
+    /// Returns the conditional immutable version; the caller must perform a
+    /// bounded verified read-back before publishing any artifact metadata.
+    /// # Errors
+    /// Rejects invalid identities, missing files, conditional-write conflicts,
+    /// unavailable storage, oversized objects, or buckets without versioning.
+    pub async fn put_versioned_file(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+        size_bytes: u64,
+        media_type: &str,
+    ) -> Result<ArtifactRef, ObjectStoreError> {
+        self.validate_key(key)?;
+        if size_bytes > self.config.max_object_bytes || media_type.is_empty() {
+            return Err(ObjectStoreError::ObjectIdentityInvalid);
+        }
+        let body = ByteStream::from_path(path)
+            .await
+            .map_err(|_| ObjectStoreError::UploadFailed)?;
+        let result = self
+            .client
+            .put_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .content_type(media_type)
+            .content_length(
+                i64::try_from(size_bytes).map_err(|_| ObjectStoreError::ObjectTooLarge)?,
+            )
+            .if_none_match("*")
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ObjectStoreError::UploadFailed)?;
+        let version = result
+            .version_id()
+            .filter(|v| !v.is_empty() && *v != "null")
+            .ok_or(ObjectStoreError::VersioningRequired)?;
+        Ok(ArtifactRef {
+            artifact_id: ArtifactId::new(),
+            store_binding: self.config.binding.clone(),
+            object_version: version.to_owned(),
+            size_bytes,
+            media_type: media_type.to_owned(),
+        })
+    }
+
+    /// Returns exact immutable version metadata for recovery after a lost upload response.
+    /// # Errors
+    /// Rejects invalid keys, unavailable objects, absent immutable versions, or
+    /// inconsistent size metadata. It never fabricates a version on failure.
+    pub async fn current_version(&self, key: &str) -> Result<(String, u64), ObjectStoreError> {
+        self.validate_key(key)?;
+        let result = self
+            .client
+            .head_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|_| ObjectStoreError::ObjectUnavailable)?;
+        let version = result
+            .version_id()
+            .filter(|v| !v.is_empty() && *v != "null")
+            .ok_or(ObjectStoreError::VersioningRequired)?
+            .to_owned();
+        let size = u64::try_from(
+            result
+                .content_length()
+                .ok_or(ObjectStoreError::ObjectIdentityInvalid)?,
+        )
+        .map_err(|_| ObjectStoreError::ObjectIdentityInvalid)?;
+        Ok((version, size))
+    }
+
     async fn stream_read_verified_file(
         &self,
         key: &str,
@@ -664,7 +738,6 @@ impl S3ImmutableObjectStore {
         self.validate_key(key)?;
         if expected.store_binding != self.config.binding
             || expected.object_version.trim().is_empty()
-            || expected.size_bytes == 0
             || expected.size_bytes > self.config.max_object_bytes
             || expected.media_type.trim().is_empty()
             || expected

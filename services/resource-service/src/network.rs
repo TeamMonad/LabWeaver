@@ -137,6 +137,13 @@ pub fn project_objects(
             }}}),
         )?,
         dynamic(
+            "rbac.authorization.k8s.io/v1",
+            "RoleBinding",
+            json!({"metadata":{"name":format!("lw-{}-worker",stage.as_str()),"namespace":name,"labels":labels},
+            "roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"lw-resource-project"},
+            "subjects":[{"kind":"ServiceAccount","name":"resource-worker","namespace":format!("lw-{}",stage.as_str())}]}),
+        )?,
+        dynamic(
             "v1",
             "ResourceQuota",
             json!({"metadata":{"name":"project","namespace":name,"labels":labels},

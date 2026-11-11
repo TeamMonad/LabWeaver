@@ -50,6 +50,20 @@ Rust 调用方使用 `resource-client::ResourceClient`，显式传入 CA 验证�
 
 Execution 接受可选稳定 executionId、argv/shell 二选一、cwd 和 timeoutSeconds；waitSeconds 仅用于有界观察，不属于业务幂等摘要。文件 PUT 是原始字节，If-Match 为内容 SHA256；工件路径是稳定认证下载 URL，不能把五分钟 presign 存作永久链接。终端返回稳定 terminalId，Gateway 通过内部 stream/authorize 端点使用双 JWT 连接并重新授权，真实输入才延长活动时间。
 
+Resource 进程使用 `resource-service --mode api` 或 `--mode worker`，配置文件由 `LABWEAVER_RESOURCE_CONFIG` 指定（完整字段真源为 `services/resource-service/src/settings.rs::Config`）。API 仅监听服务器 TLS；worker 只使用显式 kubeconfigSecretRef，不回退本机管理员凭据，并核对 apiServer 和实际 kube-system UID。每集群在本 stage Namespace 竞争 Kubernetes Lease，失去领导权中断派发并将投影置 unknown；重新 list/watch 后恢复。项目 Namespace 先创建固定受准入保护的 `lw-{stage}-worker` RoleBinding（唯一 `lw-resource-project` ClusterRole 与本 stage resource-worker SA），再配额、默认隔离和计算。
+
+stagingDirectory 必须是本 stage API 与 worker 共享的受保护持久卷路径，不能用 Pod 临时目录；文件以 mode0600 冻结，业务意图提交后才由 worker 发起 runtime/S3 副作用。S3 配置必须启用版本，并固定 uploadTtlSeconds=300。文件写入保存原内容摘要和派发检查点，进程重启后只确认同一已写摘要或继续未完成写入，不覆盖后来变更；工件先冻结、逐个流式上传/回读校验、最后整批发布，失败清 staging。NFS diskGiB 是 PVC 申请容量，不是每会话硬配额，单会话仍可能耗尽共享池。
+
+`POST /api/v1/resources/operations/{id}/retry` 使用新幂等键重试原失败 operation，保留已观察 UID/步骤，不重建成功资源。表单 PATCH 与 manifest PUT 都保存 native generation/spec 摘要；已应用步骤保存自己的 applied 摘要，部分失败重试不能覆盖外部修改。直接 manifest PUT 仍要求 resourceVersion/If-Match。`GET /api/v1/clusters` 与 `/{id}` 只返回已注册事实，不暴露 credential locator；不存在的 clusterId 返回 404。此批只开放 container 与 volume，vm/task/network 仍明确 capability_unavailable，后续库接线不得视为已验收能力。
+
+共享卷 `VolumeResourceSpec.shared=true,private=false` 可由同项目其他 Workspace 挂载；private 卷只能同 owner Workspace 挂载，且不能通过通用文件根读取。容器删除只清专属 runtime/workspace PVC，不删除显式绑定卷。retain 是场景 teardown 策略，授权的显式 DELETE volume 在无容器引用后真正回收 PVC。普通用户不能直接修改场景所有资源。
+
+私有 pi 传输为 `POST /internal/v1/resources/{id}/pi/{op}`。piStart/piStop/piWriterAcquire/piWriterRelease/piInput 返回 202 AcceptedOperation，查询 ResourceOperation.result 得到原始 runtime 结果，无额外 result 嵌套；piStatus/piOutput 返回 200 原始观察。只有 piStatus 可被 viewer 读取；piOutput 包含原生会话内容，即使只读也要求 editor/owner。控制动作统一由 Resource 注入 operationId 作为 deliveryId；runtime 对不确定投递明确 interrupted、不自动重发。配置 gatewayClientIds 明确允许 Gateway 双 JWT 调用状态、输出、writer 和 input 数据面；启动/停止仍只属于 Workspace 服务。`PUT .../pi/credentials` 只接受所属 Workspace 服务与已受理 operation，intent 只存 bodySha256，秘密正文不落 Resource DB/receipt；runtime 原子写私有卷。终端使用 runtime 返回的 session/socketPath/attachArgv 映射，不硬编码 pi 的 tmux socket，也不创建第二个 Agent loop。
+
+`piWriterRenew` 为独立的临时连接租约心跳：只允许 gatewayClientIds 中的服务携带当前 editor/owner Caller token，立即返回 200 runtime ack，不创建业务 operation、不重放输入、不续 Sandbox 活动时间。Gateway 断开后由 runtime writer lease 到期释放写者；状态 ping 不能代替真实终端输入。
+
+`resource_platform` 测试只在集群运行，使用 `LABWEAVER_TEST_DATABASE_URL` / `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template` 克隆每例独立 DB；同时需要真实 OIDC、受保护用户/服务 token 文件、`LABWEAVER_TEST_KUBECONFIG` 和 `LABWEAVER_TEST_RESOURCE_CONFIG`。本机只做 no-run。旧 `src/credits/` 完整保留但不编译，由 Credits 工作包迁移；旧财务行为测试源码也保留、默认不自动发现，不能因此宣称新 Credits 行为已通过。
+
 ## 尚未切换的旧服务参考（不重新部署）
 
 以下小节只描述保留源码中旧调用者的行为。新 Supervisor 项目接口以本页上方和生成 OpenAPI 为准；其余旧服务及这些参考在对应新领域接管后删除。

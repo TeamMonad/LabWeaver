@@ -19,7 +19,7 @@ const MAX_REQUEST_LINE: usize = 65_536;
 const MAX_RESPONSE_LINE: usize = 8 * 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionTarget {
     pub namespace: String,
     pub pod_name: String,
@@ -166,10 +166,27 @@ impl ExecutionTransport {
         .await
     }
 
+    /// Relays an authorized runtime extension using the same bounded framing.
+    pub async fn request_json<T: DeserializeOwned>(
+        &self,
+        target: &ExecutionTarget,
+        request: &serde_json::Value,
+    ) -> Result<Response<T>, TransportError> {
+        self.exchange(
+            target,
+            request,
+            &mut tokio::io::empty(),
+            0,
+            &mut tokio::io::sink(),
+            |_| 0,
+        )
+        .await
+    }
+
     async fn exchange<T: DeserializeOwned, I: AsyncRead + Unpin, O: AsyncWrite + Unpin>(
         &self,
         target: &ExecutionTarget,
-        request: &Request,
+        request: &impl serde::Serialize,
         input: &mut I,
         input_length: u64,
         output: &mut O,

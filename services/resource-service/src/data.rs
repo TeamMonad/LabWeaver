@@ -1,0 +1,1415 @@
+//! Runtime-backed files, output, artifacts, terminals and metrics.
+use crate::{
+    Error,
+    api::{ApiState, MutationJson, authorized, key, response},
+    identity::Actor,
+    now,
+    store::finish,
+    timestamp,
+    worker::Worker,
+};
+use artifact_store::ImmutableObjectStore;
+use axum::{
+    Extension, Json,
+    body::{Body, Bytes},
+    extract::{
+        Path, Query, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::{IntoResponse, Response},
+};
+use contracts::resource::{
+    Artifact, CreateTerminal, ExecutionState, ListQuery, OperationStatus, OwnerService, Page,
+    PublishArtifacts, PublishedArtifacts, Resource, ResourceMetrics, ResourceStatus, Terminal,
+};
+use futures_util::{SinkExt, StreamExt};
+use http::{HeaderMap, StatusCode};
+use sandbox_runtime::protocol::{self, Request};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{
+    collections::VecDeque,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+pub fn runtime_result<T>(response: protocol::Response<T>) -> Result<T, Error> {
+    if let Some(error) = response.error {
+        return Err(Error::new(
+            StatusCode::from_u16(error.status)
+                .map_err(|_| Error::unavailable("Invalid runtime error status"))?,
+            error.diagnostic_code,
+            error.detail,
+        ));
+    }
+    response
+        .result
+        .ok_or_else(|| Error::unavailable("Runtime response missing result"))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileQuery {
+    #[serde(default)]
+    path: String,
+    view: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u16>,
+}
+fn checked_path(path: &str) -> Result<(), Error> {
+    if path.starts_with('/') || path.split('/').any(|c| c == "..") || path.as_bytes().contains(&0) {
+        return Err(Error::new(
+            StatusCode::BAD_REQUEST,
+            "path_outside_workspace",
+            "Path must be relative to /workspace",
+        ));
+    }
+    Ok(())
+}
+pub async fn files(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<FileQuery>,
+) -> Result<Response, Error> {
+    authorized(&s, &a, id, false, false).await?;
+    checked_path(&q.path)?;
+    let target = s.worker.target(id).await?;
+    match q.view.as_deref().unwrap_or("list") {
+        "list" => {
+            let limit = ListQuery {
+                cursor: q.cursor.clone(),
+                limit: q.limit,
+            }
+            .limit()
+            .map_err(Error::invalid)?;
+            let result: protocol::FileListResult = runtime_result(
+                s.worker
+                    .transport
+                    .request(
+                        &target,
+                        &Request::FileList {
+                            path: q.path,
+                            cursor: q.cursor,
+                            limit: usize::from(limit),
+                        },
+                    )
+                    .await?,
+            )?;
+            Ok(Json(result).into_response())
+        }
+        "text" => {
+            let result: protocol::FileText = runtime_result(
+                s.worker
+                    .transport
+                    .request(
+                        &target,
+                        &Request::FileRead {
+                            path: q.path,
+                            view: "text".into(),
+                        },
+                    )
+                    .await?,
+            )?;
+            Ok(Json(result).into_response())
+        }
+        "content" => {
+            let temp = tempfile::NamedTempFile::new_in(&s.worker.staging)?.into_temp_path();
+            let mut file = tokio::fs::File::create(&temp).await?;
+            let result = runtime_result(
+                s.worker
+                    .transport
+                    .file_read(&target, q.path, &mut file)
+                    .await?,
+            )?;
+            file.sync_all().await?;
+            drop(file);
+            let file = tokio::fs::File::open(&temp).await?;
+            let stream =
+                tokio_util::io::ReaderStream::with_capacity(file, 16 * 1024).map(move |chunk| {
+                    let _guard = &temp;
+                    chunk
+                });
+            Ok((
+                [
+                    (http::header::CONTENT_TYPE, "application/octet-stream"),
+                    (
+                        http::header::CONTENT_LENGTH,
+                        &result.content_length.to_string(),
+                    ),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response())
+        }
+        _ => Err(Error::invalid("view must be list, content or text")),
+    }
+}
+async fn hash_file(path: &FsPath) -> Result<(u64, String), Error> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 8 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        hash.update(&buffer[..n]);
+    }
+    Ok((size, format!("{:x}", hash.finalize())))
+}
+async fn wait_operation(s: &ApiState, id: Uuid) -> Result<Value, Error> {
+    loop {
+        let op = s.store.operation(id).await?;
+        match op.status {
+            OperationStatus::Succeeded => return Ok(op.result.unwrap_or(Value::Null)),
+            OperationStatus::Failed => {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    op.diagnostic_code.unwrap_or_else(|| "conflict".into()),
+                    op.detail.unwrap_or_else(|| "Operation failed".into()),
+                ));
+            }
+            OperationStatus::Cancelled => return Err(Error::conflict("Operation cancelled")),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+pub async fn write_file(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<FileQuery>,
+    h: HeaderMap,
+    body: Body,
+) -> Result<Response, Error> {
+    let resource = authorized(&s, &a, id, true, false).await?;
+    checked_path(&q.path)?;
+    let length = h
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| Error::invalid("Content-Length required"))?;
+    if length > 1024 * 1024 * 1024 {
+        return Err(Error::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_argument",
+            "File exceeds 1 GiB",
+        ));
+    }
+    let temp = tempfile::NamedTempFile::new_in(&s.worker.staging)?.into_temp_path();
+    let mut file = tokio::fs::File::create(&temp).await?;
+    let mut stream = body.into_data_stream();
+    let mut size = 0u64;
+    let mut hash = Sha256::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| Error::invalid("Upload interrupted"))?;
+        size = size
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| Error::invalid("Upload length overflow"))?;
+        if size > length {
+            return Err(Error::invalid("Upload exceeds Content-Length"));
+        }
+        file.write_all(&chunk).await?;
+        hash.update(&chunk);
+    }
+    if size != length {
+        return Err(Error::invalid("Upload shorter than Content-Length"));
+    }
+    file.sync_all().await?;
+    drop(file);
+    let sha256 = format!("{:x}", hash.finalize());
+    let if_match = h
+        .get("If-Match")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim_matches('"').to_owned());
+    let identity = json!({"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size});
+    s.identity.continuation_request(
+        &a,
+        "PUT",
+        "/api/v1/resources/{id}/files",
+        &json!({"id":id,"path":q.path}),
+        &identity,
+        resource.owner.owner_id,
+    )?;
+    let stage_path = temp
+        .keep()
+        .map_err(|_| Error::unavailable("Cannot retain staged file"))?;
+    let result=s.store.accept(&a,key(&h)?,"PUT","/api/v1/resources/{id}/files",&json!({"id":id,"path":q.path}),&identity,id,resource.project_id,"fileWrite",&json!({"stagePath":stage_path,"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size,"byteSha256":sha256}),200,json!({"path":q.path,"size":size,"sha256":sha256})).await;
+    let accepted = match result {
+        Ok(a) => a,
+        Err(error) => {
+            tokio::fs::remove_file(stage_path).await?;
+            return Err(error);
+        }
+    };
+    // Replays do not retain a second staged copy.
+    let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
+        .bind(accepted.operation_id)
+        .fetch_one(&s.store.pool)
+        .await?
+        .try_get::<Value, _>("request")?;
+    if operation["stagePath"].as_str() != stage_path.to_str() {
+        tokio::fs::remove_file(stage_path).await?;
+    }
+    wait_operation(&s, accepted.operation_id).await?;
+    response(accepted)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventsQuery {
+    after: Option<String>,
+}
+pub async fn events(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path((id, eid)): Path<(Uuid, Uuid)>,
+    Query(q): Query<EventsQuery>,
+    h: HeaderMap,
+) -> Result<Response, Error> {
+    authorized(&s, &a, id, false, false).await?;
+    let execution = s.store.execution(id, eid).await?;
+    if !execution.output_available {
+        return Err(Error::new(
+            StatusCode::GONE,
+            "not_found",
+            "Execution output was released",
+        ));
+    }
+    let after = q
+        .after
+        .or_else(|| {
+            h.get("Last-Event-ID")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "0".into());
+    if after.parse::<u64>().is_err() {
+        return Err(Error::invalid("Invalid output event cursor"));
+    }
+    let stream = futures_util::stream::try_unfold(
+        (s, h, after, VecDeque::<Bytes>::new(), false),
+        move |(s, h, mut after, mut pending, mut done)| async move {
+            loop {
+                if let Some(bytes) = pending.pop_front() {
+                    return Ok::<_, Error>(Some((bytes, (s, h, after, pending, done))));
+                }
+                if done {
+                    return Ok(None);
+                }
+                let actor = s.identity.authenticate(&h).await?;
+                authorized(&s, &actor, id, false, false).await?;
+                let execution = s.store.execution(id, eid).await?;
+                if !execution.output_available {
+                    return Err(Error::new(
+                        StatusCode::GONE,
+                        "not_found",
+                        "Execution output released",
+                    ));
+                }
+                if execution.state == ExecutionState::Queued {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+                let unstarted:bool=sqlx::query_scalar("SELECT receipt IS NULL FROM resource.executions WHERE id=$1 AND resource_id=$2").bind(eid).bind(id).fetch_one(&s.store.pool).await?;
+                if unstarted
+                    && !matches!(
+                        execution.state,
+                        ExecutionState::Queued | ExecutionState::Running
+                    )
+                {
+                    if after == "0" {
+                        let event = json!({"id":"1","type":"result","state":execution.state,"exitCode":execution.exit_code,"diagnosticCode":execution.diagnostic_code,"cancelReason":execution.cancel_reason});
+                        pending.push_back(Bytes::from(format!(
+                            "id: 1\nevent: result\ndata: {event}\n\n"
+                        )));
+                    }
+                    done = true;
+                    continue;
+                }
+                let target = s.worker.target(id).await?;
+                let output: protocol::OutputPage = runtime_result(
+                    s.worker
+                        .transport
+                        .request(
+                            &target,
+                            &Request::Output {
+                                execution_id: eid,
+                                after: Some(after.clone()),
+                                limit: 1,
+                            },
+                        )
+                        .await?,
+                )?;
+                pending = event_frames(output.events)?;
+                after = output.next_event_id;
+                done =
+                    !["queued", "running"].contains(&output.state.as_str()) && pending.is_empty();
+                if pending.is_empty() {
+                    if done {
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    pending.push_back(Bytes::from_static(b": keepalive\n\n"));
+                }
+            }
+        },
+    );
+    Ok((
+        [
+            (http::header::CONTENT_TYPE, "text/event-stream"),
+            (http::header::CACHE_CONTROL, "no-store"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+fn artifact_row(row: &sqlx::postgres::PgRow) -> Result<Artifact, Error> {
+    let id = row.try_get("id")?;
+    Ok(Artifact {
+        artifact_id: id,
+        resource_id: row.try_get("source_resource_id")?,
+        project_id: row.try_get("project_id")?,
+        name: row.try_get("name")?,
+        media_type: row.try_get("media_type")?,
+        size: u64::try_from(row.try_get::<i64, _>("size")?)
+            .map_err(|_| Error::invalid("Invalid stored artifact size"))?,
+        sha256: row.try_get("sha256")?,
+        created_at: timestamp(row.try_get("created_at")?)?,
+        expires_at: timestamp(row.try_get("expires_at")?)?,
+        download_url: format!("/api/v1/artifacts/{id}/download"),
+    })
+}
+pub async fn publish(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    MutationJson { typed: body, raw }: MutationJson<PublishArtifacts>,
+) -> Result<Response, Error> {
+    let r = authorized(&s, &a, id, true, false).await?;
+    s.identity.continuation_request(
+        &a,
+        "POST",
+        "/api/v1/resources/{id}/artifacts",
+        &json!({"id":id}),
+        &raw,
+        r.owner.owner_id,
+    )?;
+    if body.paths.is_empty() || body.paths.len() > 100 {
+        return Err(Error::invalid("Publish requires 1..100 paths"));
+    }
+    if let Some(replay) = s
+        .store
+        .replay(
+            &a,
+            key(&h)?,
+            "POST",
+            "/api/v1/resources/{id}/artifacts",
+            &json!({"id":id}),
+            &raw,
+            "artifactPublish",
+        )
+        .await?
+    {
+        wait_operation(&s, replay.operation_id).await?;
+        return response(replay);
+    }
+    let retention = body.retention_seconds.unwrap_or(7 * 86400);
+    if retention == 0 || retention > 365 * 86400 {
+        return Err(Error::invalid("Retention must be 1 second to 365 days"));
+    }
+    let target = s.worker.target(id).await?;
+    let mut staged = Vec::new();
+    let mut guards = Vec::new();
+    let mut items = Vec::new();
+    for path in body.paths {
+        let (artifact, temp) = freeze_artifact(&s, &target, &r, path, retention).await?;
+        staged.push(json!({"artifact":artifact,"stagePath":temp.to_path_buf(),"objectKey":format!("{}/{}",s.artifact_prefix.trim_end_matches('/'),artifact.artifact_id)}));
+        guards.push(temp);
+        items.push(artifact);
+    }
+    let published = PublishedArtifacts { items };
+    // Shared durable staging is handed to the worker only after files are synced.
+    let paths = guards
+        .into_iter()
+        .map(|p| {
+            p.keep()
+                .map_err(|_| Error::unavailable("Cannot retain artifact staging"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let accepted = s
+        .store
+        .accept(
+            &a,
+            key(&h)?,
+            "POST",
+            "/api/v1/resources/{id}/artifacts",
+            &json!({"id":id}),
+            &raw,
+            id,
+            r.project_id,
+            "artifactPublish",
+            &json!({"files":staged}),
+            201,
+            serde_json::to_value(&published)?,
+        )
+        .await;
+    let accepted = match accepted {
+        Ok(accepted) => accepted,
+        Err(error) => {
+            for path in paths {
+                tokio::fs::remove_file(path).await?;
+            }
+            return Err(error);
+        }
+    };
+    let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
+        .bind(accepted.operation_id)
+        .fetch_one(&s.store.pool)
+        .await?
+        .try_get::<Value, _>("request")?;
+    for path in paths {
+        if !operation["files"].as_array().is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file["stagePath"].as_str() == path.to_str())
+        }) {
+            tokio::fs::remove_file(path).await?;
+        }
+    }
+    wait_operation(&s, accepted.operation_id).await?;
+    response(accepted)
+}
+pub async fn artifacts(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Page<Artifact>>, Error> {
+    authorized(&s, &a, id, false, false).await?;
+    let limit = q.limit().map_err(Error::invalid)?;
+    let pos = q
+        .cursor
+        .as_deref()
+        .map(persistence::mutation::decode_position)
+        .transpose()?;
+    let rows=sqlx::query("SELECT * FROM resource.artifacts WHERE source_resource_id=$1 AND state='ready' AND expires_at>now() AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4").bind(id).bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
+    let more = rows.len() > usize::from(limit);
+    let items = rows
+        .iter()
+        .take(usize::from(limit))
+        .map(artifact_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let next_cursor = if more {
+        items
+            .last()
+            .map(|a| {
+                persistence::mutation::encode_position(&contracts::platform::PagePosition {
+                    created_at: a.created_at,
+                    id: a.artifact_id,
+                })
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    Ok(Json(Page { items, next_cursor }))
+}
+async fn artifact_authorized(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+) -> Result<(Artifact, String, String), Error> {
+    let row = sqlx::query("SELECT * FROM resource.artifacts WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&s.store.pool)
+        .await?
+        .ok_or_else(Error::not_found)?;
+    let artifact = artifact_row(&row)?;
+    authorized(s, a, artifact.resource_id, false, false).await?;
+    if artifact.expires_at <= now()? || row.try_get::<String, _>("state")? == "expired" {
+        return Err(Error::new(
+            StatusCode::GONE,
+            "not_found",
+            "Artifact retention expired",
+        ));
+    }
+    if row.try_get::<String, _>("state")? != "ready" {
+        return Err(Error::conflict("Artifact is not published"));
+    }
+    Ok((
+        artifact,
+        row.try_get("object_key")?,
+        row.try_get("object_version")?,
+    ))
+}
+pub async fn artifact(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Artifact>, Error> {
+    Ok(Json(artifact_authorized(&s, &a, id).await?.0))
+}
+pub async fn download(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Response, Error> {
+    let (artifact, key, version) = artifact_authorized(&s, &a, id).await?;
+    let signed = s
+        .worker
+        .artifacts
+        .presign_download(&key, &version, artifact.size, &artifact.media_type, now()?)
+        .await?;
+    Ok((StatusCode::FOUND, [(http::header::LOCATION, signed.url)]).into_response())
+}
+
+pub async fn terminal(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    MutationJson { typed: _, raw }: MutationJson<CreateTerminal>,
+) -> Result<Response, Error> {
+    let resource = authorized(&s, &a, id, true, false).await?;
+    s.identity.continuation_request(
+        &a,
+        "POST",
+        "/api/v1/resources/{id}/terminals",
+        &json!({"id":id}),
+        &raw,
+        resource.owner.owner_id,
+    )?;
+    let terminal_id = Uuid::now_v7();
+    let terminal = Terminal {
+        terminal_id,
+        resource_id: id,
+        project_id: resource.project_id,
+        session: format!("t-{}", terminal_id.simple()),
+        created_at: now()?,
+    };
+    let accepted = s
+        .store
+        .accept(
+            &a,
+            key(&h)?,
+            "POST",
+            "/api/v1/resources/{id}/terminals",
+            &json!({"id":id}),
+            &raw,
+            id,
+            resource.project_id,
+            "terminal",
+            &json!({"terminalId":terminal_id}),
+            201,
+            serde_json::to_value(terminal)?,
+        )
+        .await?;
+    wait_operation(&s, accepted.operation_id).await?;
+    response(accepted)
+}
+pub async fn get_terminal(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Terminal>, Error> {
+    let terminal = s.store.terminal(id).await?;
+    authorized(&s, &a, terminal.resource_id, false, false).await?;
+    Ok(Json(terminal))
+}
+pub async fn terminal_authorize(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Error> {
+    if a.caller.is_none() {
+        return Err(Error::forbidden());
+    }
+    let terminal = s.store.terminal(id).await?;
+    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    if matches!(
+        resource.status,
+        ResourceStatus::Deleting | ResourceStatus::Deleted
+    ) {
+        return Err(Error::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn terminal_stream(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    if a.caller.is_none() {
+        return Err(Error::forbidden());
+    }
+    let terminal = s.store.terminal(id).await?;
+    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    if matches!(
+        resource.status,
+        ResourceStatus::Deleting | ResourceStatus::Deleted
+    ) {
+        return Err(Error::not_found());
+    }
+    let target = s.worker.target(terminal.resource_id).await?;
+    let runtime: Option<Value> =
+        sqlx::query_scalar("SELECT runtime FROM resource.terminals WHERE id=$1")
+            .bind(id)
+            .fetch_one(&s.store.pool)
+            .await?;
+    validate_terminal_attach(
+        runtime
+            .as_ref()
+            .ok_or_else(|| Error::conflict("Terminal is not open"))?,
+        id,
+    )?;
+    Ok(ws
+        .max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| async move {
+            if let Err(error) = bridge_terminal(s, h, socket, terminal, resource, target).await {
+                tracing::warn!(
+                    event = "resource.terminal.closed",
+                    diagnostic_code = error.code
+                );
+            }
+        }))
+}
+async fn bridge_terminal(
+    s: Arc<ApiState>,
+    headers: HeaderMap,
+    socket: WebSocket,
+    terminal: Terminal,
+    resource: Resource,
+    target: crate::execution::ExecutionTarget,
+) -> Result<(), Error> {
+    use kube::api::{AttachParams, TerminalSize};
+    let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
+        kube::Api::namespaced(s.worker.kube.clone(), &target.namespace);
+    let mut process = pods
+        .exec(
+            &target.pod_name,
+            [
+                "lw-runtime",
+                "terminal-attach",
+                &terminal.terminal_id.to_string(),
+            ],
+            &AttachParams::default()
+                .container("runtime")
+                .stdin(true)
+                .stdout(true)
+                .stderr(false)
+                .tty(true),
+        )
+        .await
+        .map_err(crate::container::CoreError::from)?;
+    let mut stdin = process
+        .stdin()
+        .ok_or_else(|| Error::unavailable("Terminal stdin missing"))?;
+    let mut stdout = process
+        .stdout()
+        .ok_or_else(|| Error::unavailable("Terminal stdout missing"))?;
+    let mut resize = process
+        .terminal_size()
+        .ok_or_else(|| Error::unavailable("Terminal resize missing"))?;
+    let (mut sink, mut source) = socket.split();
+    let mut timer = tokio::time::interval(Duration::from_secs(2));
+    let mut buffer = [0u8; 8 * 1024];
+    let result=async {
+        loop {tokio::select!{
+            message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
+            count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
+            _=timer.tick()=>{let actor=s.identity.authenticate(&headers).await?;let current=authorized(&s,&actor,resource.resource_id,true,false).await?;if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}let generation=s.worker.target(resource.resource_id).await?;if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}}
+        }}Ok::<(),Error>(())
+    }.await;
+    // Closing the attach process detaches tmux; it never kills the persistent session.
+    process.abort();
+    let _ = process.join().await;
+    result
+}
+async fn input_activity(s: &ApiState, resource: &Resource) -> Result<(), Error> {
+    if resource.owner.owner_service != OwnerService::Sandbox {
+        return Ok(());
+    }
+    let endpoint = s
+        .identity
+        .scenarios
+        .values()
+        .find(|e| e.owner_service == OwnerService::Sandbox)
+        .ok_or_else(|| Error::unavailable("Sandbox activity endpoint missing"))?;
+    let target = endpoint
+        .base_url
+        .join(&format!(
+            "/internal/v1/sandboxes/{}/activity",
+            resource.owner.owner_id
+        ))
+        .map_err(|_| Error::invalid("Invalid Sandbox activity URL"))?;
+    let mut h = HeaderMap::new();
+    s.identity
+        .tokens
+        .bearer_auth_for(
+            &mut h,
+            &endpoint.audience,
+            &std::collections::BTreeSet::from(["invoke".into()]),
+        )
+        .await
+        .map_err(|_| Error::unavailable("Activity authentication unavailable"))?;
+    let response = s.identity.http.post(target).headers(h).send().await?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable("Activity persistence unavailable"));
+    }
+    Ok(())
+}
+pub async fn pi(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path((id, op)): Path<(Uuid, String)>,
+    h: HeaderMap,
+    MutationJson { typed: body, raw }: MutationJson<Value>,
+) -> Result<Response, Error> {
+    let observation = ["piStatus", "piOutput", "piWriterRenew"].contains(&op.as_str());
+    // Native pi output can contain editor-accessible secrets; only status is viewer-readable.
+    let resource = authorized(&s, &a, id, op != "piStatus", false).await?;
+    if resource.owner.owner_service != OwnerService::Workspace {
+        return Err(Error::forbidden());
+    }
+    let gateway = a
+        .service
+        .as_ref()
+        .is_some_and(|client| s.gateway_clients.contains(client));
+    let data_plane = [
+        "piStatus",
+        "piOutput",
+        "piWriterAcquire",
+        "piWriterRelease",
+        "piInput",
+        "piWriterRenew",
+    ]
+    .contains(&op.as_str());
+    if !gateway || !data_plane {
+        s.identity.owner_allowed(&a, OwnerService::Workspace)?;
+    }
+    if op == "piWriterRenew" && (!gateway || a.caller.is_none()) {
+        return Err(Error::forbidden());
+    }
+    if ![
+        "piStart",
+        "piStatus",
+        "piStop",
+        "piWriterAcquire",
+        "piWriterRelease",
+        "piInput",
+        "piOutput",
+        "piWriterRenew",
+    ]
+    .contains(&op.as_str())
+        || body["op"] != op
+    {
+        return Err(Error::invalid("Unsupported pi operation"));
+    }
+    if !observation {
+        s.identity.continuation_request(
+            &a,
+            "POST",
+            "/internal/v1/resources/{id}/pi/{op}",
+            &json!({"id":id,"op":op}),
+            &raw,
+            resource.owner.owner_id,
+        )?;
+    }
+    let target = s.worker.target(id).await?;
+    if observation {
+        let result: Value = runtime_result(s.worker.transport.request_json(&target, &body).await?)?;
+        return Ok(Json(result).into_response());
+    }
+    let accepted = s
+        .store
+        .accept(
+            &a,
+            key(&h)?,
+            "POST",
+            "/internal/v1/resources/{id}/pi/{op}",
+            &json!({"id":id,"op":op}),
+            &raw,
+            id,
+            resource.project_id,
+            "pi",
+            &json!({"runtimeRequest":body}),
+            202,
+            Value::Null,
+        )
+        .await?;
+    response(accepted)
+}
+pub async fn pi_credentials(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    MutationJson { typed: body, raw }: MutationJson<Value>,
+) -> Result<StatusCode, Error> {
+    let resource = authorized(&s, &a, id, true, true).await?;
+    if resource.owner.owner_service != OwnerService::Workspace {
+        return Err(Error::forbidden());
+    }
+    if body["projectId"] != resource.project_id.to_string()
+        || body["workspaceId"] != resource.owner.owner_id.to_string()
+    {
+        return Err(Error::forbidden());
+    }
+    let digest = persistence::Sha256Digest::of_canonical(&raw)
+        .map_err(|_| Error::invalid("Invalid credential JSON"))?
+        .to_string();
+    let Some(facts) = &a.continuation else {
+        return Err(Error::forbidden());
+    };
+    let expected = json!({"method":"PUT","routeTemplate":"/internal/v1/resources/{id}/pi/credentials","pathParameters":{"id":id},"bodySha256":digest});
+    if !facts["intent"]["resourceRequests"]
+        .as_array()
+        .is_some_and(|requests| requests.iter().any(|r| r == &expected))
+    {
+        return Err(Error::forbidden());
+    }
+    let accepted = s
+        .store
+        .accept(
+            &a,
+            key(&h)?,
+            "PUT",
+            "/internal/v1/resources/{id}/pi/credentials",
+            &json!({"id":id}),
+            &json!({"sha256":digest}),
+            id,
+            resource.project_id,
+            "piCredentials",
+            &json!({"bodySha256":digest}),
+            200,
+            json!({"delivered":true}),
+        )
+        .await?;
+    let op = s.store.operation(accepted.operation_id).await?;
+    if op.status != OperationStatus::Succeeded {
+        let target = s.worker.target(id).await?;
+        let mut request = body;
+        request["op"] = json!("piCredentials");
+        let _: Value = runtime_result(s.worker.transport.request_json(&target, &request).await?)?;
+        let mut tx = s.store.pool.begin().await?;
+        finish(&mut tx, accepted.operation_id, &json!({"delivered":true})).await?;
+        tx.commit().await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn metrics(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResourceMetrics>, Error> {
+    authorized(&s, &a, id, false, false).await?;
+    let unavailable = || {
+        Json(ResourceMetrics {
+            available: false,
+            cpu_cores: None,
+            memory_bytes: None,
+            observed_at: None,
+        })
+    };
+    let Ok(target) = s.worker.target(id).await else {
+        return Ok(unavailable());
+    };
+    let pod = target.pod_name;
+    let ns = target.namespace;
+    let uid = target.pod_uid;
+    let cgroup_uid = uid.replace('-', "_");
+    let cpu = format!(
+        "sum(rate(container_cpu_usage_seconds_total{{namespace=\"{ns}\",pod=\"{pod}\",container=\"runtime\",id=~\".*pod({uid}|{cgroup_uid}).*\"}}[2m]) * on(namespace,pod) group_left(uid) kube_pod_info{{uid=\"{uid}\"}})"
+    );
+    let memory = format!(
+        "sum(container_memory_working_set_bytes{{namespace=\"{ns}\",pod=\"{pod}\",container=\"runtime\",id=~\".*pod({uid}|{cgroup_uid}).*\"}} * on(namespace,pod) group_left(uid) kube_pod_info{{uid=\"{uid}\"}})"
+    );
+    let query = |query: String| {
+        let s = Arc::clone(&s);
+        async move {
+            let target = s.prometheus.join("/api/v1/query").ok()?;
+            let r = s
+                .identity
+                .http
+                .get(target)
+                .query(&[("query", query)])
+                .send()
+                .await
+                .ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            let value: Value = r.json().await.ok()?;
+            if value["status"] != "success" {
+                return None;
+            }
+            let result = value["data"]["result"].as_array()?;
+            if result.len() != 1 {
+                return None;
+            }
+            let sample = &result[0]["value"];
+            let val = sample[1].as_str()?.parse::<f64>().ok()?;
+            let at = sample[0].as_f64()?;
+            if !val.is_finite()
+                || std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_secs_f64()
+                    - at
+                    > 120.0
+            {
+                return None;
+            }
+            Some(val)
+        }
+    };
+    let (cpu, memory) = tokio::join!(query(cpu), query(memory));
+    match (cpu, memory) {
+        (Some(cpu), Some(memory)) => Ok(Json(ResourceMetrics {
+            available: true,
+            cpu_cores: Some(cpu),
+            memory_bytes: Some(memory),
+            observed_at: Some(now()?),
+        })),
+        _ => Ok(unavailable()),
+    }
+}
+pub async fn advance(
+    worker: &Worker,
+    operation: Uuid,
+    resource: &Resource,
+    action: &str,
+    request: &Value,
+) -> Result<(), Error> {
+    let target = if action == "artifactPublish" {
+        None
+    } else {
+        Some(worker.target(resource.resource_id).await?)
+    };
+    let result = match action {
+        "fileWrite" => {
+            write_runtime_file(
+                worker,
+                operation,
+                resource,
+                request,
+                target
+                    .as_ref()
+                    .ok_or_else(|| Error::unavailable("Runtime target missing"))?,
+            )
+            .await?
+        }
+        "terminal" => {
+            let target = target
+                .as_ref()
+                .ok_or_else(|| Error::unavailable("Runtime target missing"))?;
+            let id = request["terminalId"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| Error::invalid("Terminal identity missing"))?;
+            let terminal: protocol::Terminal = runtime_result(
+                worker
+                    .transport
+                    .request(target, &Request::TerminalOpen { terminal_id: id })
+                    .await?,
+            )?;
+            sqlx::query("UPDATE resource.terminals SET runtime=$2 WHERE id=$1")
+                .bind(id)
+                .bind(serde_json::to_value(&terminal)?)
+                .execute(&worker.store.pool)
+                .await?;
+            serde_json::to_value(terminal)?
+        }
+        "pi" => {
+            let mut runtime_request = request["runtimeRequest"].clone();
+            runtime_request["deliveryId"] = json!(operation);
+            runtime_result(
+                worker
+                    .transport
+                    .request_json::<Value>(
+                        target
+                            .as_ref()
+                            .ok_or_else(|| Error::unavailable("Runtime target missing"))?,
+                        &runtime_request,
+                    )
+                    .await?,
+            )?
+        }
+        "artifactPublish" => upload_artifact_batch(worker, operation, request).await?,
+        _ => return Err(Error::invalid("Unsupported runtime operation")),
+    };
+    let mut tx = worker.store.pool.begin().await?;
+    if action == "pi" && request["runtimeRequest"]["op"] == "piStart" {
+        record_pi_terminal(&mut tx, resource, &result).await?;
+    }
+    if action == "artifactPublish" {
+        let expired:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.artifacts WHERE operation_id=$1 AND expires_at<=now())").bind(operation).fetch_one(&mut *tx).await?;
+        if expired {
+            return Err(Error::conflict(
+                "Artifact retention elapsed before publication completed",
+            ));
+        }
+        sqlx::query(
+            "UPDATE resource.artifacts SET state='ready' WHERE operation_id=$1 AND state='staging'",
+        )
+        .bind(operation)
+        .execute(&mut *tx)
+        .await?;
+    }
+    finish(&mut tx, operation, &result).await?;
+    tx.commit().await?;
+    if action == "fileWrite" {
+        tokio::fs::remove_file(stage_path(worker, &request["stagePath"])?).await?;
+    }
+    if action == "artifactPublish" {
+        for file in request["files"]
+            .as_array()
+            .ok_or_else(|| Error::invalid("Staging missing"))?
+        {
+            let path = stage_path(worker, &file["stagePath"])?;
+            if tokio::fs::try_exists(&path).await? {
+                tokio::fs::remove_file(path).await?;
+            }
+        }
+    }
+    Ok(())
+}
+fn stage_path(worker: &Worker, value: &Value) -> Result<PathBuf, Error> {
+    let path = PathBuf::from(
+        value
+            .as_str()
+            .ok_or_else(|| Error::invalid("Staging path missing"))?,
+    );
+    if path.parent() != Some(worker.staging.as_path()) || path.file_name().is_none() {
+        return Err(Error::forbidden());
+    }
+    Ok(path)
+}
+
+async fn runtime_file_hash(
+    worker: &Worker,
+    target: &crate::execution::ExecutionTarget,
+    path: &str,
+) -> Result<Option<String>, Error> {
+    let temp = tempfile::NamedTempFile::new_in(&worker.staging)?.into_temp_path();
+    let mut file = tokio::fs::File::create(&temp).await?;
+    let response = worker
+        .transport
+        .file_read(target, path.to_owned(), &mut file)
+        .await?;
+    if response.error.as_ref().is_some_and(|e| e.status == 404) {
+        return Ok(None);
+    }
+    runtime_result(response)?;
+    file.flush().await?;
+    drop(file);
+    Ok(Some(hash_file(&temp).await?.1))
+}
+
+pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
+    let rows=sqlx::query("SELECT o.operation_id,o.request FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.action='artifactPublish' AND o.status='failed' AND NOT COALESCE((o.progress->>'cleanupComplete')::boolean,false) LIMIT 20").bind(worker.cluster_id).fetch_all(&worker.store.pool).await?;
+    for row in rows {
+        let operation: Uuid = row.try_get("operation_id")?;
+        let request: Value = row.try_get("request")?;
+        let files = request["files"]
+            .as_array()
+            .ok_or_else(|| Error::invalid("Publication staging manifest missing"))?;
+        for file in files {
+            let key = file["objectKey"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("Publication object key missing"))?;
+            for version in worker.artifacts.list_key_versions(key).await? {
+                worker.artifacts.delete_orphan(key, &version).await?;
+            }
+            let path = stage_path(worker, &file["stagePath"])?;
+            if tokio::fs::try_exists(&path).await? {
+                tokio::fs::remove_file(path).await?;
+            }
+        }
+        let mut tx = worker.store.pool.begin().await?;
+        sqlx::query("DELETE FROM resource.artifacts WHERE operation_id=$1 AND state='staging'")
+            .bind(operation)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE resource.operations SET progress=progress||'{\"cleanupComplete\":true}'::jsonb WHERE operation_id=$1").bind(operation).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+pub async fn clean_orphan_staging(worker: &Worker) -> Result<(), Error> {
+    let mut entries = tokio::fs::read_dir(&worker.staging).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let metadata = entry.metadata().await?;
+        if !metadata.is_file()
+            || metadata
+                .modified()?
+                .elapsed()
+                .ok()
+                .is_none_or(|age| age < Duration::from_hours(1))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let name = path
+            .to_str()
+            .ok_or_else(|| Error::invalid("Invalid staging filename"))?;
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.operations o WHERE (o.status IN ('accepted','running') OR (o.status='failed' AND o.updated_at>now()-interval '7 days')) AND (o.request->>'stagePath'=$1 OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.request->'files','[]'::jsonb)) f WHERE f->>'stagePath'=$1)))").bind(name).fetch_one(&worker.store.pool).await?;
+        if !active {
+            tokio::fs::remove_file(path).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn write_runtime_file(
+    worker: &Worker,
+    operation: Uuid,
+    resource: &Resource,
+    request: &Value,
+    target: &crate::execution::ExecutionTarget,
+) -> Result<Value, Error> {
+    let path = stage_path(worker, &request["stagePath"])?;
+    let progress: Value =
+        sqlx::query_scalar("SELECT progress FROM resource.operations WHERE operation_id=$1")
+            .bind(operation)
+            .fetch_one(&worker.store.pool)
+            .await?;
+    let logical = request["path"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("File path missing"))?;
+    let current = runtime_file_hash(worker, target, logical).await?;
+    let attempted = progress["fileWriteAttempted"] == true;
+    let already_written = attempted && current.as_deref() == request["sha256"].as_str();
+    if attempted && !already_written && current.as_deref() != progress["beforeSha256"].as_str() {
+        return Err(Error::conflict(
+            "File changed after the accepted upload; refusing to replay it",
+        ));
+    }
+    if !attempted {
+        if request["ifMatch"]
+            .as_str()
+            .is_some_and(|expected| current.as_deref() != Some(expected))
+        {
+            return Err(Error::conflict("File content digest changed"));
+        }
+        sqlx::query(
+            "UPDATE resource.operations SET progress=progress||$2::jsonb WHERE operation_id=$1",
+        )
+        .bind(operation)
+        .bind(json!({"fileWriteAttempted":true,"beforeSha256":current}))
+        .execute(&worker.store.pool)
+        .await?;
+    }
+    let result = if already_written {
+        json!({"path":logical,"size":request["size"],"sha256":request["sha256"]})
+    } else {
+        let mut file = tokio::fs::File::open(&path).await?;
+        let result = runtime_result(
+            worker
+                .transport
+                .file_write(
+                    target,
+                    logical.into(),
+                    request["size"]
+                        .as_u64()
+                        .ok_or_else(|| Error::invalid("File size missing"))?,
+                    request["ifMatch"].as_str().map(str::to_owned),
+                    &mut file,
+                )
+                .await?,
+        )?;
+        if result.sha256 != request["sha256"] {
+            return Err(Error::conflict(
+                "Runtime file hash differs from frozen upload",
+            ));
+        }
+        serde_json::to_value(result)?
+    };
+    worker.store.activity(resource.resource_id).await?;
+    Ok(result)
+}
+async fn upload_artifact_batch(
+    worker: &Worker,
+    operation: Uuid,
+    request: &Value,
+) -> Result<Value, Error> {
+    let files = request["files"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("Artifact staging missing"))?;
+    let mut items = Vec::with_capacity(files.len());
+    for file in files {
+        let artifact = Artifact::deserialize(&file["artifact"])?;
+        let path = stage_path(worker, &file["stagePath"])?;
+        let key = file["objectKey"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("Artifact object key missing"))?;
+        sqlx::query("INSERT INTO resource.artifacts(id,project_id,source_resource_id,name,media_type,size,sha256,object_key,created_at,expires_at,state,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'staging',$11) ON CONFLICT(id) DO NOTHING").bind(artifact.artifact_id).bind(artifact.project_id).bind(artifact.resource_id).bind(&artifact.name).bind(&artifact.media_type).bind(i64::try_from(artifact.size).map_err(|_|Error::invalid("Artifact too large"))?).bind(&artifact.sha256).bind(key).bind(artifact.created_at.get()).bind(artifact.expires_at.get()).bind(operation).execute(&worker.store.pool).await?;
+        let version = match worker.artifacts.current_version(key).await {
+            Ok((version, size)) => {
+                if size != artifact.size {
+                    return Err(Error::conflict("Existing frozen object size differs"));
+                }
+                version
+            }
+            Err(_) => {
+                worker
+                    .artifacts
+                    .put_versioned_file(key, &path, artifact.size, &artifact.media_type)
+                    .await?
+                    .object_version
+            }
+        };
+        let reference = contracts::ArtifactRef {
+            artifact_id: contracts::ArtifactId::new(),
+            store_binding: worker.artifacts.binding().into(),
+            object_version: version.clone(),
+            size_bytes: artifact.size,
+            media_type: artifact.media_type.clone(),
+        };
+        let verified = worker.artifacts.read_verified_file(key, &reference).await?;
+        if verified.sha256() != artifact.sha256 {
+            return Err(Error::conflict(
+                "S3 artifact hash differs from frozen source",
+            ));
+        }
+        sqlx::query("UPDATE resource.artifacts SET object_version=$2 WHERE id=$1")
+            .bind(artifact.artifact_id)
+            .bind(version)
+            .execute(&worker.store.pool)
+            .await?;
+        items.push(artifact);
+    }
+    Ok(serde_json::to_value(PublishedArtifacts { items })?)
+}
+
+fn event_frames(events: Vec<protocol::OutputEvent>) -> Result<VecDeque<Bytes>, Error> {
+    let mut frames = VecDeque::new();
+    let mut buffered = 0usize;
+    for event in events {
+        let (id, name) = match &event {
+            protocol::OutputEvent::Stdout { id, .. } => (id, "stdout"),
+            protocol::OutputEvent::Stderr { id, .. } => (id, "stderr"),
+            protocol::OutputEvent::State { id, .. } => (id, "state"),
+            protocol::OutputEvent::Result { id, .. } => (id, "result"),
+        };
+        let header = Bytes::from(format!("id: {id}\nevent: {name}\ndata: "));
+        let body = Bytes::from(serde_json::to_vec(&event)?);
+        buffered += header.len() + body.len() + 2;
+        if buffered > 256 * 1024 {
+            return Err(Error::unavailable(
+                "Runtime events exceed connection buffer",
+            ));
+        }
+        for payload in [header, body] {
+            for offset in (0..payload.len()).step_by(16 * 1024) {
+                frames.push_back(payload.slice(offset..(offset + 16 * 1024).min(payload.len())));
+            }
+        }
+        frames.push_back(Bytes::from_static(b"\n\n"));
+    }
+    Ok(frames)
+}
+
+async fn freeze_artifact(
+    s: &ApiState,
+    target: &crate::execution::ExecutionTarget,
+    resource: &Resource,
+    path: String,
+    retention: u64,
+) -> Result<(Artifact, tempfile::TempPath), Error> {
+    checked_path(&path)?;
+    let temp = tempfile::NamedTempFile::new_in(&s.worker.staging)?.into_temp_path();
+    let mut file = tokio::fs::File::create(&temp).await?;
+    runtime_result(
+        s.worker
+            .transport
+            .file_read(target, path.clone(), &mut file)
+            .await?,
+    )?;
+    file.sync_all().await?;
+    drop(file);
+    let (size, sha256) = hash_file(&temp).await?;
+    let artifact_id = Uuid::now_v7();
+    let created_at = now()?;
+    let expires_at = timestamp(
+        created_at.get()
+            + time::Duration::seconds(
+                i64::try_from(retention).map_err(|_| Error::invalid("Invalid retention"))?,
+            ),
+    )?;
+    let media_type = match FsPath::new(&path).extension().and_then(|v| v.to_str()) {
+        Some("png") => "image/png",
+        Some("csv") => "text/csv",
+        Some("md") => "text/markdown",
+        Some("zip") => "application/zip",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    };
+    let artifact = Artifact {
+        artifact_id,
+        resource_id: resource.resource_id,
+        project_id: resource.project_id,
+        name: path,
+        media_type: media_type.into(),
+        size,
+        sha256,
+        created_at,
+        expires_at,
+        download_url: format!("/api/v1/artifacts/{artifact_id}/download"),
+    };
+    Ok((artifact, temp))
+}
+
+fn validate_terminal_attach(runtime: &Value, id: Uuid) -> Result<(), Error> {
+    let argv = runtime["attachArgv"]
+        .as_array()
+        .ok_or_else(|| Error::unavailable("Runtime terminal attach command missing"))?;
+    if argv.len() != 3
+        || argv[0] != "lw-runtime"
+        || argv[1] != "terminal-attach"
+        || argv[2]
+            .as_str()
+            .and_then(|value| value.parse::<Uuid>().ok())
+            != Some(id)
+    {
+        return Err(Error::unavailable(
+            "Runtime returned unexpected terminal attach command",
+        ));
+    }
+    Ok(())
+}
+async fn record_pi_terminal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    resource: &Resource,
+    result: &Value,
+) -> Result<(), Error> {
+    let Some(id) = result["terminalId"].as_str() else {
+        return Ok(());
+    };
+    let id: Uuid = id
+        .parse()
+        .map_err(|_| Error::unavailable("Invalid pi terminal UUID"))?;
+    validate_terminal_attach(result, id)?;
+    let session = result
+        .get("session")
+        .or_else(|| result.get("tmuxSession"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::unavailable("Pi terminal session mapping missing"))?;
+    let affected=sqlx::query("INSERT INTO resource.terminals(id,resource_id,project_id,tmux_session,runtime) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET runtime=$5 WHERE resource.terminals.resource_id=$2 AND resource.terminals.tmux_session=$4").bind(id).bind(resource.resource_id).bind(resource.project_id).bind(session).bind(result).execute(&mut **tx).await?.rows_affected();
+    if affected != 1 {
+        return Err(Error::conflict(
+            "Pi terminal identity belongs to another resource",
+        ));
+    }
+    Ok(())
+}

@@ -1,104 +1,243 @@
-//! Resource Service process entry point.
-
+//! TLS Resource API or per-cluster active worker process.
+#![allow(clippy::missing_errors_doc)]
 #[path = "../../http_transport.rs"]
 mod http_transport;
-use resource_service::service_runtime;
-
-use serde::Deserialize;
-
-#[derive(Debug, thiserror::Error)]
-enum MainError {
-    #[error(transparent)]
-    Runtime(#[from] resource_service::ResourceProcessRuntimeError),
-    #[error(transparent)]
-    Startup(#[from] service_runtime::StartupError),
-    #[error("LW_RESOURCE_HTTP_CONFIGURATION_INVALID")]
-    Configuration,
-    #[error("LW_RESOURCE_HTTP_LISTENER_FAILED")]
-    Listener(#[from] std::io::Error),
-    #[error(transparent)]
-    HttpTransport(#[from] http_transport::HttpTransportError),
+#[path = "../../service_runtime.rs"]
+mod service_runtime;
+use auth::{
+    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
+    TransportSecurityMode, caller::CallerTokenVerifier,
+};
+use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use resource_service::{
+    api::{ApiState, router},
+    execution::ExecutionTransport,
+    identity::Identity,
+    settings::Config,
+    store::Store,
+    worker::Worker,
+};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use uuid::Uuid;
+fn secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("Secret reference must be a protected regular file".into());
+    }
+    Ok(std::fs::read_to_string(path)?
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
 }
-
 #[tokio::main]
-async fn main() -> Result<(), MainError> {
-    let runtime = resource_service::ResourceProcessRuntime::from_env().await?;
-    let readiness = runtime.readiness();
-    let api = resource_service::api::resource_api_router(runtime.api_state());
-    let http = load_http_config().await?;
-    let api = resource_service::api::with_delegation(api, http.delegation_key);
-    Box::pin(service_runtime::supervise(env!("CARGO_PKG_NAME"), async {
-        tokio::try_join!(
-            async { Box::pin(runtime.run()).await.map_err(MainError::from) },
-            async {
-                service_runtime::run_with_router(
-                    env!("CARGO_PKG_NAME"),
-                    readiness,
-                    axum::Router::new(),
-                )
-                .await
-                .map_err(MainError::from)
-            },
-            async {
-                http_transport::serve_tls(http.listener, api, http.tls)
-                    .await
-                    .map_err(MainError::from)
-            },
-        )?;
-        Ok(())
-    }))
-    .await
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResourceHttpFileConfig {
-    bind_addr: String,
-    server_certificate_file: String,
-    server_key_file: String,
-    delegation_key_file: String,
-}
-
-struct ResourceHttpConfig {
-    listener: tokio::net::TcpListener,
-    tls: std::sync::Arc<rustls::ServerConfig>,
-    delegation_key: std::sync::Arc<Vec<u8>>,
-}
-
-async fn load_http_config() -> Result<ResourceHttpConfig, MainError> {
-    let path = std::env::var("LABWEAVER_RESOURCE_HTTP_CONFIG_FILE")
-        .map_err(|_| MainError::Configuration)?;
-    if !std::path::Path::new(&path).is_absolute() {
-        return Err(MainError::Configuration);
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    telemetry::init("resource-service")?;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() != 2 || args[0] != "--mode" || !["api", "worker"].contains(&args[1].as_str()) {
+        return Err("Usage: resource-service --mode api|worker".into());
     }
-    let content = std::fs::read_to_string(path).map_err(|_| MainError::Configuration)?;
-    let config: ResourceHttpFileConfig =
-        serde_yaml::from_str(&content).map_err(|_| MainError::Configuration)?;
-    if !std::path::Path::new(&config.server_certificate_file).is_absolute()
-        || !std::path::Path::new(&config.server_key_file).is_absolute()
-        || !std::path::Path::new(&config.delegation_key_file).is_absolute()
-    {
-        return Err(MainError::Configuration);
+    let path = std::env::var("LABWEAVER_RESOURCE_CONFIG")?;
+    let mut config: Config = serde_yaml::from_slice(&std::fs::read(path)?)?;
+    let staging = prepare_staging(&config)?;
+    let ca = std::fs::read(&config.ca_secret_ref)?;
+    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+    let (callers, services, tokens) = load_authentication(&mut config, http.clone()).await?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&secret(&config.database_url_secret_ref)?)
+        .await?;
+    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
+    let expected = catalog
+        .domains
+        .into_iter()
+        .find(|d| d.name == Domain::Resource)
+        .ok_or("Resource migrations absent")?;
+    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let kube = selected_cluster(&config).await?;
+    let artifact_prefix = config.s3.object_prefix.clone();
+    let artifacts = Arc::new(
+        artifact_store::S3ImmutableObjectStore::new(
+            config.s3,
+            artifact_store::S3Credential {
+                access_key_id: secret(&config.s3_access_key_secret_ref)?,
+                secret_access_key: secret(&config.s3_secret_key_secret_ref)?,
+                session_token: None,
+            },
+        )
+        .await?,
+    );
+    let store = Store { pool: pool.clone() };
+    let worker = Worker {
+        store: store.clone(),
+        kube: kube.clone(),
+        cluster_id: config.cluster_id,
+        stage: config.stage,
+        namespace: format!("lw-{}", config.stage.as_str()),
+        holder: format!("resource-{}", Uuid::now_v7()),
+        facts: config.network,
+        limits: config.project_limits,
+        endpoints: config.platform_endpoints,
+        transport: ExecutionTransport::new(kube, Duration::from_mins(5)),
+        artifacts,
+        staging,
+        outbound_http: http.clone(),
+        outbound_tokens: tokens.clone(),
+        supervisor_base: config.supervisor_base.clone(),
+    };
+    if args[1] == "worker" {
+        worker
+            .register_primary(
+                &config.api_server,
+                config
+                    .kubeconfig_secret_ref
+                    .to_str()
+                    .ok_or("Invalid credential locator")?,
+                config.ca_secret_ref.to_str().ok_or("Invalid CA locator")?,
+                &config.access_base_url,
+            )
+            .await?;
+        // One process-long allocation bounds the composed worker state-machine frame.
+        let worker = Box::pin(worker.run());
+        return Ok(service_runtime::supervise("resource-service", worker).await?);
     }
-    let bind = config
-        .bind_addr
-        .parse::<std::net::SocketAddr>()
-        .map_err(|_| MainError::Configuration)?;
+    let identity = Identity {
+        callers,
+        services,
+        http,
+        tokens,
+        supervisor: config.supervisor_base,
+        interactive: config.allowed_client_ids,
+        scenarios: config.scenarios,
+    };
+    let state = Arc::new(ApiState {
+        store,
+        identity,
+        worker,
+        default_profile: config.default_profile,
+        volume_storage_class: config.volume_storage_class,
+        prometheus: config.prometheus_base,
+        artifact_prefix,
+        gateway_clients: config.gateway_client_ids,
+    });
+    let application = with_readiness(state, pool, expected);
+    let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
-        &config.server_certificate_file,
-        &config.server_key_file,
+        config.certificate_secret_ref,
+        config.private_key_secret_ref,
     )?;
-    let delegation_key =
-        std::fs::read(&config.delegation_key_file).map_err(|_| MainError::Configuration)?;
-    if delegation_key.len() < 32 {
-        return Err(MainError::Configuration);
+    service_runtime::supervise(
+        "resource-service",
+        http_transport::serve_tls(listener, application, tls),
+    )
+    .await?;
+    Ok(())
+}
+
+fn prepare_staging(config: &Config) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    if config.supervisor_base.scheme() != "https"
+        || config
+            .scenarios
+            .values()
+            .any(|endpoint| endpoint.base_url.scheme() != "https")
+        || config.s3.upload_ttl_seconds != 300
+    {
+        return Err("Internal endpoints require HTTPS; presigns require 300-second TTL".into());
     }
-    let listener = tokio::net::TcpListener::bind(bind)
-        .await
-        .map_err(MainError::Listener)?;
-    Ok(ResourceHttpConfig {
-        listener,
-        tls,
-        delegation_key: std::sync::Arc::new(delegation_key),
-    })
+    std::fs::create_dir_all(&config.staging_directory)?;
+    std::fs::set_permissions(
+        &config.staging_directory,
+        std::fs::Permissions::from_mode(0o700),
+    )?;
+    Ok(std::fs::canonicalize(&config.staging_directory)?)
+}
+async fn load_authentication(
+    config: &mut Config,
+    http: reqwest::Client,
+) -> Result<
+    (
+        CallerTokenVerifier,
+        ServiceTokenVerifier,
+        ServiceTokenClient,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let caller_config = ServiceAuthConfig::new(
+        &config.issuer,
+        "labweaver-api".into(),
+        config.allowed_client_ids.clone(),
+        BTreeSet::new(),
+        config.jwt_algorithms.clone(),
+        600,
+        5,
+        TransportSecurityMode::Strict,
+    )?;
+    let service_config = ServiceAuthConfig::new(
+        &config.issuer,
+        "labweaver-resource".into(),
+        std::mem::take(&mut config.allowed_service_client_ids),
+        BTreeSet::from(["invoke".into()]),
+        std::mem::take(&mut config.jwt_algorithms),
+        600,
+        5,
+        TransportSecurityMode::Strict,
+    )?;
+    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
+    let services = ServiceTokenVerifier::discover(service_config, http.clone()).await?;
+    let tokens = ServiceTokenClient::discover(
+        ServiceTokenClientConfig::new(
+            &config.issuer,
+            std::mem::take(&mut config.service_client_id),
+            secret(&config.service_client_secret_ref)?,
+            "labweaver-supervisor".into(),
+            BTreeSet::from(["invoke".into()]),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http,
+    )
+    .await?;
+    Ok((callers, services, tokens))
+}
+async fn selected_cluster(config: &Config) -> Result<kube::Client, Box<dyn std::error::Error>> {
+    // Only explicitly selected credentials; never the host's default admin config.
+    secret(&config.kubeconfig_secret_ref)?;
+    let credentials = kube::config::Kubeconfig::read_from(&config.kubeconfig_secret_ref)?;
+    let mut connection = kube::Config::from_custom_kubeconfig(
+        credentials,
+        &kube::config::KubeConfigOptions::default(),
+    )
+    .await?;
+    if connection.accept_invalid_certs
+        || connection.cluster_url.to_string().trim_end_matches('/')
+            != config.api_server.trim_end_matches('/')
+    {
+        return Err("Kubernetes TLS/API identity differs from selected cluster".into());
+    }
+    connection.connect_timeout = Some(Duration::from_secs(10));
+    connection.read_timeout = Some(Duration::from_secs(20));
+    connection.write_timeout = Some(Duration::from_secs(20));
+    Ok(kube::Client::try_from(connection)?)
+}
+fn with_readiness(
+    state: Arc<ApiState>,
+    pool: sqlx::PgPool,
+    expected: persistence::CatalogDomain,
+) -> axum::Router {
+    router(state).route(
+        "/readyz",
+        axum::routing::get(move || {
+            let pool = pool.clone();
+            let expected = expected.clone();
+            async move {
+                if SchemaVerifier::classify(&pool, &expected).await
+                    == persistence::SchemaStatus::Ready
+                {
+                    http::StatusCode::OK
+                } else {
+                    http::StatusCode::SERVICE_UNAVAILABLE
+                }
+            }
+        }),
+    )
 }

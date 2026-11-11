@@ -95,6 +95,29 @@ export type CancelExecution = {
 
 export type CancelReason = 'session_deleted' | 'max_lifetime';
 
+/**
+ * Registered physical cluster identity; credential locators are never public.
+ */
+export type Cluster = {
+    accessBaseUrl: string;
+    apiServer: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    kubeSystemUid: string;
+    labels: {
+        [key: string]: string;
+    };
+    name: string;
+};
+
+/**
+ * Page
+ */
+export type ClusterPage = {
+    items: Array<Cluster>;
+    nextCursor?: string | null;
+};
+
 export type Consumer = {
     allowedProfiles: Array<string>;
     allowedTenants: Array<string>;
@@ -1122,6 +1145,20 @@ export type ResourceOwner = {
 export type ResourcePage = {
     items: Array<Resource>;
     nextCursor?: string | null;
+};
+
+/**
+ * Map_of_AnyValue
+ */
+export type ResourcePiRequest = {
+    [key: string]: unknown;
+};
+
+/**
+ * Map_of_AnyValue
+ */
+export type ResourcePiResponse = {
+    [key: string]: unknown;
 };
 
 export type ResourceRef = {
@@ -17202,6 +17239,117 @@ export type GetAuthSessionResponses = {
 
 export type GetAuthSessionResponse = GetAuthSessionResponses[keyof GetAuthSessionResponses];
 
+export type ListClustersData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/clusters';
+};
+
+export type ListClustersErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListClustersError = ListClustersErrors[keyof ListClustersErrors];
+
+export type ListClustersResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ClusterPage;
+};
+
+export type ListClustersResponse = ListClustersResponses[keyof ListClustersResponses];
+
+export type GetClusterData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/clusters/{id}';
+};
+
+export type GetClusterErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetClusterError = GetClusterErrors[keyof GetClusterErrors];
+
+export type GetClusterResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Cluster;
+};
+
+export type GetClusterResponse = GetClusterResponses[keyof GetClusterResponses];
+
 export type ExperimentListCoursesData = {
     body?: never;
     path?: never;
@@ -26547,6 +26695,64 @@ export type CancelResourceOperationResponses = {
 
 export type CancelResourceOperationResponse = CancelResourceOperationResponses[keyof CancelResourceOperationResponses];
 
+export type RetryResourceOperationData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/operations/{id}/retry';
+};
+
+export type RetryResourceOperationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type RetryResourceOperationError = RetryResourceOperationErrors[keyof RetryResourceOperationErrors];
+
+export type RetryResourceOperationResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    202: AcceptedOperation;
+};
+
+export type RetryResourceOperationResponse = RetryResourceOperationResponses[keyof RetryResourceOperationResponses];
+
 export type DeleteResourceData = {
     body?: never;
     headers: {
@@ -26663,6 +26869,14 @@ export type GetResourceResponse = GetResourceResponses[keyof GetResourceResponse
 export type UpdateResourceData = {
     body: UpdateResource;
     headers: {
+        /**
+         * Scenario service native preview precondition; both headers must be supplied together
+         */
+        'X-Labweaver-Expected-Generation'?: string;
+        /**
+         * Scenario service native preview precondition; both headers must be supplied together
+         */
+        'X-Labweaver-Expected-Spec-Sha256'?: string;
         'Idempotency-Key': string;
         'If-Match': string;
     };

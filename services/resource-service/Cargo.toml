@@ -5,20 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+autotests = false
 
 [dependencies]
 auth = { path = "../../crates/auth" }
-axum.workspace = true
+artifact-store = { path = "../../crates/artifact-store" }
+axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
-async-nats = { version = "=0.45.0", default-features = false, features = ["ring", "server_2_10", "server_2_11"] }
 contracts = { path = "../../crates/contracts" }
-futures-util = "0.3.31"
+futures-util.workspace = true
+http.workspace = true
 hyper-util.workspace = true
 k8s-openapi = { version = "=0.24.0", features = ["v1_31"] }
-kube = { version = "=0.99.0", default-features = false, features = ["client", "rustls-tls", "runtime", "ws"] }
+kube = { version = "=0.99.0", default-features = false, features = ["client", "rustls-tls", "runtime", "ws", "config"] }
 persistence = { path = "../../crates/persistence" }
 reqwest.workspace = true
-rust_decimal.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
@@ -26,27 +27,26 @@ serde_json.workspace = true
 sandbox-runtime = { path = "../../runtime-images/sandbox-runtime", default-features = false }
 serde_yaml.workspace = true
 sha2.workspace = true
-subtle.workspace = true
 sqlx.workspace = true
 telemetry = { path = "../../crates/telemetry" }
 tempfile.workspace = true
-tokio-util.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["fs"] }
+tokio-util.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 url.workspace = true
 
+[[test]]
+name = "resource_platform"
+path = "tests/resource_platform.rs"
+
 [lints]
 workspace = true
 
 [dev-dependencies]
-base64.workspace = true
-jsonwebtoken.workspace = true
-rcgen.workspace = true
-task-execution = { path = "../../crates/task-execution" }
-testcontainers = { version = "=0.25.0", features = ["blocking", "properties-config"] }
-testcontainers-modules = { version = "0.13.0", features = ["postgres"] }
 tower.workspace = true
+supervisor-service = { path = "../supervisor-service" }
+rcgen.workspace = true

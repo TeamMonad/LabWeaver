@@ -114,6 +114,11 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "path_outside_workspace",
     "output_limit_exceeded",
     "resource_creation_failed",
+    "runtime_error",
+    "execution_start_failed",
+    "execution_interrupted",
+    "delivery_interrupted",
+    "protocol_failed",
 ];
 
 macro_rules! diagnostic_codes {
