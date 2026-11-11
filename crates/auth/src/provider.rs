@@ -5,8 +5,8 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
     AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, IssuerUrl,
-    JsonWebKeySetUrl, LogoutRequest, Nonce, PkceCodeChallenge, PkceCodeVerifier,
-    PostLogoutRedirectUrl, ProviderMetadataWithLogout, RedirectUrl, Scope,
+    JsonWebKeySetUrl, LogoutRequest, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadataWithLogout, RedirectUrl, Scope,
     SignatureVerificationError, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreIdToken, CoreJsonWebKeySet},
 };
@@ -17,6 +17,15 @@ use tokio::sync::Mutex;
 use url::Url;
 
 use crate::{AuthConfig, OidcTransaction, TransportSecurityMode};
+
+/// Provider tokens for encrypted server-side BFF storage only; deliberately not Debug.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct BrowserTokens {
+    /// Original API audience access token, verified by the gateway before forwarding.
+    pub access_token: String,
+    /// Rotating provider refresh credential; never expose to a browser.
+    pub refresh_token: Option<String>,
+}
 
 /// Discovered Keycloak relying-party client.
 #[derive(Clone)]
@@ -121,6 +130,18 @@ impl OidcProvider {
         transaction: &OidcTransaction,
         http: &reqwest::Client,
     ) -> Result<VerifiedOidcIdentity, OidcProviderError> {
+        self.exchange_code_with_tokens(code, transaction, http)
+            .await
+            .map(|(identity, _)| identity)
+    }
+
+    /// Exchanges and verifies OIDC identity while retaining tokens for an encrypted BFF session.
+    pub async fn exchange_code_with_tokens(
+        &self,
+        code: String,
+        transaction: &OidcTransaction,
+        http: &reqwest::Client,
+    ) -> Result<(VerifiedOidcIdentity, BrowserTokens), OidcProviderError> {
         let (jwks, jwks_generation) = {
             let cache = self.jwks_cache.lock().await;
             (cache.keys.clone(), cache.generation)
@@ -199,7 +220,40 @@ impl OidcProvider {
         // current clock. Recheck the extracted expiry before returning the
         // identity so callers have an explicit, testable callback boundary.
         identity.validate_expiry_at(OffsetDateTime::now_utc())?;
-        Ok(identity)
+        let tokens = BrowserTokens {
+            access_token: response.access_token().secret().clone(),
+            refresh_token: response.refresh_token().map(|token| token.secret().clone()),
+        };
+        Ok((identity, tokens))
+    }
+
+    /// Uses the discovered HTTPS token endpoint to rotate a server-side refresh credential.
+    pub async fn refresh_browser_tokens(
+        &self,
+        refresh_token: &str,
+        http: &reqwest::Client,
+    ) -> Result<BrowserTokens, OidcProviderError> {
+        let endpoint = self
+            .metadata
+            .token_endpoint()
+            .ok_or(OidcProviderError::TokenEndpoint)?;
+        let mut request = http.post(endpoint.as_str()).form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", self.client_id.as_str()),
+        ]);
+        if let Some(secret) = &self.client_secret {
+            request = request.basic_auth(&self.client_id, Some(secret));
+        }
+        request
+            .send()
+            .await
+            .map_err(|_| OidcProviderError::TokenExchange)?
+            .error_for_status()
+            .map_err(|_| OidcProviderError::TokenExchange)?
+            .json()
+            .await
+            .map_err(|_| OidcProviderError::TokenExchange)
     }
 
     async fn refresh_jwks_after_key_miss(

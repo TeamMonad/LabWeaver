@@ -2,9 +2,6 @@
   "apiVersion": "deploy.labweaver.io/platform-bundle-manifest/v1",
   "namespace": "labweaver-system",
   "configMaps": {
-    "access-service-config": [
-      "config.yaml"
-    ],
     "agent-service-config": [
       "anthropic-model",
       "config.yaml"
@@ -36,22 +33,6 @@
     ]
   },
   "secrets": {
-    "access-service-secrets": [
-      "database-url",
-      "postgres-ca.pem",
-      "mtls-ca.pem",
-      "nats-ca.pem",
-      "nats-client.crt",
-      "nats-client.key",
-      "nats.creds",
-      "oidc-ca.pem",
-      "oidc-client-secret",
-      "service-client-secret",
-      "resource-delegation-key",
-      "session-keyring.json",
-      "tls.crt",
-      "tls.key"
-    ],
     "agent-service-secrets": [
       "database-url",
       "harbor-ca.crt",

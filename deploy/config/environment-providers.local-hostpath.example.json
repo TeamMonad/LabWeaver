@@ -3,8 +3,6 @@
     "binding": "kubernetes-work-local-hostpath",
     "subject": "labweaver.provider.kubernetes.container.v1",
     "providerKind": "container",
-    "accessNamespace": "labweaver-system",
-    "accessPodLabel": "access-service",
     "imageRepositoryPrefix": "localhost/labweaver/local",
     "imagePullSecretName": "harbor-course-pull",
     "workspaceStorageClassName": "standard",

@@ -60,5 +60,5 @@ spec:
         # Fixed grant-only page/POST path; credentials never appear in request targets.
         - path: {type: PathPrefix, value: /runtime-handoff}
       backendRefs:
-        - name: access-service
-          port: 8080
+        - name: access-gateway
+          port: 8443

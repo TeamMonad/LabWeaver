@@ -1,0 +1,78 @@
+//! TLS BFF and streaming gateway. Business authorization remains in each owning service.
+#![allow(clippy::missing_errors_doc, missing_docs)]
+pub mod browser;
+pub mod config;
+pub mod proxy;
+pub mod store;
+pub mod terminal;
+
+use auth::{KeyRing, OidcProvider, ServiceTokenClient, caller::CallerTokenVerifier};
+use axum::{
+    Json, Router,
+    http::{HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::json;
+use std::sync::Arc;
+
+pub struct State {
+    pub config: config::Config,
+    pub pool: sqlx::PgPool,
+    pub keys: KeyRing,
+    pub provider: OidcProvider,
+    pub callers: CallerTokenVerifier,
+    pub tokens: ServiceTokenClient,
+    pub http: reqwest::Client,
+    pub ws_tls: Arc<rustls::ClientConfig>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{1}")]
+pub struct Error(pub StatusCode, pub &'static str);
+impl Error {
+    #[must_use]
+    pub fn unauthenticated() -> Self {
+        Self(StatusCode::UNAUTHORIZED, "unauthenticated")
+    }
+    #[must_use]
+    pub fn unavailable() -> Self {
+        Self(StatusCode::SERVICE_UNAVAILABLE, "cluster_unavailable")
+    }
+    #[must_use]
+    pub fn invalid() -> Self {
+        Self(StatusCode::BAD_REQUEST, "invalid_argument")
+    }
+}
+impl From<sqlx::Error> for Error {
+    fn from(_: sqlx::Error) -> Self {
+        Self::unavailable()
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let mut response = (self.0, Json(json!({"status": self.0.as_u16(), "diagnosticCode": self.1, "detail": self.1, "requestId": uuid::Uuid::now_v7(), "violations": []}))).into_response();
+        response.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static("application/problem+json"),
+        );
+        response
+    }
+}
+
+pub fn router(state: Arc<State>) -> Router {
+    Router::new()
+        .route("/auth/login", get(browser::login))
+        .route("/auth/callback", get(browser::callback))
+        .route("/auth/logout", post(browser::logout))
+        .route("/api/v1/auth/session", get(browser::session))
+        .route("/api/v1/auth/csrf", get(browser::csrf))
+        .route("/api/v1/terminals/{id}/connect", post(terminal::handoff))
+        .route("/connect/terminals/{id}", get(terminal::connect))
+        .fallback(proxy::forward)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            browser::isolate_host,
+        ))
+        .with_state(state)
+}

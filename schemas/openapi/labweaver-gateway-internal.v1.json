@@ -58,6 +58,81 @@
       "AgentWorkExecutionIntentQuery": {
         "$ref": "../contracts/v1/http/agent-work-execution-intent-query.schema.json"
       },
+      "Artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "downloadUrl": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifactId",
+          "resourceId",
+          "projectId",
+          "name",
+          "mediaType",
+          "size",
+          "sha256",
+          "createdAt",
+          "expiresAt",
+          "downloadUrl"
+        ],
+        "type": "object"
+      },
+      "ArtifactPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "AuthSession": {
         "$ref": "../contracts/v1/auth-session.schema.json"
       },
@@ -72,6 +147,30 @@
       },
       "AuthorizationDecisionRequest": {
         "$ref": "../contracts/v1/authorization-decision-request.schema.json"
+      },
+      "CancelExecution": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CancelReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "CancelExecution",
+        "type": "object"
+      },
+      "CancelReason": {
+        "enum": [
+          "session_deleted",
+          "max_lifetime"
+        ],
+        "type": "string"
       },
       "Consumer": {
         "additionalProperties": false,
@@ -203,6 +302,105 @@
         "title": "ConsumerSettings",
         "type": "object"
       },
+      "ContainerProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "diskGib": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "egressExtra": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EgressEndpoint"
+            },
+            "type": "array"
+          },
+          "imageDigest": {
+            "type": "string"
+          },
+          "maxTimeoutSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runtimeClass": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "imageDigest",
+          "cpu",
+          "memory",
+          "diskGib",
+          "runtimeClass",
+          "maxTimeoutSeconds"
+        ],
+        "type": "object"
+      },
+      "ContainerResourceSpec": {
+        "additionalProperties": false,
+        "description": "Authorized container profile snapshot. Scenario service identity is required\nto submit a snapshot; direct project callers use server-configured defaults.",
+        "properties": {
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "maxExpiresAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ports": {
+            "default": [],
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "volumes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VolumeMount"
+            },
+            "type": "array"
+          }
+        },
+        "title": "ContainerResourceSpec",
+        "type": "object"
+      },
       "ContainerWorkExecutionQuery": {
         "$ref": "../contracts/v1/http/container-work-execution-query.schema.json"
       },
@@ -274,6 +472,45 @@
         "title": "CreateConsumer",
         "type": "object"
       },
+      "CreateExecution": {
+        "additionalProperties": false,
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cwd": {
+            "default": "/workspace",
+            "type": "string"
+          },
+          "executionId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeoutSeconds": {
+            "default": 120,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "CreateExecution",
+        "type": "object"
+      },
       "CreateFrozenModelInputAuthorizationRequest": {
         "$ref": "../contracts/v1/http/create-frozen-model-input-authorization-request.schema.json"
       },
@@ -296,6 +533,50 @@
         "title": "CreatePlatformProject",
         "type": "object"
       },
+      "CreateResource": {
+        "additionalProperties": false,
+        "properties": {
+          "clusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/ResourceOwner"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "spec": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "projectId",
+          "clusterId",
+          "owner",
+          "kind",
+          "spec"
+        ],
+        "title": "CreateResource",
+        "type": "object"
+      },
+      "CreateTerminal": {
+        "additionalProperties": false,
+        "title": "CreateTerminal",
+        "type": "object"
+      },
       "CsrfTokenResponse": {
         "$ref": "../contracts/v1/csrf-token-response.schema.json"
       },
@@ -311,6 +592,25 @@
         },
         "required": [
           "deleted"
+        ],
+        "type": "object"
+      },
+      "EgressEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cidr",
+          "port"
         ],
         "type": "object"
       },
@@ -337,6 +637,385 @@
       },
       "EvaluationRunTaskProgress": {
         "$ref": "../contracts/v1/evaluation-run-task-progress.schema.json"
+      },
+      "Execution": {
+        "additionalProperties": false,
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cancelReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CancelReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancelRequested": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "diagnosticCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "exitCode": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputAvailable": {
+            "type": "boolean"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "shell": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExecutionState"
+          },
+          "stderr": {
+            "$ref": "#/components/schemas/OutputPreview"
+          },
+          "stdout": {
+            "$ref": "#/components/schemas/OutputPreview"
+          },
+          "timeoutSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "executionId",
+          "resourceId",
+          "state",
+          "cwd",
+          "timeoutSeconds",
+          "createdAt",
+          "cancelRequested",
+          "stdout",
+          "stderr",
+          "outputAvailable"
+        ],
+        "type": "object"
+      },
+      "ExecutionEvent": {
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "offset": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "offset",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "offset": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "offset",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "cancelReason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CancelReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "diagnosticCode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "exitCode": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/ExecutionState"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "cancelReason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CancelReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "diagnosticCode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "exitCode": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/ExecutionState"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "state"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "ExecutionEvent"
+      },
+      "ExecutionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Execution"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "ExecutionState": {
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "timed_out",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "FileEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "modifiedAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "type",
+          "size",
+          "modifiedAt"
+        ],
+        "type": "object"
+      },
+      "FileList": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "FileList",
+        "type": "object"
+      },
+      "FileText": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "text",
+          "sha256"
+        ],
+        "title": "FileText",
+        "type": "object"
+      },
+      "FileWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "title": "FileWrite",
+        "type": "object"
       },
       "GeneratedArtifactRecord": {
         "$ref": "../contracts/v1/http/generated-artifact-record.schema.json"
@@ -440,6 +1119,37 @@
       },
       "OrganizationUserPage": {
         "$ref": "../contracts/v1/organization-user-page.schema.json"
+      },
+      "OutputPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "nextOffset": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text",
+          "nextOffset",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "OwnerService": {
+        "enum": [
+          "sandbox",
+          "workspace",
+          "experiment",
+          "project"
+        ],
+        "type": "string"
       },
       "PlatformImageCatalog": {
         "$ref": "../contracts/v1/http/platform-image-catalog.schema.json"
@@ -745,6 +1455,402 @@
         ],
         "type": "string"
       },
+      "PublishArtifacts": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retentionSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "PublishArtifacts",
+        "type": "object"
+      },
+      "PublishedArtifacts": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "PublishedArtifacts",
+        "type": "object"
+      },
+      "Resource": {
+        "additionalProperties": false,
+        "properties": {
+          "billingProjectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "clusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceCondition"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "diagnosticCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "lastObservedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nativeConfig": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "owner": {
+            "$ref": "#/components/schemas/ResourceOwner"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceRef"
+            },
+            "type": "array"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spec": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResourceStatus"
+          }
+        },
+        "required": [
+          "resourceId",
+          "projectId",
+          "billingProjectId",
+          "clusterId",
+          "owner",
+          "kind",
+          "status",
+          "spec",
+          "references",
+          "conditions",
+          "createdAt",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "ResourceCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ResourceKind": {
+        "enum": [
+          "container",
+          "vm",
+          "task",
+          "volume",
+          "network"
+        ],
+        "type": "string"
+      },
+      "ResourceManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "resourceVersion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "manifest",
+          "resourceVersion"
+        ],
+        "title": "ResourceManifest",
+        "type": "object"
+      },
+      "ResourceMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "cpuCores": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "memoryBytes": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "observedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "ResourceMetrics",
+        "type": "object"
+      },
+      "ResourceOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diagnosticCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "result": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          }
+        },
+        "required": [
+          "operationId",
+          "resourceId",
+          "projectId",
+          "action",
+          "status",
+          "createdAt"
+        ],
+        "title": "ResourceOperation",
+        "type": "object"
+      },
+      "ResourceOwner": {
+        "additionalProperties": false,
+        "properties": {
+          "ownerId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ownerService": {
+            "$ref": "#/components/schemas/OwnerService"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "ownerService",
+          "ownerId"
+        ],
+        "type": "object"
+      },
+      "ResourcePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Resource"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "ResourceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "clusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "clusterId",
+          "apiVersion",
+          "kind",
+          "namespace",
+          "name",
+          "uid"
+        ],
+        "type": "object"
+      },
+      "ResourceStatus": {
+        "enum": [
+          "creating",
+          "ready",
+          "stopped",
+          "deleting",
+          "deleted",
+          "failed",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "Revision": {
         "description": "Monotonic aggregate revision. Zero is never a persisted revision.",
         "format": "uint64",
@@ -791,6 +1897,52 @@
       "TaskAttemptProgress": {
         "$ref": "../contracts/v1/task-attempt-progress.schema.json"
       },
+      "Terminal": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "terminalId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminalId",
+          "resourceId",
+          "projectId",
+          "session",
+          "createdAt"
+        ],
+        "title": "Terminal",
+        "type": "object"
+      },
+      "TerminalHandoff": {
+        "additionalProperties": false,
+        "description": "Gateway-issued, cookie-bound one-use terminal connection location (never a credential URL).",
+        "properties": {
+          "connectUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connectUrl"
+        ],
+        "title": "TerminalHandoff",
+        "type": "object"
+      },
       "UpdateCourseCalendar": {
         "$ref": "../contracts/v1/http/update-course-calendar.schema.json"
       },
@@ -811,6 +1963,27 @@
           "name"
         ],
         "title": "UpdatePlatformProject",
+        "type": "object"
+      },
+      "UpdateResource": {
+        "additionalProperties": false,
+        "properties": {
+          "spec": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "spec"
+        ],
+        "title": "UpdateResource",
         "type": "object"
       },
       "UserOperationEvent": {
@@ -895,6 +2068,33 @@
         "description": "UTC timestamp serialized with a literal `Z` and millisecond precision.",
         "format": "date-time",
         "type": "string"
+      },
+      "VolumeMount": {
+        "additionalProperties": false,
+        "properties": {
+          "mountPath": {
+            "type": "string"
+          },
+          "readOnly": {
+            "default": false,
+            "type": "boolean"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "subPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "resourceId",
+          "mountPath"
+        ],
+        "type": "object"
       },
       "WorkConfigurationAdmissionBinding": {
         "$ref": "../contracts/v1/http/work-configuration-admission-binding.schema.json"
@@ -7048,6 +8248,112 @@
         "x-labweaver-retryable": true,
         "x-labweaver-scope": "service",
         "x-labweaver-timeout-ms": 30000
+      }
+    },
+    "/internal/v1/terminals/{terminalId}/authorize": {
+      "post": {
+        "operationId": "authorizeResourceTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminalId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/internal/v1/terminals/{terminalId}/stream": {
+      "get": {
+        "operationId": "attachResourceTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminalId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
       }
     },
     "/internal/v1/user-operations": {
