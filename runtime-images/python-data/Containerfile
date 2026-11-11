@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+FROM rust:1.97.1-bookworm@sha256:408fe88047cef61a2087653b0c5255fa51c0f2d6d94ddedd7a2562a9b91a46f6 AS builder
+# Select the installed fixed toolchain explicitly so rustup does not try to
+# download the workspace's additional host-only clippy/rustfmt components.
+ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+WORKDIR /build
+# The root workspace lock is the sole Rust dependency version source.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY access-gateway ./access-gateway
+COPY crates ./crates
+COPY services ./services
+COPY vendor ./vendor
+COPY xtask ./xtask
+COPY runtime-images/sandbox-runtime ./runtime-images/sandbox-runtime
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/target \
+    rustc --version && cargo build --release --locked -p sandbox-runtime \
+    && cp target/release/lw-runtime /usr/local/bin/lw-runtime
+
+FROM python:3.13.9-slim-bookworm@sha256:8cdd496996889eef0a8a7921c152c0a4a9f18a26c7a5e7257d3c90b431891894
+# Debian snapshot freezes bash/coreutils/tmux and their native dependencies.
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251118T000000Z bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20251118T000000Z bookworm-security main\n' > /etc/apt/sources.list \
+    && rm /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends bash coreutils tmux \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 sandbox \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox \
+    && mkdir -p /workspace /var/lib/lw-runtime /run/labweaver \
+    && chown 1000:1000 /workspace \
+    && chmod 0700 /var/lib/lw-runtime /run/labweaver
+COPY runtime-images/python-data/requirements.lock /opt/labweaver/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r /opt/labweaver/requirements.lock && pip check
+COPY --from=builder /usr/local/bin/lw-runtime /usr/local/bin/lw-runtime
+WORKDIR /workspace
+USER 0:0
+ENTRYPOINT ["lw-runtime", "serve"]

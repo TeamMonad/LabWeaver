@@ -1,0 +1,19 @@
+[package]
+name = "sandbox-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lw-runtime"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+libc = "0.2.186"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+uuid.workspace = true

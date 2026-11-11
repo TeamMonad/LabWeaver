@@ -8,6 +8,7 @@ members = [
   "crates/persistence-sqlx",
   "crates/task-execution",
   "crates/telemetry",
+  "runtime-images/sandbox-runtime",
   "xtask",
   "services/access-service",
   "services/agent-service",
