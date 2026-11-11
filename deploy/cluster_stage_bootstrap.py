@@ -120,12 +120,21 @@ def migrate_template(kubectl, get, apply, save, private, root, receipt, stage, c
         key = entry['file'].replace('/', '__')
         data[key] = path.read_text()
         items.append({'key': key, 'path': entry['file']})
+    data['materialize.py'] = (root / 'deploy/cluster-migration-materialize.py').read_text()
+    data['files.json'] = json.dumps([item['path'] for item in items])
+    items.extend([{'key': 'materialize.py', 'path': 'materialize.py'}, {'key': 'files.json', 'path': 'files.json'}])
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'bootstrap-migrations', 'namespace': namespace}, 'data': data})
     name = namespace + '-bootstrap-migration-' + uuid.uuid4().hex[:12]
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     values = {'LABWEAVER_STAGE': stage, 'LABWEAVER_CLUSTER_UID': receipt['clusterUid'], 'LABWEAVER_RELEASE_ID': str(uuid.uuid4()), 'LABWEAVER_GIT_COMMIT': commit, 'LABWEAVER_BUILD_DIGEST': image.split('@')[1], 'LABWEAVER_JOB_ID': name, 'LABWEAVER_ATTEMPT_ID': str(uuid.uuid4()), 'LABWEAVER_MIGRATIONS_ROOT': '/workspace/migrations'}
     env = [{'name': key, 'value': value} for key, value in values.items()]
     definition = {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'name': name, 'namespace': namespace, 'labels': {'labweaver.io/stage': stage}}, 'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': 600, 'template': {'metadata': {'labels': {'labweaver.io/stage': stage}}, 'spec': {'restartPolicy': 'Never', 'serviceAccountName': 'migration', 'automountServiceAccountToken': False, 'imagePullSecrets': [{'name': 'harbor-pull'}], 'securityContext': {'runAsNonRoot': True, 'runAsUser': 1000, 'fsGroup': 1000, 'seccompProfile': {'type': 'RuntimeDefault'}}, 'containers': [{'name': 'migration', 'image': image, 'command': ['python3', '-I', '/workspace/containers/cluster-migrate.py'], 'env': env, 'envFrom': [{'secretRef': {'name': 'lw-migration-database'}}], 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}}, 'resources': {'requests': {'cpu': '100m', 'memory': '128Mi'}, 'limits': {'cpu': '1', 'memory': '1Gi'}}, 'volumeMounts': [{'name': 'migrations', 'mountPath': '/workspace/migrations', 'readOnly': True}, {'name': 'database-ca', 'mountPath': '/run/database', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}]}], 'volumes': [{'name': 'migrations', 'configMap': {'name': 'bootstrap-migrations', 'items': items}}, {'name': 'database-ca', 'secret': {'secretName': 'lw-database-ca'}}, {'name': 'tmp', 'emptyDir': {}}]}}}}
+    # ConfigMap projections contain timestamped ..data directories. Copy only
+    # registered files into a real directory; keep strict catalog validation.
+    pod_spec = definition['spec']['template']['spec']
+    pod_spec['volumes'][0] = {'name': 'migrations', 'emptyDir': {}}
+    pod_spec['volumes'].append({'name': 'migration-source', 'configMap': {'name': 'bootstrap-migrations', 'items': items}})
+    pod_spec['initContainers'] = [{'name': 'canonical-inputs', 'image': image, 'command': ['python3', '-I', '/run/migration-source/materialize.py', '/run/migration-source', '/workspace/migrations', '/run/migration-source/files.json'], 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}}, 'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '100m', 'memory': '64Mi'}}, 'volumeMounts': [{'name': 'migration-source', 'mountPath': '/run/migration-source', 'readOnly': True}, {'name': 'migrations', 'mountPath': '/workspace/migrations'}]}]
     apply(definition)
     until = time.monotonic() + 630
     while True:

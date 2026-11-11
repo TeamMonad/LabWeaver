@@ -80,6 +80,9 @@ test 模板由真实已构建 migration Job 的 immutable runner digest 执行�
 `lw-migrate` 协调器；当前 canonical catalog/SQL 校验 SHA 后只挂入目标 stage 的
 migration Job。成功后 `lw_test_template` 标为模板并关闭连接，不从 dev 数据库克隆。
 
+ConfigMap 的 `..data`/时间戳投影目录不能直接作为严格 catalog 扫描根；init helper
+只将已注册文件物化到独立 emptyDir，再让原迁移器校验/执行，不关闭额外 SQL 检查。
+
 下载一律放在保护目录下独立新建的空 `downloads/<artifact>-<random>/` 中，脚本、
 values、凭据不与下载内容混放；按唯一版本锁校验后才使用。stage-only bootstrap
 与 Helm post-render 的 Python 以 `python3 -I` 运行，cwd 始终为可信工作树，不从下载
