@@ -57,16 +57,17 @@ def check_sandbox_scope(value):
     if str(uuid.UUID(value['consumerId'])) != consumer or str(uuid.UUID(value['projectId'])) != project:
         raise RuntimeError('canary consumer/project scope mismatch')
 
-def poll(path, states, seconds=180):
+def poll(path, field, done, failed, seconds=180):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         result = api(path)
         if path == '/api/v1/sandboxes/' + sid:
             check_sandbox_scope(result)
-        if result.get('status') in states:
+        state = result.get(field)
+        if state in done:
             return result
-        if result.get('status') in ('failed', 'cancelled'):
-            raise RuntimeError('canary operation failed')
+        if state in failed:
+            raise RuntimeError('canary ' + field + '=' + str(state) + ' diagnosticCode=' + str(result.get('diagnosticCode')))
         time.sleep(2)
     raise TimeoutError('canary deadline exceeded')
 
@@ -79,11 +80,11 @@ path = '/api/v1/sandboxes/' + sid
 project = str(uuid.UUID(sandbox['projectId']))
 check_sandbox_scope(sandbox)
 try:
-    ready = poll(path, {'ready'})
+    ready = poll(path, 'status', {'ready'}, {'failed'})
     marker = 'labweaver-verification-' + str(uuid.uuid4()) + '\n'
     execution = api(path + '/executions', 'POST', {'argv': ['python3', '-c', 'from pathlib import Path; Path("/workspace/verification.txt").write_text(' + repr(marker) + ')'], 'cwd': '/workspace', 'timeoutSeconds': 30})
     eid = str(uuid.UUID(execution['executionId']))
-    result = poll(path + '/executions/' + eid, {'succeeded'})
+    result = poll(path + '/executions/' + eid, 'state', {'succeeded'}, {'failed', 'cancelled', 'timed_out', 'interrupted'})
     check_sandbox_scope(api(path))
     artifact = api(path + '/artifacts', 'POST', {'paths': ['verification.txt'], 'retentionSeconds': 600})
     if isinstance(artifact, dict) and 'items' in artifact:
@@ -98,5 +99,5 @@ try:
 finally:
     check_sandbox_scope(api(path))
     api(path, 'DELETE')
-    poll(path, {'deleted'})
+    poll(path, 'status', {'deleted'}, {'failed'})
 # A deleted state is only reported after Resource confirms compute and dedicated PVC removal.
