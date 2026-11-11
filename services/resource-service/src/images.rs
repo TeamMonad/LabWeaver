@@ -195,7 +195,7 @@ impl ImportPlan {
     }
 }
 
-/// Same bounded stream/hash pattern as agent-service `platform_image_import`,
+/// Bounded stream/hash verification for imported disk bytes,
 /// without the candidate/approval chain or an in-memory disk-sized Vec. Caller
 /// owns a new staging path, and publishes it to immutable storage only on Ok.
 pub async fn verify_disk_download(

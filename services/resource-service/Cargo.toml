@@ -50,7 +50,12 @@ workspace = true
 tower.workspace = true
 supervisor-service = { path = "../supervisor-service" }
 rcgen.workspace = true
+rand.workspace = true
 
 [[test]]
 name = "billing_postgres"
 path = "tests/billing_postgres.rs"
+
+[[test]]
+name = "network_clusters"
+path = "tests/network_clusters.rs"

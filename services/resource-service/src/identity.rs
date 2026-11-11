@@ -5,7 +5,7 @@ use auth::{
     caller::{CallerTokenVerifier, VerifiedCaller, forward_caller},
 };
 use contracts::{
-    platform::{Consumer, Page, Project},
+    platform::{Consumer, Page, Project, ProjectMember, ProjectRole},
     resource::OwnerService,
 };
 use http::{HeaderMap, StatusCode};
@@ -301,29 +301,26 @@ impl Identity {
                 })?;
             return Ok((billing, None));
         }
-        let access: Value = self
+        let visible: Project = self
+            .supervisor_get(actor, &format!("/api/v1/projects/{project}"))
+            .await?;
+        if actor.admin || actor.mapped_project == Some(project) {
+            return Ok((visible.billing_project_id.as_uuid(), None));
+        }
+        let subject =
+            url::form_urlencoded::byte_serialize(actor.subject.as_bytes()).collect::<String>();
+        let issuer =
+            url::form_urlencoded::byte_serialize(actor.issuer.as_bytes()).collect::<String>();
+        let member: ProjectMember = self
             .supervisor_get(
                 actor,
-                &format!("/internal/v1/projects/{project}/authorization"),
+                &format!("/api/v1/projects/{project}/members/{subject}?issuer={issuer}"),
             )
             .await?;
-        if access["projectId"].as_str() != Some(&project.to_string()) {
-            return Err(Error::not_found());
-        }
-        let role = access["role"].as_str().ok_or_else(Error::forbidden)?;
-        if !["owner", "editor", "viewer"].contains(&role) || write && role == "viewer" {
+        if write && member.role == ProjectRole::Viewer {
             return Err(Error::forbidden());
         }
-        let billing = access["billingProjectId"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| Error::unavailable("Project billing identity unavailable"))?;
-        let workspace = access["workspaceId"]
-            .as_str()
-            .map(str::parse)
-            .transpose()
-            .map_err(|_| Error::unavailable("Workspace authorization identity invalid"))?;
-        Ok((billing, workspace))
+        Ok((visible.billing_project_id.as_uuid(), None))
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
         if let Some(facts) = &actor.continuation {

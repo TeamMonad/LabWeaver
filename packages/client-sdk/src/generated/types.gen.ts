@@ -86,7 +86,7 @@ export type AuthenticatedActor = {
 };
 
 export type AuthorizationScope = {
-    kind: string;
+    kind: 'global';
 };
 
 /**
@@ -179,7 +179,7 @@ export type ConsumerSettings = {
 
 export type ContainerProfile = {
     cpu: string;
-    diskGib: number;
+    diskGiB: number;
     egressExtra?: Array<EgressEndpoint>;
     imageDigest: string;
     maxTimeoutSeconds: number;
@@ -309,6 +309,24 @@ export type DeletedObject = {
  */
 export type DiagnosticCode = string;
 
+export type DirectoryUser = {
+    displayName: string;
+    email?: string | null;
+    issuer: string;
+    subjectId: string;
+    username: string;
+};
+
+/**
+ * Array_of_DirectoryUser
+ */
+export type DirectoryUserList = Array<DirectoryUser>;
+
+/**
+ * Caller-specific role; platform administration is not a stored membership.
+ */
+export type EffectiveProjectRole = 'owner' | 'editor' | 'viewer' | 'platform_admin';
+
 export type EgressEndpoint = {
     cidr: string;
     port: number;
@@ -362,26 +380,26 @@ export type ExecutionEvent = {
     data: string;
     id: string;
     offset: number;
-    type: string;
+    type: 'stdout';
 } | {
     data: string;
     id: string;
     offset: number;
-    type: string;
+    type: 'stderr';
 } | {
     cancelReason?: CancelReason | null;
     diagnosticCode?: string | null;
     exitCode?: number | null;
     id: string;
     state: ExecutionState;
-    type: string;
+    type: 'state';
 } | {
     cancelReason?: CancelReason | null;
     diagnosticCode?: string | null;
     exitCode?: number | null;
     id: string;
     state: ExecutionState;
-    type: string;
+    type: 'result';
 };
 
 /**
@@ -915,6 +933,7 @@ export type PlatformProject = {
     billingProjectId: ProjectId;
     createdAt: UtcTimestamp;
     description?: string | null;
+    effectiveRole: EffectiveProjectRole;
     id: ProjectId;
     name: string;
     revision: Revision;
@@ -1134,20 +1153,6 @@ export type ResourcePage = {
     nextCursor?: string | null;
 };
 
-/**
- * Map_of_AnyValue
- */
-export type ResourcePiRequest = {
-    [key: string]: unknown;
-};
-
-/**
- * Map_of_AnyValue
- */
-export type ResourcePiResponse = {
-    [key: string]: unknown;
-};
-
 export type ResourceRef = {
     apiVersion: string;
     clusterId: string;
@@ -1172,6 +1177,7 @@ export type Revision = number;
 
 export type Sandbox = {
     clusterId: string;
+    consumerId?: string | null;
     createdAt: UtcTimestamp;
     effectiveProfile: SandboxProfile;
     externalSessionId: string;
@@ -1181,6 +1187,7 @@ export type Sandbox = {
     generation: number;
     idleExpiresAt: UtcTimestamp;
     idleTimeoutSeconds: number;
+    issuer: string;
     lastActivityAt: UtcTimestamp;
     maxExpiresAt: UtcTimestamp;
     observedAt?: UtcTimestamp | null;
@@ -1192,6 +1199,8 @@ export type Sandbox = {
     sandboxId: string;
     status: SandboxStatus;
     statusUrl: string;
+    subjectId: string;
+    tenantId?: string | null;
     workspaceReset: boolean;
 };
 
@@ -1879,6 +1888,15 @@ export type DownloadArtifactErrors = {
 
 export type DownloadArtifactError = DownloadArtifactErrors[keyof DownloadArtifactErrors];
 
+export type DownloadArtifactResponses = {
+    /**
+     * Binary object returned after following the authenticated redirect
+     */
+    200: Blob | File;
+};
+
+export type DownloadArtifactResponse = DownloadArtifactResponses[keyof DownloadArtifactResponses];
+
 export type GetCsrfTokenData = {
     body?: never;
     path?: never;
@@ -2311,6 +2329,56 @@ export type ExperimentSetMemberResponses = {
 };
 
 export type ExperimentSetMemberResponse = ExperimentSetMemberResponses[keyof ExperimentSetMemberResponses];
+
+export type SearchDirectoryUsersData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Realm user search; platform administrators or owners of a current project only. At most 50 results.
+         */
+        query: string;
+    };
+    url: '/api/v1/directory/users';
+};
+
+export type SearchDirectoryUsersErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type SearchDirectoryUsersError = SearchDirectoryUsersErrors[keyof SearchDirectoryUsersErrors];
+
+export type SearchDirectoryUsersResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DirectoryUserList;
+};
+
+export type SearchDirectoryUsersResponse = SearchDirectoryUsersResponses[keyof SearchDirectoryUsersResponses];
 
 export type ExperimentListEvaluationsData = {
     body?: never;
@@ -5320,6 +5388,12 @@ export type ListSandboxesData = {
     query?: {
         cursor?: string;
         limit?: number;
+        projectId?: string;
+        status?: SandboxStatus;
+        /**
+         * Only platform administrators may filter another subject; otherwise must equal the verified subject.
+         */
+        subjectId?: string;
     };
     url: '/api/v1/sandboxes';
 };
@@ -6019,7 +6093,7 @@ export type GetSandboxFilesError = GetSandboxFilesErrors[keyof GetSandboxFilesEr
 
 export type GetSandboxFilesResponses = {
     /**
-     * Authoritative Resource result
+     * Directory/text JSON, or raw bytes when view=content
      */
     200: FileList | FileText;
 };

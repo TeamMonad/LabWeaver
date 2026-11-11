@@ -32,12 +32,7 @@ fn secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.len() != 2 || args[0] != "--mode" || !["api", "worker"].contains(&args[1].as_str()) {
-        return Err("Usage: resource-service --mode api|worker".into());
-    }
-    let path = std::env::var("LABWEAVER_RESOURCE_CONFIG")?;
-    let mut config: Config = serde_yaml::from_slice(&std::fs::read(path)?)?;
+    let (worker_mode, mut config) = load_options()?;
     let staging = prepare_staging(&config)?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
@@ -74,6 +69,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stage: config.stage,
         namespace: format!("lw-{}", config.stage.as_str()),
         holder: format!("resource-{}", Uuid::now_v7()),
+        lease_name: config
+            .worker_lease_name
+            .unwrap_or_else(|| format!("resource-{}", config.cluster_id.simple())),
+        worker_service_account: config.worker_service_account,
+        project_scope: None,
         facts: config.network,
         limits: config.project_limits,
         endpoints: config.platform_endpoints,
@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         outbound_tokens: tokens.clone(),
         supervisor_base: config.supervisor_base.clone(),
     };
-    if args[1] == "worker" {
+    if worker_mode {
         worker
             .register_primary(
                 &config.api_server,
@@ -240,4 +240,20 @@ fn with_readiness(
             }
         }),
     )
+}
+
+fn load_options() -> Result<(bool, Config), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--mode") {
+        return Err("Usage: resource-service --mode api|worker".into());
+    }
+    let mode = args.next().ok_or("Process mode is required")?;
+    if args.next().is_some() || !["api", "worker"].contains(&mode.as_str()) {
+        return Err("Usage: resource-service --mode api|worker".into());
+    }
+    let path = std::env::var("LABWEAVER_RESOURCE_CONFIG")?;
+    Ok((
+        mode == "worker",
+        serde_yaml::from_slice(&std::fs::read(path)?)?,
+    ))
 }

@@ -35,10 +35,26 @@ macro_rules! route {
 }
 pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!(
-        "billingBindingsReadiness","get","/internal/v1/billing-bindings/readiness",None,"BillingBindings",200,false,false,true
+        "billingBindingsReadiness",
+        "get",
+        "/internal/v1/billing-bindings/readiness",
+        None,
+        "BillingBindings",
+        200,
+        false,
+        false,
+        true
     ),
     route!(
-        "searchDirectoryUsers","get","/api/v1/directory/users",None,"DirectoryUserList",200,false,false,false
+        "searchDirectoryUsers",
+        "get",
+        "/api/v1/directory/users",
+        None,
+        "DirectoryUserList",
+        200,
+        false,
+        false,
+        false
     ),
     route!(
         "listPlatformProjects",
@@ -399,6 +415,11 @@ fn normalize_boolean_schemas(schema: &mut Value) {
         }
         Value::Bool(false) => *schema = json!({"allOf":[{"type":"string"},{"type":"number"}]}),
         Value::Object(object) => {
+            // utoipa's schema model preserves enum but not JSON Schema const.
+            // Lower singleton constraints before its typed deserialize/serialize pass.
+            if let Some(constant) = object.remove("const") {
+                object.insert("enum".into(), json!([constant]));
+            }
             for (keyword, value) in object {
                 match keyword.as_str() {
                     "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {

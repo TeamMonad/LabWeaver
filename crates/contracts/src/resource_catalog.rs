@@ -57,28 +57,6 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false
     ),
     route!(
-        "invokeResourcePi",
-        "post",
-        "/internal/v1/resources/{id}/pi/{op}",
-        Some("ResourcePiRequest"),
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "deliverResourcePiCredentials",
-        "put",
-        "/internal/v1/resources/{id}/pi/credentials",
-        Some("ResourcePiRequest"),
-        "ResourcePiResponse",
-        204,
-        false,
-        false,
-        true
-    ),
-    route!(
         "createResource",
         "post",
         "/api/v1/resources",
@@ -395,8 +373,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     }
     schema!("Cluster", Cluster);
     schema!("ClusterPage", Page<Cluster>);
-    schema!("ResourcePiRequest", std::collections::BTreeMap<String,Value>);
-    schema!("ResourcePiResponse", std::collections::BTreeMap<String,Value>);
     schema!("CreateResource", CreateResource);
     schema!("Resource", Resource);
     schema!("ResourcePage", Page<Resource>);
@@ -495,14 +471,14 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response["content"] = json!({"text/event-stream":{"schema":{"$ref":"#/components/schemas/ExecutionEvent"}}});
         }
         if route.status == 302 {
-            response = json!({"description":"Fresh authenticated five-minute presign","headers":{"Location":{"schema":{"type":"string","format":"uri"}}}});
+            response = json!({"description":"Fresh authenticated five-minute presign; followed object is binary","headers":{"Location":{"schema":{"type":"string","format":"uri"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
         if route.status == 204 || route.status == 101 {
             response = json!({"description":"Authorized connection"});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
-        if route.id == "invokeResourcePi" {
-            op["responses"]["200"] = json!({"description":"Read-only piStatus or editor-only piOutput observation","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ResourcePiResponse"}}}});
+        if route.id == "downloadArtifact" {
+            op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
         for status in [400, 401, 403, 404, 409, 410, 413, 503] {
             op["responses"][status.to_string()] = json!({"$ref":"#/components/responses/Problem"});

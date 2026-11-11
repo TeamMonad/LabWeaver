@@ -83,6 +83,7 @@ pub struct ContainerProfile {
     pub image_digest: String,
     pub cpu: String,
     pub memory: String,
+    #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
     pub runtime_class: String,
     #[serde(default)]
@@ -100,6 +101,7 @@ pub enum VolumeDeletePolicy {
 pub struct VolumeResourceSpec {
     pub shared: bool,
     pub private: bool,
+    #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
     pub delete_policy: VolumeDeletePolicy,
 }
