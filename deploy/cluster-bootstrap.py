@@ -600,6 +600,13 @@ elif args.action == 'stage':
             http(admin_url + '/clients/' + found['id'] + '/scope-mappings/realm', 'POST', [admin_role], token=token)
     # Map only actual service call edges; audience alone does not confer invocation authority.
     registered = {c['clientId']: c for c in http(admin_url + '/clients', token=token)}
+    cli = registered['labweaver-cli']
+    pi = registered['labweaver-pi']
+    if not cli['publicClient'] or cli.get('attributes', {}).get('oauth2.device.authorization.grant.enabled') != 'true':
+        raise ValueError('CLI device authorization grant registration differs from the plan')
+    if not pi['publicClient'] or not pi['standardFlowEnabled'] or pi.get('redirectUris') != ['http://127.0.0.1:8765/callback'] or pi.get('attributes', {}).get('pkce.code.challenge.method') != 'S256':
+        raise ValueError('native pi loopback PKCE registration differs from the plan')
+    save(private / ('oauth-clients-' + STAGE + '.json'), {c['clientId']: {k: c.get(k) for k in ('id', 'publicClient', 'standardFlowEnabled', 'redirectUris', 'attributes')} for c in (cli, pi)})
     invoke_roles = {}
     for target in edges:
         target_id = registered[target]['id']
@@ -700,16 +707,18 @@ elif args.action == 'verify':
     robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
     docker_dir = private / 'docker'
     docker_dir.mkdir(mode=0o700, exist_ok=True)
-    run(['docker', '--config', str(docker_dir), 'login', REGISTRY, '--username', robot['username'], '--password-stdin'], robot['password'].encode())
+    # Do not restart or rewrite the host Docker daemon/proxy: it may own KEEP
+    # workloads. Skopeo verifies the same registry API directly and shares its
+    # protected auth file with later Docker/BuildKit clients.
+    auth_file = docker_dir / 'config.json'
+    run(['skopeo', 'login', '--authfile', str(auth_file), '--username', robot['username'], '--password-stdin', REGISTRY], robot['password'].encode())
     source = lock['test_images']['busybox']
     target = REGISTRY + '/labweaver/bootstrap-probe:' + uuid.uuid4().hex
-    run(['docker', '--config', str(docker_dir), 'pull', '--platform=linux/amd64', source])
-    run(['docker', '--config', str(docker_dir), 'tag', source, target])
-    run(['docker', '--config', str(docker_dir), 'push', target])
-    inspect = json.loads(run(['docker', '--config', str(docker_dir), 'image', 'inspect', target]))[0]
-    digest = next(d.split('@')[1] for d in inspect['RepoDigests'] if d.startswith(REGISTRY + '/labweaver/bootstrap-probe@'))
+    run(['skopeo', 'copy', '--override-os=linux', '--override-arch=amd64', '--preserve-digests', '--dest-authfile', str(auth_file), 'docker://' + source, 'docker://' + target])
+    inspect = json.loads(run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + target]))
+    digest = inspect['Digest']
     reference = REGISTRY + '/labweaver/bootstrap-probe@' + digest
-    run(['docker', '--config', str(docker_dir), 'pull', reference])
+    run(['skopeo', 'copy', '--src-authfile', str(auth_file), 'docker://' + reference, 'oci:' + str(private / ('bootstrap-probe-' + STAGE)) + ':verified'])
     # Require all three real CRIs to pull the same pushed digest with their own configuration.
     for node in config['nodes']:
         remote = ['sudo', '-n', 'crictl', '--runtime-endpoint', node['criEndpoint'], 'pull', reference]

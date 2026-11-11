@@ -8,9 +8,12 @@
 ## 受保护输入
 
 在集成工作树根执行。先安装 `deploy/ansible/requirements.yml` 中的 collection，
-本机需要 Rust、Docker/Buildx、Helm、kubectl、Ansible、Python3 + PyYAML/Jinja2、SSH。
+本机需要 Rust、Docker/Buildx、Skopeo、Helm、kubectl、Ansible、Python3 + PyYAML/Jinja2、SSH。
 运行 bootstrap 的 Python 同时需要 Kubernetes client（沿用锁文件中的 34.1.0 版本）；
 节点保持 Ubuntu 22.04/Python 3.10，playbook 只补 distro `python3-toml`，不升级节点 Python/OS。
+Registry bootstrap 的登录/上游小镜像复制/本地 digest 回拉使用 daemonless Skopeo，
+凭据仍写受保护 `docker/config.json`，再由三个真实 CRI 各自按 digest 拉取。
+不为修复 Docker daemon 的历史代理设置而重启 Docker 或影响其保留工作负载。
 版本真源为 `deploy/versions.lock.yml`。不要把生产密钥、生成密码或管理 kubeconfig
 放入构建上下文。所有秘密输入/输出均在仓库外 `0700` 目录、`0600` 文件中。
 
