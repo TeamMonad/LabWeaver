@@ -2,7 +2,7 @@
 
 `crates/contracts` 是 Rust wire DTO 与集中操作目录的唯一真源。生成链固定为 `cargo xtask contracts generate`（输出 `schemas/openapi/labweaver-public.v1.json`）→ `pnpm --dir web contracts:generate`（输出 `packages/client-sdk/src/generated`）。`@labweaver/client-sdk` 以 `pnpm --dir packages/client-sdk build` 构建 ESM JS 和 `.d.ts`，同时供门户、REST 参考客户端与原生 pi 扩展消费；不手改生成物。漂移检查为 `pnpm --dir web contracts:check`。
 
-当前分支保留旧 `web/src/generated/contracts` 仅供前端完成 import 切换；新生成链不再写该目录。前端单一写入者需增加 `"@labweaver/client-sdk":"file:../packages/client-sdk"` 并更新自己的锁文件，迁移全部源码/fixture/e2e import 后删除旧目录，不增加重导出别名。新包额外导出 `/client`、`/client.gen` 与 `/core/*`，保留 transport/session epoch 的真实边界。
+前端已通过本地 `@labweaver/client-sdk` 依赖消费唯一生成物，旧 `web/src/generated/contracts` 已删除，不保留重导出别名。新包额外导出 `/client`、`/client.gen` 与 `/core/*`，保留 transport/session epoch 的真实边界；锁文件由前端单一写入者维护。
 
 ## Supervisor 当前接口
 

@@ -5,6 +5,7 @@ workerReplicas: 1
 sourceCommit: ""
 portalHostname: dev.labweaver.2018wzh.top
 runtimeBaseHostname: dev.runtime.labweaver.2018wzh.top
+gatewayTlsSecretName: access-gateway-public-tls
 issuer: https://keycloak.labweaver.2018wzh.top/realms/lw-dev
 images: {}
 services:

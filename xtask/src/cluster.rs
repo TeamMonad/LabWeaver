@@ -296,8 +296,11 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     let inventory = required("LABWEAVER_ANSIBLE_INVENTORY")?;
     let vars = required("LABWEAVER_BOOTSTRAP_VARS")?;
     // All credentials stay in protected operator files; bootstrap refuses to guess old inventories.
+    // Ansible tasks redact secrets themselves; expose safe task names instead of hiding failures.
     let mut c = command(root, "ansible-playbook");
-    c.env("ANSIBLE_ROLES_PATH", root.join("deploy/ansible/roles"))
+    c.stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .env("ANSIBLE_ROLES_PATH", root.join("deploy/ansible/roles"))
         .args([
             "-i",
             &inventory,
