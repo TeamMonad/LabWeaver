@@ -41,18 +41,20 @@ inventory = json.loads((ROOT / 'containers/test-inventory.json').read_text())
 Path('/tmp/artifact-staging').mkdir(mode=0o700, exist_ok=True)
 count = 0
 failures = []
-blocked = []
 exit_code = 0
+if suite == 'contracts':
+    count += 1
+    try:
+        from cluster_boundary import verify_stage_boundary
+        print(json.dumps(verify_stage_boundary(os.environ['LABWEAVER_STAGE'])), flush=True)
+    except Exception as error:
+        failures.append({'package': 'cluster-boundary', 'test': 'kubernetes_stage_and_runner_identity_fence', 'detail': str(error), 'exitCode': 1})
+        exit_code = 1
 for binary, target in inventory.items():
     package = target['package']
     if package not in packages:
         continue
-    # Main explicitly blocks the legacy destructive realm-key deletion fixture until rewritten.
-    blocked_names = {'configured_keycloak_completes_pkce_exchange_and_provider_logout'}
     for case in target['tests']:
-        if case in blocked_names:
-            blocked.append({'package': package, 'test': case, 'reason': 'legacy fixture deletes realm key providers; awaiting read-only stage rewrite'})
-            continue
         database = f'lw_{os.environ["LABWEAVER_STAGE"]}_test_{uuid.uuid4().hex}'
         template = os.environ['LABWEAVER_TEST_DATABASE_TEMPLATE']
         if template != 'lw_test_template':
@@ -72,5 +74,5 @@ for binary, target in inventory.items():
             sql(f'DROP DATABASE "{database}" WITH (FORCE);')
 if count == 0:
     raise SystemExit(f'no actual tests found for suite {suite}; refusing empty success')
-print(json.dumps({'suite': suite, 'cases': count, 'passed': count - len(failures), 'failed': len(failures), 'blocked': blocked, 'failures': failures, 'stage': os.environ['LABWEAVER_STAGE']}), flush=True)
+print(json.dumps({'suite': suite, 'cases': count, 'passed': count - len(failures), 'failed': len(failures), 'failures': failures, 'stage': os.environ['LABWEAVER_STAGE']}), flush=True)
 raise SystemExit(exit_code)

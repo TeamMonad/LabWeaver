@@ -689,9 +689,7 @@ fn job(
     });
     if kind != "migration" && kind != "web" && !smoke {
         let spec = &mut definition["spec"]["template"]["spec"];
-        if kind != "contracts" {
-            spec["serviceAccountName"] = json!("test-runner");
-        }
+        spec["serviceAccountName"] = json!("test-runner");
         spec["initContainers"] = json!([{
             "name":"configuration", "image":manifest.images["resource-service"],
             "command":["/usr/local/bin/lw-config-install"],

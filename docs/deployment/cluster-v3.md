@@ -300,3 +300,10 @@ Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootst
 `services-digests.json`，不会假冒完整可 apply 的 manifest。若需重用本轮专属固定
 BuildKit 缓存，可指定 `LABWEAVER_BUILDX_BUILDER`；入口验证 stage 名及唯一版本锁中的
 实际 BuildKit image。完成后 operator 删除自己创建的 builder，不影响用户既有 builder。
+
+contracts runner 以自己的 projected token 执行真实 Kubernetes admission case：
+跨 stage Namespace dry-run 拒绝、自己的 Namespace/固定 RoleBinding 创建成功、
+stage relabel/绑定另一个 SA/抢占生产 Lease 前缀拒绝，以及自身 Lease dry-run 允许。
+只创建一个本 stage 临时项目 Namespace，按观察 UID precondition 删除并等待不存在；
+不向测试容器发 admin kubeconfig，不触碰测试/生产对象，不把 dry-run 声称为实体部署。
+该 case 与 Rust 用例一起计入真实 passed/failed 统计，保留 Namespace UID 供核对。
