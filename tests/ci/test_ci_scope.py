@@ -24,7 +24,7 @@ class PathSelectionTests(unittest.TestCase):
 
     def test_shared_authority_execution_and_unknown_paths_require_full_rust(self):
         for path in ("crates/contracts/src/http.rs", "crates/auth/src/lib.rs",
-                     "crates/persistence-sqlx/src/lib.rs", "Cargo.lock",
+                     "crates/persistence/src/lib.rs", "Cargo.lock",
                      "services/resource-service/src/credits/mod.rs",
                      "services/agent-service/tests/platform_image_import_postgres.rs",
                      "migrations/catalog.yaml", "schemas/openapi/api.json",

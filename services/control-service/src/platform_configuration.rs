@@ -11,7 +11,7 @@ use contracts::platform_configuration::{
     UpdatePlatformConfigurationRequest, valid_configuration_sha256,
 };
 use contracts::{ActorId, OperationId, Revision, UtcTimestamp};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 

@@ -5,7 +5,7 @@
     reason = "the internal queue is documented by ADR 0010 and stable diagnostics"
 )]
 
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use std::str::FromStr; // internal persistence hash, not contract hash
 
 use contracts::{
@@ -18,7 +18,7 @@ use contracts::{
     http::OperationAccepted,
     submission::SubmissionManifest,
 };
-use persistence_sqlx::{Domain, OutboxStore};
+use persistence::{Domain, OutboxStore};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
@@ -659,7 +659,7 @@ pub enum FreezeCommandStoreError {
     #[error("LW_COLLECT_EVENT_INVALID")]
     Event(#[from] contracts::events::EventError),
     #[error("LW_COLLECT_DATABASE_FAILED")]
-    Persistence(#[from] persistence_sqlx::PersistenceError),
+    Persistence(#[from] persistence::PersistenceError),
     #[error("LW_COLLECT_FENCE_CONFLICT")]
     FenceConflict,
     #[error("LW_COLLECT_RESULT_MISSING")]

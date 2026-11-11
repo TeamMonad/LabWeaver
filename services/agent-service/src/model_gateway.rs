@@ -1215,7 +1215,7 @@ async fn exercise_zero_reconciliation_progress(
         ))
         .await?;
     let billing = build_billing::BuildBillingFixture::start(pool.clone()).await?;
-    model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+    model_authorization::apply(&pool, persistence::Domain::Agent).await?;
     let authority =
         model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing).await?;
     billing
@@ -1383,7 +1383,7 @@ async fn exercise_zero_settlement(fail_first: bool) -> Result<(), Box<dyn std::e
         ))
         .await?;
     let billing = build_billing::BuildBillingFixture::start(pool.clone()).await?;
-    model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+    model_authorization::apply(&pool, persistence::Domain::Agent).await?;
     let authority =
         model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing).await?;
     billing

@@ -69,7 +69,7 @@ use hyper_util::{
     server::conn::auto::Builder,
     service::TowerToHyperService,
 };
-use persistence_sqlx::{Domain, MigrationCatalog, Sha256Digest};
+use persistence::{Domain, MigrationCatalog, Sha256Digest};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,

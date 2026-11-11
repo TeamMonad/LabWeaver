@@ -7,7 +7,7 @@ use contracts::resource::{
     ResourceUsageRecord,
 };
 use contracts::{ActorId, CourseId, ProjectId};
-use persistence_sqlx::cursor_key_id;
+use persistence::cursor_key_id;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow};
 

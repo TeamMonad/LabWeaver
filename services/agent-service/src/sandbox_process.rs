@@ -23,7 +23,7 @@ use contracts::execution::{
 use contracts::http::{RecordResourceUsageRequest, TaskResourceStatus};
 use contracts::resource::WorkloadResources;
 use contracts::{ArtifactRef, TaskRunId, UtcTimestamp};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::{Deserialize, Serialize};
 use task_execution::admission::{AdmittedExecution, cleanup_unknown};
 use task_execution::kubernetes::{
@@ -2261,7 +2261,7 @@ mod tests {
     };
     use crate::claude_code::ClaudeCodeProcessError;
     use base64::Engine as _;
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use std::collections::BTreeMap;
     use std::time::Duration;
     use task_execution::resource::TaskResourceError;
@@ -2828,7 +2828,7 @@ mod tests {
             ))
             .await?;
         let billing = crate::build_billing::BuildBillingFixture::start(pool.clone()).await?;
-        super::model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+        super::model_authorization::apply(&pool, persistence::Domain::Agent).await?;
         let authority =
             super::model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing)
                 .await?;
@@ -2987,7 +2987,7 @@ mod tests {
             ))
             .await?;
         let billing = crate::build_billing::BuildBillingFixture::start(pool.clone()).await?;
-        super::model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+        super::model_authorization::apply(&pool, persistence::Domain::Agent).await?;
         let authority =
             super::model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing)
                 .await?;
@@ -3137,7 +3137,7 @@ mod tests {
             ))
             .await?;
         let billing = crate::build_billing::BuildBillingFixture::start(pool.clone()).await?;
-        super::model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+        super::model_authorization::apply(&pool, persistence::Domain::Agent).await?;
         let authority =
             super::model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing)
                 .await?;

@@ -15,7 +15,7 @@ use contracts::{
     resource::{FixedDecimal, credits::CreditHoldState},
 };
 use model_authorization::{ModelAuthorizationFixture, apply};
-use persistence_sqlx::Domain;
+use persistence::Domain;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use std::{sync::Arc, time::Duration};

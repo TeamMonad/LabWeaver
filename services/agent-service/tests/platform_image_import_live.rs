@@ -51,7 +51,7 @@ use contracts::http::{
     InternalPlatformImageImportRequest, PLATFORM_IMAGE_ARCHIVE_MEDIA_TYPE, PlatformImageKind,
 };
 use contracts::{ActorId, ArtifactRef, UploadSessionId, UtcTimestamp};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use reqwest::{Certificate, Client, Url};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;

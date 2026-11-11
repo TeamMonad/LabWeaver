@@ -7,7 +7,7 @@ use contracts::authoring::{
     AgentTrackKind, EnvironmentClass, LlmUsage,
 };
 use contracts::{ActorId, AgentRunId, CourseId, PolicyId, ProblemPackageId, ProjectId, Revision};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::{ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;

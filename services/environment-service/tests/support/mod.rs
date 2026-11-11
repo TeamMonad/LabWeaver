@@ -20,7 +20,7 @@ use contracts::{
     ActorId, CourseId, EndpointId, EnvironmentId, OperationId, PolicyId, ProjectId, ReleaseId,
     RetentionClass, RetentionDisposition, RetentionSnapshot, Revision, UtcTimestamp,
 };
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 use sqlx::PgPool;
 
 #[derive(Clone, Copy)]
@@ -380,13 +380,13 @@ pub fn runtime_receipt(
                 course_id: projection.release.course_id,
                 release_id: projection.release.id,
                 release_version: projection.release.version,
-                configuration_sha256: persistence_sqlx::Sha256Digest::of_canonical(
+                configuration_sha256: persistence::Sha256Digest::of_canonical(
                     &projection.environment_spec,
                 )
                 .unwrap_or_else(|e| panic!("synthetic SHA: {e}"))
                 .to_string(),
                 permission_projection_sha256: Some(
-                    persistence_sqlx::Sha256Digest::of_canonical(
+                    persistence::Sha256Digest::of_canonical(
                         &projection.environment_spec.permission_projection(),
                     )
                     .unwrap_or_else(|e| panic!("synthetic SHA: {e}"))
@@ -614,6 +614,6 @@ pub fn kubevirt_executor_plan(
         storage_class_name: "local-path".to_owned(),
         vm_vgpu_licensing: None,
         resources: Vec::new(),
-        plan_sha256: persistence_sqlx::Sha256Digest::of_bytes(b"vm-plan"),
+        plan_sha256: persistence::Sha256Digest::of_bytes(b"vm-plan"),
     }
 }

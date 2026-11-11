@@ -236,7 +236,7 @@ impl<'de> Deserialize<'de> for StreamSequence {
 
 /// UTC timestamp serialized with a literal `Z` and millisecond precision.
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, Ord, PartialEq, PartialOrd)]
-#[schemars(with = "String")]
+#[schemars(with = "String", extend("format" = "date-time"))]
 pub struct UtcTimestamp(OffsetDateTime);
 
 impl UtcTimestamp {

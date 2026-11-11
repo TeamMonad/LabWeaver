@@ -43,9 +43,7 @@ impl Cluster {
             root_disk_uid: self.disk,
             guest_ip: std::net::Ipv4Addr::new(10, 0, 0, 10).into(),
             service_cluster_ip: std::net::Ipv4Addr::new(10, 96, 0, 10).into(),
-            ssh_host_key_sha256: Some(persistence_sqlx::Sha256Digest::of_bytes(
-                b"synthetic-host-key",
-            )),
+            ssh_host_key_sha256: Some(persistence::Sha256Digest::of_bytes(b"synthetic-host-key")),
             guest_agent_connected: false,
             observed_at: self.now().await?,
         }))

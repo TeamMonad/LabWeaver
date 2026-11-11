@@ -433,7 +433,7 @@ async fn admin_http_api_resolves_pins_repins_and_disables() -> Result<(), Box<dy
     let client = reqwest::Client::new();
     let first_digest = format!(
         "sha256:{}",
-        persistence_sqlx::Sha256Digest::of_bytes(&first_manifest)
+        persistence::Sha256Digest::of_bytes(&first_manifest)
     );
 
     let created = client
@@ -507,7 +507,7 @@ async fn admin_http_api_resolves_pins_repins_and_disables() -> Result<(), Box<dy
     registry.set_manifest("24.04", second_manifest.clone());
     let second_digest = format!(
         "sha256:{}",
-        persistence_sqlx::Sha256Digest::of_bytes(&second_manifest)
+        persistence::Sha256Digest::of_bytes(&second_manifest)
     );
     let repinned = client
         .post(format!(
@@ -662,10 +662,7 @@ async fn deployment_seeds_register_reviewed_bindings_and_fail_closed()
     assert_eq!(entry.status, PlatformImageStatus::Active);
     assert_eq!(
         entry.resolved_digest,
-        format!(
-            "sha256:{}",
-            persistence_sqlx::Sha256Digest::of_bytes(&reviewed)
-        )
+        format!("sha256:{}", persistence::Sha256Digest::of_bytes(&reviewed))
     );
     Ok(())
 }

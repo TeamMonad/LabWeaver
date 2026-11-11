@@ -26,7 +26,7 @@ use contracts::{
     ApprovalId, DiagnosticCode, EventId, ImageArtifactId, ProjectId, Revision, UtcTimestamp,
 };
 use futures_util::StreamExt;
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use reqwest::header::HeaderMap;
 use serde::Serialize;
 use serde_json::Value;

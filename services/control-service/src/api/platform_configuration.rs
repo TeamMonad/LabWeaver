@@ -24,7 +24,7 @@ use contracts::platform_configuration::{
 };
 use contracts::{OperationId, Revision};
 use futures_util::StreamExt;
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -587,10 +587,7 @@ mod tests {
             .await
             .map_err(|error| format!("{error:?}"))?;
         assert_eq!(facts.bytes, bytes.len() as u64);
-        assert_eq!(
-            facts.digest,
-            persistence_sqlx::Sha256Digest::of_bytes(&bytes)
-        );
+        assert_eq!(facts.digest, persistence::Sha256Digest::of_bytes(&bytes));
         let rejected = receive_ciphertext(Body::from("synthetic-secret-do-not-echo"))
             .await
             .err()

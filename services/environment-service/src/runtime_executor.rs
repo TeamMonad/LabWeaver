@@ -13,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use contracts::environment::EnvironmentCleanupTarget;
 use contracts::{ArtifactRef, EnvironmentId, Revision, UtcTimestamp};
 use futures_util::StreamExt;
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use reqwest::{Certificate, Client, Method, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};

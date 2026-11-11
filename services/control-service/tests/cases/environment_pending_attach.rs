@@ -33,7 +33,7 @@ pub(crate) async fn assert_before_activation(
     resource: &PgResourceStore,
     approval: &ResourceApproval,
 ) -> Result {
-    super::super::super::apply_domain_migrations(pool, persistence_sqlx::Domain::Environment)
+    super::super::super::apply_domain_migrations(pool, persistence::Domain::Environment)
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let request = resource.load(approval.request_id).await?;

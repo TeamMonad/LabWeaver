@@ -54,7 +54,7 @@ use environment_service::{
     ProviderObservation, ProviderRegistry, PublishFailure, ReconcileAction, ReconcileWorker,
     ReconcileWorkerOutcome, Reconciler, ReleaseProjectionDecision, apply_provider_observation,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::Value;
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::{ImageExt, runners::AsyncRunner};
@@ -1043,11 +1043,13 @@ async fn legacy_environment_metering_migration_closes_old_ready_stopped_deleted_
         .await?;
     let old_schema = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}\n{}\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql"),
-        include_str!("../../../migrations/environment/0003_resource_usage_deliveries.sql"),
-        include_str!("../../../migrations/environment/0004_work_configuration_executions.sql"),
-        include_str!("../../../migrations/environment/0005_kubevirt_execution_owner.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql"),
+        include_str!("../../../migrations/legacy/environment/0003_resource_usage_deliveries.sql"),
+        include_str!(
+            "../../../migrations/legacy/environment/0004_work_configuration_executions.sql"
+        ),
+        include_str!("../../../migrations/legacy/environment/0005_kubevirt_execution_owner.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*old_schema))
         .execute(&pool)
@@ -1263,8 +1265,9 @@ async fn legacy_environment_metering_migration_closes_old_ready_stopped_deleted_
     .execute(&pool)
     .await?;
 
-    let migration =
-        include_str!("../../../migrations/environment/0006_unified_environment_metering.sql");
+    let migration = include_str!(
+        "../../../migrations/legacy/environment/0006_unified_environment_metering.sql"
+    );
     sqlx::raw_sql(migration).execute(&pool).await?;
     sqlx::raw_sql(migration).execute(&pool).await?;
 
@@ -1929,9 +1932,9 @@ async fn persistent_timeout_and_ready_cancel_cleanup_are_bounded()
         .await?;
     let migrations = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql"),
-        include_str!("../../../migrations/environment/0003_resource_usage_deliveries.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql"),
+        include_str!("../../../migrations/legacy/environment/0003_resource_usage_deliveries.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*migrations))
         .execute(&pool)
@@ -2052,9 +2055,9 @@ async fn release_withdrawal_is_projected_in_aggregate_order()
         .await?;
     let migrations = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql"),
-        include_str!("../../../migrations/environment/0003_resource_usage_deliveries.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql"),
+        include_str!("../../../migrations/legacy/environment/0003_resource_usage_deliveries.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*migrations))
         .execute(&pool)
@@ -2210,9 +2213,9 @@ async fn container_executor_persists_generation_and_permanent_delete_tombstone()
         .await?;
     let migrations = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql"),
-        include_str!("../../../migrations/environment/0003_resource_usage_deliveries.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql"),
+        include_str!("../../../migrations/legacy/environment/0003_resource_usage_deliveries.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*migrations))
         .execute(&pool)
@@ -2663,10 +2666,10 @@ async fn kubevirt_observation_identity_is_durable_fenced_and_tombstoned()
         .await?;
     let migration = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql"),
-        include_str!("../../../migrations/environment/0003_resource_usage_deliveries.sql"),
-        include_str!("../../../migrations/environment/0008_guest_connection_readiness.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql"),
+        include_str!("../../../migrations/legacy/environment/0003_resource_usage_deliveries.sql"),
+        include_str!("../../../migrations/legacy/environment/0008_guest_connection_readiness.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*migration))
         .execute(&pool)

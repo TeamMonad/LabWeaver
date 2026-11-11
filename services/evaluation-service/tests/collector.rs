@@ -7,7 +7,7 @@ use contracts::submission::SubmissionManifest;
 #[cfg(unix)]
 use evaluation_service::SnapshotSource;
 use evaluation_service::{CollectError, CollectorLimits, PvcSnapshotSource, SnapshotCollector};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use tempfile::tempdir;
 
 fn manifest(

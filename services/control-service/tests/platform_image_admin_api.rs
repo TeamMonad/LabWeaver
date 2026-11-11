@@ -69,7 +69,7 @@ use hyper_util::{
     server::conn::auto::Builder,
     service::TowerToHyperService,
 };
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,
@@ -2683,7 +2683,7 @@ async fn import_migration_preserves_pending_running_and_terminal_rows()
         .execute(&mut *connection)
         .await?;
     let migration_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&migration_root.join("catalog.yaml"))?;
     let migrations = &catalog
         .domains
         .iter()
@@ -2692,7 +2692,7 @@ async fn import_migration_preserves_pending_running_and_terminal_rows()
         .migrations;
     for migration in migrations.iter().filter(|migration| migration.id < 11) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(
-            persistence_sqlx::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
+            persistence::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
         ))
         .execute(&mut *connection)
         .await?;
@@ -2709,7 +2709,7 @@ async fn import_migration_preserves_pending_running_and_terminal_rows()
         .find(|migration| migration.id == 11)
         .ok_or("new import migration absent")?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(
-        persistence_sqlx::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
+        persistence::MigrationCatalog::read_verified_sql(&migration_root, migration)?,
     ))
     .execute(&mut *connection)
     .await?;

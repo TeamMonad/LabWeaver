@@ -39,7 +39,7 @@ use contracts::{
     OperationScopeKind, OrganizationUserPage, ProblemDetails, Revision, UtcTimestamp,
     environment::EnvironmentOwnerResolutionRequest, operation_contract,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};

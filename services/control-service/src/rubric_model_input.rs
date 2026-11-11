@@ -9,7 +9,7 @@ use contracts::http::{
     RubricModelInputVisibility,
 };
 use contracts::{AuthenticatedActor, ProjectId, Revision, UtcTimestamp};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde_json::Value;
 use sqlx::Row;
 

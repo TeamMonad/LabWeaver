@@ -348,8 +348,8 @@ impl TamperingContainerTransport {
     fn content_digest(
         &self,
         plan: &environment_service::ContainerResourcePlan,
-    ) -> Result<persistence_sqlx::Sha256Digest> {
-        Ok(persistence_sqlx::Sha256Digest::of_canonical(
+    ) -> Result<persistence::Sha256Digest> {
+        Ok(persistence::Sha256Digest::of_canonical(
             &serde_json::json!({
                 "environmentId":plan.environment_id, "releaseId":self.release_id,
                 "releaseVersion":self.release_version, "image":plan.image,

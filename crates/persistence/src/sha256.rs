@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-/// Canonical lowercase SHA-256 digest. Private to persistence-sqlx after ARC-09
+/// Canonical lowercase SHA-256 digest. Private to persistence after ARC-09
 /// hash deletion from contracts; retained here only for migration/catalog
 /// identity and idempotency payload hashing which remain infrastructure-internal.
 #[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd)]

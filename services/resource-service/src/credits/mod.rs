@@ -5,9 +5,7 @@ use contracts::resource::credits::{
 };
 use contracts::resource::{FixedDecimal, ResourceCharge};
 use contracts::{ActorId, EventId, PlatformRole, ProjectId, Revision, UtcTimestamp};
-use persistence_sqlx::{
-    Domain, IdempotencyDecision, IdempotencyStore, PersistenceError, Sha256Digest,
-};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, PersistenceError, Sha256Digest};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;

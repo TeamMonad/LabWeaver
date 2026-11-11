@@ -75,8 +75,8 @@ use contracts::{
     Project, ProjectId, ProjectMembership, ProjectState, ReleaseId, RetentionClass,
     RetentionDisposition, RetentionSnapshot, Revision, Sequence, UploadSessionId, UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
-use persistence_sqlx::{
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::{
     Domain, IdempotencyDecision, IdempotencyStore, InboxDecision, InboxStore, OutboxStore,
 };
 use serde::{Deserialize, Serialize};
@@ -9601,7 +9601,7 @@ mod tests {
         CourseId, PolicyId, ProjectId, RetentionClass, RetentionDisposition, RetentionSnapshot,
         Revision, UtcTimestamp,
     };
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
 
     use contracts::supply_chain::BuildNetworkPolicy;
 

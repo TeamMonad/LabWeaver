@@ -854,7 +854,7 @@ fn session_sha256(headers: &HeaderMap) -> Result<String, EvaluationApiError> {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| uuid::Uuid::parse_str(value).ok())
         .ok_or(EvaluationApiError::IdentityInvalid)?;
-    Ok(persistence_sqlx::Sha256Digest::of_bytes(session.to_string().as_bytes()).to_string())
+    Ok(persistence::Sha256Digest::of_bytes(session.to_string().as_bytes()).to_string())
 }
 
 fn model_input_context(
@@ -924,7 +924,7 @@ mod model_input_facts_tests {
         headers.insert(SESSION_HEADER, id.to_string().to_ascii_uppercase().parse()?);
         assert_eq!(
             session_sha256(&headers)?,
-            persistence_sqlx::Sha256Digest::of_bytes(id.to_string().as_bytes()).to_string()
+            persistence::Sha256Digest::of_bytes(id.to_string().as_bytes()).to_string()
         );
         Ok(())
     }

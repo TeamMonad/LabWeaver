@@ -8,7 +8,7 @@ use contracts::notifications::{
 };
 use contracts::resource::{ResourceLeaseState, ResourceTarget};
 use contracts::{ActorId, EventId, UtcTimestamp};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 

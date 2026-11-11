@@ -40,7 +40,7 @@ dependencies = [
  "jsonwebtoken",
  "jwt-authorizer",
  "metrics",
- "persistence-sqlx",
+ "persistence",
  "rand 0.9.5",
  "rcgen",
  "reqwest",
@@ -149,7 +149,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "memmap2",
- "persistence-sqlx",
+ "persistence",
  "rand 0.9.5",
  "rcgen",
  "regex",
@@ -1494,7 +1494,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "lettre",
- "persistence-sqlx",
+ "persistence",
  "quoted_printable",
  "rcgen",
  "reqwest",
@@ -2272,7 +2272,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
- "persistence-sqlx",
+ "persistence",
  "rand 0.9.5",
  "rcgen",
  "reqwest",
@@ -2357,7 +2357,7 @@ dependencies = [
  "jsonwebtoken",
  "landlock",
  "nix",
- "persistence-sqlx",
+ "persistence",
  "rand 0.9.5",
  "rcgen",
  "reqwest",
@@ -4638,13 +4638,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "persistence-sqlx"
+name = "persistence"
 version = "0.1.0"
 dependencies = [
- "auth",
  "base64 0.22.1",
  "contracts",
- "log",
+ "futures-util",
  "schemars 1.2.1",
  "serde",
  "serde_jcs",
@@ -4653,8 +4652,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "subtle",
- "testcontainers",
- "testcontainers-modules",
  "thiserror 2.0.18",
  "time",
  "tokio",
@@ -5392,7 +5389,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
- "persistence-sqlx",
+ "persistence",
  "rcgen",
  "reqwest",
  "rust_decimal",
@@ -5835,6 +5832,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -6767,6 +6765,36 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "supervisor-service"
+version = "0.1.0"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "base64 0.22.1",
+ "contracts",
+ "futures-util",
+ "http 1.4.2",
+ "hyper-util",
+ "persistence",
+ "rand 0.9.5",
+ "reqwest",
+ "rustls 0.23.42",
+ "rustls-pemfile 2.2.0",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sqlx",
+ "telemetry",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tokio-rustls 0.26.4",
+ "tower",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "syn"
@@ -8100,7 +8128,7 @@ dependencies = [
  "contracts",
  "futures-util",
  "jsonschema",
- "persistence-sqlx",
+ "persistence",
  "serde",
  "serde_jcs",
  "serde_json",

@@ -19,7 +19,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use contracts::{EndpointGrantId, object_authorization::ObjectAction};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

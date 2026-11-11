@@ -6,7 +6,7 @@ use contracts::http::{
     InternalAgentBuildStatusQuery,
 };
 use contracts::{ActorId, BuildRequestId, CandidateId, CourseId, ProjectId, UtcTimestamp};
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, Sha256Digest};
 use serde_json::json;
 use sqlx::Row;
 

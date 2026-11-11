@@ -27,7 +27,7 @@ use contracts::{
     ArtifactId, ArtifactRef, BuildRequestId, CandidateId, CourseId, ProjectId, Revision,
     UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use uuid::Uuid;
 
 const DIGEST_HEX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -199,7 +199,7 @@ async fn successful_build_preserves_digest_identity() {
         .await
         .expect("same command succeeds deterministically");
 
-    let expected_identity = BuildIdentity(persistence_sqlx::Sha256Digest::of_bytes(
+    let expected_identity = BuildIdentity(persistence::Sha256Digest::of_bytes(
         command.request.id.as_uuid().as_bytes(),
     ));
     assert_eq!(first.build_identity, expected_identity);

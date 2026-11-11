@@ -16,7 +16,7 @@ use contracts::{
     UtcTimestamp,
 };
 use futures_util::StreamExt;
-use persistence_sqlx::{Domain, InboxDecision, InboxStore, OutboxStore, Sha256Digest};
+use persistence::{Domain, InboxDecision, InboxStore, OutboxStore, Sha256Digest};
 use resource_service::outbox::{
     ResourceOutboxDispatcher, ResourceOutboxError, ResourceOutboxOutcome,
 };
@@ -58,8 +58,8 @@ impl Fixture {
         // Use the real immutable Outbox/Inbox schema, without unrelated lifecycle fixtures.
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE SCHEMA resource; SET search_path TO resource;\n{}\n{}",
-            include_str!("../../../migrations/resource/0001_platform_baseline.sql"),
-            include_str!("../../../migrations/resource/0023_outbox_publication_claims.sql")
+            include_str!("../../../migrations/legacy/resource/0001_platform_baseline.sql"),
+            include_str!("../../../migrations/legacy/resource/0023_outbox_publication_claims.sql")
         )))
         .execute(&pool)
         .await?;

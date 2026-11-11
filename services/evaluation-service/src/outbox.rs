@@ -5,7 +5,7 @@
     reason = "the internal dispatcher exposes only stable diagnostics"
 )]
 
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use std::{error::Error as _, str::FromStr, time::Duration}; // internal persistence hash, not contract hash
 
 use async_nats::jetstream::message::PublishMessage;

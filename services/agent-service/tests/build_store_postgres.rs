@@ -40,7 +40,7 @@ use contracts::{
     ActorId, ArtifactId, ArtifactRef, BuildRequestId, CandidateId, CourseId, EventId, ProjectId,
     Revision, Sequence, UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::{ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
@@ -592,13 +592,13 @@ fn build_executor_envelope(
     let request = match stage {
         BuildProviderStage::EnsurePrivateProject => BuildExecutorRequest::EnsurePrivateProject {
             command: command.clone(),
-            identity: BuildIdentity(persistence_sqlx::Sha256Digest::of_bytes(
+            identity: BuildIdentity(persistence::Sha256Digest::of_bytes(
                 command.request.id.as_uuid().as_bytes(),
             )),
         },
         BuildProviderStage::Build => BuildExecutorRequest::Build {
             command: command.clone(),
-            identity: BuildIdentity(persistence_sqlx::Sha256Digest::of_bytes(
+            identity: BuildIdentity(persistence::Sha256Digest::of_bytes(
                 command.request.id.as_uuid().as_bytes(),
             )),
         },
@@ -610,7 +610,7 @@ fn build_executor_envelope(
         },
         BuildProviderStage::Cleanup => BuildExecutorRequest::Cleanup {
             build_request_id: command.request.id,
-            identity: BuildIdentity(persistence_sqlx::Sha256Digest::of_bytes(
+            identity: BuildIdentity(persistence::Sha256Digest::of_bytes(
                 command.request.id.as_uuid().as_bytes(),
             )),
             timeout_milliseconds: 120_000,

@@ -1,20 +1,51 @@
 # 公共契约
 
-crates/contracts 是领域类型、校验、HTTP/SSE、NATS 和 Schema 的语义来源。OpenAPI、JSON Schema 和 Web SDK 从同一来源生成，不手工维护平行类型。文件名和现有 API 版本不代表承诺保留旧消费者；v3 按已批准范围同步更新仓库内调用方。
+`crates/contracts` 是 Rust wire DTO 与集中操作目录的唯一真源。生成链固定为 `cargo xtask contracts generate`（输出 `schemas/openapi/labweaver-public.v1.json`）→ `pnpm --dir web contracts:generate`（输出 `packages/client-sdk/src/generated`）。`@labweaver/client-sdk` 以 `pnpm --dir packages/client-sdk build` 构建 ESM JS 和 `.d.ts`，同时供门户、REST 参考客户端与原生 pi 扩展消费；不手改生成物。漂移检查为 `pnpm --dir web contracts:check`。
 
-## 归属与权限
+当前分支保留旧 `web/src/generated/contracts` 仅供前端完成 import 切换；新生成链不再写该目录。前端单一写入者需增加 `"@labweaver/client-sdk":"file:../packages/client-sdk"` 并更新自己的锁文件，迁移全部源码/fixture/e2e import 后删除旧目录，不增加重导出别名。新包额外导出 `/client`、`/client.gen` 与 `/core/*`，保留 transport/session epoch 的真实边界。
 
-Project 是 Work、资源申请和费用的必选归属，Course 为可选教学关联。教学课程自身的接口仍保留课程语义。Project 授权只依赖相应项目成员关系；Environment 授权使用所属 Project、可选 Course、实例和运行代次。
+## Supervisor 当前接口
 
-内部身份来自验证过的服务 JWT，不来自 actor、role 或 principal 请求头。受限服务代表用户调用时，Access 仍检查真实会话、成员及资源范围。
+新领域 DTO 位于 `contracts::platform`，操作目录为 `platform_catalog::PLATFORM_ROUTES`，与真实 Axum router 一起交付：
 
-## 生命周期和结果
+|路由|请求 / 返回 DTO|
+|---|---|
+|`POST/GET /api/v1/projects`|`CreatePlatformProject` → `PlatformProject` / `PlatformProjectPage`|
+|`GET/PATCH/DELETE /api/v1/projects/{id}`|`UpdatePlatformProject` → `PlatformProject`；删除结果 `{id,deleted:true}`|
+|`GET/POST /api/v1/projects/{id}/members`|`SetProjectMember` → `ProjectMember` / `PlatformMemberPage`|
+|`GET/PATCH/DELETE /api/v1/projects/{id}/members/{subjectId}`|`SetProjectMember`；GET/DELETE 另有必填 query `issuer`；删除 `{deleted:true}`|
+|`PUT /api/v1/projects/{id}/billing`|`SetBillingProject` → `PlatformProject`|
+|`GET /api/v1/projects/operations/{id}`|`PlatformOperation`|
+|`GET /api/v1/user-operations`|`UserOperationPage`（按权限过滤的来源操作投影，不是全局 operation 注册表）|
+|`POST/GET /api/v1/admin/clients`|`CreateConsumer` → `AcceptedOperation` / `ConsumerPage`|
+|`GET/PATCH/DELETE /api/v1/admin/clients/{id}`|`ConsumerSettings` → `AcceptedOperation`；GET `Consumer`|
+|`POST /api/v1/admin/clients/{id}/rotate`|`AcceptedOperation`|
+|`POST /internal/v1/external-subjects/resolve`|无身份参数 → `PlatformProject`；服务/Caller 两张 JWT|
+|`GET /internal/v1/consumer`|当前已验证 consumer 的 `Consumer` 策略；服务/Caller 两张 JWT，无可信身份参数|
+|`POST /internal/v1/user-operations`|`UserOperationEvent` → 204；仅已配置的来源服务 JWT，可幂等重送|
 
-环境、评测和 Agent 任务保留各自权威状态。长任务返回可查询操作及真实阶段，取消和终态由实际 Owner 推进。刷新、重试、重复事件和进程重启通过幂等与代次条件更新处理。
+所有 mutation 必须带 `Idempotency-Key`。项目 PATCH/DELETE、付款绑定、consumer PATCH 另带 `If-Match:<revision>`；冲突 409，不能覆盖草稿。业务对象、原 status/body、operation 在同一事务提交，同 scope 同摘要回放原响应，异摘要 409。列表只接受 `cursor?,limit?`，默认 50、上限 200，按 `createdAt/id DESC`，返回 `{items,nextCursor}`；cursor 只包含位置，下一页仍重新查完整权限。无效 cursor 返回 400。
 
-资源目标区分长期环境和一次性任务；目标身份由实际 Owner 绑定项目后申请资源，不凭空创建长期 Work。GPU class 由资源目录解析成独占、时间片或 vGPU，不能由调用者篡改成另一种模式。
+项目创建同时提交 owner membership；角色仅 `owner|editor|viewer`，平台角色为 `platform_admin`。owner/管理员改项目设置与成员，不能移除最后一名 owner；创建 body 不接受任意付款账户。不存在或无范围权限返回 404；已在本项目但动作无权返回 403，成员变动下一请求生效。非空项目 DELETE 返回 409 与 `references:[{service,objectId,kind}]`，不级联假删业务资源或历史账目。
 
-费用包含显式单位、费率版本、计量区间与调整原因。未知计量或缺少费率不能输出已结算的零费用。冻结文件与实时 Probe 分开表示，基础设施错误不当作学生失败，LLM 不改变确定性成绩。
+`Consumer` 字段为 `{consumerId,clientId,allowedTenants,allowedProfiles,maxActiveSandboxes,defaultClusterId,billingProjectId,canDelegateSubject,enabled,revision,createdAt}`，默认 maxActiveSandboxes=20。admin 创建/修改/轮换/停用返回 202 `{operationId,status:"accepted",statusUrl}`，跟随 URL 查询 `accepted|running|succeeded|failed|cancelled`。Keycloak 操作使用持久短 claim，HTTP 副作用不持 DB 锁；未完成命令可在进程重启后接续，不伪造成功。
+
+Keycloak confidential client 由 Supervisor 创建，含 `labweaver.consumerId` owner 标记和 `labweaver-api` audience mapper；拒绝接管没有相同标记的已有 clientId。Secret 只写部署配置指定的 mode0700 `credentialDirectory` 下 mode0600 文件 `<consumerId>-<operationId>.json`，操作结果只给 `consumerId` 与 `credentialFile`。不要把目录放进 Git、普通日志或用户工作目录。停用首先在本地事务拒绝下一请求，再由 worker 在 Keycloak 停用；轮换使用同一持久意图的受保护随机 Secret，不重复生成另一份凭据。轮换 disabled client 不会隐式重新启用。
+
+外部 consumer 绑定来自 JWT `azp` 与本地 enabled 记录，不来自未签名身份头。只有 `canDelegateSubject=true` 才接受成对 `X-Labweaver-Tenant/Subject`，且 tenant 必须在 allowlist；普通用户带这两个头即 403。非代调用 consumer 的 tenant 为其 clientId、subject 为其真实 JWT sub，allowlist 需包含该 tenant。显式内部 resolve 将 `(consumerId,tenantId,subjectId)` 唯一映射到技术项目，并继承已授权的一跳计费项目。付款绑定只由 platform_admin 或同时管理目标/计费项目的 owner 设置，不允许循环或链式账户。
+
+内部 HTTP 必须使用服务器 TLS 与私有 CA。`auth::caller` 验证 `labweaver-api` 原始 JWT，并用现有 `ServiceTokenVerifier/ServiceTokenClient` 验证/缓存目标 audience 的 client-credentials JWT（Supervisor 为 `labweaver-supervisor`，服务角色 `invoke`）。Gateway 先验证公开 Bearer，再调用 `forward_caller` 覆盖 Authorization 与所有公开 Caller-Token 值。下游同时验两张 JWT；后台来源操作投影只用 worker 自身服务身份与已提交 actor 事实，不要求重放已过期用户 token。`operationSources` 显式将服务 clientId 绑定到其唯一来源，拒绝改 actor、issuer、对象、时间或终态。
+
+Supervisor 配置由 `LABWEAVER_SUPERVISOR_CONFIG` 指向 YAML，字段：`bindAddress,issuer,allowedClientIds,allowedServiceClientIds,operationSources,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,keycloakAdminBase,keycloakAdminClientId,keycloakAdminSecretRef,credentialDirectory,migrationsRoot`。Keycloak adminBase 为 HTTPS `/admin/realms/<stage>/`；其独立 client 只需要 realm-management 的 manage-clients/view-clients。Secret refs 为受保护文件，不内联密码。`/healthz` 是进程存活，`/readyz` 比较 platform migration history；未知/落后/checksum 不符不可就绪。
+
+共享 JSON 使用 camelCase，ID 生成 UUIDv7，时间 RFC3339 UTC，金额沿用 `resource::FixedDecimal` 字符串。ProblemDetails 保留 `status,diagnosticCode,detail,requestId,violations`；新代码采用 `unauthenticated,forbidden,not_found,conflict,idempotency_conflict,invalid_argument,quota_exceeded,insufficient_credits,rate_missing,capability_unavailable,cluster_unavailable,path_outside_workspace,output_limit_exceeded,resource_creation_failed`。旧 LW_* 诊断只为尚未切换的旧服务暂留。
+
+人类 CLI 原生 OAuth helper 位于 `auth::device`：Keycloak Device Authorization Grant public client 固定 `labweaver-cli`，token 文件 `$XDG_CONFIG_HOME/labweaver/tokens.json`（无 XDG 则 `$HOME/.config`），0600，logout 删除本人文件。它不是伪造用户或长期固定 token。原生 pi 使用预注册 `labweaver-pi` 的本地 callback 与原生 refresh；CLI/UI 包在各自工作包接入这些真实入口，不另写 Agent loop。
+
+## 尚未切换的旧服务参考（不重新部署）
+
+以下小节只描述保留源码中旧调用者的行为。新 Supervisor 项目接口以本页上方和生成 OpenAPI 为准；其余旧服务及这些参考在对应新领域接管后删除。
+
 
 ## 任务进度查询
 

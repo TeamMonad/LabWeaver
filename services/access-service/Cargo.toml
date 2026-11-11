@@ -18,7 +18,7 @@ hyper.workspace = true
 jsonwebtoken.workspace = true
 jwt-authorizer.workspace = true
 metrics.workspace = true
-persistence-sqlx = { path = "../../crates/persistence-sqlx" }
+persistence = { path = "../../crates/persistence" }
 rand.workspace = true
 serde.workspace = true
 serde_jcs.workspace = true

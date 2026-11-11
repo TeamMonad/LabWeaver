@@ -6,7 +6,7 @@ use contracts::platform_configuration::{
     PlatformConfigurationContractError, PlatformConfigurationDesired, PlatformConfigurationVersion,
     UpdatePlatformConfigurationRequest,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 use crate::AppError;
 

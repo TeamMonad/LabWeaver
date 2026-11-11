@@ -55,7 +55,7 @@ use nix::{
     sys::signal::{Signal, killpg},
     unistd::Pid,
 };
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use russh::client;
 use russh::keys::ssh_key::{Certificate, PrivateKey};
 use serde_json::Value;
@@ -1309,7 +1309,7 @@ mod tests {
     use std::path::PathBuf;
 
     use contracts::evaluation::FactAssertion;
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
     use serde_json::json;
     use uuid::Uuid;
 

@@ -30,11 +30,9 @@ use contracts::{
     BudgetId, ChargeId, EventId, GpuCatalogEntryId, LeaseId, OperationId, ProjectId, RateId,
     ResourceRequestId, Revision, Sequence, TaskRunId, UsageRecordId, UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest;
-use persistence_sqlx::cursor_key_id;
-use persistence_sqlx::{
-    Domain, IdempotencyDecision, IdempotencyStore, OutboxStore, PersistenceError,
-};
+use persistence::Sha256Digest;
+use persistence::cursor_key_id;
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, OutboxStore, PersistenceError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

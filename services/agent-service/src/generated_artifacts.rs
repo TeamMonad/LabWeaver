@@ -11,7 +11,7 @@ use std::str::FromStr;
 use artifact_store::{ImmutableObjectStore, ObjectStoreError, S3ImmutableObjectStore};
 pub use contracts::http::{GeneratedArtifactKind, GeneratedArtifactQuery, GeneratedArtifactRecord};
 use contracts::{ArtifactId, ArtifactRef, CourseId, ProblemPackageId, ProjectId, Revision};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::{PgPool, Row};
 use thiserror::Error;
 

@@ -21,7 +21,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use contracts::{parse_strict_json, validate_relative_path};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use reqwest::{
     Certificate, Client, StatusCode, Url,
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},

@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, header},
     response::{IntoResponse, Redirect, Response},
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;

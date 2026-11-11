@@ -12,7 +12,7 @@ use evaluation_service::{
     },
     oj_job::{OjJobBinding, OjJobError, OjJobResources},
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde_json::Value;
 use uuid::Uuid;
 

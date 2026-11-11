@@ -9,7 +9,7 @@ use contracts::platform_configuration::{
     PlatformConfigurationVersion, valid_configuration_sha256,
 };
 use contracts::{Revision, UtcTimestamp};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::Deserialize;
 
 use super::ConfigurationError;

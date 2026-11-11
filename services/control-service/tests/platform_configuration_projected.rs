@@ -14,7 +14,7 @@ use contracts::{ActorId, Revision, UtcTimestamp};
 use control_service::platform_configuration::{
     LoadedConfiguration, prepare_projected_configuration,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "platform-configuration.json";

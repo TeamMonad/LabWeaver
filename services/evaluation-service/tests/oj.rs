@@ -9,7 +9,7 @@ use evaluation_service::oj::{
     OjFileBinding, OjProcessEvidence, OjTerminalStatus, aggregate_case_evidence, check_output,
 };
 use evaluation_service::{StepExecutionPlan, plan_deterministic_step};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use uuid::Uuid;
 
 fn digest(marker: &[u8]) -> Sha256Digest {

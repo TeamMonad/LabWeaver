@@ -4,7 +4,7 @@
     reason = "the versioned contracts and stable diagnostics define the external surface"
 )]
 
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

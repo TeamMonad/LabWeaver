@@ -1,7 +1,7 @@
 mod template_upgrade;
 pub use template_upgrade::TemplateUpgradeError;
 
-use persistence_sqlx::Sha256Digest; // internal persistence hash, not contract hash
+use persistence::Sha256Digest; // internal persistence hash, not contract hash
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use contracts::{
     ActorId, CourseId, DiagnosticCode, EnvironmentId, EventId, OperationId, ProjectId, ReleaseId,
     Revision, Sequence, StreamSequence, UtcTimestamp,
 };
-use persistence_sqlx::{
+use persistence::{
     Domain, IdempotencyDecision, IdempotencyStore, InboxDecision, InboxStore, OutboxStore,
     PersistenceError,
 };

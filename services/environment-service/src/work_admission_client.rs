@@ -508,7 +508,7 @@ mod tests {
         ActorId, AgentRunId, ArtifactId, ArtifactRef, EnvironmentId, ProjectId, Revision,
         UtcTimestamp, WorkConfigurationPlanId, WorkConfigurationPreauthorizationId,
     };
-    use persistence_sqlx::Sha256Digest;
+    use persistence::Sha256Digest;
 
     #[allow(clippy::expect_used)]
     fn fixture() -> (

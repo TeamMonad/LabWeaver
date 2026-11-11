@@ -7,7 +7,7 @@ use contracts::{ActorId, AgentRunId, ProjectId, Revision};
 use control_service::clients::{
     AccessClient, AgentClient, EnvironmentClient, EvaluationClient, ServiceHttpClientConfig,
 };
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 
 const CLIENT_ID: &str = "access-test";
 const DELEGATION_KEY: [u8; 32] = [7; 32];

@@ -112,7 +112,9 @@ pub async fn build_backchannel_logout_authorizer(
         .map_err(|_| JwtVerifierError::JwksUnavailable)
 }
 
-fn parse_algorithms(values: &BTreeSet<String>) -> Result<Vec<Algorithm>, JwtVerifierError> {
+pub(crate) fn parse_algorithms(
+    values: &BTreeSet<String>,
+) -> Result<Vec<Algorithm>, JwtVerifierError> {
     values
         .iter()
         .map(|value| match value.as_str() {

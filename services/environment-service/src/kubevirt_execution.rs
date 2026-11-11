@@ -1,7 +1,7 @@
 //! Concrete executor incarnation and per-write authorization for `KubeVirt` operations.
 
 use contracts::EnvironmentId;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;

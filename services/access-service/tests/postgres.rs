@@ -36,7 +36,7 @@ async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry()
         let id = Uuid::now_v7();
         let encrypted = key_ring.encrypt(&serde_json::to_vec(transaction)?, id.as_bytes())?;
         sqlx::query("INSERT INTO access.oidc_transactions (transaction_id,state_sha256,encrypted_payload,encryption_key_id,expires_at) VALUES ($1,$2,$3,$4,$5)")
-            .bind(id).bind(persistence_sqlx::Sha256Digest::of_bytes(transaction.state.as_bytes()).to_string())
+            .bind(id).bind(persistence::Sha256Digest::of_bytes(transaction.state.as_bytes()).to_string())
             .bind(encrypted.payload).bind(encrypted.key_id).bind(now + Duration::minutes(5))
             .execute(&pool).await?;
     }
@@ -90,7 +90,7 @@ async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry()
     let id = Uuid::now_v7();
     let encrypted = key_ring.encrypt(&serde_json::to_vec(&expired)?, id.as_bytes())?;
     sqlx::query("INSERT INTO access.oidc_transactions (transaction_id,state_sha256,encrypted_payload,encryption_key_id,expires_at) VALUES ($1,$2,$3,$4,$5)")
-        .bind(id).bind(persistence_sqlx::Sha256Digest::of_bytes(expired.state.as_bytes()).to_string())
+        .bind(id).bind(persistence::Sha256Digest::of_bytes(expired.state.as_bytes()).to_string())
         .bind(encrypted.payload).bind(encrypted.key_id).bind(now + Duration::seconds(1))
         .execute(&pool).await?;
     assert!(matches!(

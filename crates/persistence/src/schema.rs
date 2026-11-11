@@ -24,17 +24,25 @@ pub enum Domain {
     Evaluation,
     /// Resource Service state.
     Resource,
+    /// Supervisor-owned project, client and operation facts.
+    Platform,
+    /// Sandbox-owned scenario facts.
+    Sandbox,
+    /// Workspace-owned composition facts.
+    Workspace,
+    /// Experiment-owned teaching facts.
+    Experiment,
 }
 
 impl Domain {
     /// Canonical release order.
     pub const ALL: [Self; 6] = [
-        Self::Control,
-        Self::Access,
-        Self::Environment,
-        Self::Agent,
-        Self::Evaluation,
+        Self::Platform,
         Self::Resource,
+        Self::Sandbox,
+        Self::Workspace,
+        Self::Experiment,
+        Self::Access,
     ];
 
     /// Returns the fixed `PostgreSQL` schema.
@@ -47,6 +55,10 @@ impl Domain {
             Self::Agent => "agent",
             Self::Evaluation => "evaluation",
             Self::Resource => "resource",
+            Self::Platform => "platform",
+            Self::Sandbox => "sandbox",
+            Self::Workspace => "workspace",
+            Self::Experiment => "experiment",
         }
     }
 
@@ -60,6 +72,10 @@ impl Domain {
             Self::Agent => "lw_agent_migration",
             Self::Evaluation => "lw_evaluation_migration",
             Self::Resource => "lw_resource_migration",
+            Self::Platform => "lw_platform_migration",
+            Self::Sandbox => "lw_sandbox_migration",
+            Self::Workspace => "lw_workspace_migration",
+            Self::Experiment => "lw_experiment_migration",
         }
     }
 
@@ -73,6 +89,10 @@ impl Domain {
             Self::Agent => "lw_agent_owner",
             Self::Evaluation => "lw_evaluation_owner",
             Self::Resource => "lw_resource_owner",
+            Self::Platform => "lw_platform_owner",
+            Self::Sandbox => "lw_sandbox_owner",
+            Self::Workspace => "lw_workspace_owner",
+            Self::Experiment => "lw_experiment_owner",
         }
     }
 
@@ -86,6 +106,10 @@ impl Domain {
             Self::Agent => "lw_agent_runtime",
             Self::Evaluation => "lw_evaluation_runtime",
             Self::Resource => "lw_resource_runtime",
+            Self::Platform => "lw_platform_runtime",
+            Self::Sandbox => "lw_sandbox_runtime",
+            Self::Workspace => "lw_workspace_runtime",
+            Self::Experiment => "lw_experiment_runtime",
         }
     }
 }

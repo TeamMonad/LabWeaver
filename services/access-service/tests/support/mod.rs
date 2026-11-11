@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 use sqlx::PgPool;
 
 /// Creates the Access schema and applies every migration currently listed in the checked-in

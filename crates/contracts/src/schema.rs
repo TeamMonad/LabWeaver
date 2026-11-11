@@ -2138,7 +2138,17 @@ fn openapi(surface: ApiSurface) -> Result<Value, GenerationError> {
         schemas.remove("ModelInputAuthorizationResolution");
         schemas.remove("InternalCreateAgentRunRequest");
     }
-    let document: utoipa::openapi::OpenApi = serde_json::from_value(value)?;
+    crate::platform_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
+    let document = <utoipa::openapi::OpenApi as serde::Deserialize>::deserialize(&value)
+        .map_err(|error| {
+            let invalid = value["components"]["schemas"].as_object().and_then(|schemas| {
+                schemas.iter().find_map(|(name, schema)| {
+                    <utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> as serde::Deserialize>::deserialize(schema)
+                        .err().map(|failure| format!("component {name}: {failure}"))
+                })
+            });
+            GenerationError::Contract(format!("OpenAPI {}: {error}", invalid.as_deref().unwrap_or("document")))
+        })?;
     Ok(serde_json::to_value(document)?)
 }
 

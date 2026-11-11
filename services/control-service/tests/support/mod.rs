@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 use sqlx::PgPool;
 
 /// Creates one service schema and applies every migration listed for that domain in the checked-in

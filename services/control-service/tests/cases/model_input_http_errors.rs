@@ -18,7 +18,7 @@ async fn resolve_http_failure_code_is_declared_by_its_operation()
         ))
         .await?;
     let billing = build_billing::BuildBillingFixture::start(pool.clone()).await?;
-    model_authorization::apply(&pool, persistence_sqlx::Domain::Agent).await?;
+    model_authorization::apply(&pool, persistence::Domain::Agent).await?;
     let authority =
         model_authorization::ModelAuthorizationFixture::start(pool.clone(), &billing).await?;
     let binding: Value = sqlx::query_scalar(

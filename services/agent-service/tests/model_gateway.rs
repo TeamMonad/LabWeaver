@@ -19,7 +19,7 @@ use contracts::ProjectId;
 use contracts::resource::FixedDecimal;
 use contracts::resource::credits::{CreditHold, CreditHoldState};
 use model_authorization::ModelAuthorizationFixture;
-use persistence_sqlx::{Domain, MigrationCatalog};
+use persistence::{Domain, MigrationCatalog};
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use std::{

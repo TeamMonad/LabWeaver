@@ -20,7 +20,7 @@ use contracts::{
 };
 use contracts::{CapacityClaimId, LeaseId, ResourceApprovalId};
 use control_service::{ControlError, ControlService, platform_configuration as configuration};
-use persistence_sqlx::{Domain, Sha256Digest};
+use persistence::{Domain, Sha256Digest};
 use resource_service::runtime_authorization::{RuntimeBindingError, resolve_binding};
 use resource_service::{
     ApprovalPolicy,

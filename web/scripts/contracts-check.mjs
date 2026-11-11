@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 const webRoot = resolve(import.meta.dirname, '..')
-const checkedIn = join(webRoot, 'src/generated/contracts')
+const checkedIn = resolve(webRoot, '../packages/client-sdk/src/generated')
 const temporary = await mkdtemp(join(tmpdir(), 'labweaver-contracts-'))
 
 async function files(root, directory = root) {

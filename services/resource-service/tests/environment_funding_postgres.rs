@@ -63,15 +63,15 @@ async fn fixture_with_approval_seconds(
         ))
         .await?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     let domain = catalog
         .domains
         .iter()
-        .find(|d| d.name == persistence_sqlx::Domain::Resource)
+        .find(|d| d.name == persistence::Domain::Resource)
         .ok_or("resource catalog")?;
     let mut ddl = "CREATE SCHEMA resource; SET search_path=resource;\n".to_owned();
     for migration in &domain.migrations {
-        ddl.push_str(&persistence_sqlx::MigrationCatalog::read_verified_sql(
+        ddl.push_str(&persistence::MigrationCatalog::read_verified_sql(
             &root, migration,
         )?);
         ddl.push('\n');

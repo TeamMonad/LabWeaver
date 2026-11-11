@@ -13,7 +13,7 @@
 )]
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use std::{collections::BTreeSet, str::FromStr, time::Duration}; // internal persistence hash, not contract hash
 
 use contracts::{
@@ -38,7 +38,7 @@ use contracts::{
         RecordResourceUsageRequest,
     },
 };
-use persistence_sqlx::{Domain, IdempotencyDecision, IdempotencyStore, OutboxStore};
+use persistence::{Domain, IdempotencyDecision, IdempotencyStore, OutboxStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -3316,7 +3316,7 @@ pub enum EvaluationControlStoreError {
     #[error("LW_EVALUATION_OUTBOX_IDENTITY_INVALID")]
     Event(#[from] contracts::events::EventError),
     #[error("LW_EVALUATION_DATABASE_FAILED")]
-    Persistence(#[from] persistence_sqlx::PersistenceError),
+    Persistence(#[from] persistence::PersistenceError),
     #[error("LW_EVALUATION_SPEC_INVALID")]
     Contract(#[from] contracts::evaluation::EvaluationControlContractError),
 }

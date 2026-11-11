@@ -24,7 +24,7 @@ use evaluation_service::{
     PgFreezeCommandStore, PgFreezeStore, PvcSnapshotSource, SnapshotCollector,
     SubmissionFreezeCommand,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::postgres::PgPoolOptions;
 use tempfile::tempdir;
 use testcontainers::{ImageExt, runners::AsyncRunner};

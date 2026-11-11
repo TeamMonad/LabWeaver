@@ -19,7 +19,7 @@ use contracts::http::{
     InternalPlatformImageImportJobStatus, PlatformImageEntry, PlatformImageImportJobState,
 };
 use contracts::{ActorId, ArtifactId, UploadSessionId};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use reqwest::StatusCode;
 use sqlx::postgres::PgPoolOptions;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};

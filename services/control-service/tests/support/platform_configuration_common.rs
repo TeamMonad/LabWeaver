@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use contracts::supply_chain::BuildNetworkPolicy;
 use contracts::{ArtifactRef, PolicyId, Revision, UtcTimestamp};
 use control_service::{ContainerBuildPolicy, ControlConfig, EvaluationRuntimePolicy};
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 
 pub(super) struct NoObjects;
 #[async_trait]

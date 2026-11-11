@@ -12,7 +12,7 @@ use contracts::runtime_authorization::{
     declared_runtime_permissions, select_preauthorization,
 };
 use contracts::supply_chain::EnvironmentTemplateRelease;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 mod environment;

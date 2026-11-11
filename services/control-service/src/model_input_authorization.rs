@@ -209,7 +209,7 @@ impl ControlService {
         self.authorize_frozen_model_context(context).await?;
         let facts: FrozenFacts =
             serde_json::from_value(facts).map_err(|_| ControlError::ContractInvalid)?;
-        let manifest_hash = persistence_sqlx::Sha256Digest::of_canonical(&facts.manifest)
+        let manifest_hash = persistence::Sha256Digest::of_canonical(&facts.manifest)
             .map_err(|_| ControlError::ContractInvalid)?
             .to_string();
         if facts.input_authorization_context.as_ref() != Some(context)

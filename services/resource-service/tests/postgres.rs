@@ -56,7 +56,7 @@ use contracts::{
     PlatformRole, ProjectId, ReleaseId, ResourceApprovalId, ResourceRequestId, Revision, TaskRunId,
     UtcTimestamp,
 };
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use resource_service::ApprovalPolicy;
 use resource_service::LifecycleError;
 use resource_service::capacity::{
@@ -87,42 +87,44 @@ async fn resource_migrations_preserve_pending_terminal_lease_and_claim_quota_inv
         .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE SCHEMA resource; SET search_path TO resource;\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-        include_str!("../../../migrations/resource/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/resource/0002_resource_request_capacity_lease.sql"),
-        include_str!("../../../migrations/resource/0003_resource_contract_snapshots.sql"),
-        include_str!("../../../migrations/resource/0004_resource_claim_quota_resources.sql"),
+        include_str!("../../../migrations/legacy/resource/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/resource/0002_resource_request_capacity_lease.sql"),
+        include_str!("../../../migrations/legacy/resource/0003_resource_contract_snapshots.sql"),
+        include_str!("../../../migrations/legacy/resource/0004_resource_claim_quota_resources.sql"),
         include_str!(
-            "../../../migrations/resource/0005_resource_lease_pending_terminal_states.sql"
+            "../../../migrations/legacy/resource/0005_resource_lease_pending_terminal_states.sql"
         ),
-        include_str!("../../../migrations/resource/0006_resource_lease_reconciliation.sql"),
-        include_str!("../../../migrations/resource/0007_resource_outbox_trigger_fix.sql"),
-        include_str!("../../../migrations/resource/0008_v3_project_gpu_billing.sql"),
-        include_str!("../../../migrations/resource/0009_settlement_retry.sql"),
-        include_str!("../../../migrations/resource/0010_task_run_identity.sql"),
-        include_str!("../../../migrations/resource/0011_gpu_catalog_pool_uniqueness.sql"),
-        include_str!("../../../migrations/resource/0012_environment_gpu_reservations.sql"),
+        include_str!("../../../migrations/legacy/resource/0006_resource_lease_reconciliation.sql"),
+        include_str!("../../../migrations/legacy/resource/0007_resource_outbox_trigger_fix.sql"),
+        include_str!("../../../migrations/legacy/resource/0008_v3_project_gpu_billing.sql"),
+        include_str!("../../../migrations/legacy/resource/0009_settlement_retry.sql"),
+        include_str!("../../../migrations/legacy/resource/0010_task_run_identity.sql"),
+        include_str!("../../../migrations/legacy/resource/0011_gpu_catalog_pool_uniqueness.sql"),
+        include_str!("../../../migrations/legacy/resource/0012_environment_gpu_reservations.sql"),
         include_str!(
-            "../../../migrations/resource/0013_environment_resource_usage_attribution.sql"
+            "../../../migrations/legacy/resource/0013_environment_resource_usage_attribution.sql"
         ),
         include_str!(
-            "../../../migrations/resource/0014_environment_resource_reservation_lifecycle.sql"
+            "../../../migrations/legacy/resource/0014_environment_resource_reservation_lifecycle.sql"
         ),
-        include_str!("../../../migrations/resource/0015_task_approval_deadline.sql"),
+        include_str!("../../../migrations/legacy/resource/0015_task_approval_deadline.sql"),
     )))
     .execute(&pool)
     .await?;
     for migration in [
-        include_str!("../../../migrations/resource/0016_project_credits.sql"),
-        include_str!("../../../migrations/resource/0017_project_request_pagination_indexes.sql"),
-        include_str!("../../../migrations/resource/0018_cost_estimates.sql"),
-        include_str!("../../../migrations/resource/0019_unknown_usage_deadline.sql"),
-        include_str!("../../../migrations/resource/0020_build_metering.sql"),
-        include_str!("../../../migrations/resource/0021_environment_funding.sql"),
-        include_str!("../../../migrations/resource/0022_model_token_rates.sql"),
-        include_str!("../../../migrations/resource/0023_outbox_publication_claims.sql"),
-        include_str!("../../../migrations/resource/0024_resource_list_ordinals.sql"),
-        include_str!("../../../migrations/resource/0025_gpu_observation_generations.sql"),
-        include_str!("../../../migrations/resource/0026_retained_storage_consumer.sql"),
+        include_str!("../../../migrations/legacy/resource/0016_project_credits.sql"),
+        include_str!(
+            "../../../migrations/legacy/resource/0017_project_request_pagination_indexes.sql"
+        ),
+        include_str!("../../../migrations/legacy/resource/0018_cost_estimates.sql"),
+        include_str!("../../../migrations/legacy/resource/0019_unknown_usage_deadline.sql"),
+        include_str!("../../../migrations/legacy/resource/0020_build_metering.sql"),
+        include_str!("../../../migrations/legacy/resource/0021_environment_funding.sql"),
+        include_str!("../../../migrations/legacy/resource/0022_model_token_rates.sql"),
+        include_str!("../../../migrations/legacy/resource/0023_outbox_publication_claims.sql"),
+        include_str!("../../../migrations/legacy/resource/0024_resource_list_ordinals.sql"),
+        include_str!("../../../migrations/legacy/resource/0025_gpu_observation_generations.sql"),
+        include_str!("../../../migrations/legacy/resource/0026_retained_storage_consumer.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await?;
     }
@@ -2168,8 +2170,8 @@ async fn resource_migration_backfills_cpu_only_experiment_and_canonicalizes_usag
     });
     let environment_schema = format!(
         "CREATE SCHEMA environment; SET search_path TO environment;\n{}\n{}",
-        include_str!("../../../migrations/environment/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/environment/0002_project_ownership.sql")
+        include_str!("../../../migrations/legacy/environment/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/environment/0002_project_ownership.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*environment_schema))
         .execute(&pool)
@@ -2220,30 +2222,32 @@ async fn resource_migration_backfills_cpu_only_experiment_and_canonicalizes_usag
 
     let resource_schema = format!(
         "CREATE SCHEMA resource; SET search_path TO resource;\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-        include_str!("../../../migrations/resource/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/resource/0002_resource_request_capacity_lease.sql"),
-        include_str!("../../../migrations/resource/0003_resource_contract_snapshots.sql"),
-        include_str!("../../../migrations/resource/0004_resource_claim_quota_resources.sql"),
+        include_str!("../../../migrations/legacy/resource/0001_platform_baseline.sql"),
         include_str!(
-            "../../../migrations/resource/0005_resource_lease_pending_terminal_states.sql"
+            "../../../migrations/legacy/resource/0002_resource_request_capacity_lease.sql"
         ),
-        include_str!("../../../migrations/resource/0006_resource_lease_reconciliation.sql"),
-        include_str!("../../../migrations/resource/0007_resource_outbox_trigger_fix.sql"),
-        include_str!("../../../migrations/resource/0008_v3_project_gpu_billing.sql"),
-        include_str!("../../../migrations/resource/0009_settlement_retry.sql"),
-        include_str!("../../../migrations/resource/0010_task_run_identity.sql"),
-        include_str!("../../../migrations/resource/0011_gpu_catalog_pool_uniqueness.sql"),
-        include_str!("../../../migrations/resource/0012_environment_gpu_reservations.sql")
+        include_str!("../../../migrations/legacy/resource/0003_resource_contract_snapshots.sql"),
+        include_str!("../../../migrations/legacy/resource/0004_resource_claim_quota_resources.sql"),
+        include_str!(
+            "../../../migrations/legacy/resource/0005_resource_lease_pending_terminal_states.sql"
+        ),
+        include_str!("../../../migrations/legacy/resource/0006_resource_lease_reconciliation.sql"),
+        include_str!("../../../migrations/legacy/resource/0007_resource_outbox_trigger_fix.sql"),
+        include_str!("../../../migrations/legacy/resource/0008_v3_project_gpu_billing.sql"),
+        include_str!("../../../migrations/legacy/resource/0009_settlement_retry.sql"),
+        include_str!("../../../migrations/legacy/resource/0010_task_run_identity.sql"),
+        include_str!("../../../migrations/legacy/resource/0011_gpu_catalog_pool_uniqueness.sql"),
+        include_str!("../../../migrations/legacy/resource/0012_environment_gpu_reservations.sql")
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(&*resource_schema))
         .execute(&pool)
         .await?;
     let migration = include_str!(
-        "../../../migrations/resource/0013_environment_resource_usage_attribution.sql"
+        "../../../migrations/legacy/resource/0013_environment_resource_usage_attribution.sql"
     );
     sqlx::raw_sql(migration).execute(&pool).await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0014_environment_resource_reservation_lifecycle.sql"
+        "../../../migrations/legacy/resource/0014_environment_resource_reservation_lifecycle.sql"
     ))
     .execute(&pool)
     .await?;
@@ -2268,37 +2272,37 @@ async fn resource_migration_backfills_cpu_only_experiment_and_canonicalizes_usag
     assert!(reservation_contract["allocation"].is_null());
 
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0016_project_credits.sql"
+        "../../../migrations/legacy/resource/0016_project_credits.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0018_cost_estimates.sql"
+        "../../../migrations/legacy/resource/0018_cost_estimates.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0019_unknown_usage_deadline.sql"
+        "../../../migrations/legacy/resource/0019_unknown_usage_deadline.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0020_build_metering.sql"
+        "../../../migrations/legacy/resource/0020_build_metering.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0021_environment_funding.sql"
+        "../../../migrations/legacy/resource/0021_environment_funding.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0022_model_token_rates.sql"
+        "../../../migrations/legacy/resource/0022_model_token_rates.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0026_retained_storage_consumer.sql"
+        "../../../migrations/legacy/resource/0026_retained_storage_consumer.sql"
     ))
     .execute(&pool)
     .await?;
@@ -4797,78 +4801,78 @@ async fn migrated_pool()
         .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE SCHEMA resource; SET search_path TO resource;\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", 
-        include_str!("../../../migrations/resource/0001_platform_baseline.sql"),
-        include_str!("../../../migrations/resource/0002_resource_request_capacity_lease.sql"),
-        include_str!("../../../migrations/resource/0003_resource_contract_snapshots.sql"),
-        include_str!("../../../migrations/resource/0004_resource_claim_quota_resources.sql"),
+        include_str!("../../../migrations/legacy/resource/0001_platform_baseline.sql"),
+        include_str!("../../../migrations/legacy/resource/0002_resource_request_capacity_lease.sql"),
+        include_str!("../../../migrations/legacy/resource/0003_resource_contract_snapshots.sql"),
+        include_str!("../../../migrations/legacy/resource/0004_resource_claim_quota_resources.sql"),
         include_str!(
-            "../../../migrations/resource/0005_resource_lease_pending_terminal_states.sql"
+            "../../../migrations/legacy/resource/0005_resource_lease_pending_terminal_states.sql"
         ),
-        include_str!("../../../migrations/resource/0006_resource_lease_reconciliation.sql"),
-        include_str!("../../../migrations/resource/0007_resource_outbox_trigger_fix.sql"),
-        include_str!("../../../migrations/resource/0008_v3_project_gpu_billing.sql"),
-        include_str!("../../../migrations/resource/0009_settlement_retry.sql"),
-        include_str!("../../../migrations/resource/0010_task_run_identity.sql"),
-        include_str!("../../../migrations/resource/0011_gpu_catalog_pool_uniqueness.sql"),
-        include_str!("../../../migrations/resource/0012_environment_gpu_reservations.sql"),
+        include_str!("../../../migrations/legacy/resource/0006_resource_lease_reconciliation.sql"),
+        include_str!("../../../migrations/legacy/resource/0007_resource_outbox_trigger_fix.sql"),
+        include_str!("../../../migrations/legacy/resource/0008_v3_project_gpu_billing.sql"),
+        include_str!("../../../migrations/legacy/resource/0009_settlement_retry.sql"),
+        include_str!("../../../migrations/legacy/resource/0010_task_run_identity.sql"),
+        include_str!("../../../migrations/legacy/resource/0011_gpu_catalog_pool_uniqueness.sql"),
+        include_str!("../../../migrations/legacy/resource/0012_environment_gpu_reservations.sql"),
         include_str!(
-            "../../../migrations/resource/0013_environment_resource_usage_attribution.sql"
+            "../../../migrations/legacy/resource/0013_environment_resource_usage_attribution.sql"
         ),
         include_str!(
-            "../../../migrations/resource/0014_environment_resource_reservation_lifecycle.sql"
+            "../../../migrations/legacy/resource/0014_environment_resource_reservation_lifecycle.sql"
         ),
-        include_str!("../../../migrations/resource/0015_task_approval_deadline.sql"),
-        include_str!("../../../migrations/resource/0017_project_request_pagination_indexes.sql")
+        include_str!("../../../migrations/legacy/resource/0015_task_approval_deadline.sql"),
+        include_str!("../../../migrations/legacy/resource/0017_project_request_pagination_indexes.sql")
     )))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0016_project_credits.sql"
+        "../../../migrations/legacy/resource/0016_project_credits.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0018_cost_estimates.sql"
+        "../../../migrations/legacy/resource/0018_cost_estimates.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0019_unknown_usage_deadline.sql"
+        "../../../migrations/legacy/resource/0019_unknown_usage_deadline.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0020_build_metering.sql"
+        "../../../migrations/legacy/resource/0020_build_metering.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0021_environment_funding.sql"
+        "../../../migrations/legacy/resource/0021_environment_funding.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0022_model_token_rates.sql"
+        "../../../migrations/legacy/resource/0022_model_token_rates.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0023_outbox_publication_claims.sql"
+        "../../../migrations/legacy/resource/0023_outbox_publication_claims.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0024_resource_list_ordinals.sql"
+        "../../../migrations/legacy/resource/0024_resource_list_ordinals.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0025_gpu_observation_generations.sql"
+        "../../../migrations/legacy/resource/0025_gpu_observation_generations.sql"
     ))
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/resource/0026_retained_storage_consumer.sql"
+        "../../../migrations/legacy/resource/0026_retained_storage_consumer.sql"
     ))
     .execute(&pool)
     .await?;
@@ -4946,7 +4950,7 @@ fn gpu_bundle(
 }
 
 #[allow(dead_code)]
-fn digest() -> persistence_sqlx::Sha256Digest {
+fn digest() -> persistence::Sha256Digest {
     "a".repeat(64).parse().expect("fixed SHA-256 digest")
 }
 
@@ -4976,7 +4980,7 @@ async fn resource_outbox_waits_for_jetstream_ack_before_marking_published()
     };
     let payload = serde_json::to_value(&event)?;
     sqlx::query("INSERT INTO resource.outbox_events (event_id,subject,event_type,aggregate_id,aggregate_sequence,payload,payload_sha256) VALUES ($1,$2,$2,$3,1,$4,$5)")
-        .bind(event.id.as_uuid()).bind(&event.subject).bind(event.data.request.id.as_uuid()).bind(&payload).bind(persistence_sqlx::Sha256Digest::of_canonical(&payload)?.to_string()).execute(&pool).await?;
+        .bind(event.id.as_uuid()).bind(&event.subject).bind(event.data.request.id.as_uuid()).bind(&payload).bind(persistence::Sha256Digest::of_canonical(&payload)?.to_string()).execute(&pool).await?;
     let nats = GenericImage::new("nats", "2.11.8-alpine")
         .with_exposed_port(4222.tcp())
         .with_wait_for(WaitFor::message_on_stderr("Server is ready"))
@@ -6362,17 +6366,14 @@ async fn seed_runtime_projection(
     };
     // Exercise the actual view definitions and their source tables, not substitute projections.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     sqlx::raw_sql("CREATE ROLE lw_control_runtime; CREATE SCHEMA access; CREATE SCHEMA control")
         .execute(pool)
         .await?;
     let mut connection = pool.acquire().await?;
-    for name in [
-        persistence_sqlx::Domain::Access,
-        persistence_sqlx::Domain::Control,
-    ] {
+    for name in [persistence::Domain::Access, persistence::Domain::Control] {
         let search_path = match name {
-            persistence_sqlx::Domain::Access => "SET search_path TO access, pg_catalog",
+            persistence::Domain::Access => "SET search_path TO access, pg_catalog",
             _ => "SET search_path TO control, pg_catalog",
         };
         sqlx::query(search_path).execute(&mut *connection).await?;
@@ -6382,7 +6383,7 @@ async fn seed_runtime_projection(
             .find(|domain| domain.name == name)
             .ok_or("domain missing")?;
         for migration in &domain.migrations {
-            let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+            let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
             sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(&mut *connection)
                 .await?;
@@ -6929,18 +6930,18 @@ async fn retained_storage_migration_replays_on_real_postgres()
 -> Result<(), Box<dyn std::error::Error>> {
     let (_container, pool) = migrated_pool().await?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     let resource = catalog
         .domains
         .iter()
-        .find(|domain| domain.name == persistence_sqlx::Domain::Resource)
+        .find(|domain| domain.name == persistence::Domain::Resource)
         .ok_or("resource catalog")?;
     let migration = resource
         .migrations
         .iter()
         .find(|migration| migration.id == 26)
         .ok_or("retained storage migration")?;
-    let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+    let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
     for _ in 0..2 {
         sqlx::raw_sql(sqlx::AssertSqlSafe(&*sql))
             .execute(&pool)

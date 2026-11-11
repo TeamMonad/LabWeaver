@@ -12,7 +12,7 @@ use contracts::http::{
     EnvironmentPublicationAdmissionQuery, IdempotencyKey, InternalCreateEvaluationRunRequest,
 };
 use futures_util::StreamExt;
-use persistence_sqlx::Sha256Digest;
+use persistence::Sha256Digest;
 use serde::Serialize;
 use serde_json::Value;
 

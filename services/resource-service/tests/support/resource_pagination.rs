@@ -637,11 +637,11 @@ async fn resource_list_ordinal_migration_backfills_existing_immutable_ledger_and
         ))
         .await?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let catalog = persistence_sqlx::MigrationCatalog::load(&root.join("catalog.yaml"))?;
+    let catalog = persistence::MigrationCatalog::load(&root.join("catalog.yaml"))?;
     let resource = catalog
         .domains
         .iter()
-        .find(|domain| domain.name == persistence_sqlx::Domain::Resource)
+        .find(|domain| domain.name == persistence::Domain::Resource)
         .ok_or("resource catalog missing")?;
     let mut ddl = "CREATE SCHEMA resource; SET search_path TO resource;\n".to_owned();
     for migration in resource
@@ -649,7 +649,7 @@ async fn resource_list_ordinal_migration_backfills_existing_immutable_ledger_and
         .iter()
         .filter(|migration| migration.id < 24)
     {
-        let sql = persistence_sqlx::MigrationCatalog::read_verified_sql(&root, migration)?;
+        let sql = persistence::MigrationCatalog::read_verified_sql(&root, migration)?;
         ddl.push_str(&sql);
         ddl.push('\n');
     }
@@ -687,7 +687,7 @@ async fn resource_list_ordinal_migration_backfills_existing_immutable_ledger_and
         )
         .await?;
     sqlx::raw_sql(include_str!(
-        "../../../../migrations/resource/0024_resource_list_ordinals.sql"
+        "../../../../migrations/legacy/resource/0024_resource_list_ordinals.sql"
     ))
     .execute(&pool)
     .await?;

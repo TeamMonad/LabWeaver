@@ -945,7 +945,7 @@ fn run_host_contract_probe(root: &Path) -> Result<(), AppError> {
         &[
             "test",
             "-p",
-            "persistence-sqlx",
+            "persistence",
             "--test",
             "postgres_integration",
             "--locked",

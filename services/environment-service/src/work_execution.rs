@@ -916,15 +916,13 @@ fn verify_admission(
         || admission.preauthorization.as_ref().is_none_or(|grant| {
             grant.plan_id != request.plan_id || grant.plan_revision != request.plan_revision
         })
-        || persistence_sqlx::Sha256Digest::of_bytes(request.script_content.as_bytes()).to_string()
+        || persistence::Sha256Digest::of_bytes(request.script_content.as_bytes()).to_string()
             != admission.script_sha256
         || admission.verification_script_sha256.as_deref()
             != request
                 .verification_script_content
                 .as_deref()
-                .map(|script| {
-                    persistence_sqlx::Sha256Digest::of_bytes(script.as_bytes()).to_string()
-                })
+                .map(|script| persistence::Sha256Digest::of_bytes(script.as_bytes()).to_string())
                 .as_deref()
     {
         return Err(WorkExecutionError::AdmissionMismatch);
