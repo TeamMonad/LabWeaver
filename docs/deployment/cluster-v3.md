@@ -278,6 +278,10 @@ canary 使用该 consumer 的 client_credentials 取得短期 token，由 Superv
 consumer/项目，不改节点/配额/组件、不做故障注入；跨域 S3 presign 跳转移除
 Authorization，禁止 HTTP 降级。账务归专属付款项目，仍真实记账，不绕过费率/余额。
 
+Sandbox 创建/删除观察读取 `status`；命令观察读取 `state`。执行的 failed、cancelled、
+timed_out、interrupted 均终止 canary，并报告实际状态与 diagnosticCode；finally
+仍删除会话并等待 deleted，不因执行失败跳过真实清理。
+
 ## 容量和未验收边界
 
 profile 的 5GiB 等 PVC 数值是**申请容量，非 NFS 硬上限**。共享池可被单个获授权
@@ -339,3 +343,8 @@ bootstrap 的私有目录 `cli-consumer-dev.json`（0600），不会打印秘密
 CLI 手动脚本先核对真实 workspace 文件的 CSV/PNG/ZIP 与执行退出/超时/取消，
 再发布和下载工件。workspace 文件读取与工件下载分别记录，后者失败会明确令整个
 scenario 失败；不会把内部文件 API 成功冒充公共工件 302 下载成功。
+
+dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 deploy/cluster-portal-check.py`，
+以正常 CA/SAN 校验检查真实门户文档、sandbox runtime-config、到对应 Keycloak realm
+的登录重定向及六个应用进程的 Pod Ready/UID/imageID。输出不包含 Cookie、OIDC state
+或完整认证 query；它不创建业务资源，不替代后续真实登录/CLI/集群 suite。
