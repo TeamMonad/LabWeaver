@@ -645,7 +645,6 @@ pub fn supervise(dir: &Path) -> Result<()> {
             }
         }
         let children = descendants(std::process::id() as i32)?;
-        atomic(&dir.join("children.json"), &children)?;
         if stopping.is_none() {
             let overflow = capture.lock().map_err(|_| "capture lock")?.overflow;
             let state =

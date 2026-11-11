@@ -118,6 +118,8 @@ fn serve() -> Result<()> {
     let mut engine = execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap)?;
     engine.recover()?;
     let engine = Arc::new(Mutex::new(engine));
+    // Separate from the scheduler lock: a large upload must not delay deadlines.
+    let uploads = Arc::new(Mutex::new(()));
     let scheduler = Arc::clone(&engine);
     std::thread::spawn(move || {
         loop {
@@ -137,8 +139,9 @@ fn serve() -> Result<()> {
     for socket in listener.incoming() {
         let socket = socket?;
         let engine = Arc::clone(&engine);
+        let uploads = Arc::clone(&uploads);
         std::thread::spawn(move || {
-            if let Err(error) = connection(&socket, engine) {
+            if let Err(error) = connection(&socket, engine, uploads) {
                 let _ = reply(&mut &socket, &failure(error.as_ref()));
             }
         });
@@ -146,7 +149,11 @@ fn serve() -> Result<()> {
     Ok(())
 }
 
-fn connection(mut socket: &UnixStream, engine: Arc<Mutex<execution::Engine>>) -> Result<()> {
+fn connection(
+    mut socket: &UnixStream,
+    engine: Arc<Mutex<execution::Engine>>,
+    uploads: Arc<Mutex<()>>,
+) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(120)))?;
     let mut input = BufReader::new(socket);
     let mut line = Vec::new();
@@ -156,6 +163,11 @@ fn connection(mut socket: &UnixStream, engine: Arc<Mutex<execution::Engine>>) ->
     }
     let request: Request = serde_json::from_slice(&line)?;
     if request.is_file() {
+        let _upload = if matches!(request, Request::FileWrite { .. }) {
+            Some(uploads.lock().map_err(|_| "upload lock poisoned")?)
+        } else {
+            None
+        };
         let mut helper = Command::new(std::env::current_exe()?);
         helper
             .arg("file-helper")

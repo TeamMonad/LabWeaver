@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Behavior assertions executed INSIDE the built python-data image, against PID1."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -11,6 +12,32 @@ import time
 import uuid
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+TRACKED = {}
+
+
+def process_identity(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        return int(fields[1]), int(fields[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def observe_tree(identifier, supervisor):
+    processes = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            identity = process_identity(int(entry.name))
+            if identity is not None:
+                processes[int(entry.name)] = identity
+    parents = [supervisor]
+    observed = TRACKED.setdefault(identifier, {})
+    while parents:
+        parent = parents.pop()
+        for pid, (ppid, ticks) in processes.items():
+            if ppid == parent:
+                observed[pid] = ticks
+                parents.append(pid)
 
 
 def wire(body, payload=b""):
@@ -38,7 +65,10 @@ def start(shell=None, argv=None, timeout=120, identifier=None):
 
 
 def status(identifier):
-    return request("status", executionId=identifier)
+    result = request("status", executionId=identifier)
+    if result["state"] == "running" and result["supervisor"]:
+        observe_tree(identifier, result["supervisor"]["pid"])
+    return result
 
 
 def wait(identifier, desired=None):
@@ -63,9 +93,11 @@ def running(identifier):
 
 
 def gone(identifier):
-    directory = Path("/var/lib/lw-runtime") / identifier
-    for child in json.loads((directory / "children.json").read_text()) if (directory / "children.json").exists() else []:
-        assert not Path(f'/proc/{child["pid"]}').exists(), child
+    observed = TRACKED.pop(identifier, {})
+    assert observed, f"no independently observed process tree for {identifier}"
+    for pid, ticks in observed.items():
+        current = process_identity(pid)
+        assert current is None or current[1] != ticks, (identifier, pid, ticks, current)
 
 
 def normal():
@@ -166,8 +198,15 @@ def normal():
     response, _ = wire({"op": "fileWrite", "path": "text", "contentLength": 3, "ifMatch": hashlib.sha256(b"old").hexdigest()}, b"new")
     assert response["ok"], response
     assert request("fileRead", path="text", view="text")["text"] == "new"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(wire, {"op": "fileWrite", "path": "text", "contentLength": 3,
+                    "ifMatch": hashlib.sha256(b"new").hexdigest()}, value) for value in (b"one", b"two")]
+        responses = [future.result()[0] for future in futures]
+    assert sum(response["ok"] for response in responses) == 1, responses
+    assert all(response["ok"] or response["error"]["status"] == 409 for response in responses), responses
     request("fileWrite", path="empty/file", contentLength=0)
-    Path("/workspace/empty/file").unlink()
+    identifier, _ = start(argv=["python", "-c", "import os; os.unlink('/workspace/empty/file')"])
+    wait(identifier, "succeeded")
     assert request("fileList", path="empty")["entries"] == []
     response, _ = wire({"op": "fileRead", "path": "missing"})
     assert response["error"]["status"] == 404
@@ -178,7 +217,9 @@ def normal():
     print("PASS binary roundtrip, atomic failed upload, If-Match CAS, text/hash, empty/paged list, missing404", flush=True)
 
     Path("/tmp/outside-runtime-test").write_bytes(b"protected")
-    os.symlink("/tmp/outside-runtime-test", "/workspace/escape")
+    os.chown("/tmp/outside-runtime-test", 1000, 1000)
+    identifier, _ = start(argv=["python", "-c", "import os; os.symlink('/tmp/outside-runtime-test','/workspace/escape'); os.symlink('/tmp','/workspace/escape-dir')"])
+    wait(identifier, "succeeded")
     for path in ("../tmp/outside-runtime-test", "/tmp/outside-runtime-test", "escape"):
         for op in ("fileRead", "fileWrite"):
             body = {"op": op, "path": path}
@@ -186,7 +227,6 @@ def normal():
                 body["contentLength"] = 1
             response, _ = wire(body, b"x" if op == "fileWrite" else b"")
             assert not response["ok"], (body, response)
-    os.symlink("/tmp", "/workspace/escape-dir")
     response, _ = wire({"op": "fileWrite", "path": "escape-dir/outside-runtime-test", "contentLength": 1}, b"x")
     assert not response["ok"]
     assert Path("/tmp/outside-runtime-test").read_bytes() == b"protected"

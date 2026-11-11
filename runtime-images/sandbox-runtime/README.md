@@ -153,8 +153,9 @@ type FileWrite = {path:string,size:number,sha256:string};
   created by UID1000 beneath an open root. Data is streamed to an exclusive temporary
   regular file in the target directory, synced, then atomically renamed. Incomplete,
   excess or failed uploads remove staging and preserve the original target. ifMatch
-  is a lowercase content SHA256 without ETag quotes. Directory flock serializes
-  cooperating upload/CAS operations. Terminal/user code can edit files concurrently;
+  is a lowercase content SHA256 without ETag quotes. A runtime-local upload mutex
+  serializes cooperating upload/CAS operations without directory flock on NFS.
+  Terminal/user code can edit files concurrently;
   this is optimistic editing protection, not a lock imposed on arbitrary programs.
 * Missing files: 404/not_found. Wrong object type or digest: 409/conflict.
   Invalid/traversing paths: 400/path_outside_workspace. Directory-symlink resolution

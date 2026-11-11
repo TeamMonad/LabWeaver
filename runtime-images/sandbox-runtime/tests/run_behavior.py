@@ -30,7 +30,8 @@ def create(seconds):
 
 def ready(name):
     for _ in range(200):
-        result = subprocess.run(["docker", "exec", name, "test", "-S", "/run/labweaver/control.sock"], capture_output=True)
+        result = subprocess.run(["docker", "exec", name, "python", "-c",
+            "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/labweaver/control.sock')"], capture_output=True)
         if result.returncode == 0:
             return
         time.sleep(.05)

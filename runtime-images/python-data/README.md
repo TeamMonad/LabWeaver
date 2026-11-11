@@ -14,7 +14,13 @@ and runtime bases are pinned to platform-manifest digests. BuildKit caches Cargo
 registry, Git and build outputs. There is no independent Rust manifest/lock or
 copied runtime source. The Containerfile-specific dockerignore includes the Rust
 workspace required to resolve the one lock but excludes frontend/credentials.
-The Dockerfile frontend is pinned to a version; the base images are pinned by digest.
+The Dockerfile frontend and both base images are pinned by digest. The builder
+selects its installed 1.97.1 toolchain explicitly; it does not download the
+workspace's host-only clippy/rustfmt components during the image build.
+It uses the Git-equipped Bookworm Rust image and Cargo's Git CLI transport because
+workspace resolution includes the root lock's SQLx Git revision even though the
+runtime itself does not link SQLx. No Git package or Rust toolchain is installed
+into the final Python image.
 
 Native tools resolve from the fixed 2025-11-18 Debian snapshot. `requirements.lock`
 pins all 16 Python runtime dependencies and SHA256 wheel hashes (including pandas,
@@ -35,8 +41,9 @@ SETUID/SETGID/KILL/CHOWN and set no-new-privileges. Use the gVisor RuntimeClass 
 Kubernetes; the local behavior runner deliberately tests Docker only.
 
 Production must use the pushed OCI digest returned by the registry, not this local
-tag. A local Docker image ID is a config digest, **not** a pushed registry manifest
-digest. No image push or cluster rollout is performed by this package.
+tag. Docker image stores can expose a config or manifest-list ID; record the build's
+manifest digest and RepoDigests rather than assuming `.Id` is a pushed image digest.
+No image push or cluster rollout is performed by this package.
 
 The standard profile requests 1 CPU, 2 GiB RAM, 5 GiB PVC and `/workspace`. The
 profile/cgroup/namespace/network policies are Resource's responsibility, not baked

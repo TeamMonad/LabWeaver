@@ -297,9 +297,6 @@ pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) 
             let parts = components(&path)?;
             let leaf = parts.last().ok_or("conflict: expected file path")?;
             let parent = directory(&parts[..parts.len() - 1], true)?;
-            if unsafe { libc::flock(parent.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(io::Error::last_os_error().into());
-            }
             let old = match open_at(&parent, leaf, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
                 Ok(file) => {
                     regular(&file)?;
