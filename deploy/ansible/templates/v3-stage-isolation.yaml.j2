@@ -95,6 +95,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: lw-{{ stage }}-worker-bootstrap}
 rules:
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    resourceNames: [labweaver-sandbox]
+    verbs: [get]
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -144,13 +148,7 @@ metadata: {name: resource-leader, namespace: lw-{{ stage }}}
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    resourceNames: [resource-worker]
-    verbs: [get, update, patch]
----
-apiVersion: coordination.k8s.io/v1
-kind: Lease
-metadata: {name: resource-worker, namespace: lw-{{ stage }}}
-spec: {}
+    verbs: [get, create, update, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

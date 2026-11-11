@@ -283,3 +283,9 @@ test name，返回首个真实非零退出码，不因第一个失败而伪称�
 <protected evidence.json>`。仅接受 dev portal 和受保护的真实 consumer 凭据文件；
 两轮 CSV/PNG/ZIP、exit7、timeout、忽略 TERM 后取消均通过 `lw` 实际请求执行，
 保存 sandbox/execution/artifact ID、SHA-256 和真实删除回读，不使用业务 Mock。
+
+Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootstrap/apply
+只授予本 stage Namespace 的 Lease get/create/update/patch，测试的独立 clusterId
+不会争抢业务 leader。旧固定 `resource-worker` Lease 已不被服务消费，协调时仅在
+归属校验后按实际 UID precondition 删除。RuntimeClass 权限为只读 GET 且限定
+`labweaver-sandbox`，不是开放任意 RuntimeClass 修改。

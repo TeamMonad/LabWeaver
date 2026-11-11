@@ -302,6 +302,19 @@ def directory_client():
         raise ValueError('directory identity or credential changed unexpectedly')
     save(path, value)
 
+def stage_authorization():
+    # Install the admission fence before granting its corresponding stage identity.
+    from jinja2 import Environment, StrictUndefined
+    template = (ROOT / 'deploy/ansible/templates/v3-stage-isolation.yaml.j2').read_text()
+    for obj in yaml.safe_load_all(Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE)):
+        apply(obj)
+    obsolete = get('lease', 'resource-worker', NS)
+    if obsolete:
+        adoptable(obsolete, obsolete)
+        uri = '/apis/coordination.k8s.io/v1/namespaces/' + NS + '/leases/resource-worker'
+        kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obsolete['metadata']['uid']}}).encode())
+        kubectl('-n', NS, 'wait', 'lease/resource-worker', '--for=delete', '--timeout=2m')
+
 def remove_bootstrap(kind, name, ns):
     obj = get(kind, name, ns)
     if obj is None:
@@ -546,11 +559,7 @@ elif args.action == 's3-cors':
     save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': profile['minio']['publicHostname'], 'portalOrigin': 'https://' + profile['portalHostname'], 'methods': ['GET', 'HEAD'], 'bucketVersioning': True})
 
 elif args.action == 'stage':
-    # Render admission before granting any worker permissions.
-    from jinja2 import Environment, StrictUndefined
-    template = (ROOT / 'deploy/ansible/templates/v3-stage-isolation.yaml.j2').read_text()
-    for obj in yaml.safe_load_all(Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE)):
-        apply(obj)
+    stage_authorization()
     namespace(NS, STAGE)
     stage_ca = ca(NS)
     public_issuer(NS)
@@ -736,6 +745,7 @@ elif args.action == 'stage':
 elif args.action == 'service-configs':
     services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
     directory_client()
+    stage_authorization()
     if args.features == 'full':
         services += ['workspace-service', 'experiment-service']
     configured = config.get('serviceConfigFiles', {}).get(STAGE, {})
