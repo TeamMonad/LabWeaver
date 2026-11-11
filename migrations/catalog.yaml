@@ -22,7 +22,7 @@ domains:
         sha256: 0e263dceee1d131ca29e0eb047771511a5d1f0eaaf650bc8c12b88e4df56d5e6
       - id: 2
         file: sandbox/0002_scenario.sql
-        sha256: 4737783eebd3646f03c82418a854b7ed6976a4f49b12f6093136660a0996f85f
+        sha256: 8c58146abc5f0c25336058ce9c023fe097a5982d43556e38671c16af962074ed
   - name: workspace
     migrations:
       - id: 1

@@ -45,43 +45,11 @@ impl Worker {
         let create=sqlx::query("SELECT operation_id,intent FROM sandbox.operations WHERE object_id=$1 AND action='createSandbox' ORDER BY created_at LIMIT 1").bind(sandbox.sandbox_id).fetch_one(&self.store.pool).await?;
         let create_id: Uuid = create.try_get("operation_id")?;
         let create_intent: Value = create.try_get("intent")?;
-        if sandbox.resource_id.is_none() {
-            let body: CreateResource = serde_json::from_value(create_intent["create"].clone())?;
-            let accepted = match self
-                .resource
-                .create(
-                    &body,
-                    &create_id.to_string(),
-                    Authorization::Continuation(create_id),
-                )
-                .await
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    let error: Error = error.into();
-                    if error.status.is_client_error() && sandbox.status != SandboxStatus::Deleting {
-                        self.creation_failed(sandbox.sandbox_id, create_id, &error)
-                            .await?;
-                        return Ok(());
-                    }
-                    return Err(error);
-                }
-            };
-            let operation = self
-                .resource
-                .operation(
-                    accepted.operation_id.as_uuid(),
-                    Authorization::Continuation(create_id),
-                )
-                .await?;
-            sqlx::query(
-                "UPDATE sandbox.sessions SET resource_id=$2 WHERE id=$1 AND resource_id IS NULL",
-            )
-            .bind(sandbox.sandbox_id)
-            .bind(operation.resource_id)
-            .execute(&self.store.pool)
-            .await?;
-            sandbox.resource_id = Some(operation.resource_id);
+        if !self
+            .ensure_resource(&mut sandbox, create_id, &create_intent)
+            .await?
+        {
+            return Ok(());
         }
         let resource_id = sandbox.resource_id.ok_or_else(Error::not_found)?;
         let resource = self
@@ -169,11 +137,121 @@ impl Worker {
         }
         Ok(())
     }
+    async fn ensure_resource(
+        &self,
+        sandbox: &mut contracts::sandbox::Sandbox,
+        create_id: Uuid,
+        intent: &Value,
+    ) -> Result<bool, Error> {
+        if sandbox.resource_id.is_some() {
+            return Ok(true);
+        }
+        let body: CreateResource = serde_json::from_value(intent["create"].clone())?;
+        let accepted = match self
+            .resource
+            .create(
+                &body,
+                &create_id.to_string(),
+                Authorization::Continuation(create_id),
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let error: Error = error.into();
+                if sandbox.status == SandboxStatus::Deleting
+                    && [
+                        "invalid_argument",
+                        "quota_exceeded",
+                        "insufficient_credits",
+                        "rate_missing",
+                    ]
+                    .contains(&error.code)
+                {
+                    self.complete_deletion(sandbox).await?;
+                    return Ok(false);
+                }
+                if error.status.is_client_error() && sandbox.status != SandboxStatus::Deleting {
+                    self.creation_failed(sandbox.sandbox_id, create_id, &error)
+                        .await?;
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+        };
+        let operation = self
+            .resource
+            .operation(
+                accepted.operation_id.as_uuid(),
+                Authorization::Continuation(create_id),
+            )
+            .await?;
+        sqlx::query(
+            "UPDATE sandbox.sessions SET resource_id=$2 WHERE id=$1 AND resource_id IS NULL",
+        )
+        .bind(sandbox.sandbox_id)
+        .bind(operation.resource_id)
+        .execute(&self.store.pool)
+        .await?;
+        sandbox.resource_id = Some(operation.resource_id);
+        Ok(true)
+    }
+    async fn cancel_all(&self, resource: Uuid, operation: Uuid, reason: &str) -> Result<(), Error> {
+        let mut cursor = None;
+        loop {
+            let page = self
+                .resource
+                .executions(
+                    resource,
+                    &ListQuery {
+                        cursor,
+                        limit: Some(200),
+                    },
+                    Authorization::Continuation(operation),
+                )
+                .await?;
+            for execution in page.items {
+                if matches!(
+                    execution.state,
+                    ExecutionState::Queued | ExecutionState::Running
+                ) {
+                    let cancel = CancelExecution {
+                        cancel_reason: Some(if reason == "max_lifetime" {
+                            CancelReason::MaxLifetime
+                        } else {
+                            CancelReason::SessionDeleted
+                        }),
+                    };
+                    self.authorize(
+                        operation,
+                        "POST",
+                        "/api/v1/resources/{id}/executions/{executionId}/cancel",
+                        json!({"id":resource,"executionId":execution.execution_id}),
+                        serde_json::to_value(&cancel)?,
+                    )
+                    .await?;
+                    self.resource
+                        .cancel_execution(
+                            resource,
+                            execution.execution_id,
+                            &cancel,
+                            &format!("{operation}-{}", execution.execution_id),
+                            Authorization::Continuation(operation),
+                        )
+                        .await?;
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(());
+            }
+        }
+    }
     async fn creation_failed(&self, id: Uuid, operation: Uuid, error: &Error) -> Result<(), Error> {
         let result = json!({"diagnosticCode":"resource_creation_failed","detail":error.detail});
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE sandbox.sessions SET status='failed',failure=$2 WHERE id=$1 AND status='creating'").bind(id).bind(&result).execute(&mut *tx).await?;
-        sqlx::query("UPDATE sandbox.execution_bindings SET status='failed',result=jsonb_build_object('executionId',execution_id,'state','failed','diagnosticCode','resource_creation_failed','outputAvailable',false) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE sandbox.execution_bindings SET status='failed',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','failed','diagnosticCode','resource_creation_failed','outputAvailable',false) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.operations SET status='failed',result=$2,sync_pending=true WHERE operation_id=$1 OR operation_id IN (SELECT operation_id FROM sandbox.execution_bindings WHERE sandbox_id=$3 AND status='failed')").bind(operation).bind(result).bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
@@ -237,6 +315,9 @@ impl Worker {
                     Authorization::Continuation(operation),
                 )
                 .await?;
+            if execution.state != ExecutionState::Queued {
+                self.store.activity(sandbox.sandbox_id).await?;
+            }
             sqlx::query("UPDATE sandbox.execution_bindings SET status='dispatched',result=$2 WHERE execution_id=$1 AND status='dispatching'").bind(id).bind(serde_json::to_value(execution)?).execute(&self.store.pool).await?;
         }
         Ok(())
@@ -327,56 +408,8 @@ impl Worker {
         reason: &str,
     ) -> Result<(), Error> {
         let op = sandbox.operation_id;
-        sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason',$2::text,'outputAvailable',false) WHERE sandbox_id=$1 AND status='queued'").bind(sandbox.sandbox_id).bind(reason).execute(&self.store.pool).await?;
-        let mut cursor = None;
-        loop {
-            let page = self
-                .resource
-                .executions(
-                    resource,
-                    &ListQuery {
-                        cursor,
-                        limit: Some(200),
-                    },
-                    Authorization::Continuation(op),
-                )
-                .await?;
-            for execution in page.items {
-                if matches!(
-                    execution.state,
-                    ExecutionState::Queued | ExecutionState::Running
-                ) {
-                    let cancel = CancelExecution {
-                        cancel_reason: Some(if reason == "max_lifetime" {
-                            CancelReason::MaxLifetime
-                        } else {
-                            CancelReason::SessionDeleted
-                        }),
-                    };
-                    self.authorize(
-                        op,
-                        "POST",
-                        "/api/v1/resources/{id}/executions/{executionId}/cancel",
-                        json!({"id":resource,"executionId":execution.execution_id}),
-                        serde_json::to_value(&cancel)?,
-                    )
-                    .await?;
-                    self.resource
-                        .cancel_execution(
-                            resource,
-                            execution.execution_id,
-                            &cancel,
-                            &format!("{op}-{}", execution.execution_id),
-                            Authorization::Continuation(op),
-                        )
-                        .await?;
-                }
-            }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
-            }
-        }
+        sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason',$2::text,'outputAvailable',false) WHERE sandbox_id=$1 AND status='queued'").bind(sandbox.sandbox_id).bind(reason).execute(&self.store.pool).await?;
+        self.cancel_all(resource, op, reason).await?;
         self.authorize(
             op,
             "DELETE",
@@ -411,13 +444,38 @@ impl Worker {
         if resource.status != ResourceStatus::Deleted {
             return Ok(());
         }
+        let rows=sqlx::query("SELECT execution_id FROM sandbox.execution_bindings WHERE sandbox_id=$1 AND status IN ('dispatching','dispatched')").bind(sandbox.sandbox_id).fetch_all(&self.store.pool).await?;
+        for row in rows {
+            let execution: Uuid = row.try_get("execution_id")?;
+            let observed = self
+                .resource
+                .execution(
+                    resource.resource_id,
+                    execution,
+                    Authorization::Continuation(op),
+                )
+                .await;
+            let value = match observed {
+                Ok(execution) => serde_json::to_value(execution)?,
+                Err(resource_client::Error::Problem { status: 404, .. }) => {
+                    json!({"executionId":execution,"state":"cancelled","cancelReason":reason,"outputAvailable":false})
+                }
+                Err(error) => return Err(error.into()),
+            };
+            sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||$2::jsonb WHERE execution_id=$1").bind(execution).bind(&value).execute(&self.store.pool).await?;
+        }
+        self.complete_deletion(sandbox).await?;
+        Ok(())
+    }
+    async fn complete_deletion(&self, sandbox: &contracts::sandbox::Sandbox) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) WHERE id=$1 AND status='deleting'").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||'{\"outputAvailable\":false}'::jsonb WHERE sandbox_id=$1").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE sandbox.operations SET status=CASE WHEN action='executeSandbox' THEN 'cancelled' ELSE 'succeeded' END,result=e.result,sync_pending=true FROM sandbox.execution_bindings e WHERE sandbox.operations.operation_id=e.operation_id AND e.sandbox_id=$1 AND sandbox.operations.status IN ('accepted','running')").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.mutation_receipts SET object_deleted_at=clock_timestamp() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
         tx.commit().await?;
         self.finish(
-            op,
+            sandbox.operation_id,
             "succeeded",
             &json!({"sandboxId":sandbox.sandbox_id,"status":"deleted"}),
         )

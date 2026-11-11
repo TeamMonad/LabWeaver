@@ -2,7 +2,9 @@
 use crate::{
     platform::{AcceptedOperation, Page},
     platform_catalog::register,
-    sandbox::*,
+    sandbox::{
+        CreateSandbox, RenewSandbox, Sandbox, SandboxExecution, SandboxOperation, SandboxProfile,
+    },
 };
 use serde_json::{Value, json};
 
@@ -15,6 +17,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register::<RenewSandbox>(document, "RenewSandbox")?;
     register::<SandboxOperation>(document, "SandboxOperation")?;
     register::<AcceptedOperation>(document, "AcceptedOperation")?;
+    register::<SandboxExecution>(document, "SandboxExecution")?;
+    register::<Page<SandboxExecution>>(document, "SandboxExecutionPage")?;
     if internal {
         return Ok(());
     }
@@ -127,8 +131,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             }
         }
         if list {
-            parameters.push(json!({"name":"cursor","in":"query","schema":{"type":"string"}}));
-            parameters.push(json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}));
+            parameters.push(
+                json!({"name":"cursor","in":"query","required":false,"schema":{"type":"string"}}),
+            );
+            parameters.push(json!({"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}));
         }
         if method != "get" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
@@ -139,7 +145,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             );
         }
         if id == "createSandbox" {
-            parameters.push(json!({"name":"waitSeconds","in":"query","schema":{"type":"integer","minimum":0,"maximum":60,"default":0}}));
+            parameters.push(json!({"name":"waitSeconds","in":"query","required":false,"schema":{"type":"integer","minimum":0,"maximum":60,"default":0}}));
         }
         let mut operation = json!({"operationId":id,"tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":parameters,"responses":{status.to_string():{"description":"Authoritative Sandbox state","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{result}")}}}},"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
         if let Some(body) = body {
@@ -175,6 +181,17 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         let mut operation = document["paths"][&source][method].clone();
         operation["operationId"] = json!(id);
         operation["tags"] = json!(["Sandbox"]);
+        if let Some(responses) = operation["responses"].as_object_mut() {
+            for response in responses.values_mut() {
+                if let Some(schema) = response.pointer_mut("/content/application~1json/schema") {
+                    if schema["$ref"] == "#/components/schemas/Execution" {
+                        schema["$ref"] = json!("#/components/schemas/SandboxExecution");
+                    } else if schema["$ref"] == "#/components/schemas/ExecutionPage" {
+                        schema["$ref"] = json!("#/components/schemas/SandboxExecutionPage");
+                    }
+                }
+            }
+        }
         if document["paths"][&target].is_null() {
             document["paths"][&target] = json!({});
         }

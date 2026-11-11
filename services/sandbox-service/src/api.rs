@@ -101,7 +101,7 @@ fn rest_routes(state: Arc<ApiState>) -> Router<Arc<ApiState>> {
         .route_layer(middleware::from_fn_with_state(state, authenticate))
 }
 pub fn router(state: Arc<ApiState>) -> Router {
-    let mcp = crate::mcp::service(state.clone())
+    let mcp = crate::mcp::service(&state)
         .layer(middleware::from_fn_with_state(state.clone(), authenticate));
     rest_routes(state.clone())
         .route("/api/v1/sandboxes/operations/{id}", get(get_operation))
@@ -450,16 +450,15 @@ async fn get_sandbox(
             .await?
             .send()
             .await;
-        if let Ok(response) = observed {
-            if let Ok(observed) =
+        if let Ok(response) = observed
+            && let Ok(observed) =
                 ResourceClient::decode::<contracts::resource::Resource>(response).await
-            {
-                sandbox.resource_status = serde_json::to_value(observed.status)?
-                    .as_str()
-                    .unwrap_or("unknown")
-                    .into();
-                sandbox.observed_at = observed.last_observed_at;
-            }
+        {
+            sandbox.resource_status = serde_json::to_value(observed.status)?
+                .as_str()
+                .unwrap_or("unknown")
+                .into();
+            sandbox.observed_at = observed.last_observed_at;
         }
     }
     Ok(Json(sandbox))
@@ -470,7 +469,7 @@ async fn list_sandboxes(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<contracts::platform::Page<contracts::sandbox::Sandbox>>, Error> {
     let mut projects = Vec::new();
-    let mut cursor = None;
+    let mut cursor: Option<String> = None;
     loop {
         let mut path = url::Url::parse("https://query.invalid/api/v1/projects")
             .map_err(|_| Error::invalid("Invalid query"))?;
@@ -557,7 +556,10 @@ async fn execute(
         .await?;
     let execution: Uuid = serde_json::from_value(accepted.body["executionId"].clone())?;
     let end = tokio::time::Instant::now() + std::time::Duration::from_secs(u64::from(wait));
-    while wait > 0 {
+    if wait == 0 {
+        return response(accepted);
+    }
+    loop {
         let value = execution_value(&s, id, execution).await?;
         if !matches!(value["state"].as_str(), Some("queued" | "running"))
             || tokio::time::Instant::now() >= end
@@ -585,25 +587,24 @@ async fn get_execution(
     if matches!(sandbox.status, SandboxStatus::Deleted) {
         value["outputAvailable"] = json!(false);
     }
-    if sandbox.status != SandboxStatus::Deleted {
-        if let Some(resource) = sandbox.resource_id {
-            if !matches!(
-                value["state"].as_str(),
-                Some("queued" | "failed" | "cancelled")
-            ) {
-                value = ResourceClient::decode(
-                    s.resource_request(
-                        &c,
-                        Method::GET,
-                        &format!("/api/v1/resources/{resource}/executions/{execution}"),
-                    )
-                    .await?
-                    .send()
-                    .await?,
-                )
-                .await?;
-            }
-        }
+    if sandbox.status != SandboxStatus::Deleted
+        && let Some(resource) = sandbox.resource_id
+        && !matches!(
+            value["state"].as_str(),
+            Some("queued" | "failed" | "cancelled")
+        )
+    {
+        value = ResourceClient::decode(
+            s.resource_request(
+                &c,
+                Method::GET,
+                &format!("/api/v1/resources/{resource}/executions/{execution}"),
+            )
+            .await?
+            .send()
+            .await?,
+        )
+        .await?;
     }
     Ok(Json(value))
 }
@@ -755,10 +756,12 @@ async fn proxy(
     let response = upstream.send().await?;
     let status = response.status();
     let headers = response.headers().clone();
-    if mutation && status.is_success() {
-        if let Some(id) = sandbox_id {
-            s.store.activity(id).await?;
-        }
+    if method == Method::PUT
+        && uri.path().ends_with("/files")
+        && status.is_success()
+        && let Some(id) = sandbox_id
+    {
+        s.store.activity(id).await?;
     }
     if method == Method::POST && uri.path().ends_with("/artifacts") && status.is_success() {
         let body: Value = response.json().await?;
@@ -796,12 +799,11 @@ async fn get_operation(
     h: HeaderMap,
 ) -> Result<Json<Value>, Error> {
     let operation = s.store.operation(id).await?;
-    if !h.contains_key(auth::caller::CALLER_TOKEN) {
-        if let Ok(identity) = s.services.authenticate_with_permission(&h, "invoke").await {
-            if s.resource_services.contains(&identity.client_id) {
-                return Ok(Json(operation));
-            }
-        }
+    if !h.contains_key(auth::caller::CALLER_TOKEN)
+        && let Ok(identity) = s.services.authenticate_with_permission(&h, "invoke").await
+        && s.resource_services.contains(&identity.client_id)
+    {
+        return Ok(Json(operation));
     }
     let c = s.context(&h).await?;
     if let Some(project) = operation["projectId"].as_str() {

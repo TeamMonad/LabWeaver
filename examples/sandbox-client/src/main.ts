@@ -20,7 +20,7 @@ function required(name: string, value: string | undefined): string { if (!value)
 function duration(name: string): number | undefined { const value = flags.get(name); if (value === undefined) return undefined; const result = Number(value); if (!Number.isInteger(result) || result < 1) throw new Error(`--${name} must be a positive integer`); return result; }
 const base = process.env.LABWEAVER_BASE_URL;
 async function request(method: 'get' | 'post' | 'delete' | 'put', url: string, body?: unknown, query?: Json, headers?: Record<string, string>): Promise<unknown> {
-  const response = await client.request<unknown, unknown, true>({ method, url, body, query, throwOnError: true, headers: { Authorization: `Bearer ${await accessToken()}`, ...(method === 'get' ? {} : { 'Idempotency-Key': flags.get('idempotency-key') || randomUUID() }), ...headers } });
+  const response = await client.request<unknown, unknown, true>({ method: ({ get: 'GET', post: 'POST', delete: 'DELETE', put: 'PUT' } as const)[method], url, body, query, throwOnError: true, headers: { Authorization: `Bearer ${await accessToken()}`, ...(method === 'get' ? {} : { 'Idempotency-Key': flags.get('idempotency-key') || randomUUID() }), ...headers } });
   return response.data;
 }
 async function waitSandbox(value: Json): Promise<Json> {
@@ -93,5 +93,7 @@ try { const value = await main(); process.stdout.write(`${JSON.stringify(value)}
 catch (error) {
   // Never print Axios request/config objects, which contain credentials.
   const value = error as { response?: { status?: number; data?: unknown }; message?: string };
-  process.stderr.write(`${JSON.stringify({ error: value.response?.data || value.message || 'Request failed', status: value.response?.status })}\n`); process.exitCode = 1;
+  const data = value.response?.data;
+  const problem = data && typeof data === 'object' && 'diagnosticCode' in data ? data as { diagnosticCode: unknown; detail?: unknown; requestId?: unknown } : undefined;
+  process.stderr.write(`${JSON.stringify({ error: problem ? { diagnosticCode: problem.diagnosticCode, detail: problem.detail, requestId: problem.requestId } : value.message || 'Request failed', status: value.response?.status })}\n`); process.exitCode = 1;
 }

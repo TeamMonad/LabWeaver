@@ -124,14 +124,6 @@ pub struct Sandbox {
 pub struct RenewSandbox {
     pub idle_timeout_seconds: Option<u32>,
 }
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SandboxListQuery {
-    pub cursor: Option<String>,
-    pub limit: Option<u16>,
-    pub project_id: Option<Uuid>,
-    pub status: Option<SandboxStatus>,
-}
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitQuery {
@@ -153,6 +145,8 @@ impl WaitQuery {
 pub struct SandboxOperation {
     pub operation_id: Uuid,
     pub project_id: Option<Uuid>,
+    pub billing_project_id: Option<Uuid>,
+    pub scope: Option<serde_json::Value>,
     pub object_id: Uuid,
     pub actor: String,
     pub actor_issuer: String,
@@ -162,4 +156,28 @@ pub struct SandboxOperation {
     pub intent: serde_json::Value,
     pub result: Option<serde_json::Value>,
     pub created_at: crate::UtcTimestamp,
+}
+
+/// Sandbox may durably queue an execution before Resource has allocated its ID.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxExecution {
+    pub execution_id: Uuid,
+    pub resource_id: Option<Uuid>,
+    pub operation_id: Option<Uuid>,
+    pub state: crate::resource::ExecutionState,
+    pub argv: Option<Vec<String>>,
+    pub shell: Option<String>,
+    pub cwd: String,
+    pub timeout_seconds: u64,
+    pub created_at: UtcTimestamp,
+    pub started_at: Option<UtcTimestamp>,
+    pub finished_at: Option<UtcTimestamp>,
+    pub exit_code: Option<i32>,
+    pub cancel_requested: bool,
+    pub cancel_reason: Option<crate::resource::CancelReason>,
+    pub diagnostic_code: Option<String>,
+    pub stdout: crate::resource::OutputPreview,
+    pub stderr: crate::resource::OutputPreview,
+    pub output_available: bool,
 }

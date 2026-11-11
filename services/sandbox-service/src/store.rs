@@ -114,13 +114,6 @@ impl Store {
         let lifetime = request
             .max_lifetime_seconds
             .unwrap_or(profile.lifetime_default_seconds);
-        if idle == 0
-            || idle > profile.idle_max_seconds
-            || lifetime == 0
-            || lifetime > profile.lifetime_max_seconds
-        {
-            return Err(Error::invalid("Requested TTL exceeds profile limits"));
-        }
         let digest = MutationRequest {
             method: "POST",
             route_template: "/api/v1/sandboxes",
@@ -152,14 +145,17 @@ impl Store {
         }
         // Fixed order: consumer then subject then binding. All are short SQL locks.
         lock(&mut tx, &format!("0:{}", actor.consumer_key)).await?;
-        lock(
-            &mut tx,
-            &format!(
-                "1:{}:{}:{}",
-                actor.consumer_key, actor.tenant, actor.subject
-            ),
-        )
-        .await?;
+        let subject_lock = if actor.consumer.is_some() {
+            persistence::Sha256Digest::of_canonical(&(
+                &actor.consumer_key,
+                &actor.tenant,
+                &actor.subject,
+            ))
+        } else {
+            persistence::Sha256Digest::of_canonical(&(&actor.issuer, &actor.subject))
+        }
+        .map_err(|_| Error::invalid("Invalid subject scope"))?;
+        lock(&mut tx, &format!("1:{subject_lock}")).await?;
         sqlx::query("INSERT INTO sandbox.external_bindings(consumer_key,tenant_id,subject_id,external_session_id,generation) VALUES($1,$2,$3,$4,0) ON CONFLICT DO NOTHING").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(&request.external_session_id).execute(&mut *tx).await?;
         let binding=sqlx::query("SELECT current_sandbox_id,generation FROM sandbox.external_bindings WHERE consumer_key=$1 AND tenant_id=$2 AND subject_id=$3 AND external_session_id=$4 FOR UPDATE").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(&request.external_session_id).fetch_one(&mut *tx).await?;
         let previous: Option<Uuid> = binding.try_get("current_sandbox_id")?;
@@ -176,8 +172,12 @@ impl Store {
                     if existing.project_id != project
                         || existing.cluster_id != cluster
                         || existing.effective_profile.name != profile.name
-                        || actual_lifetime != i64::from(lifetime)
-                        || existing.idle_timeout_seconds != idle
+                        || request
+                            .max_lifetime_seconds
+                            .is_some_and(|seconds| actual_lifetime != i64::from(seconds))
+                        || request
+                            .idle_timeout_seconds
+                            .is_some_and(|seconds| existing.idle_timeout_seconds != seconds)
                     {
                         return Err(Error::conflict(format!(
                             "Active binding configuration differs: {}",
@@ -220,6 +220,13 @@ impl Store {
                 SandboxStatus::Deleted => {}
             }
         }
+        if idle == 0
+            || idle > profile.idle_max_seconds
+            || lifetime == 0
+            || lifetime > profile.lifetime_max_seconds
+        {
+            return Err(Error::invalid("Requested TTL exceeds profile limits"));
+        }
         if !profile.enabled {
             return Err(Error::forbidden());
         }
@@ -232,7 +239,7 @@ impl Store {
                 return Err(quota());
             }
         }
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE binding_consumer=$1 AND binding_tenant=$2 AND subject_id=$3 AND status<>'deleted'").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).fetch_one(&mut *tx).await?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE status<>'deleted' AND subject_id=$3 AND (($4::uuid IS NULL AND consumer_id IS NULL AND issuer=$5) OR ($4 IS NOT NULL AND binding_consumer=$1 AND binding_tenant=$2))").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(actor.consumer.as_ref().map(|c|c.consumer_id)).bind(&actor.issuer).fetch_one(&mut *tx).await?;
         if count >= i64::from(profile.max_active_per_subject) {
             return Err(quota());
         }
@@ -284,13 +291,13 @@ impl Store {
         Ok(())
     }
     pub async fn operation(&self, id: Uuid) -> Result<Value, Error> {
-        let row = sqlx::query("SELECT * FROM sandbox.operations WHERE operation_id=$1")
+        let row = sqlx::query("SELECT o.*,s.billing_project_id FROM sandbox.operations o LEFT JOIN sandbox.sessions s ON s.id=o.object_id WHERE o.operation_id=$1")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(Error::not_found)?;
         Ok(
-            json!({"operationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"action":row.try_get::<String,_>("action")?,"status":row.try_get::<String,_>("status")?,"result":row.try_get::<Option<Value>,_>("result")?,"intent":row.try_get::<Value,_>("intent")?,"createdAt":timestamp(row.try_get("created_at")?)?}),
+            json!({"operationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"billingProjectId":row.try_get::<Option<Uuid>,_>("billing_project_id")?,"scope":row.try_get::<Option<Value>,_>("scope")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"action":row.try_get::<String,_>("action")?,"status":row.try_get::<String,_>("status")?,"result":row.try_get::<Option<Value>,_>("result")?,"intent":row.try_get::<Value,_>("intent")?,"createdAt":timestamp(row.try_get("created_at")?)?}),
         )
     }
 }
@@ -316,7 +323,7 @@ pub async fn insert_operation(
     action: &str,
     intent: &Value,
 ) -> Result<(), Error> {
-    sqlx::query("INSERT INTO sandbox.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,intent) VALUES($1,$2,$3,$4,$5,$6,$7,'accepted',$8)").bind(id).bind(project).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(object).bind(action).bind(intent).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO sandbox.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,intent,scope) VALUES($1,$2,$3,$4,$5,$6,$7,'accepted',$8,$9)").bind(id).bind(project).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(object).bind(action).bind(intent).bind(serde_json::to_value(&actor.scope)?).execute(&mut **tx).await?;
     Ok(())
 }
 fn quota() -> Error {

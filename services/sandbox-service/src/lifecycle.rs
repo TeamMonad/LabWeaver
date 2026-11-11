@@ -64,83 +64,19 @@ impl Store {
             .ok_or_else(Error::not_found)?;
         let sandbox = session(&row)?;
         let operation = Uuid::now_v7();
-        let resource = sandbox.resource_id;
+        if action == "deleteSandbox"
+            && matches!(
+                sandbox.status,
+                SandboxStatus::Deleting | SandboxStatus::Deleted
+            )
+        {
+            return reuse_delete(tx, actor, key, &sandbox).await;
+        }
         let (intent, status, result) = match action {
-            "deleteSandbox" => {
-                if sandbox.status == SandboxStatus::Deleting
-                    || sandbox.status == SandboxStatus::Deleted
-                {
-                    let response = MutationResponse {
-                        status: if sandbox.status == SandboxStatus::Deleted {
-                            200
-                        } else {
-                            202
-                        },
-                        body: json!({"operationId":sandbox.operation_id,"status":"accepted","statusUrl":format!("/api/v1/sandboxes/operations/{}",sandbox.operation_id)}),
-                    };
-                    mutation::complete_mutation(
-                        &mut tx,
-                        Domain::Sandbox,
-                        &actor.scope,
-                        action,
-                        key,
-                        id,
-                        sandbox.operation_id,
-                        &response,
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    return Ok(response);
-                }
-                let intent = json!({"resourceId":resource,"cancelReason":"session_deleted"});
-                sqlx::query("UPDATE sandbox.sessions SET status='deleting',cancel_reason='session_deleted',operation_id=$2 WHERE id=$1").bind(id).bind(operation).execute(&mut *tx).await?;
-                sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason','session_deleted','outputAvailable',true) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
-                (
-                    intent,
-                    "accepted",
-                    json!({"operationId":operation,"status":"accepted","statusUrl":format!("/api/v1/sandboxes/operations/{operation}")}),
-                )
-            }
-            "renewSandbox" => {
-                if !matches!(
-                    sandbox.status,
-                    SandboxStatus::Creating | SandboxStatus::Ready
-                ) {
-                    return Err(Error::conflict("Sandbox does not accept renewal"));
-                }
-                let request: RenewSandbox = serde_json::from_value(body.clone())?;
-                let idle = request
-                    .idle_timeout_seconds
-                    .unwrap_or(sandbox.idle_timeout_seconds);
-                if idle == 0 || idle > sandbox.effective_profile.idle_max_seconds {
-                    return Err(Error::invalid("idleTimeoutSeconds exceeds profile limit"));
-                }
-                let row=sqlx::query("UPDATE sandbox.sessions SET idle_timeout_seconds=$2,last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+$2*interval '1 second') WHERE id=$1 AND max_expires_at>clock_timestamp() RETURNING *").bind(id).bind(i64::from(idle)).fetch_optional(&mut *tx).await?.ok_or_else(||Error::conflict("Maximum lifetime elapsed"))?;
-                (
-                    body.clone(),
-                    "succeeded",
-                    serde_json::to_value(session(&row)?)?,
-                )
-            }
+            "deleteSandbox" => delete_session(&mut tx, &sandbox, operation).await?,
+            "renewSandbox" => renew_session(&mut tx, &sandbox, body).await?,
             "executeSandbox" => {
-                if !matches!(
-                    sandbox.status,
-                    SandboxStatus::Creating | SandboxStatus::Ready
-                ) {
-                    return Err(Error::conflict("Sandbox does not accept executions"));
-                }
-                let request: contracts::resource::CreateExecution =
-                    serde_json::from_value(body.clone())?;
-                let execution = request.execution_id.unwrap_or_else(Uuid::now_v7);
-                let mut request = body.clone();
-                request["executionId"] = json!(execution);
-                sqlx::query("INSERT INTO sandbox.execution_bindings(execution_id,sandbox_id,request,actor,status,operation_id) VALUES($1,$2,$3,$4,'queued',$5)").bind(execution).bind(id).bind(&request).bind(serde_json::to_value(actor)?).bind(operation).execute(&mut *tx).await?;
-                sqlx::query("UPDATE sandbox.sessions SET last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+idle_timeout_seconds*interval '1 second') WHERE id=$1").bind(id).execute(&mut *tx).await?;
-                (
-                    json!({"resourceId":resource,"request":request,"resourceRequests":[]}),
-                    "accepted",
-                    json!({"executionId":execution,"resourceId":resource,"state":"queued","outputAvailable":true,"operationId":operation}),
-                )
+                enqueue_execution(&mut tx, actor, &sandbox, operation, body).await?
             }
             _ => return Err(Error::invalid("Unknown action")),
         };
@@ -237,6 +173,7 @@ impl Store {
             result["state"] = json!("cancelled");
             result["cancelReason"] = body["cancelReason"].clone();
             sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=$2 WHERE execution_id=$1").bind(execution).bind(&result).execute(&mut *tx).await?;
+            sqlx::query("UPDATE sandbox.operations SET status='cancelled',result=$2,sync_pending=true WHERE operation_id=$1").bind(row.try_get::<Uuid,_>("operation_id")?).bind(&result).execute(&mut *tx).await?;
         } else if !terminal {
             result["cancelRequested"] = json!(true);
         }
@@ -268,4 +205,104 @@ impl Store {
         tx.commit().await?;
         Ok(response)
     }
+}
+
+async fn reuse_delete(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &Actor,
+    key: &str,
+    sandbox: &contracts::sandbox::Sandbox,
+) -> Result<MutationResponse, Error> {
+    let response = MutationResponse {
+        status: if sandbox.status == SandboxStatus::Deleted {
+            200
+        } else {
+            202
+        },
+        body: json!({"operationId":sandbox.operation_id,"status":"accepted","statusUrl":format!("/api/v1/sandboxes/operations/{}",sandbox.operation_id)}),
+    };
+    mutation::complete_mutation(
+        &mut tx,
+        Domain::Sandbox,
+        &actor.scope,
+        "deleteSandbox",
+        key,
+        sandbox.sandbox_id,
+        sandbox.operation_id,
+        &response,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(response)
+}
+async fn delete_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    sandbox: &contracts::sandbox::Sandbox,
+    operation: Uuid,
+) -> Result<(Value, &'static str, Value), Error> {
+    let id = sandbox.sandbox_id;
+    sqlx::query("UPDATE sandbox.sessions SET status='deleting',cancel_reason='session_deleted',operation_id=$2 WHERE id=$1").bind(id).bind(operation).execute(&mut **tx).await?;
+    sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason','session_deleted','outputAvailable',true) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut **tx).await?;
+    Ok((
+        json!({"resourceId":sandbox.resource_id,"cancelReason":"session_deleted","resourceRequests":[]}),
+        "accepted",
+        json!({"operationId":operation,"status":"accepted","statusUrl":format!("/api/v1/sandboxes/operations/{operation}")}),
+    ))
+}
+async fn renew_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    sandbox: &contracts::sandbox::Sandbox,
+    body: &Value,
+) -> Result<(Value, &'static str, Value), Error> {
+    if !matches!(
+        sandbox.status,
+        SandboxStatus::Creating | SandboxStatus::Ready
+    ) {
+        return Err(Error::conflict("Sandbox does not accept renewal"));
+    }
+    let request: RenewSandbox = serde_json::from_value(body.clone())?;
+    let idle = request
+        .idle_timeout_seconds
+        .unwrap_or(sandbox.idle_timeout_seconds);
+    if idle == 0 || idle > sandbox.effective_profile.idle_max_seconds {
+        return Err(Error::invalid("idleTimeoutSeconds exceeds profile limit"));
+    }
+    let row=sqlx::query("UPDATE sandbox.sessions SET idle_timeout_seconds=$2,last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+$2*interval '1 second') WHERE id=$1 AND max_expires_at>clock_timestamp() RETURNING *").bind(sandbox.sandbox_id).bind(i64::from(idle)).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Maximum lifetime elapsed"))?;
+    Ok((
+        body.clone(),
+        "succeeded",
+        serde_json::to_value(session(&row)?)?,
+    ))
+}
+async fn enqueue_execution(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &Actor,
+    sandbox: &contracts::sandbox::Sandbox,
+    operation: Uuid,
+    body: &Value,
+) -> Result<(Value, &'static str, Value), Error> {
+    if !matches!(
+        sandbox.status,
+        SandboxStatus::Creating | SandboxStatus::Ready
+    ) {
+        return Err(Error::conflict("Sandbox does not accept executions"));
+    }
+    let request: contracts::resource::CreateExecution = serde_json::from_value(body.clone())?;
+    let execution = request.execution_id.unwrap_or_else(Uuid::now_v7);
+    if execution.get_version_num() != 7 {
+        return Err(Error::invalid("executionId must be UUIDv7"));
+    }
+    let mut request = serde_json::to_value(&request)?;
+    request["executionId"] = json!(execution);
+    let now: time::OffsetDateTime =
+        sqlx::query_scalar("SELECT date_trunc('milliseconds',clock_timestamp())")
+            .fetch_one(&mut **tx)
+            .await?;
+    let queued = json!({"executionId":execution,"resourceId":sandbox.resource_id,"state":"queued","argv":request["argv"],"shell":request["shell"],"cwd":request["cwd"],"timeoutSeconds":request["timeoutSeconds"],"createdAt":crate::store::timestamp(now)?,"startedAt":null,"finishedAt":null,"exitCode":null,"cancelRequested":false,"cancelReason":null,"diagnosticCode":null,"stdout":{"text":"","nextOffset":0,"truncated":false},"stderr":{"text":"","nextOffset":0,"truncated":false},"outputAvailable":true,"operationId":operation});
+    sqlx::query("INSERT INTO sandbox.execution_bindings(execution_id,sandbox_id,request,actor,status,operation_id,result) VALUES($1,$2,$3,$4,'queued',$5,$6)").bind(execution).bind(sandbox.sandbox_id).bind(&request).bind(serde_json::to_value(actor)?).bind(operation).bind(&queued).execute(&mut **tx).await?;
+    Ok((
+        json!({"resourceId":sandbox.resource_id,"request":request,"resourceRequests":[]}),
+        "accepted",
+        queued,
+    ))
 }

@@ -80,17 +80,7 @@ impl Upstream {
         let status = response.status();
         if !status.is_success() {
             let detail: Value = response.json().await?;
-            let code = match detail["diagnosticCode"].as_str() {
-                Some("forbidden") => "forbidden",
-                Some("not_found") => "not_found",
-                Some("conflict") => "conflict",
-                Some("quota_exceeded") => "quota_exceeded",
-                Some("insufficient_credits") => "insufficient_credits",
-                Some("rate_missing") => "rate_missing",
-                Some("idempotency_conflict") => "idempotency_conflict",
-                Some("invalid_argument") => "invalid_argument",
-                _ => "cluster_unavailable",
-            };
+            let code = crate::known_code(detail["diagnosticCode"].as_str());
             return Err(Error::new(
                 status,
                 code,
@@ -158,9 +148,10 @@ impl Actor {
                 client_id: caller.client_id().into(),
                 subject: subject.clone(),
             };
-            let key = persistence::Sha256Digest::of_canonical(&scope)
-                .map_err(|_| Error::invalid("Invalid caller scope"))?
-                .to_string();
+            let key =
+                persistence::Sha256Digest::of_canonical(&(&caller.issuer, caller.client_id()))
+                    .map_err(|_| Error::invalid("Invalid caller scope"))?
+                    .to_string();
             (scope, key)
         };
         Ok(Self {

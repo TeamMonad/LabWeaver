@@ -122,49 +122,7 @@ impl Profiles {
             }
             MutationDecision::Reserved => {}
         }
-        if name.is_some() {
-            let row = sqlx::query(
-                "SELECT current_revision FROM sandbox.profiles WHERE name=$1 FOR UPDATE",
-            )
-            .bind(&profile.name)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(Error::not_found)?;
-            let current: i64 = row.try_get("current_revision")?;
-            if expected != u64::try_from(current).ok() {
-                return Err(Error::conflict("Profile revision changed"));
-            }
-            profile.revision = u64::try_from(current + 1)
-                .map_err(|_| Error::conflict("Profile revision exhausted"))?;
-            sqlx::query("UPDATE sandbox.profiles SET current_revision=$2,enabled=$3 WHERE name=$1")
-                .bind(&profile.name)
-                .bind(current + 1)
-                .bind(profile.enabled)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            if profile.revision != 1 {
-                return Err(Error::invalid("new profile revision must be 1"));
-            }
-            sqlx::query(
-                "INSERT INTO sandbox.profiles(name,current_revision,enabled,id) VALUES($1,1,$2,$3)",
-            )
-            .bind(&profile.name)
-            .bind(profile.enabled)
-            .bind(Uuid::now_v7())
-            .execute(&mut *tx)
-            .await?;
-        }
-        let revision =
-            i64::try_from(profile.revision).map_err(|_| Error::invalid("revision is too large"))?;
-        sqlx::query(
-            "INSERT INTO sandbox.profile_versions(name,revision,snapshot) VALUES($1,$2,$3)",
-        )
-        .bind(&profile.name)
-        .bind(revision)
-        .bind(serde_json::to_value(&profile)?)
-        .execute(&mut *tx)
-        .await?;
+        write_revision(&mut tx, &mut profile, name.is_some(), expected).await?;
         let object_id: Uuid = sqlx::query_scalar("SELECT id FROM sandbox.profiles WHERE name=$1")
             .bind(&profile.name)
             .fetch_one(&mut *tx)
@@ -189,4 +147,60 @@ impl Profiles {
         tx.commit().await?;
         Ok(response)
     }
+}
+
+async fn write_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile: &mut SandboxProfile,
+    update: bool,
+    expected: Option<u64>,
+) -> Result<(), Error> {
+    if update {
+        let row =
+            sqlx::query("SELECT current_revision FROM sandbox.profiles WHERE name=$1 FOR UPDATE")
+                .bind(&profile.name)
+                .fetch_optional(&mut **tx)
+                .await?
+                .ok_or_else(Error::not_found)?;
+        let current: i64 = row.try_get("current_revision")?;
+        if expected != u64::try_from(current).ok() {
+            return Err(Error::conflict("Profile revision changed"));
+        }
+        profile.revision = u64::try_from(
+            current
+                .checked_add(1)
+                .ok_or_else(|| Error::conflict("Profile revision exhausted"))?,
+        )
+        .map_err(|_| Error::conflict("Profile revision exhausted"))?;
+        sqlx::query("UPDATE sandbox.profiles SET current_revision=$2,enabled=$3 WHERE name=$1")
+            .bind(&profile.name)
+            .bind(
+                i64::try_from(profile.revision)
+                    .map_err(|_| Error::invalid("revision is too large"))?,
+            )
+            .bind(profile.enabled)
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        if profile.revision != 1 {
+            return Err(Error::invalid("new profile revision must be 1"));
+        }
+        sqlx::query(
+            "INSERT INTO sandbox.profiles(name,current_revision,enabled,id) VALUES($1,1,$2,$3)",
+        )
+        .bind(&profile.name)
+        .bind(profile.enabled)
+        .bind(Uuid::now_v7())
+        .execute(&mut **tx)
+        .await?;
+    }
+    let revision =
+        i64::try_from(profile.revision).map_err(|_| Error::invalid("revision is too large"))?;
+    sqlx::query("INSERT INTO sandbox.profile_versions(name,revision,snapshot) VALUES($1,$2,$3)")
+        .bind(&profile.name)
+        .bind(revision)
+        .bind(serde_json::to_value(profile)?)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }

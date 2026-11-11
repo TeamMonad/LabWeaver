@@ -6,8 +6,8 @@ This ESM reference client uses the single `@labweaver/client-sdk` transport. It 
 pnpm --dir packages/client-sdk build
 pnpm --dir examples/sandbox-client install
 pnpm --dir examples/sandbox-client build
-export PATH="$PWD/examples/sandbox-client/dist:$PATH"
-# bin name after package installation is lw; directly use node dist/main.js otherwise.
+export PATH="$PWD/examples/sandbox-client:$PATH"
+# Or install the package's lw bin; the checked-in launcher uses its built dist/main.js.
 ```
 
 Set `LABWEAVER_BASE_URL` to the stage's HTTPS portal and `LABWEAVER_OAUTH_CONFIG` to a JSON file containing `{"issuer":"https://<identity-host>/realms/<stage>"}`. Use `NODE_EXTRA_CA_CERTS` for the stage CA; TLS verification is never disabled. `lw login` uses Device Authorization Grant with public client `labweaver-cli`; the URL and user code go to stderr. Token/refresh credentials are stored at `$XDG_CONFIG_HOME/labweaver/tokens.json` (or `$HOME/.config/labweaver/tokens.json`), mode 0600, with a mode 0700 directory. `lw logout` removes that file. For a provisioned external consumer, `LABWEAVER_CREDENTIALS_FILE` may identify a mode0600 JSON file with `issuer,clientId,clientSecret`; each process obtains a fresh short-lived API token. Do not commit this file.
@@ -51,3 +51,9 @@ Public routes are in generated OpenAPI: profile list/create/get/patch, Sandbox l
 Background continuation never saves raw caller tokens. Resource verifies its service JWT and `X-Labweaver-On-Behalf-Of-Operation` against Sandbox's persisted exact `intent.resourceRequests`. Claims, child IDs and Resource's idempotency allow restart recovery. Session deletion cancels queued/running executions with `session_deleted` or `max_lifetime`, then waits for authoritative Resource deletion (including dedicated volumes). Published artifacts remain independently retained. Operation projection to Supervisor is retryable and does not block cleanup.
 
 GET, file reads and SSE do not refresh idle. Successful file writes, observed execution start/end, real terminal input and explicit renew do. Idle is clamped to the immutable absolute `maxExpiresAt` passed into Resource/runtime; renew cannot extend maximum lifetime. Running execution defers idle cleanup, not maximum lifetime. Unknown Resource observations remain `resourceStatus:"unknown"`, not permanent session failure.
+
+## Transaction tests and cluster verification
+
+`services/sandbox-service/tests/sessions.rs` compiles locally with `cargo test -p sandbox-service --no-run`; behavior runs only in the stage test Job. It uses the existing per-case database helper with `LABWEAVER_TEST_DATABASE_URL` and `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`, never testcontainers or a business database. Signed identity prerequisites are `LABWEAVER_TEST_OIDC_ISSUER`, `LABWEAVER_TEST_ALLOWED_CLIENT_IDS`, `LABWEAVER_TEST_CA_FILE`, and protected `LABWEAVER_TEST_USER_A_TOKEN_FILE`. Consumer quota coverage additionally uses protected `LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE`, `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`, and HTTPS `LABWEAVER_TEST_SUPERVISOR_BASE`. The real verification consumer must permit delegation, allow `python-data`, have an allowed tenant, and set `maxActiveSandboxes=2`.
+
+These transaction tests cover concurrent single-generation acceptance, exact key replay, profile/deleting conflicts, recreation with previous ID/workspace reset, old-key replay, queued cancellation/operation status, deletion reason, immutable profiles, bounded renewal, read-only inactivity, ordinary-user delegation rejection, and cross-subject consumer limits. Their isolated database fixtures do not claim to verify Kubernetes cleanup. The integrated `cargo xtask cluster test --stage dev --suite sandbox` must separately exercise real Resource/runtime creation, dispatch, recovery, terminal input, TTL cleanup, artifact retention and both CSV rounds. Browser and native pi/model verification remain separate suites.

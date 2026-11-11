@@ -44,3 +44,4 @@ CREATE TRIGGER profile_version_immutable BEFORE UPDATE OR DELETE ON sandbox.prof
 ALTER TABLE sandbox.operations ADD COLUMN intent jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE sandbox.sessions DROP CONSTRAINT sessions_operation_id_fkey;
 ALTER TABLE sandbox.sessions ADD CONSTRAINT sessions_operation_id_fkey FOREIGN KEY(operation_id) REFERENCES sandbox.operations(operation_id) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE sandbox.operations ADD COLUMN scope jsonb;

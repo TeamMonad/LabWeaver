@@ -54,22 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("sandbox-service")?;
     let config: Config =
         serde_yaml::from_slice(&std::fs::read(std::env::var("LABWEAVER_SANDBOX_CONFIG")?)?)?;
-    for base in [
-        &config.supervisor_base,
-        &config.resource_base,
-        &config.public_base,
-    ] {
-        if base.scheme() != "https"
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(
-                "service/public URLs must be HTTPS without credentials/query/fragment".into(),
-            );
-        }
-    }
+    config.validate_urls()?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let caller_config = ServiceAuthConfig::new(
@@ -146,6 +131,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         issuer: config.issuer,
         public_base: config.public_base,
     });
+    start(
+        &config.bind_address,
+        config.certificate_secret_ref,
+        config.private_key_secret_ref,
+        state,
+        worker,
+        pool,
+        expected,
+    )
+    .await
+}
+async fn start(
+    bind: &str,
+    certificate: PathBuf,
+    key: PathBuf,
+    state: Arc<ApiState>,
+    worker: Worker,
+    pool: sqlx::PgPool,
+    expected: persistence::CatalogDomain,
+) -> Result<(), Box<dyn std::error::Error>> {
     let application = router(state).route(
         "/readyz",
         axum::routing::get(move || {
@@ -162,11 +167,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
-    let tls = http_transport::load_server_config(
-        config.certificate_secret_ref,
-        config.private_key_secret_ref,
-    )?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let tls = http_transport::load_server_config(certificate, key)?;
     service_runtime::supervise("sandbox-service", serve(listener, application, tls, worker))
         .await?;
     Ok(())
@@ -192,4 +194,26 @@ async fn serve(
     });
     tokio::try_join!(server, work)?;
     Ok(())
+}
+
+impl Config {
+    fn validate_urls(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for base in [
+            &self.supervisor_base,
+            &self.resource_base,
+            &self.public_base,
+        ] {
+            if base.scheme() != "https"
+                || !base.username().is_empty()
+                || base.password().is_some()
+                || base.query().is_some()
+                || base.fragment().is_some()
+            {
+                return Err(
+                    "service/public URLs must be HTTPS without credentials/query/fragment".into(),
+                );
+            }
+        }
+        Ok(())
+    }
 }

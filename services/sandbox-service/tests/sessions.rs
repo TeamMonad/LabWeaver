@@ -1,4 +1,4 @@
-//! Cluster-only transaction behavior. Uses real stage PostgreSQL and signed OIDC callers.
+//! Cluster-only transaction behavior. Uses real stage `PostgreSQL` and signed OIDC callers.
 #[path = "../../../crates/persistence/tests/support/mod.rs"]
 mod support;
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
@@ -12,6 +12,9 @@ use support::TestResult;
 use uuid::Uuid;
 
 async fn caller() -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
+    caller_from("LABWEAVER_TEST_USER_A_TOKEN_FILE").await
+}
+async fn caller_from(token_file: &str) -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
     let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
     let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
         .split(',')
@@ -32,7 +35,7 @@ async fn caller() -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
         auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?,
     )
     .await?;
-    let token = std::fs::read_to_string(std::env::var("LABWEAVER_TEST_USER_A_TOKEN_FILE")?)?;
+    let token = std::fs::read_to_string(std::env::var(token_file)?)?;
     let mut headers = HeaderMap::new();
     let mut value = HeaderValue::from_str(&format!("Bearer {}", token.trim()))?;
     value.set_sensitive(true);
@@ -147,6 +150,7 @@ async fn creating_execution_cancel_never_dispatches_and_delete_has_reason() -> T
         let accepted=store.mutate(&actor,id,"execute","executeSandbox",&command).await?;assert_eq!(accepted.body["state"],"queued");
         let execution=serde_json::from_value(accepted.body["executionId"].clone())?;
         let cancelled=store.cancel_queued(&actor,id,execution,"cancel",&json!({})).await?;assert_eq!(cancelled.body["state"],"cancelled");
+        let operation=store.operation(serde_json::from_value(accepted.body["operationId"].clone())?).await?;assert_eq!(operation["status"],"cancelled");
         store.mutate(&actor,id,"delete","deleteSandbox",&Value::Null).await?;
         let reason:String=sqlx::query_scalar("SELECT cancel_reason FROM sandbox.sessions WHERE id=$1").bind(id).fetch_one(&pool).await?;assert_eq!(reason,"session_deleted");
         Ok(())
@@ -227,4 +231,85 @@ async fn ordinary_caller_cannot_override_tenant_subject() -> TestResult {
         .ok_or("expected forbidden")?;
     assert_eq!(error.status, http::StatusCode::FORBIDDEN);
     Ok(())
+}
+
+#[tokio::test]
+async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, mut headers) = caller_from("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE").await?;
+        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+        let token =
+            std::fs::read_to_string(std::env::var("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?)?;
+        let service = std::fs::read_to_string(std::env::var(
+            "LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE",
+        )?)?;
+        let base = url::Url::parse(&std::env::var("LABWEAVER_TEST_SUPERVISOR_BASE")?)?;
+        if base.scheme() != "https" {
+            return Err("Supervisor TLS required".into());
+        }
+        let consumer: contracts::platform::Consumer = http
+            .get(base.join("/internal/v1/consumer")?)
+            .bearer_auth(service.trim())
+            .header(auth::caller::CALLER_TOKEN, token.trim())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !consumer.settings.can_delegate_subject || consumer.settings.max_active_sandboxes != 2 {
+            return Err(
+                "verification consumer A must permit delegation with maxActiveSandboxes=2".into(),
+            );
+        }
+        let tenant = consumer
+            .settings
+            .allowed_tenants
+            .first()
+            .ok_or("consumer tenant missing")?;
+        headers.insert(auth::caller::TENANT, HeaderValue::from_str(tenant)?);
+        let store = Store { pool: pool.clone() };
+        let profile = profile();
+        let cluster = consumer.settings.default_cluster_id;
+        for subject in ["subject-a", "subject-b"] {
+            headers.insert(auth::caller::SUBJECT, HeaderValue::from_str(subject)?);
+            let actor = Actor::from_caller(&caller, Some(consumer.clone()), &headers)?;
+            create(
+                &store,
+                &actor,
+                project(&pool).await?,
+                cluster,
+                "same-key",
+                "same-external",
+                &profile,
+            )
+            .await?;
+        }
+        headers.insert(auth::caller::SUBJECT, HeaderValue::from_static("subject-c"));
+        let actor = Actor::from_caller(&caller, Some(consumer.clone()), &headers)?;
+        let project = project(&pool).await?;
+        let body = json!({"externalSessionId":"same-external","profile":"python-data"});
+        let error = store
+            .create(
+                &actor,
+                "same-key",
+                &body,
+                &serde_json::from_value(body.clone())?,
+                project,
+                project,
+                cluster,
+                &profile,
+            )
+            .await
+            .err()
+            .ok_or("expected cross-subject quota error")?;
+        assert_eq!(error.code, "quota_exceeded");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE status<>'deleted'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(count, 2);
+        Ok(())
+    })
+    .await
 }

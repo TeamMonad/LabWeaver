@@ -97,20 +97,7 @@ impl From<reqwest::Error> for Error {
 impl From<resource_client::Error> for Error {
     fn from(error: resource_client::Error) -> Self {
         if let resource_client::Error::Problem { status, problem } = error {
-            let code = problem
-                .as_ref()
-                .and_then(|p| serde_json::to_value(&p.diagnostic_code).ok())
-                .and_then(|v| v.as_str().map(str::to_owned));
-            let code = match code.as_deref() {
-                Some("not_found") => "not_found",
-                Some("forbidden") => "forbidden",
-                Some("invalid_argument") => "invalid_argument",
-                Some("quota_exceeded") => "quota_exceeded",
-                Some("idempotency_conflict") => "idempotency_conflict",
-                Some("insufficient_credits") => "insufficient_credits",
-                Some("rate_missing") => "rate_missing",
-                _ => "cluster_unavailable",
-            };
+            let code = known_code(problem.as_ref().map(|p| p.diagnostic_code.as_str()));
             return Self::new(
                 StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
                 code,
@@ -122,6 +109,24 @@ impl From<resource_client::Error> for Error {
             "cluster_unavailable",
             "Resource service unavailable",
         )
+    }
+}
+pub(crate) fn known_code(code: Option<&str>) -> &'static str {
+    match code {
+        Some("unauthenticated") => "unauthenticated",
+        Some("forbidden") => "forbidden",
+        Some("not_found") => "not_found",
+        Some("conflict") => "conflict",
+        Some("idempotency_conflict") => "idempotency_conflict",
+        Some("invalid_argument") => "invalid_argument",
+        Some("quota_exceeded") => "quota_exceeded",
+        Some("insufficient_credits") => "insufficient_credits",
+        Some("rate_missing") => "rate_missing",
+        Some("capability_unavailable") => "capability_unavailable",
+        Some("path_outside_workspace") => "path_outside_workspace",
+        Some("output_limit_exceeded") => "output_limit_exceeded",
+        Some("resource_creation_failed") => "resource_creation_failed",
+        _ => "cluster_unavailable",
     }
 }
 impl IntoResponse for Error {

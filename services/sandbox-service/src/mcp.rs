@@ -41,7 +41,7 @@ pub const TOOLS: &[&str] = &[
 struct SandboxMcp {
     application: Router,
 }
-pub fn service(state: Arc<ApiState>) -> Router {
+pub fn service(state: &Arc<ApiState>) -> Router {
     let application = rest_router(state.clone());
     let mut config = StreamableHttpServerConfig::default();
     config.legacy_session_mode = false;
@@ -61,17 +61,10 @@ pub fn service(state: Arc<ApiState>) -> Router {
 }
 fn schema(name: &str) -> Value {
     let mut schema = match name {
-        "sandbox_create" => {
-            serde_json::to_value(schemars::schema_for!(contracts::sandbox::CreateSandbox))
-                .unwrap_or_else(|_| json!({"type":"object"}))
-        }
-        "sandbox_execute" => {
-            serde_json::to_value(schemars::schema_for!(contracts::resource::CreateExecution))
-                .unwrap_or_else(|_| json!({"type":"object"}))
-        }
+        "sandbox_create" => schemars::schema_for!(contracts::sandbox::CreateSandbox).to_value(),
+        "sandbox_execute" => schemars::schema_for!(contracts::resource::CreateExecution).to_value(),
         "sandbox_artifact_publish" => {
-            serde_json::to_value(schemars::schema_for!(contracts::resource::PublishArtifacts))
-                .unwrap_or_else(|_| json!({"type":"object"}))
+            schemars::schema_for!(contracts::resource::PublishArtifacts).to_value()
         }
         _ => json!({"type":"object","properties":{}}),
     };
@@ -126,9 +119,6 @@ impl SandboxMcp {
         mut args: Value,
         headers: &HeaderMap,
     ) -> Result<Value, Error> {
-        if !TOOLS.contains(&name) {
-            return Err(Error::invalid("Unknown sandbox tool"));
-        }
         let id = |key: &str| -> Result<Uuid, Error> {
             serde_json::from_value(args[key].clone()).map_err(Error::from)
         };
@@ -149,7 +139,6 @@ impl SandboxMcp {
         if wait > 60 {
             return Err(Error::invalid("waitSeconds must be between 0 and 60"));
         }
-        let file = args["path"].as_str().unwrap_or("").to_owned();
         let text = args["text"].as_str().unwrap_or("").to_owned();
         let etag = args["ifMatch"].as_str().map(str::to_owned);
         if let Some(object) = args.as_object_mut() {
@@ -157,72 +146,8 @@ impl SandboxMcp {
                 object.remove(key);
             }
         }
-        let base = sandbox.map_or_else(String::new, |id| format!("/api/v1/sandboxes/{id}"));
-        let (method, mut path) = match name {
-            "sandbox_create" => (
-                Method::POST,
-                format!("/api/v1/sandboxes?waitSeconds={wait}"),
-            ),
-            "sandbox_list" => (Method::GET, "/api/v1/sandboxes".into()),
-            "sandbox_get" => (Method::GET, base),
-            "sandbox_delete" => (Method::DELETE, base),
-            "sandbox_execute" => (
-                Method::POST,
-                format!("{base}/executions?waitSeconds={wait}"),
-            ),
-            "sandbox_execution_get" => (
-                Method::GET,
-                format!(
-                    "{base}/executions/{}",
-                    execution.ok_or_else(|| Error::invalid("executionId required"))?
-                ),
-            ),
-            "sandbox_execution_cancel" => (
-                Method::POST,
-                format!(
-                    "{base}/executions/{}/cancel",
-                    execution.ok_or_else(|| Error::invalid("executionId required"))?
-                ),
-            ),
-            "sandbox_file_read" | "sandbox_file_list" => (Method::GET, format!("{base}/files")),
-            "sandbox_file_write" => (Method::PUT, format!("{base}/files")),
-            "sandbox_artifact_publish" => (Method::POST, format!("{base}/artifacts")),
-            _ => return Err(Error::invalid("Unknown sandbox tool")),
-        };
-        if matches!(
-            name,
-            "sandbox_file_read" | "sandbox_file_list" | "sandbox_file_write"
-        ) {
-            let mut url = url::Url::parse("https://query.invalid")
-                .map_err(|_| Error::invalid("Invalid file path"))?;
-            url.set_path(&path);
-            url.query_pairs_mut().append_pair("path", &file);
-            if name != "sandbox_file_write" {
-                url.query_pairs_mut().append_pair(
-                    "view",
-                    if name == "sandbox_file_read" {
-                        "text"
-                    } else {
-                        "list"
-                    },
-                );
-            }
-            path = format!("{}?{}", url.path(), url.query().unwrap_or(""));
-        } else if name == "sandbox_list" {
-            let mut url = url::Url::parse("https://query.invalid/api/v1/sandboxes")
-                .map_err(|_| Error::invalid("Invalid list query"))?;
-            for name in ["cursor", "limit"] {
-                if let Some(value) = args.get(name) {
-                    url.query_pairs_mut().append_pair(
-                        name,
-                        &value
-                            .as_str()
-                            .map_or_else(|| value.to_string(), str::to_owned),
-                    );
-                }
-            }
-            path = format!("{}?{}", url.path(), url.query().unwrap_or(""));
-        }
+        let (method, path) = tool_target(name, sandbox, execution, wait)?;
+        let path = tool_query(name, path, &args)?;
         if name == "sandbox_execution_cancel" {
             args = json!({});
         }
@@ -273,12 +198,10 @@ impl SandboxMcp {
                     .map_err(|_| Error::invalid("Invalid ifMatch"))?,
             );
         }
-        let response = self
-            .application
-            .clone()
-            .oneshot(request)
-            .await
-            .map_err(|never| match never {})?;
+        let response = match self.application.clone().oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024 + 4096)
             .await
@@ -287,12 +210,97 @@ impl SandboxMcp {
         if !status.is_success() {
             return Err(Error::new(
                 status,
-                "invalid_argument",
+                crate::known_code(value["diagnosticCode"].as_str()),
                 value["detail"].as_str().unwrap_or("Sandbox action failed"),
             ));
         }
         Ok(value)
     }
+}
+
+fn tool_target(
+    name: &str,
+    sandbox: Option<Uuid>,
+    execution: Option<Uuid>,
+    wait: u64,
+) -> Result<(Method, String), Error> {
+    let base = sandbox.map_or_else(String::new, |id| format!("/api/v1/sandboxes/{id}"));
+    Ok(match name {
+        "sandbox_create" => (
+            Method::POST,
+            format!("/api/v1/sandboxes?waitSeconds={wait}"),
+        ),
+        "sandbox_list" => (Method::GET, "/api/v1/sandboxes".into()),
+        "sandbox_get" => (Method::GET, base),
+        "sandbox_delete" => (Method::DELETE, base),
+        "sandbox_execute" => (
+            Method::POST,
+            format!("{base}/executions?waitSeconds={wait}"),
+        ),
+        "sandbox_execution_get" => (
+            Method::GET,
+            format!(
+                "{base}/executions/{}",
+                execution.ok_or_else(|| Error::invalid("executionId required"))?
+            ),
+        ),
+        "sandbox_execution_cancel" => (
+            Method::POST,
+            format!(
+                "{base}/executions/{}/cancel",
+                execution.ok_or_else(|| Error::invalid("executionId required"))?
+            ),
+        ),
+        "sandbox_file_read" | "sandbox_file_list" => (Method::GET, format!("{base}/files")),
+        "sandbox_file_write" => (Method::PUT, format!("{base}/files")),
+        "sandbox_artifact_publish" => (Method::POST, format!("{base}/artifacts")),
+        _ => return Err(Error::invalid("Unknown sandbox tool")),
+    })
+}
+fn tool_query(name: &str, path: String, args: &Value) -> Result<String, Error> {
+    if !matches!(
+        name,
+        "sandbox_file_read" | "sandbox_file_list" | "sandbox_file_write" | "sandbox_list"
+    ) {
+        return Ok(path);
+    }
+    let mut target =
+        url::Url::parse("https://query.invalid").map_err(|_| Error::invalid("Invalid query"))?;
+    target.set_path(&path);
+    if name == "sandbox_list" {
+        for name in ["cursor", "limit"] {
+            if let Some(value) = args.get(name) {
+                target.query_pairs_mut().append_pair(
+                    name,
+                    &value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned),
+                );
+            }
+        }
+    } else {
+        target.query_pairs_mut().append_pair(
+            "path",
+            args["path"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("path is required"))?,
+        );
+        if name != "sandbox_file_write" {
+            target.query_pairs_mut().append_pair(
+                "view",
+                if name == "sandbox_file_read" {
+                    "text"
+                } else {
+                    "list"
+                },
+            );
+        }
+    }
+    Ok(format!(
+        "{}?{}",
+        target.path(),
+        target.query().unwrap_or("")
+    ))
 }
 impl ServerHandler for SandboxMcp {
     fn get_info(&self) -> ServerConfig {
@@ -306,13 +314,19 @@ impl ServerHandler for SandboxMcp {
         let tools = TOOLS
             .iter()
             .map(|&name| {
-                Tool::new(
+                let Value::Object(input) = schema(name) else {
+                    return Err(ErrorData::internal_error(
+                        "Tool input schema must be an object",
+                        None,
+                    ));
+                };
+                Ok(Tool::new(
                     name,
                     "Authenticated Sandbox action; same state and authorization as REST",
-                    schema(name).as_object().cloned().unwrap_or_default(),
-                )
+                    input,
+                ))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, ErrorData>>()?;
         serde_json::from_value(json!({"tools":tools}))
             .map_err(|_| ErrorData::internal_error("Tool definitions unavailable", None))
     }
@@ -347,11 +361,11 @@ impl ServerHandler for SandboxMcp {
                 text="{\"truncated\":true,\"detail\":\"Text output exceeds 64 KiB; use REST for complete content\"}".into();
             }
         }
-        let content = vec![ContentBlock::text(text)];
+        let blocks = vec![ContentBlock::text(text)];
         Ok(if failed {
-            CallToolResult::error(content)
+            CallToolResult::error(blocks)
         } else {
-            CallToolResult::success(content)
+            CallToolResult::success(blocks)
         }
         .into())
     }

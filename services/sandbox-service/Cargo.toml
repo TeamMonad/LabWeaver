@@ -28,14 +28,13 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+tower.workspace = true
 uuid.workspace = true
 futures-util.workspace = true
 schemars.workspace = true
 url.workspace = true
 rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 
-[dev-dependencies]
-tower.workspace = true
 
 [lints]
 workspace = true
