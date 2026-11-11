@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import NoVncConsole from '@/components/console/NoVncConsole.vue'
-import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
+import type { ConsoleTarget } from '@/composables/useConsoleSession'
 
 const rfbState = vi.hoisted(() => {
   class FakeRfb {
@@ -32,21 +32,8 @@ const rfbState = vi.hoisted(() => {
 
 vi.mock('@novnc/novnc/lib/rfb', () => ({ default: rfbState.FakeRfb }))
 
-function capability(): ConsoleCapabilitySchema {
-  return {
-    id: 'capability-1',
-    accessGrantId: 'grant-1',
-    accessGrantRevision: 3,
-    environmentClass: 'experiment',
-    environmentId: 'environment-1',
-    environmentRevision: 5,
-    kind: 'novnc',
-    connectionLocator: '/connect/console/opaque-locator',
-    websocketSubprotocol: 'labweaver.console.novnc.v1',
-    issuedAt: '2026-08-08T08:00:00.000Z',
-    expiresAt: '2026-08-08T08:00:30.000Z',
-    leaseFence: null,
-  }
+function target(): ConsoleTarget {
+  return { connectUrl: '/connect/console/opaque-locator', subprotocol: 'labweaver.console.novnc.v1' }
 }
 
 describe('NoVncConsole', () => {
@@ -60,7 +47,7 @@ describe('NoVncConsole', () => {
   })
 
   it('uses only the one-time locator and protocol, then requires manual reissuance after disconnect', async () => {
-    const wrapper = mount(NoVncConsole, { props: { capability: capability() } })
+    const wrapper = mount(NoVncConsole, { props: { target: target() } })
     expect(rfbState.instances).toHaveLength(1)
     const instance = rfbState.instances[0]
     expect(instance.url).toBe('ws://localhost:3000/connect/console/opaque-locator')
@@ -85,7 +72,7 @@ describe('NoVncConsole', () => {
   })
 
   it('surfaces security denial without requesting a VNC credential or retrying', async () => {
-    const wrapper = mount(NoVncConsole, { props: { capability: capability() } })
+    const wrapper = mount(NoVncConsole, { props: { target: target() } })
     const instance = rfbState.instances[0]
     instance.dispatch('securityfailure', { reason: 1 })
     await nextTick()

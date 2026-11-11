@@ -10,10 +10,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import RFB from '@novnc/novnc/lib/rfb'
-import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
+import type { ConsoleTarget } from '@/composables/useConsoleSession'
 
 interface Props {
-  capability: ConsoleCapabilitySchema
+  /** Gateway connect location; the one-use handoff secret rides in its HttpOnly cookie. */
+  target: ConsoleTarget
 }
 
 const props = defineProps<Props>()
@@ -60,8 +61,8 @@ onMounted(() => {
     }
   }, CONNECT_TIMEOUT_MS)
   try {
-    rfb = new RFB(rfbEl.value, toWebSocketUrl(props.capability.connectionLocator), {
-      wsProtocols: [props.capability.websocketSubprotocol],
+    rfb = new RFB(rfbEl.value, toWebSocketUrl(props.target.connectUrl), {
+      ...(props.target.subprotocol ? { wsProtocols: [props.target.subprotocol] } : {}),
       // The handoff secret rides in a path-scoped HttpOnly cookie; no VNC
       // password or credential is ever requested from or shown to the browser.
     })
