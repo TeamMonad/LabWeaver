@@ -32,10 +32,11 @@ REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'template-open', 'template-seal', 'service-configs'))
+parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
+parser.add_argument('--node', choices=('49.52.27.97', '49.52.27.158', '49.52.27.63'))
 args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
@@ -244,7 +245,11 @@ def remove_bootstrap(kind, name, ns):
     kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}}).encode())
     kubectl('-n', ns, 'wait', kind + '/' + name, '--for=delete', '--timeout=2m')
 
-if args.action == 'prepare':
+if args.action == 'cri-restart':
+    from cluster_cri_restart import restart_cri
+    restart_cri(kubectl, get, run, private, receipt, next(n for n in config['nodes'] if n['address'] == args.node))
+
+elif args.action == 'prepare':
     kubectl('get', '--raw=/readyz')
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
     if len(nodes) != 3 or not all(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) for n in nodes):
@@ -714,7 +719,7 @@ elif args.action == 'verify':
     run(['skopeo', 'login', '--authfile', str(auth_file), '--username', robot['username'], '--password-stdin', REGISTRY], robot['password'].encode())
     source = lock['test_images']['busybox']
     target = REGISTRY + '/labweaver/bootstrap-probe:' + uuid.uuid4().hex
-    run(['skopeo', 'copy', '--override-os=linux', '--override-arch=amd64', '--preserve-digests', '--dest-authfile', str(auth_file), 'docker://' + source, 'docker://' + target])
+    run(['skopeo', 'copy', '--override-os=linux', '--override-arch=amd64', '--dest-authfile', str(auth_file), 'docker://' + source, 'docker://' + target])
     inspect = json.loads(run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + target]))
     digest = inspect['Digest']
     reference = REGISTRY + '/labweaver/bootstrap-probe@' + digest

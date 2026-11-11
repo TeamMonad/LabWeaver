@@ -4,6 +4,7 @@
   gather_facts: false
   become: true
   serial: 1
+  order: reverse_sorted
   tags: [runtime]
   vars:
     v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
@@ -66,6 +67,8 @@
   gather_facts: false
   become: true
   serial: 1
+  # Canonical inventory names order .97, then .158, then the control plane .63.
+  order: reverse_sorted
   tags: [registry]
   vars:
     v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
@@ -95,10 +98,16 @@
       ansible.builtin.command:
         argv: [python3, /var/tmp/lw-v3-node-config.py, "{{ 'crio-registry' if ansible_host == '49.52.27.63' else 'containerd-registry' }}"]
       no_log: true
+      register: v3_registry_config
+      changed_when: "v3_registry_config.stdout | trim == 'changed'"
+    - name: Activate CRI registry bypass only through the two-minute preservation gate
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../../cluster-bootstrap.py", cri-restart, --node, "{{ ansible_host }}", --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      delegate_to: localhost
+      become: false
+      no_log: true
       changed_when: true
-    - name: Reload CRI-O registry configuration without restarting model services
-      ansible.builtin.systemd: {name: crio, state: reloaded}
-      when: ansible_host == '49.52.27.63'
+      when: v3_registry_config.changed
     - name: Remove temporary credential transfer input
       ansible.builtin.file: {path: /var/tmp/lw-v3-registry.json, state: absent}
       no_log: true

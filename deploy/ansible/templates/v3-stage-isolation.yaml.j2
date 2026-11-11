@@ -43,22 +43,44 @@ spec:
         'labweaver.io/project-id' in oldObject.metadata.labels &&
         oldObject.metadata.name == 'lw-{{ stage }}-p-' + oldObject.metadata.labels['labweaver.io/project-id'].replace('-', ''))))
       message: Project namespaces require immutable stage/project identity and baseline PodSecurity.
-    - expression: >-
-        request.resource.resource != 'rolebindings' ||
-        (request.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
-        [object, oldObject].all(o, o == null ||
-          (o.metadata.name == 'lw-{{ stage }}-worker' &&
-           o.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
-           o.roleRef.kind == 'ClusterRole' && o.roleRef.name == 'lw-resource-project' &&
-           size(o.subjects) == 1 && o.subjects[0].kind == 'ServiceAccount' &&
-           o.subjects[0].name == 'resource-worker' && o.subjects[0].namespace == 'lw-{{ stage }}')))
-      message: Worker may only bind its own SA to the fixed project resource role.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata: {name: lw-{{ stage }}-worker-boundary}
 spec:
   policyName: lw-{{ stage }}-worker-boundary
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-{{ stage }}-worker-bindings}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: worker-identity
+      expression: request.userInfo.username == 'system:serviceaccount:lw-{{ stage }}:resource-worker'
+  validations:
+    - expression: >-
+        request.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
+        [object, oldObject].all(o, o == null ||
+          (o.metadata.name == 'lw-{{ stage }}-worker' &&
+           o.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+           o.roleRef.kind == 'ClusterRole' && o.roleRef.name == 'lw-resource-project' &&
+           size(o.subjects) == 1 && o.subjects[0].kind == 'ServiceAccount' &&
+           o.subjects[0].name == 'resource-worker' && o.subjects[0].namespace == 'lw-{{ stage }}'))
+      message: Worker may only bind its own SA to the fixed project resource role.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-{{ stage }}-worker-bindings}
+spec:
+  policyName: lw-{{ stage }}-worker-bindings
   validationActions: [Deny]
 ---
 apiVersion: v1

@@ -100,8 +100,8 @@ def verify(kubectl, get, apply, wait, private, stage, image):
             cmd += ['-o', 'json']
         result = subprocess.run(cmd, input=json.dumps(body).encode(), capture_output=True)
         if denied:
-            if result.returncode == 0 or b'forbidden' not in result.stderr.lower():
-                raise ValueError('expected stage admission denial was not returned')
+            if result.returncode == 0 or not any(reason in result.stderr.lower() for reason in (b'forbidden', b'denied request')):
+                raise ValueError('expected stage admission denial was not returned: ' + result.stderr.decode())
             return {'denied': True, 'reason': result.stderr.decode()}
         if result.returncode:
             raise ValueError('own-stage worker operation failed: ' + result.stderr.decode())

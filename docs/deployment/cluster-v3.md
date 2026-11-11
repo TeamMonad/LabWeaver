@@ -14,6 +14,15 @@
 Registry bootstrap 的登录/上游小镜像复制/本地 digest 回拉使用 daemonless Skopeo，
 凭据仍写受保护 `docker/config.json`，再由三个真实 CRI 各自按 digest 拉取。
 不为修复 Docker daemon 的历史代理设置而重启 Docker 或影响其保留工作负载。
+实际 CRI 拉取也需绕过历史代理。仅追加 Harbor hostname 到原 NO_PROXY/no_proxy，
+分别写 `/etc/systemd/system/{containerd,crio}.service.d/zz-labweaver-v3-registry-proxy.conf`，
+从独立 `/etc/labweaver/<cri>-registry-proxy.env` 最后载入 NO_PROXY/no_proxy，避免原
+EnvironmentFile 覆盖 Environment=。既有代理文件/其他 bypass 项保持原样。
+按 `.97 → .158 → .63` 串行激活；控制面另用 `99-labweaver-v3-killmode.conf`
+将 CRI-O 的 KillMode 设为 process，保留所有原代理/其他 bypass 项。每次重启前后
+记录 Cilium/CSI pod UID 与 container ID；.63 还比较四个控制面容器 ID 和三个保留
+宿主服务 active 状态。两分钟内必须 readyz 成功且节点 Ready，身份变化或超时即停，
+不继续后续节点。完整前后记录在受保护 `cri-restarts.json`，无配置变化则不重启。
 版本真源为 `deploy/versions.lock.yml`。不要把生产密钥、生成密码或管理 kubeconfig
 放入构建上下文。所有秘密输入/输出均在仓库外 `0700` 目录、`0600` 文件中。
 
