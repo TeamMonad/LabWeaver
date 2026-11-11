@@ -153,7 +153,7 @@ impl DigestManifest {
         if self.schema_version != 1
             || self.source_commit.len() != 40
             || !hex(&self.source_commit)
-            || !COMPONENTS.iter().all(|component| self.images.contains_key(*component))
+            || !COMPONENTS.iter().filter(|component| !["test-runner", "web-test-runner"].contains(component)).all(|component| self.images.contains_key(*component))
         {
             return Err(invalid("invalid digest manifest identity/components"));
         }
@@ -397,7 +397,7 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
             components.extend(["workspace-service", "experiment-service"]);
         }
         if services_only {
-            components.retain(|name| !["test-runner", "web-test-runner", "migration"].contains(name));
+            components.retain(|name| !["test-runner", "web-test-runner"].contains(name));
         }
         for component in &components {
             let target = match *component {
@@ -482,11 +482,7 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
             );
         }
         let manifest = DigestManifest { schema_version: 1, stage, source_commit: commit, images };
-        if services_only {
-            fs::write(state_dir(root, stage).join("services-digests.json"), serde_json::to_vec_pretty(&manifest).map_err(io)?).map_err(io)
-        } else {
-            save_manifest(root, &manifest)
-        }
+        save_manifest(root, &manifest)
     })();
     let cleanup = if existing_builder.is_none() {
         run_command(command(root, "docker").args(["buildx", "rm", &builder]))

@@ -296,10 +296,15 @@ Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootst
 `resource-<clusterUuidSimple>`；VAP 同时检查 Namespace 与各自前缀。项目 RoleBinding
 也只允许调用者绑定自己的 SA，不能借测试身份授权 resource-worker 或其他主体。
 
-在测试真源等待完整集成时，`cluster build --services-only` 只生成
-`services-digests.json`，不会假冒完整可 apply 的 manifest。若需重用本轮专属固定
-BuildKit 缓存，可指定 `LABWEAVER_BUILDX_BUILDER`；入口验证 stage 名及唯一版本锁中的
-实际 BuildKit image。完成后 operator 删除自己创建的 builder，不影响用户既有 builder。
+在测试真源等待完整集成时，`cluster build --services-only` 构建全部七个 V0
+部署镜像（包含独立编译的 migration），写实际 `digests.json`，仅不构建两个测试
+runner。apply 只要求部署镜像；测试入口仍要求对应 runner digest，缺少时明确失败。
+若需重用本轮专属固定 BuildKit 缓存，可指定 `LABWEAVER_BUILDX_BUILDER`；入口验证
+stage 名及唯一版本锁中的实际 BuildKit image。完成后只删除自己创建的 builder。
+
+当前 Resource 尚未集成 `presignEndpoint`/测试 worker 配置时，apply 不向旧 Rust
+配置写未知字段。浏览器工件仍会 302 到内部 MinIO，此项明确保持未验收，直到真实
+Resource 更新落地；不能把 CLI 的内部下载或只读公共前端就绪当作浏览器下载通过。
 
 contracts runner 以自己的 projected token 执行真实 Kubernetes admission case：
 跨 stage Namespace dry-run 拒绝、自己的 Namespace/固定 RoleBinding 创建成功、

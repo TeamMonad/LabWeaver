@@ -60,7 +60,6 @@ def render(root, stage, private, config, get, kubectl, save):
             files.update({'kubeconfig': yaml.safe_dump(kubeconfig), 's3-access-key': account['s3Access'], 's3-secret-key': account['s3Secret']})
             settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'], 'gatewayClientIds': ['labweaver-access-gateway'], 'supervisorBase': service_url('supervisor-service'), 'scenarios': {'labweaver-sandbox': {'ownerService': 'sandbox', 'baseUrl': service_url('sandbox-service'), 'audience': 'labweaver-sandbox', 'operationPath': '/api/v1/sandboxes/operations/'}}, 'stage': stage, 'clusterId': identity['clusterId'], 'kubeconfigSecretRef': base + 'kubeconfig', 'apiServer': 'https://kubernetes.default.svc:443', 'accessBaseUrl': portal, 'defaultProfile': {'name': 'python-data', 'image_digest': image, 'cpu': '1', 'memory': '2Gi', 'disk_gib': 5, 'storage_class': 'nfs-rwx', 'runtime_class': 'labweaver-sandbox', 'runtime_node_selector': selector, 'egress_extra': [], 'max_timeout_seconds': 3600}, 'network': network, 'projectLimits': {'cpu': '8', 'memory': '16Gi', 'storage': '100Gi', 'pods': 10, 'claims': 10}, 'platformEndpoints': [], 'volumeStorageClass': 'nfs-rwx', 'stagingDirectory': '/tmp/artifact-staging', 'prometheusBase': 'http://monitoring-kube-prometheus-prometheus.lw-monitoring.svc:9090/', 's3': {'binding': ns + '-artifacts', 'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': 'artifacts', 'region': 'us-east-1', 'objectPrefix': 'resources/', 'uploadTtlSeconds': 300, 'maxObjectBytes': 1073741824, 'forcePathStyle': True, 'caBundleFile': base + 'ca.pem'}, 's3AccessKeySecretRef': base + 's3-access-key', 's3SecretKeySecretRef': base + 's3-secret-key'})
             settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
-            settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
         elif domain == 'sandbox':
             settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'defaultClusterId': identity['clusterId'], 'pythonDataImageDigest': image})
         elif domain == 'platform':
@@ -86,7 +85,4 @@ def render(root, stage, private, config, get, kubectl, save):
             'keycloak-admin-client-secret': clients['labweaver-supervisor-admin'],
             'sandbox-client-secret': clients['labweaver-sandbox'],
         }
-        verification_settings = yaml.safe_load(sources['verification']['config.yaml'])
-        verification_settings['workerServiceAccount'] = 'test-runner'
-        sources['verification']['config.yaml'] = yaml.safe_dump(verification_settings, sort_keys=False)
     return sources

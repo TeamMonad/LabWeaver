@@ -56,7 +56,17 @@ FROM test-build AS test-runner
 ENV HOME=/home/runner
 USER 1000:1000
 ENTRYPOINT ["python3", "/workspace/containers/cluster-tests.py"]
-FROM test-build AS migration
+FROM ${RUST_BUILDER} AS migration
+WORKDIR /workspace
+COPY . .
+ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0
+RUN apt-get update && apt-get install --yes --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/workspace/target \
+    cargo build --release --locked -p persistence --bin lw-migrate \
+    && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
+RUN chmod -R a+rX /workspace/migrations
 ENV LABWEAVER_MIGRATIONS_ROOT=/workspace/migrations
 USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/lw-migrate"]
