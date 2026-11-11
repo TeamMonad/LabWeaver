@@ -31,7 +31,7 @@ sqlx.workspace = true
 telemetry = { path = "../../crates/telemetry" }
 tempfile.workspace = true
 thiserror.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["serde-well-known"] }
 tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 tokio-rustls.workspace = true
@@ -50,3 +50,12 @@ workspace = true
 tower.workspace = true
 supervisor-service = { path = "../supervisor-service" }
 rcgen.workspace = true
+rand.workspace = true
+
+[[test]]
+name = "billing_postgres"
+path = "tests/billing_postgres.rs"
+
+[[test]]
+name = "network_clusters"
+path = "tests/network_clusters.rs"

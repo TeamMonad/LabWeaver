@@ -30,6 +30,7 @@ pub struct ApiState {
     pub interactive_clients: std::collections::BTreeSet<String>,
     /// Service client ID to the source service it may project.
     pub operation_sources: BTreeMap<String, String>,
+    pub resource_service_client_id: String,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -73,6 +74,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         ));
     public
         .merge(Router::new().route("/internal/v1/user-operations", post(project_operation)))
+        .route(
+            "/internal/v1/billing-bindings/readiness",
+            get(billing_bindings),
+        )
         .route(
             "/healthz",
             get(|| async {
@@ -570,6 +575,45 @@ async fn current_consumer(
     let id = a.consumer_id.ok_or_else(Error::forbidden)?;
     let row=sqlx::query("SELECT * FROM platform.service_clients WHERE consumer_id=$1 AND enabled AND provisioning_state='ready'").bind(id).fetch_optional(&s.store.pool).await?.ok_or_else(Error::forbidden)?;
     Ok(Json(crate::store::consumer(&row)?))
+}
+
+async fn billing_bindings(
+    State(s): State<Arc<ApiState>>,
+    h: HeaderMap,
+) -> Result<Json<contracts::platform::BillingBindings>, Error> {
+    use contracts::platform::{BillingBinding, BillingBindingKind, BillingBindings};
+    use sqlx::Row;
+    let service = s
+        .services
+        .authenticate_with_permission(&h, "invoke")
+        .await
+        .map_err(|_| {
+            Error::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Verified service token required",
+            )
+        })?;
+    if service.client_id != s.resource_service_client_id {
+        return Err(Error::forbidden());
+    }
+    let rows=sqlx::query("SELECT consumer_id AS id,billing_project_id,enabled,'consumer' AS kind FROM platform.service_clients UNION ALL SELECT id,billing_project_id,true,'project' FROM platform.projects WHERE billing_project_id<>id ORDER BY id").fetch_all(&s.store.pool).await?;
+    let bindings = rows
+        .into_iter()
+        .map(|row| {
+            Ok(BillingBinding {
+                source_kind: if row.try_get::<String, _>("kind")? == "consumer" {
+                    BillingBindingKind::Consumer
+                } else {
+                    BillingBindingKind::Project
+                },
+                source_id: row.try_get("id")?,
+                billing_project_id: row.try_get("billing_project_id")?,
+                enabled: row.try_get("enabled")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok(Json(BillingBindings { bindings }))
 }
 
 async fn directory_users(

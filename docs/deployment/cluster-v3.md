@@ -234,3 +234,56 @@ profile 的 5GiB 等 PVC 数值是**申请容量，非 NFS 硬上限**。共享�
 写入耗尽，需在 UI/容量观测中如实显示。缺 Prometheus 样本为 unavailable，不造零。
 `.158` NFS 与单控制面/同站点仍有单点；本包没有备份恢复验收、第二真实集群、MIG 或
 厂商授权 vGPU 验收。固定 images/charts 的语法通过不等于真实拉取、登录或业务成功。
+
+## Step 12：附属网络、GPU 与注册集群
+
+附属网络安装入口是 `deploy/ansible/playbooks/v3-attached-networks.yml`，**不是主 CNI
+替换入口**。它只支持首次安装：拒绝已有同名 Multus/Kube-OVN 对象、CRD 或新增 CNI
+配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；执行
+前确认 Cilium 的委托配置确为 `/etc/cni/net.d/05-cilium.conflist`，且 Cilium 不会清理
+其他 CNI 的配置。命令示例（本包没有执行安装）：
+
+```sh
+KUBECONFIG=/protected/admin.conf ansible-playbook -i /protected/inventory.yml \
+  deploy/ansible/playbooks/v3-attached-networks.yml \
+  -e attached_network_journal=/protected/attached-network-install.json
+```
+
+输入的单一版本真源是 `deploy/versions.lock.yml`。已下载的 Kube-OVN v1.17.0 chart
+SHA-256 为 `49eda23dd2e87c17c89505bf91c7f6dcae6da2b8f61b9b26175f0ed21921c4ff`；
+chart 不含 `values.schema.json`，实际 values 和 CNI 模板使用的字段是
+`cni_conf.NON_PRIMARY_CNI=true`，不是 `cni.nonPrimaryCNI`。Multus v4.3.2 上游
+manifest 自带 snapshot 镜像，helper 在使用时明确替换为锁内的 `v4.3.2-thick`，
+不直接安装 snapshot。OVN 生成的 CNI 文件使用 90 优先级且不覆盖基础插件。
+
+所有 Pod 型附属组件先限定 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
+核对 Pod IP 与真实 CiliumEndpoint 的地址一致、三节点 Cilium agent Ready、原有
+Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变后，才扩 DaemonSet 到 `.158`。
+OVN central/controller 仍固定 `.97`。失败时只删除本次 journal 中观察到的 UID；
+等待删除完成后只移除本次新增的 `00-multus.conf`、`90-kube-ovn.conflist`。
+不删 Cilium、不清存储根、不运行上游全局移除 finalizer 的卸载 hook；卡住会停止，
+需按实际 controller 原因处理，不将 Terminating 当回收成功。
+
+Resource 网络编译产物是 stage 前缀、稳定 ID 命名的每项目 VPC、每网络 Subnet/NAD；
+Link 使用独立的 /29（IPv6 /125）以容纳 OVN gateway 和两个端点。Pod/Service/节点
+CIDR 必须由受信部署事实传入保护列表。接口/地址变更需要重建 Pod 或重启 VM；
+ACL、DNS、VPC 路由本身不要求重启计算。附属网 ACL 独立于 Cilium NetworkPolicy，
+不接受任意 bridge/NIC/plugin/default-route。一次提交整个项目图以合并 VPC routes，
+不要逐网络覆盖共享 VPC。拒绝跨项目/集群端点和重复地址，物理删除前先关闭/移除接口。
+
+注册集群必须通过其显式凭据读取 `kube-system` UID，并以数据库唯一约束拒绝物理
+集群别名；`primary` 只是配置中的名称。Secret 引用格式是 Resource 所在 stage
+Namespace 内的 `secretName/key`，凭据键保存短期/可轮换 Bearer，CA 键保存 PEM。
+连接只使用该注册的 HTTPS API、CA、凭据，不调用 ambient kubeconfig 推断、不回退
+admin；失败保留 lastObservedAt 并标 unknown。每集群 leader 独立运行 projection
+watch，不能将失败集群请求转发给另一个集群。
+
+GPU 目录必须读该集群 Node allocatable 与 GFD/plugin 标签、KubeVirt
+permittedHostDevices。缺型号时只允许受信管理员提供节点型号事实，不能从
+`nvidia.com/gpu` 数量猜型号。`.63` 没有 GPU allocatable，不能提供宿主模型 GPU；
+`.158` 捕获到 exclusive=1/shared=0，型号标签缺失；`.97` 捕获到旧 mdev allowlist
+但 allocatable=0，且当时无 PCI passthrough allowlist。因此 VFIO 准备标签不等于
+可分配 V100。time_slice 明示无显存/固定算力隔离；MIG 用精确 `mig-*` 资源，
+未重命名 `.shared` 的 time-slicing 不冒充 exclusive。vGPU 必须额外有厂商授权
+license Secret；历史 mdev 配置不能视为授权。MIG/vGPU、真实跨集群、附属拓扑通信、
+回滚以及真实 CUDA/VM 回收仍须后续集群 suite 验收，解析样本/语法检查不能替代。

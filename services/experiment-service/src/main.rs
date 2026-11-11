@@ -33,6 +33,7 @@ struct Config {
     database_url_secret_ref: PathBuf,
     service_client_id: String,
     service_client_secret_ref: PathBuf,
+    resource_service_client_id: String,
     supervisor_base_url: String,
     resource_base_url: String,
     workspace_base_url: String,
@@ -123,6 +124,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store: store.clone(),
         callers,
         services,
+        resource_service_client_id: config.resource_service_client_id,
         clients: clients.clone(),
     });
     let app = router(state).route("/readyz", readiness(pool, expected));

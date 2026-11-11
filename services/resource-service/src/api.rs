@@ -102,11 +102,6 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/terminals/{terminalId}/authorize",
             post(data::terminal_authorize),
         )
-        .route("/internal/v1/resources/{id}/pi/{op}", post(data::pi))
-        .route(
-            "/internal/v1/resources/{id}/pi/credentials",
-            axum::routing::put(data::pi_credentials),
-        )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
@@ -382,9 +377,11 @@ async fn create(
                 return Err(Error::forbidden());
             }
             let path = std::path::Path::new(&mount.mount_path);
-            let allowed = mount.mount_path == "/workspace"
-                || mount.mount_path.starts_with("/workspace/")
-                || (volume_spec.private && mount.mount_path == "/var/lib/labweaver");
+            let allowed = if volume_spec.private {
+                mount.mount_path == "/var/lib/labweaver"
+            } else {
+                mount.mount_path == "/workspace" || mount.mount_path.starts_with("/workspace/")
+            };
             if !allowed
                 || path.components().any(|c| {
                     matches!(

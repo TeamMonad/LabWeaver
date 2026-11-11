@@ -115,6 +115,58 @@
         "title": "Page",
         "type": "object"
       },
+      "BillingBinding": {
+        "additionalProperties": false,
+        "description": "Authoritative payer binding, served only to the Resource service identity.",
+        "properties": {
+          "billingProjectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sourceKind": {
+            "$ref": "#/components/schemas/BillingBindingKind"
+          }
+        },
+        "required": [
+          "sourceKind",
+          "sourceId",
+          "billingProjectId",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "BillingBindingKind": {
+        "enum": [
+          "consumer",
+          "project",
+          "course"
+        ],
+        "type": "string"
+      },
+      "BillingBindings": {
+        "additionalProperties": false,
+        "description": "Complete snapshot, not a boolean supplied by an administrator request.",
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BillingBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "BillingBindings",
+        "type": "object"
+      },
       "CancelExecution": {
         "additionalProperties": false,
         "properties": {
@@ -338,7 +390,7 @@
           "cpu": {
             "type": "string"
           },
-          "diskGib": {
+          "diskGiB": {
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -373,7 +425,7 @@
           "imageDigest",
           "cpu",
           "memory",
-          "diskGib",
+          "diskGiB",
           "runtimeClass",
           "maxTimeoutSeconds"
         ],
@@ -841,6 +893,9 @@
                 "type": "integer"
               },
               "type": {
+                "enum": [
+                  "stdout"
+                ],
                 "type": "string"
               }
             },
@@ -866,6 +921,9 @@
                 "type": "integer"
               },
               "type": {
+                "enum": [
+                  "stderr"
+                ],
                 "type": "string"
               }
             },
@@ -909,6 +967,9 @@
                 "$ref": "#/components/schemas/ExecutionState"
               },
               "type": {
+                "enum": [
+                  "state"
+                ],
                 "type": "string"
               }
             },
@@ -951,6 +1012,9 @@
                 "$ref": "#/components/schemas/ExecutionState"
               },
               "type": {
+                "enum": [
+                  "result"
+                ],
                 "type": "string"
               }
             },
@@ -1783,16 +1847,6 @@
           "items"
         ],
         "title": "Page",
-        "type": "object"
-      },
-      "ResourcePiRequest": {
-        "additionalProperties": true,
-        "title": "Map_of_AnyValue",
-        "type": "object"
-      },
-      "ResourcePiResponse": {
-        "additionalProperties": true,
-        "title": "Map_of_AnyValue",
         "type": "object"
       },
       "ResourceRef": {
@@ -2640,6 +2694,82 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/internal/v1/billing-bindings": {
+      "get": {
+        "operationId": "experimentBillingBindings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingBindings"
+                }
+              }
+            },
+            "description": "Actual course payer bindings; only the Resource service identity may read"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Experiment"
+        ]
+      }
+    },
+    "/internal/v1/billing-bindings/readiness": {
+      "get": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "billingBindingsReadiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingBindings"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
+        ]
+      }
+    },
     "/internal/v1/consumer": {
       "get": {
         "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
@@ -2755,167 +2885,6 @@
         ],
         "tags": [
           "Supervisor"
-        ]
-      }
-    },
-    "/internal/v1/resources/{id}/pi/credentials": {
-      "put": {
-        "operationId": "deliverResourcePiCredentials",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResourcePiRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Authorized connection"
-          },
-          "400": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "403": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "404": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "409": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "410": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "413": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "503": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerJwt": []
-          }
-        ],
-        "tags": [
-          "Resource"
-        ]
-      }
-    },
-    "/internal/v1/resources/{id}/pi/{op}": {
-      "post": {
-        "operationId": "invokeResourcePi",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "op",
-            "required": true,
-            "schema": {
-              "enum": [
-                "piStart",
-                "piStatus",
-                "piStop",
-                "piWriterAcquire",
-                "piWriterRelease",
-                "piWriterRenew",
-                "piInput",
-                "piOutput"
-              ],
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResourcePiRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResourcePiResponse"
-                }
-              }
-            },
-            "description": "Read-only piStatus or editor-only piOutput observation"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AcceptedOperation"
-                }
-              }
-            },
-            "description": "Authoritative Resource result"
-          },
-          "400": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "403": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "404": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "409": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "410": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "413": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "503": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerJwt": []
-          }
-        ],
-        "tags": [
-          "Resource"
         ]
       }
     },

@@ -33,6 +33,9 @@ pub struct Worker {
     pub stage: container::Stage,
     pub namespace: String,
     pub holder: String,
+    pub lease_name: String,
+    pub worker_service_account: String,
+    pub project_scope: Option<Uuid>,
     pub facts: network::ClusterNetworkFacts,
     pub limits: network::ProjectLimits,
     pub endpoints: Vec<network::EgressEndpoint>,
@@ -44,8 +47,18 @@ pub struct Worker {
     pub supervisor_base: url::Url,
 }
 impl Worker {
-    pub async fn native(&self, id: Uuid) -> Result<kube::core::DynamicObject, Error> {
+    async fn scoped_resource(&self, id: Uuid) -> Result<contracts::resource::Resource, Error> {
         let resource = self.store.resource(id).await?;
+        if self
+            .project_scope
+            .is_some_and(|scope| scope != resource.project_id)
+        {
+            return Err(Error::not_found());
+        }
+        Ok(resource)
+    }
+    pub async fn native(&self, id: Uuid) -> Result<kube::core::DynamicObject, Error> {
+        let resource = self.scoped_resource(id).await?;
         let kind = if resource.kind == ResourceKind::Volume {
             "PersistentVolumeClaim"
         } else {
@@ -118,9 +131,9 @@ impl Worker {
     }
     async fn renew_inner(&self) -> Result<bool, Error> {
         let api: Api<Lease> = Api::namespaced(self.kube.clone(), &self.namespace);
-        let name = format!("resource-{}", self.cluster_id.simple());
+        let name = &self.lease_name;
         let current = api
-            .get_opt(&name)
+            .get_opt(name)
             .await
             .map_err(container::CoreError::from)?;
         let now = chrono_now()?;
@@ -145,7 +158,7 @@ impl Worker {
             ..LeaseSpec::default()
         });
         let result = if current.is_some() {
-            api.replace(&name, &PostParams::default(), &lease).await
+            api.replace(name, &PostParams::default(), &lease).await
         } else {
             api.create(&PostParams::default(), &lease).await
         };
@@ -184,8 +197,14 @@ impl Worker {
     }
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let (sender, mut receiver) = mpsc::channel(256);
-        let controllers =
-            controllers::run_cluster(self.kube.clone(), self.cluster_id, self.stage, sender, stop);
+        let controllers = controllers::run_cluster(
+            self.kube.clone(),
+            self.cluster_id,
+            self.stage,
+            sender,
+            stop,
+            self.project_scope,
+        );
         let projections = async {
             while let Some(update) = receiver.recv().await {
                 self.project(update).await?;
@@ -269,7 +288,7 @@ impl Worker {
         Ok(())
     }
     async fn operation_tick(&self) -> Result<(), Error> {
-        let rows=sqlx::query("UPDATE resource.operations o SET claim_owner=$2,claim_until=now()+interval '30 seconds',status='running' WHERE o.operation_id IN (SELECT p.operation_id FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id WHERE l.cluster_id=$1 AND p.status IN ('accepted','running') AND p.action<>'piCredentials' AND NOT EXISTS (SELECT 1 FROM resource.operations earlier WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') AND earlier.action<>'piCredentials' AND (earlier.created_at,earlier.operation_id)<(p.created_at,p.operation_id)) AND (p.claim_until IS NULL OR p.claim_until<now() OR p.claim_owner=$2) ORDER BY p.created_at,p.operation_id LIMIT 16 FOR UPDATE OF p SKIP LOCKED) RETURNING o.*").bind(self.cluster_id).bind(&self.holder).fetch_all(&self.store.pool).await?;
+        let rows=sqlx::query("UPDATE resource.operations o SET claim_owner=$2,claim_until=now()+interval '30 seconds',status='running' WHERE o.operation_id IN (SELECT p.operation_id FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id WHERE l.cluster_id=$1 AND ($3::uuid IS NULL OR l.project_id=$3) AND p.status IN ('accepted','running') AND p.action<>'piCredentials' AND NOT EXISTS (SELECT 1 FROM resource.operations earlier WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') AND earlier.action<>'piCredentials' AND (earlier.created_at,earlier.operation_id)<(p.created_at,p.operation_id)) AND (p.claim_until IS NULL OR p.claim_until<now() OR p.claim_owner=$2) ORDER BY p.created_at,p.operation_id LIMIT 16 FOR UPDATE OF p SKIP LOCKED) RETURNING o.*").bind(self.cluster_id).bind(&self.holder).bind(self.project_scope).fetch_all(&self.store.pool).await?;
         for row in rows {
             let operation: Uuid = row.try_get("operation_id")?;
             let id: Uuid = row.try_get("object_id")?;
@@ -293,7 +312,7 @@ impl Worker {
         action: &str,
         request: &Value,
     ) -> Result<(), Error> {
-        let resource = self.store.resource(id).await?;
+        let resource = self.scoped_resource(id).await?;
         if action == "create" {
             if resource.status != contracts::resource::ResourceStatus::Creating {
                 sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).execute(&self.store.pool).await?;
@@ -305,6 +324,7 @@ impl Worker {
                     self.stage,
                     resource.project_id,
                     &self.limits,
+                    &self.worker_service_account,
                 )?)
                 .await?;
             if resource.kind == ResourceKind::Volume {
@@ -373,7 +393,7 @@ impl Worker {
         Ok(())
     }
     async fn create_volume(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
-        let resource = self.store.resource(id).await?;
+        let resource = self.scoped_resource(id).await?;
         let spec: contracts::resource::VolumeResourceSpec = serde_json::from_value(resource.spec)?;
         let name = format!("r-{}", id.simple());
         let ns = network::namespace_name(self.stage, resource.project_id);
@@ -438,7 +458,7 @@ impl Worker {
         Ok(())
     }
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
-        let resource = self.store.resource(id).await?;
+        let resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
             let refs=sqlx::query("SELECT resource_id,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind='container'").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
             for row in refs {
@@ -541,7 +561,7 @@ impl Worker {
         Ok(())
     }
     pub async fn target(&self, id: Uuid) -> Result<ExecutionTarget, Error> {
-        let r = self.store.resource(id).await?;
+        let r = self.scoped_resource(id).await?;
         let ns = network::namespace_name(self.stage, r.project_id);
         let api: Api<Pod> = Api::namespaced(self.kube.clone(), &ns);
         let pod = api
@@ -577,7 +597,7 @@ impl Worker {
         })
     }
     async fn execution_tick(&self) -> Result<(), Error> {
-        let ids=sqlx::query("SELECT DISTINCT e.resource_id FROM resource.executions e JOIN resource.resource_locations l USING(resource_id) WHERE l.cluster_id=$1 AND e.status IN ('queued','running')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        let ids=sqlx::query("SELECT DISTINCT e.resource_id FROM resource.executions e JOIN resource.resource_locations l USING(resource_id) WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND e.status IN ('queued','running')").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?;
         for row in ids {
             if let Err(error) = self.reconcile_execution(row.try_get("resource_id")?).await {
                 tracing::error!(
@@ -720,7 +740,7 @@ impl Worker {
     }
     async fn expire_artifacts(&self) -> Result<(), Error> {
         use artifact_store::ImmutableObjectStore;
-        let rows=sqlx::query("SELECT a.id,a.object_key,a.object_version FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND a.expires_at<=now() AND (a.state='ready' OR (a.state='expired' AND a.object_version IS NOT NULL)) LIMIT 20").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        let rows=sqlx::query("SELECT a.id,a.object_key,a.object_version FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND a.expires_at<=now() AND (a.state='ready' OR (a.state='expired' AND a.object_version IS NOT NULL)) LIMIT 20").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?;
         for row in rows {
             sqlx::query("UPDATE resource.artifacts SET state='expired' WHERE id=$1")
                 .bind(row.try_get::<Uuid, _>("id")?)
@@ -750,7 +770,7 @@ fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc
 
 impl Worker {
     async fn sync_operations(&self) -> Result<(), Error> {
-        let rows=sqlx::query("SELECT o.* FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.sync_pending ORDER BY o.created_at,o.operation_id LIMIT 50").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        let rows=sqlx::query("SELECT o.* FROM resource.operations o LEFT JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE (l.cluster_id=$1 OR l.resource_id IS NULL) AND o.sync_pending ORDER BY o.created_at,o.operation_id LIMIT 50").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
         for row in rows {
             let id: Uuid = row.try_get("operation_id")?;
             let status: String = row.try_get("status")?;

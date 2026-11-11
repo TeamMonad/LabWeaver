@@ -205,7 +205,17 @@ pub async fn run_cluster(
     stage: Stage,
     sender: mpsc::Sender<ProjectionUpdate>,
     stop: watch::Receiver<bool>,
+    project_scope: Option<Uuid>,
 ) {
+    let mut selector = format!(
+        "labweaver.io/stage={},labweaver.io/resource-id",
+        stage.as_str()
+    );
+    if let Some(project) = project_scope {
+        selector.push_str(",labweaver.io/project-id=");
+        let mut buffer = Uuid::encode_buffer();
+        selector.push_str(project.as_hyphenated().encode_lower(&mut buffer));
+    }
     futures_util::future::join_all(
         [
             ("apps/v1", "StatefulSet"),
@@ -219,7 +229,7 @@ pub async fn run_cluster(
             run_kind(
                 client.clone(),
                 cluster_id,
-                stage,
+                &selector,
                 version,
                 kind,
                 sender.clone(),
@@ -303,17 +313,13 @@ async fn watch_session(
 async fn run_kind(
     client: Client,
     cluster_id: Uuid,
-    stage: Stage,
+    selector: &str,
     version: &str,
     kind: &str,
     sender: mpsc::Sender<ProjectionUpdate>,
     mut stop: watch::Receiver<bool>,
 ) {
     let api = Api::all_with(client, &api_resource(version, kind));
-    let selector = format!(
-        "labweaver.io/stage={},labweaver.io/resource-id",
-        stage.as_str()
-    );
     let mut cache = WatchState::default();
     loop {
         if *stop.borrow() || sender.is_closed() {
@@ -324,7 +330,7 @@ async fn run_kind(
                 let _ = publish(&sender,cache.disconnected("observer stopped")).await;
                 return;
             },
-            result = watch_session(&api,cluster_id,version,kind,&selector,&mut cache,&sender) => result,
+            result = watch_session(&api,cluster_id,version,kind,selector,&mut cache,&sender) => result,
         };
         let reason = match result {
             Ok(()) => "watch disconnected".into(),

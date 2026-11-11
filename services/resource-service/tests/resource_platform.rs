@@ -254,10 +254,10 @@ struct RuntimeFixture {
     worker: tokio::task::JoinHandle<Result<(), resource_service::Error>>,
     supervisor: tokio_util::task::AbortOnDropHandle<Result<(), http_transport::HttpTransportError>>,
     _tls: tempfile::TempDir,
+    _staging: tempfile::TempDir,
 }
 impl RuntimeFixture {
     async fn new(pool: sqlx::PgPool) -> TestResult<Self> {
-        use auth::ServiceTokenVerifier;
         use std::sync::Arc;
         let (store, _, project, cluster) = fixture(pool.clone()).await?;
         let mut config: resource_service::settings::Config = serde_yaml::from_slice(
@@ -271,20 +271,7 @@ impl RuntimeFixture {
             task: supervisor,
             tls,
         } = start_supervisor(&config, pool).await?;
-        let services = ServiceTokenVerifier::discover(
-            ServiceAuthConfig::new(
-                &config.issuer,
-                "labweaver-resource".into(),
-                config.allowed_service_client_ids,
-                BTreeSet::from(["invoke".into()]),
-                config.jwt_algorithms,
-                600,
-                5,
-                TransportSecurityMode::Strict,
-            )?,
-            http.clone(),
-        )
-        .await?;
+        let services = fixture_resource_verifier(&mut config, http.clone()).await?;
         let tokens = test_tokens(
             &config.issuer,
             config.service_client_id,
@@ -300,6 +287,7 @@ impl RuntimeFixture {
             config.s3_secret_key_secret_ref,
         )
         .await?;
+        let staging = tempfile::tempdir_in(config.staging_directory)?;
         let worker = resource_service::worker::Worker {
             store: store.clone(),
             kube: kube.clone(),
@@ -307,6 +295,9 @@ impl RuntimeFixture {
             stage: config.stage,
             namespace: format!("lw-{}", config.stage.as_str()),
             holder: format!("verification-{}", Uuid::now_v7()),
+            lease_name: format!("test-resource-{}", Uuid::now_v7().simple()),
+            worker_service_account: "test-runner".into(),
+            project_scope: Some(project),
             facts: config.network,
             limits: config.project_limits,
             endpoints: config.platform_endpoints,
@@ -315,7 +306,7 @@ impl RuntimeFixture {
                 std::time::Duration::from_mins(5),
             ),
             artifacts,
-            staging: std::fs::canonicalize(config.staging_directory)?,
+            staging: std::fs::canonicalize(staging.path())?,
             outbound_http: http.clone(),
             outbound_tokens: tokens.clone(),
             supervisor_base: supervisor_base.clone(),
@@ -354,6 +345,7 @@ impl RuntimeFixture {
             worker,
             supervisor,
             _tls: tls,
+            _staging: staging,
         })
     }
     async fn call(
@@ -725,8 +717,12 @@ async fn start_supervisor(
         http.clone(),
     )
     .await?;
+    let directory = fixture_directory(&http, &config.issuer).await?;
     let router = supervisor_service::api::router(Arc::new(supervisor_service::api::ApiState {
         store: supervisor_service::store::Store { pool },
+        credential_keys: fixture_keys()?,
+        directory,
+        resource_service_client_id: config.service_client_id.clone(),
         callers: callers.clone(),
         services,
         interactive_clients: config.allowed_client_ids.clone(),
@@ -848,6 +844,65 @@ async fn test_tokens(
             "labweaver-supervisor".into(),
             BTreeSet::from(["invoke".into()]),
             30,
+            TransportSecurityMode::Strict,
+        )?,
+        http,
+    )
+    .await?)
+}
+
+fn fixture_keys() -> TestResult<auth::KeyRing> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut bytes);
+    Ok(auth::KeyRing::parse(
+        "test".into(),
+        &format!(
+            "test:{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        ),
+    )?)
+}
+async fn fixture_directory(
+    http: &reqwest::Client,
+    issuer: &str,
+) -> TestResult<supervisor_service::directory::Directory> {
+    let tokens = auth::ServiceTokenClient::discover(
+        auth::ServiceTokenClientConfig::new(
+            issuer,
+            std::env::var("LABWEAVER_TEST_DIRECTORY_CLIENT_ID")?,
+            protected(std::path::Path::new(&std::env::var(
+                "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
+            )?))?,
+            "realm-management".into(),
+            BTreeSet::new(),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    Ok(supervisor_service::directory::Directory {
+        http: http.clone(),
+        tokens,
+        admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+        issuer: issuer.into(),
+    })
+}
+
+async fn fixture_resource_verifier(
+    config: &mut resource_service::settings::Config,
+    http: reqwest::Client,
+) -> TestResult<auth::ServiceTokenVerifier> {
+    Ok(auth::ServiceTokenVerifier::discover(
+        ServiceAuthConfig::new(
+            &config.issuer,
+            "labweaver-resource".into(),
+            std::mem::take(&mut config.allowed_service_client_ids),
+            BTreeSet::from(["invoke".into()]),
+            std::mem::take(&mut config.jwt_algorithms),
+            600,
+            5,
             TransportSecurityMode::Strict,
         )?,
         http,

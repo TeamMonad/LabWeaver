@@ -35,6 +35,17 @@ macro_rules! route {
 }
 pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!(
+        "billingBindingsReadiness",
+        "get",
+        "/internal/v1/billing-bindings/readiness",
+        None,
+        "BillingBindings",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
         "searchDirectoryUsers",
         "get",
         "/api/v1/directory/users",
@@ -312,6 +323,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("PlatformOperation", PlatformOperation);
     register!("UserOperationEvent", UserOperationEvent);
     register!("UserOperationPage", Page<UserOperationEvent>);
+    register!("BillingBindings", crate::platform::BillingBindings);
     register!("DirectoryUser", crate::platform::DirectoryUser);
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
@@ -347,7 +359,12 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if route.if_match {
             parameters.push(json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"},"description":"Current business revision"}));
         }
-        if route.internal && route.id != "projectUserOperation" {
+        if route.internal
+            && !matches!(
+                route.id,
+                "projectUserOperation" | "billingBindingsReadiness"
+            )
+        {
             parameters.push(json!({"name":"X-Labweaver-Caller-Token","in":"header","required":true,"schema":{"type":"string"}}));
         }
         let response = if route.status == 204 {
@@ -398,6 +415,11 @@ fn normalize_boolean_schemas(schema: &mut Value) {
         }
         Value::Bool(false) => *schema = json!({"allOf":[{"type":"string"},{"type":"number"}]}),
         Value::Object(object) => {
+            // utoipa's schema model preserves enum but not JSON Schema const.
+            // Lower singleton constraints before its typed deserialize/serialize pass.
+            if let Some(constant) = object.remove("const") {
+                object.insert("enum".into(), json!([constant]));
+            }
             for (keyword, value) in object {
                 match keyword.as_str() {
                     "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
