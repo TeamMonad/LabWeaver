@@ -1,4 +1,4 @@
-//! FD-relative, no-symlink file access. This module runs only in the dropped-UID helper.
+//! FD-relative file access, only executed after dropping to UID1000.
 use crate::protocol::{Request, Result, reply};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -8,10 +8,8 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Component, Path};
-
 const WRITE_CAP: u64 = 1024 * 1024 * 1024;
 const TEXT_CAP: u64 = 1024 * 1024;
-
 fn components(path: &str) -> Result<Vec<&str>> {
     if Path::new(path)
         .components()
@@ -28,7 +26,7 @@ fn components(path: &str) -> Result<Vec<&str>> {
 }
 fn open_at(dir: &File, name: &str, flags: i32, mode: u32) -> Result<File> {
     let name = CString::new(name)?;
-    // SAFETY: dir owns a live fd; name is NUL terminated; return value checked before owning.
+    // SAFETY: live dirfd, NUL-terminated component, checked descriptor ownership.
     let fd = unsafe {
         libc::openat(
             dir.as_raw_fd(),
@@ -54,7 +52,6 @@ fn directory(parts: &[&str], create: bool) -> Result<File> {
     for part in parts {
         if create {
             let name = CString::new(*part)?;
-            // SAFETY: fd and name are valid, errors other than existing entry propagate.
             if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::EEXIST) {
@@ -66,7 +63,6 @@ fn directory(parts: &[&str], create: bool) -> Result<File> {
     }
     Ok(dir)
 }
-
 #[repr(C)]
 struct OpenHow {
     flags: u64,
@@ -83,7 +79,7 @@ fn confined_open(path: &str, is_dir: bool) -> Result<File> {
             Err("conflict: expected a file".into())
         };
     }
-    let relative = CString::new(parts.join("/"))?;
+    let name = CString::new(parts.join("/"))?;
     let flags = libc::O_RDONLY
         | libc::O_CLOEXEC
         | libc::O_NOFOLLOW
@@ -93,13 +89,13 @@ fn confined_open(path: &str, is_dir: bool) -> Result<File> {
         flags: flags as u64,
         mode: 0,
         resolve: 0x08 | 0x04,
-    }; // BENEATH | NO_SYMLINKS
-    // SAFETY: Linux openat2 ABI; no data is accessed before kernel resolution.
+    }; // BENEATH|NO_SYMLINKS
+    // SAFETY: Linux openat2 ABI, kernel resolves below the held root.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
             root.as_raw_fd(),
-            relative.as_ptr(),
+            name.as_ptr(),
             &how,
             std::mem::size_of::<OpenHow>(),
         )
@@ -114,7 +110,6 @@ fn confined_open(path: &str, is_dir: bool) -> Result<File> {
     ) {
         return Err(error.into());
     }
-    // Older kernels/runsc: each intermediate directory and the leaf is opened NOFOLLOW.
     let parent = directory(&parts[..parts.len() - 1], false)?;
     open_at(&parent, parts[parts.len() - 1], flags, 0)
 }
@@ -139,7 +134,6 @@ fn hash(file: &mut File) -> Result<String> {
 fn metadata(dir: &File, name: &str) -> Result<libc::stat> {
     let name = CString::new(name)?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: stat buffer is initialized by successful fstatat.
     if unsafe {
         libc::fstatat(
             dir.as_raw_fd(),
@@ -157,16 +151,15 @@ fn list(path: &str, cursor: Option<String>, limit: usize) -> Result<Value> {
     if !(1..=200).contains(&limit) {
         return Err("limit must be 1..200".into());
     }
+    use base64::Engine;
     let cursor = cursor
-        .map(|value| -> Result<String> {
-            use base64::Engine;
+        .map(|v| -> Result<String> {
             Ok(String::from_utf8(
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value)?,
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(v)?,
             )?)
         })
         .transpose()?;
     let dir = confined_open(path, true)?;
-    // dup fd ownership passes to fdopendir; closed by guard.
     let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error().into());
@@ -242,7 +235,6 @@ fn list(path: &str, cursor: Option<String>, limit: usize) -> Result<Value> {
     if more {
         entries.pop_last();
     }
-    use base64::Engine;
     let next = if more {
         entries
             .last_key_value()
@@ -252,7 +244,6 @@ fn list(path: &str, cursor: Option<String>, limit: usize) -> Result<Value> {
     };
     Ok(json!({"entries":entries.into_values().collect::<Vec<_>>(),"nextCursor":next}))
 }
-
 pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) -> Result<()> {
     match request {
         Request::FileList {
@@ -286,7 +277,6 @@ pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) 
                         output,
                         &json!({"ok":true,"result":{"path":path,"contentLength":size}}),
                     )?;
-                    // Framing is length-delimited even if a user grows the file concurrently.
                     let copied = io::copy(&mut file.take(size), output)?;
                     if copied != size {
                         return Err("file changed during read".into());
@@ -307,7 +297,6 @@ pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) 
             let parts = components(&path)?;
             let leaf = parts.last().ok_or("conflict: expected file path")?;
             let parent = directory(&parts[..parts.len() - 1], true)?;
-            // Serializes all cooperating upload/CAS transactions in this directory.
             if unsafe { libc::flock(parent.as_raw_fd(), libc::LOCK_EX) } != 0 {
                 return Err(io::Error::last_os_error().into());
             }
@@ -357,20 +346,19 @@ pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) 
                     return Err("upload exceeds contentLength".into());
                 }
                 file.sync_all()?;
-                // Reject a concurrent symlink/directory replacement before atomic rename.
                 if let Ok(stat) = metadata(&parent, leaf)
                     && stat.st_mode & libc::S_IFMT != libc::S_IFREG
                 {
                     return Err("conflict: target is not regular".into());
                 }
-                let temporary = CString::new(temporary.as_str())?;
-                let leaf = CString::new(*leaf)?;
+                let source = CString::new(temporary.as_str())?;
+                let target = CString::new(*leaf)?;
                 if unsafe {
                     libc::renameat(
                         parent.as_raw_fd(),
-                        temporary.as_ptr(),
+                        source.as_ptr(),
                         parent.as_raw_fd(),
-                        leaf.as_ptr(),
+                        target.as_ptr(),
                     )
                 } != 0
                 {
@@ -392,9 +380,7 @@ pub fn handle(request: Request, input: &mut impl Read, output: &mut impl Write) 
         _ => Err("invalid file operation".into()),
     }
 }
-
 pub fn cwd(path: &str) -> Result<File> {
-    // Absolute cwd is permitted only as a path-component descendant of /workspace.
     let relative = Path::new(path)
         .strip_prefix(crate::WORK)
         .map_err(|_| "path_outside_workspace: cwd")?;
