@@ -13,11 +13,22 @@ pub enum ProjectRole {
     Viewer,
 }
 
+/// Caller-specific role; platform administration is not a stored membership.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectiveProjectRole {
+    Owner,
+    Editor,
+    Viewer,
+    PlatformAdmin,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(rename = "PlatformProject")]
 pub struct Project {
     pub id: ProjectId,
+    pub effective_role: EffectiveProjectRole,
     pub name: String,
     pub description: Option<String>,
     pub billing_project_id: ProjectId,
@@ -203,4 +214,21 @@ pub const fn scope_status(visible: bool, action_allowed: bool) -> u16 {
     } else {
         200
     }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryUser {
+    pub issuer: String,
+    pub subject_id: String,
+    pub username: String,
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryQuery {
+    pub query: String,
 }

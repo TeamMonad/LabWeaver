@@ -35,6 +35,17 @@ macro_rules! route {
 }
 pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!(
+        "searchDirectoryUsers",
+        "get",
+        "/api/v1/directory/users",
+        None,
+        "DirectoryUserList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
         "listPlatformProjects",
         "get",
         "/api/v1/projects",
@@ -301,6 +312,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("PlatformOperation", PlatformOperation);
     register!("UserOperationEvent", UserOperationEvent);
     register!("UserOperationPage", Page<UserOperationEvent>);
+    register!("DirectoryUser", crate::platform::DirectoryUser);
+    register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProjectReference"] =
         serde_json::to_value(schema_for!(ProjectReference))?;
@@ -336,6 +349,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 json!({"name":"cursor","in":"query","required":false,"schema":{"type":"string"}}),
             );
             parameters.push(json!({"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}));
+        }
+        if route.id == "searchDirectoryUsers" {
+            parameters.push(json!({"name":"query","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":200},"description":"Realm user search; platform administrators or owners of a current project only. At most 50 results."}));
         }
         if route.method != "get" && route.id != "projectUserOperation" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));

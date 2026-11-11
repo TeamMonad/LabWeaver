@@ -313,3 +313,78 @@ async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResu
     })
     .await
 }
+
+#[tokio::test]
+async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
+    use contracts::sandbox::{SandboxListQuery, SandboxStatus};
+    support::run(|pool| async move {
+        let (a, ah) = caller().await?;
+        let a = Actor::from_caller(&a, None, &ah)?;
+        let (b, bh) = caller_from("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let b = Actor::from_caller(&b, None, &bh)?;
+        let (admin, h) = caller_from("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+        let admin = Actor::from_caller(&admin, None, &h)?;
+        assert!(admin.admin);
+        let store = Store { pool: pool.clone() };
+        let pa = project(&pool).await?;
+        let pb = project(&pool).await?;
+        let cluster = Uuid::now_v7();
+        let profile = profile();
+        let first = create(&store, &a, pa, cluster, "filter-a1", "a1", &profile).await?;
+        create(&store, &a, pa, cluster, "filter-a2", "a2", &profile).await?;
+        create(&store, &b, pb, cluster, "filter-b", "b1", &profile).await?;
+        assert_eq!(first.body["subjectId"], a.subject);
+        assert_eq!(first.body["issuer"], a.issuer);
+        let q = SandboxListQuery {
+            limit: Some(1),
+            subject_id: Some(a.subject.clone()),
+            ..Default::default()
+        };
+        let page = store.list(&a, &[pa], &q).await?;
+        assert_eq!(page.items.len(), 1);
+        let cursor = page.next_cursor.ok_or("missing keyset cursor")?;
+        let q = SandboxListQuery {
+            cursor: Some(cursor.clone()),
+            project_id: Some(pb),
+            ..q
+        };
+        assert!(store.list(&a, &[pa], &q).await?.items.is_empty());
+        let q = SandboxListQuery {
+            cursor: Some(cursor.clone()),
+            ..Default::default()
+        };
+        assert!(store.list(&a, &[], &q).await?.items.is_empty());
+        let q = SandboxListQuery {
+            subject_id: Some(b.subject.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            store
+                .list(&a, &[pa], &q)
+                .await
+                .err()
+                .ok_or("expected subject restriction")?
+                .status,
+            http::StatusCode::FORBIDDEN
+        );
+        let page = store.list(&admin, &[pa, pb], &q).await?;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].project_id, pb);
+        let q = SandboxListQuery {
+            project_id: Some(pa),
+            status: Some(SandboxStatus::Ready),
+            ..Default::default()
+        };
+        assert!(store.list(&admin, &[pa, pb], &q).await?.items.is_empty());
+        let id: Uuid = serde_json::from_value(first.body["sandboxId"].clone())?;
+        sqlx::query("UPDATE sandbox.sessions SET status='ready' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        let page = store.list(&admin, &[pa, pb], &q).await?;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].sandbox_id, id);
+        Ok(())
+    })
+    .await
+}

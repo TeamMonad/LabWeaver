@@ -136,6 +136,13 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             );
             parameters.push(json!({"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}));
         }
+        if id == "listSandboxes" {
+            parameters.push(
+                json!({"name":"projectId","in":"query","required":false,"schema":{"type":"string","format":"uuid"}}),
+            );
+            parameters.push(json!({"name":"status","in":"query","required":false,"schema":{"$ref":"#/components/schemas/SandboxStatus"}}));
+            parameters.push(json!({"name":"subjectId","in":"query","required":false,"schema":{"type":"string"},"description":"Only platform administrators may filter another subject; otherwise must equal the verified subject."}));
+        }
         if method != "get" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
@@ -191,6 +198,12 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                     }
                 }
             }
+        }
+        if suffix == "files" && method == "get" {
+            operation["responses"]["200"]["content"]["application/octet-stream"] =
+                json!({"schema":{"type":"string","format":"binary"}});
+            operation["responses"]["200"]["description"] =
+                json!("Directory/text JSON, or raw bytes when view=content");
         }
         if document["paths"][&target].is_null() {
             document["paths"][&target] = json!({});

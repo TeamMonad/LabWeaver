@@ -13,8 +13,8 @@ use axum::{
     routing::{get, post, put},
 };
 use contracts::platform::{
-    Consumer, ConsumerSettings, CreateConsumer, CreateProject, ListQuery, Page, PlatformOperation,
-    Project, ProjectMember, SetBillingProject, SetProjectMember, UpdateProject, UserOperationEvent,
+    Consumer, ConsumerSettings, CreateConsumer, CreateProject, ListQuery, Page, Project,
+    ProjectMember, SetBillingProject, SetProjectMember, UpdateProject, UserOperationEvent,
 };
 use http::{HeaderMap, StatusCode};
 use std::{collections::BTreeMap, sync::Arc};
@@ -23,6 +23,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
+    pub credential_keys: auth::KeyRing,
+    pub directory: crate::directory::Directory,
     pub callers: CallerTokenVerifier,
     pub services: ServiceTokenVerifier,
     pub interactive_clients: std::collections::BTreeSet<String>,
@@ -49,6 +51,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .route("/api/v1/projects/{id}/billing", put(set_billing))
         .route("/api/v1/projects/operations/{id}", get(get_operation))
+        .route("/api/v1/directory/users", get(directory_users))
         .route("/api/v1/user-operations", get(list_user_operations))
         .route(
             "/api/v1/admin/clients",
@@ -382,8 +385,17 @@ async fn get_operation(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(value): Path<Uuid>,
-) -> Result<Json<PlatformOperation>, Error> {
-    Ok(Json(s.store.get_operation(&a, id(value)?).await?))
+) -> Result<Response, Error> {
+    let operation = s
+        .store
+        .get_operation(&a, id(value)?, &s.credential_keys)
+        .await?;
+    let mut response = Json(operation).into_response();
+    response.headers_mut().insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 async fn list_clients(
     State(s): State<Arc<ApiState>>,
@@ -558,4 +570,13 @@ async fn current_consumer(
     let id = a.consumer_id.ok_or_else(Error::forbidden)?;
     let row=sqlx::query("SELECT * FROM platform.service_clients WHERE consumer_id=$1 AND enabled AND provisioning_state='ready'").bind(id).fetch_optional(&s.store.pool).await?.ok_or_else(Error::forbidden)?;
     Ok(Json(crate::store::consumer(&row)?))
+}
+
+async fn directory_users(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Query(q): Query<contracts::platform::DirectoryQuery>,
+) -> Result<Json<Vec<contracts::platform::DirectoryUser>>, Error> {
+    s.store.authorize_directory(&a).await?;
+    Ok(Json(s.directory.search(&q.query).await?))
 }

@@ -10,6 +10,9 @@ domains:
       - id: 1
         file: platform/0001_baseline.sql
         sha256: 58a2dcd231354ac83dcd7338d304a01861b315ae0ef15b383c2a01c8f971c66f
+      - id: 2
+        file: platform/0002_credential_delivery.sql
+        sha256: 9294344d971478614d10fed52f43d072244fadbf2fb7faaf262b4b50593fe202
   - name: resource
     migrations:
       - id: 1
