@@ -28,6 +28,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config: Config =
         serde_yaml::from_slice(&std::fs::read(std::env::var("LABWEAVER_GATEWAY_CONFIG")?)?)?;
     config.validate()?;
+    if config.web.upstream.scheme() == "http" {
+        tracing::warn!(
+            "Static web upstream uses explicit in-cluster plain HTTP; credentials are never forwarded"
+        );
+    }
+    let web_http = config.web.client()?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (callers, provider, tokens) = discover_identity(&config, &http, &ca).await?;
@@ -63,6 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready_pool = pool.clone();
     let cleanup_pool = pool.clone();
     let application = router(Arc::new(State {
+        web_http,
         config,
         pool,
         keys,

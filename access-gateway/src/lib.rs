@@ -24,6 +24,7 @@ pub struct State {
     pub callers: CallerTokenVerifier,
     pub tokens: ServiceTokenClient,
     pub http: reqwest::Client,
+    pub web_http: reqwest::Client,
     pub ws_tls: Arc<rustls::ClientConfig>,
 }
 
