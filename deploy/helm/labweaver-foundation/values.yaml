@@ -2,6 +2,7 @@ stage: dev
 postgres:
   enabled: true
   instances: 1
+  owner: lw_provisioner
   image: ""
   storageClass: local-path
   size: 20Gi

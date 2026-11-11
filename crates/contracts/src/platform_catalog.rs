@@ -289,7 +289,7 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     ),
 ];
 
-/// Overwrites replaced Supervisor routes rather than publishing two meanings.
+/// Registers Supervisor DTOs and routes on the requested security surface.
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! register {
         ($name:literal,$type:ty) => {
@@ -321,18 +321,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         ["code"] = json!({"type":"string","description":"Stable platform field diagnostic"});
     document["components"]["schemas"]["ProblemDetails"]["properties"]["references"] =
         json!({"type":"array","items":{"$ref":"#/components/schemas/ProjectReference"}});
-    if !internal {
-        for path in [
-            "/api/v1/projects/{projectId}",
-            "/api/v1/projects/{projectId}/members",
-            "/api/v1/projects/{projectId}/members/{actorId}",
-            "/api/v1/projects/{projectId}/archive",
-        ] {
-            if let Some(paths) = document["paths"].as_object_mut() {
-                paths.remove(path);
-            }
-        }
-    }
     for route in PLATFORM_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {

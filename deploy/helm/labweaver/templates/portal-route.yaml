@@ -1,16 +1,8 @@
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TLSRoute
 metadata: {name: portal}
 spec:
-  parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: https}]
+  parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: "portal-{{ .Values.stage }}"}]
   hostnames: [{{ .Values.portalHostname | quote }}]
   rules:
-    - matches:
-        - {path: {type: PathPrefix, value: /api}}
-        - {path: {type: PathPrefix, value: /auth}}
-        - {path: {type: PathPrefix, value: /connect}}
-        - {path: {type: PathPrefix, value: /mcp}}
-        - {path: {type: PathPrefix, value: /.well-known}}
-      backendRefs: [{name: access-gateway, port: 8443}]
-    - matches: [{path: {type: PathPrefix, value: /}}]
-      backendRefs: [{name: web, port: 8080}]
+    - backendRefs: [{name: access-gateway, port: 8443}]

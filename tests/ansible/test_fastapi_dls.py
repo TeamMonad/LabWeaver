@@ -19,7 +19,7 @@ except (ImportError, ModuleNotFoundError):
     Templar = None
 
 
-from test_deployment_install_modes import INSTALLATION
+INSTALLATION = "00000000-0000-4000-8000-000000000001"
 
 
 ROOT = Path(__file__).resolve().parents[2]

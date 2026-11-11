@@ -4,6 +4,7 @@ replicas: 1
 workerReplicas: 1
 portalHostname: dev.labweaver.2018wzh.top
 runtimeBaseHostname: dev.runtime.labweaver.2018wzh.top
+gatewayTlsSecretName: access-gateway-public-tls
 issuer: https://keycloak.labweaver.2018wzh.top/realms/lw-dev
 postgres: {enabled: true, instances: 1, storageClass: local-path, size: 20Gi}
 minio: {enabled: true, storageClass: nfs-rwx, size: 100Gi}

@@ -8,7 +8,21 @@
 ## 受保护输入
 
 在集成工作树根执行。先安装 `deploy/ansible/requirements.yml` 中的 collection，
-本机需要 Rust、Docker/Buildx、Helm、kubectl、Ansible、Python3 + PyYAML/Jinja2、SSH。
+本机需要 Rust、Docker/Buildx、Skopeo、Helm、kubectl、Ansible、Python3 + PyYAML/Jinja2、SSH。
+运行 bootstrap 的 Python 同时需要 Kubernetes client（沿用锁文件中的 34.1.0 版本）；
+节点保持 Ubuntu 22.04/Python 3.10，playbook 只补 distro `python3-toml`，不升级节点 Python/OS。
+Registry bootstrap 的登录/上游小镜像复制/本地 digest 回拉使用 daemonless Skopeo，
+凭据仍写受保护 `docker/config.json`，再由三个真实 CRI 各自按 digest 拉取。
+不为修复 Docker daemon 的历史代理设置而重启 Docker 或影响其保留工作负载。
+实际 CRI 拉取也需绕过历史代理。仅追加 Harbor hostname 到原 NO_PROXY/no_proxy，
+分别写 `/etc/systemd/system/{containerd,crio}.service.d/zz-labweaver-v3-registry-proxy.conf`，
+从独立 `/etc/labweaver/<cri>-registry-proxy.env` 最后载入 NO_PROXY/no_proxy，避免原
+EnvironmentFile 覆盖 Environment=。既有代理文件/其他 bypass 项保持原样。
+按 `.97 → .158 → .63` 串行激活；控制面另用 `99-labweaver-v3-killmode.conf`
+将 CRI-O 的 KillMode 设为 process，保留所有原代理/其他 bypass 项。每次重启前后
+记录 Cilium/CSI pod UID 与 container ID；.63 还比较四个控制面容器 ID 和三个保留
+宿主服务 active 状态。两分钟内必须 readyz 成功且节点 Ready，身份变化或超时即停，
+不继续后续节点。完整前后记录在受保护 `cri-restarts.json`，无配置变化则不重启。
 版本真源为 `deploy/versions.lock.yml`。不要把生产密钥、生成密码或管理 kubeconfig
 放入构建上下文。所有秘密输入/输出均在仓库外 `0700` 目录、`0600` 文件中。
 
@@ -17,6 +31,7 @@ export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-cluster
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export KUBECONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/admin.conf
 export LABWEAVER_ANSIBLE_INVENTORY=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-hosts.yaml
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}49.52.27.63,49.52.27.97,49.52.27.158,127.0.0.1,localhost,.svc,.cluster.local,.labweaver.2018wzh.top,10.0.0.0/8"
 export LABWEAVER_BOOTSTRAP_VARS=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-bootstrap.yaml
 export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 ```
@@ -57,17 +72,26 @@ cargo xtask cluster bootstrap --stage dev
 1. 校验私有输入、kube-system UID、权威 cleanup receipt、API `/readyz`、三个 Ready
    节点和 Cilium/CoreDNS/cert-manager。旧业务 Namespace 或 `lw-env-*` 仍存在就停止。
    只建立当前 stage Namespace 及共享 `lw-ingress/lw-registry/lw-identity/lw-monitoring`。
+   随后仅对既有 Cilium 1.19.8 release 执行 `helm upgrade --reuse-values`，增加
+   `policyCIDRMatchMode: [nodes]`；滚动 agent 并探测全部节点间健康连接，失败恢复原值。
+   RuntimeClass 保留 UID/handler，scheduling 只选择实际验证 handler 的两 worker 标签。
 2. 从唯一版本锁校验 CNPG 和 kube-prometheus-stack **93.1.1** chart SHA-256，安装
    一次共享 operator/真实 Prometheus 指标栈。监控镜像也按 lock digest 固定，未使用 latest。
+   `lw-monitoring` 是唯一允许 hostNetwork/hostPath 的新基础设施 Namespace，以运行
+   upstream node-exporter；业务/项目 Namespace 仍 enforce baseline。CRD 先按 UID
+   接管/标记再由 Helm 跳过独立 crds 目录安装，失败重跑不会留下无主的新 CRD。
+   Prometheus admission webhook 证书使用保留的 cert-manager 签发/注入 CA，不再运行
+   chart 的 certgen Helm hooks；首次先就绪 operator，再启用触发 webhook 的规则。
+   所有实际镜像按各 upstream chart 的 sha/digest 字段格式固定。
 3. 在 `.97` 对 PCI `0000:af:00.0`、`10de:1db5`、仅含该 GPU 的 IOMMU 组10及无
    compute 进程进行核验，再只绑定该设备至 vfio-pci。不同组、伴随设备、活跃进程或
    意外驱动立即停止，不重启、不卸载全机 NVIDIA 驱动、不停止模型服务。
-4. `82-public-ingress.yml` 在 **lw-ingress** 建 DNS-01 证书和 Cilium Gateway。
-   复用保留监听器的 UID，更新转发目标并移除其旧 installation-id 门禁；不重建监听器。
-   DNS/TLS 凭据缺失不回退自签/HTTP。证书覆盖门户以及三个独立 runtime wildcard。
+4. `82-public-ingress.yml` 在 **lw-ingress** 建 Cilium Gateway、公共 DNS 和 HTTP→HTTPS
+   redirect。复用保留监听器的 UID，更新转发目标并移除旧 installation-id 门禁；
+   不重建监听器。DNS/TLS 凭据缺失不回退自签/HTTP。
 5. `95-harbor.yml` 以 foundation 的真实条件 Harbor 子 chart 在 **lw-registry** 安装
    Harbor，归档及全部组件镜像均复用版本锁。registry/trivy 使用 nfs-rwx，DB/redis
-   使用 local-path；生成独立管理员和 robot。Gateway 到 Harbor 的 TLS 同样校验 SAN/CA。
+   使用 local-path；生成独立管理员和 robot。
 6. `.97/.158` 只安装锁定 runsc/shim、添加具体 handler/registry config_path，不更换
    containerd、不修改默认 runtime/CNI。将同一 Harbor CA 和 robot 分发到两 worker
    `hosts.toml` 及 `.63` CRI-O `registries.conf.d/certs.d` 和合并的 auth 文件，不覆盖其他
@@ -76,6 +100,26 @@ cargo xtask cluster bootstrap --stage dev
    PostgreSQL/S3、独立 realm/client、初始管理员及凭据。生产不创建两普通用户、测试
    consumer 或 CREATEDB 账号；dev/test 先创建验证用户和 client，两个业务 consumer
    必须在业务服务部署后由 Supervisor API 创建，不预造 client 后让 Supervisor 强行接管。
+
+   **执行时批准的入口偏差（2026-11-11）**：保留的 Cilium 1.19.8 不支持
+   BackendTLSPolicy，不能将创建该对象视为已经启用上游 TLS。所有 443 入口
+   使用同一个 Gateway 上的 SNI TLS passthrough listeners + TLSRoute；Harbor/
+   Keycloak 在自身 Namespace 用 DNS-01 签发各自公共 hostname 的证书并自行终止 TLS。
+   每 stage **一张** `Certificate/access-gateway-public` 覆盖 portal host、runtime
+   wildcard 和 bare runtime base，由 bootstrap 签发到 `access-gateway-public-tls`。
+   profile 的 `gatewayTlsSecretName` 将同一 cert/key 挂到 access-gateway `/run/tls`；
+   现有 single-cert TLS server 即可服务三种 SAN，不需要多证书 SNI resolver。
+   `portal-<stage>`、`runtime-<stage>`、`runtime-base-<stage>` listeners 通过 TLSRoute
+   直达 access-gateway:8443；业务 chart 不再创建 HTTPRoute / BackendTLSPolicy。
+   :80 只允许同 Namespace 的 redirect route，不转发业务明文。原无效共享路由按 UID
+   清理；不升级 Cilium、不安装第二 ingress、不关闭 CA/SAN 校验。
+
+   **bootstrap 验收边界**：主代理明确批准不建临时 Terminate listener。本包证明
+   stage Certificate Ready、全部 SAN/DNS 正确；业务镜像未部署时 portal:443
+   没有 TLS 终点，其 HTTPS/页面验收标为 `pending_business_apply`，不是 404/TLS
+   已通过。Harbor/Keycloak 的真实公开 TLS、OIDC/registry 链仍须在 bootstrap 通过。
+   业务 chart 已用 dev/test/prod 三 profile 实际 `helm template` 渲染，镜像仅为
+   render-only 固定测试输入，没有部署或构建业务镜像。
 8. stage worker 的 RBAC 与 ValidatingAdmissionPolicy 先于 worker 授权安装；namespaced
    计算权限仅以项目 RoleBinding 授予，集群写入按 SA、`lw-{stage}-*` 名字、stage 标签
    及 oldObject/newObject 双向限制。DELETE 不因 object=null 绕过；唯一可创建的
@@ -83,10 +127,27 @@ cargo xtask cluster bootstrap --stage dev
 9. 校验 OIDC discovery 的精确 issuer，真实登录 Harbor、推送测试镜像并取得 digest，
    本机和三个实际 CRI 都按该 digest 拉取。全部成功才写 `.tmp/cluster/<stage>/bootstrap.json`。
    Bootstrap 不构建或运行新业务镜像。
+   dev/test 同时执行真实双 worker gVisor/Pod 连接探针、worker SA 的跨 stage
+   Namespace create/delete 与 RoleBinding 负例、own-stage 正例，以及 cAdvisor CPU
+   样本、TLS wildcard、CREATEDB 和 VFIO/allocatable 检查；临时对象使用 UID
+   precondition 回收。生产 bootstrap 不运行这些可变更的 dev/test 验收探针。
+
+受保护目录的 `identities-<stage>.json` 保存首次 realm/client/user ID 和凭据摘要，
+后续 bootstrap 必须保持一致；不重建用户/密码、不轮换已有 robot/client secret。
+`acceptance-<stage>.json`、`s3-bucket-<stage>.json` 和 Cilium 连接回执是机器证据；
+失败的 subprocess 输出/异常只写同目录 `failure-<action>.json` /
+`exception-<action>.json`，终端只显示 Ansible task 名，不输出 Secret。
 
 共享组件有新建和保留对象 UID 接管路径；没有归属证据的同名对象会失败，不捏造
 installation-id。旧系统角色/playbook 中仍被基础设施维护消费者引用的配置清单保留，
 它们不是 v3 业务部署入口，不得用旧 `site.yml`/wipe/playbook 恢复已清退业务。
+
+Web 的功能开关由 profile/apply 的 `features: sandbox|full` 生成 `web-runtime-config`
+ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`，内容为
+`{"features":"sandbox"}` 或 `{"features":"full"}`。Deployment 以该 JSON 摘要触发
+滚动更新；nginx 对此精确路径使用 JSON/no-store，缺文件返回 404，绝不 SPA fallback。
+当前 `--suite web` 只在集群 runner 执行 `pnpm --dir web test`（Vitest）；独立真实
+浏览器 suite 尚待接入，不调用已删除的 `test:e2e:live` 或旧 user_acceptance harness。
 
 ## Build / apply / promote
 

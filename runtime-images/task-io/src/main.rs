@@ -79,6 +79,55 @@ async fn qemu_info(path: &str, format: &str) -> Result<(), Error> {
     }
     Ok(())
 }
+async fn run_command(root: &str, command: &[&str]) -> Result<i32, Error> {
+    // Ordinary task command, never trusted grading. The pod runs this
+    // wrapper and its child as UID1000. Protected grading uses lw-runtime.
+    // This mode is exclusively a container PID1; never signal a host
+    // process namespace when invoked as a local CLI command.
+    if nix::unistd::getpid().as_raw() != 1 {
+        return Err(invalid());
+    }
+    let mut child = tokio::process::Command::new(command[0])
+        .args(&command[1..])
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let status = child.wait().await?;
+    let code = status.code().unwrap_or(1);
+    // PID1 adopts detached descendants too, including setsid children.
+    // No other container shares this process namespace.
+    let everyone = nix::unistd::Pid::from_raw(-1);
+    let _ = nix::sys::signal::kill(everyone, nix::sys::signal::Signal::SIGTERM);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match nix::sys::wait::waitpid(everyone, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
+            Err(nix::errno::Errno::ECHILD) => break,
+            Ok(nix::sys::wait::WaitStatus::StillAlive) => {
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = nix::sys::signal::kill(everyone, nix::sys::signal::Signal::SIGKILL);
+                }
+                if tokio::time::Instant::now() >= deadline + std::time::Duration::from_secs(5) {
+                    return Err(invalid());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Ok(_) => {}
+            Err(_) => return Err(invalid()),
+        }
+    }
+    let marker = Completion {
+        version: "1".into(),
+        exit_code: code,
+        completed_at: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)?,
+    };
+    let root = Path::new(root);
+    let temporary = root.join(".lw-complete.partial");
+    tokio::fs::write(&temporary, serde_json::to_vec(&marker)?).await?;
+    tokio::fs::rename(temporary, root.join(".lw-grader-complete.json")).await?;
+    Ok(code)
+}
+
 async fn run() -> Result<i32, Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -138,57 +187,8 @@ async fn run() -> Result<i32, Error> {
                 tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await?;
             }
         }
-        ["run", root, "--", argv @ ..] if !argv.is_empty() => {
-            // Ordinary task command, never trusted grading. The pod runs this
-            // wrapper and its child as UID1000. Protected grading uses lw-runtime.
-            // This mode is exclusively a container PID1; never signal a host
-            // process namespace when invoked as a local CLI command.
-            if nix::unistd::getpid().as_raw() != 1 {
-                return Err(invalid());
-            }
-            let mut child = tokio::process::Command::new(argv[0])
-                .args(&argv[1..])
-                .process_group(0)
-                .kill_on_drop(true)
-                .spawn()?;
-            let status = child.wait().await?;
-            let code = status.code().unwrap_or(1);
-            // PID1 adopts detached descendants too, including setsid children.
-            // No other container shares this process namespace.
-            let everyone = nix::unistd::Pid::from_raw(-1);
-            let _ = nix::sys::signal::kill(everyone, nix::sys::signal::Signal::SIGTERM);
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                match nix::sys::wait::waitpid(everyone, Some(nix::sys::wait::WaitPidFlag::WNOHANG))
-                {
-                    Err(nix::errno::Errno::ECHILD) => break,
-                    Ok(nix::sys::wait::WaitStatus::StillAlive) => {
-                        if tokio::time::Instant::now() >= deadline {
-                            let _ =
-                                nix::sys::signal::kill(everyone, nix::sys::signal::Signal::SIGKILL);
-                        }
-                        if tokio::time::Instant::now()
-                            >= deadline + std::time::Duration::from_secs(5)
-                        {
-                            return Err(invalid());
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-                    Ok(_) => {}
-                    Err(_) => return Err(invalid()),
-                }
-            }
-            let marker = Completion {
-                version: "1".into(),
-                exit_code: code,
-                completed_at: time::OffsetDateTime::now_utc()
-                    .format(&time::format_description::well_known::Rfc3339)?,
-            };
-            let root = Path::new(root);
-            let temporary = root.join(".lw-complete.partial");
-            tokio::fs::write(&temporary, serde_json::to_vec(&marker)?).await?;
-            tokio::fs::rename(temporary, root.join(".lw-grader-complete.json")).await?;
-            return Ok(code);
+        ["run", root, "--", command @ ..] if !command.is_empty() => {
+            return run_command(root, command).await;
         }
         _ => return Err(invalid()),
     }
@@ -196,12 +196,11 @@ async fn run() -> Result<i32, Error> {
 }
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    if let Ok(code) = run().await {
+        ExitCode::from(u8::try_from(code).unwrap_or(1))
+    } else {
         // reqwest errors may contain signed URLs. Never print them.
-        Err(_) => {
-            eprintln!("task_io_failed: transfer, integrity, disk or completion protocol failed");
-            ExitCode::FAILURE
-        }
+        eprintln!("task_io_failed: transfer, integrity, disk or completion protocol failed");
+        ExitCode::FAILURE
     }
 }

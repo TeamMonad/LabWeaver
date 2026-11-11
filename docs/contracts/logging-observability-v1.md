@@ -34,11 +34,9 @@ a handler. A missing request ID is a UUIDv7. A missing trace context is a valid
 locally generated W3C context. Invalid supplied values return RFC 9457 JSON with
 HTTP 400 and a stable diagnostic; they are never silently replaced.
 
-The validated headers are copied to downstream HTTP requests. The CloudEvent
-envelope carries the trace identity through Outbox and NATS. JetStream events
-also record the stream, durable consumer, catalogued subject, message identity,
-and delivery attempt. Worker and provider fences preserve the same trace
-identity through claim, stage, retry, fence, terminal, and cleanup decisions.
+Validated headers are propagated to downstream HTTP requests. Durable operation
+records retain attribution and trace identity across continuation, restart and
+cleanup decisions; logs are not a second operation or business-event ledger.
 No tracing exporter is enabled by this contract.
 
 ## Levels and ownership
@@ -70,7 +68,6 @@ field or diagnostic when more fault-localization information is required.
 
 ## Acceptance boundary
 
-Local tests validate schema conformance, INFO/DEBUG separation, W3C extraction,
-header propagation, invalid-header rejection, UUIDv7 request IDs, provider and
-worker trace continuity, and protected-value absence. Connected evidence is
-owned by Sprint 3 acceptance Issue #126 and is not inferred from local logs.
+Telemetry tests protect schema conformance, INFO/DEBUG separation, W3C extraction,
+header propagation, invalid-header rejection, UUIDv7 request IDs and protected-value
+absence. Real service/worker traces require the corresponding cluster suite.

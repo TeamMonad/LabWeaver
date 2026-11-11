@@ -5,9 +5,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Ubuntu 22.04 retains Python 3.10.
+    import toml as tomllib
 
 HOST = 'harbor.labweaver.2018wzh.top'
 action = sys.argv[1]
@@ -25,7 +29,40 @@ def write(path, content, mode=0o600):
     temporary.replace(path)
     return True
 
-if action in ('runtime', 'verify-runtime'):
+def registry_proxy(service):
+    configured = dict(item.split('=', 1) for item in shlex.split(subprocess.check_output(['systemctl', 'show', service, '--property=Environment', '--value'], text=True)) if '=' in item)
+    pid = subprocess.check_output(['systemctl', 'show', service, '--property=MainPID', '--value'], text=True).strip()
+    running = dict(item.split('=', 1) for item in Path('/proc/' + pid + '/environ').read_text().split('\0') if '=' in item)
+    lines = []
+    activate = False
+    for key in ('NO_PROXY', 'no_proxy'):
+        previous = configured.get(key, running.get(key, ''))
+        value = previous if HOST in previous.split(',') else previous + (',' if previous else '') + HOST
+        lines.append(key + '=' + json.dumps(value))
+        activate |= HOST not in running.get(key, '').split(',')
+    environment_file = '/etc/labweaver/' + service + '-registry-proxy.env'
+    changed = write(environment_file, '\n'.join(lines) + '\n', 0o644)
+    changed |= write('/etc/systemd/system/' + service + '.service.d/zz-labweaver-v3-registry-proxy.conf', '[Service]\nEnvironmentFile=' + environment_file + '\n', 0o644)
+    old = Path('/etc/systemd/system/' + service + '.service.d/99-labweaver-v3-registry-proxy.conf')
+    if old.exists():
+        if not old.read_text().startswith('[Service]\nEnvironment='):
+            raise SystemExit('STOP: prior bootstrap proxy drop-in was externally changed')
+        old.unlink()
+        changed = True
+    if service == 'crio':
+        changed |= write('/etc/systemd/system/crio.service.d/99-labweaver-v3-killmode.conf', '[Service]\nKillMode=process\n', 0o644)
+    return changed or activate
+
+if action == 'verify-registry-proxy':
+    service = sys.argv[2]
+    if service not in ('crio', 'containerd'):
+        raise SystemExit('unsupported CRI service')
+    pid = subprocess.check_output(['systemctl', 'show', service, '--property=MainPID', '--value'], text=True).strip()
+    active = dict(item.split('=', 1) for item in Path('/proc/' + pid + '/environ').read_text().split('\0') if '=' in item)
+    if not all(HOST in active.get(key, '').split(',') for key in ('NO_PROXY', 'no_proxy')):
+        raise SystemExit('STOP: active CRI environment still lacks the Harbor bypass')
+    print(json.dumps({key: active[key] for key in ('NO_PROXY', 'no_proxy')}))
+elif action in ('runtime', 'verify-runtime'):
     config_file = Path('/etc/containerd/config.toml')
     effective = tomllib.loads(subprocess.check_output(['containerd', 'config', 'dump'], text=True))
     if effective.get('version') != 4:
@@ -66,18 +103,20 @@ else:
     robot = json.loads(Path('/var/tmp/lw-v3-registry.json').read_text())
     auth = base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()
     ca = Path('/var/tmp/lw-v3-harbor-ca.crt').read_text()
+    changed = registry_proxy('containerd' if action == 'containerd-registry' else 'crio')
     if action == 'containerd-registry':
         directory = Path('/etc/containerd/certs.d') / HOST
-        write(directory / 'ca.crt', ca, 0o644)
-        write(directory / 'hosts.toml', 'server = "https://' + HOST + '"\n[host."https://' + HOST + '"]\ncapabilities = ["pull", "resolve"]\nca = "' + str(directory / 'ca.crt') + '"\n[host."https://' + HOST + '".header]\nauthorization = ["Basic ' + auth + '"]\n')
+        changed |= write(directory / 'ca.crt', ca, 0o644)
+        changed |= write(directory / 'hosts.toml', 'server = "https://' + HOST + '"\n[host."https://' + HOST + '"]\ncapabilities = ["pull", "resolve"]\nca = "' + str(directory / 'ca.crt') + '"\n[host."https://' + HOST + '".header]\nauthorization = ["Basic ' + auth + '"]\n')
     elif action == 'crio-registry':
-        write('/etc/containers/certs.d/' + HOST + '/ca.crt', ca, 0o644)
-        write('/etc/containers/registries.conf.d/99-labweaver-v3.conf', '[[registry]]\nlocation = "' + HOST + '"\ninsecure = false\n', 0o644)
+        changed |= write('/etc/containers/certs.d/' + HOST + '/ca.crt', ca, 0o644)
+        changed |= write('/etc/containers/registries.conf.d/99-labweaver-v3.conf', '[[registry]]\nlocation = "' + HOST + '"\ninsecure = false\n', 0o644)
         effective = tomllib.loads(subprocess.check_output(['crio', 'config'], text=True))
         current = effective.get('crio', {}).get('image', {}).get('global_auth_file') or '/var/lib/kubelet/config.json'
         existing = json.loads(Path(current).read_text()) if Path(current).is_file() else {}
         existing.setdefault('auths', {})[HOST] = {'auth': auth}
-        write('/etc/crio/labweaver-auth.json', json.dumps(existing))
-        write('/etc/crio/crio.conf.d/99-labweaver-v3-registry.conf', '[crio.image]\nglobal_auth_file = "/etc/crio/labweaver-auth.json"\n', 0o644)
+        changed |= write('/etc/crio/labweaver-auth.json', json.dumps(existing))
+        changed |= write('/etc/crio/crio.conf.d/99-labweaver-v3-registry.conf', '[crio.image]\nglobal_auth_file = "/etc/crio/labweaver-auth.json"\n', 0o644)
     else:
         raise SystemExit('unsupported node configuration action')
+    print('changed' if changed else 'unchanged')
