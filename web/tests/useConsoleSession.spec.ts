@@ -1,29 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { useConsoleSession } from '@/composables/useConsoleSession'
 import { createMockConsoleSocketFactory } from './consoleSocketMock'
-import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
-import type { ConsoleSocketHandlers } from '@/console/socket'
+import type { ConsoleSocketFactory, ConsoleSocketHandlers } from '@/console/socket'
 
-function makeCapability(overrides: Partial<ConsoleCapabilitySchema> = {}): ConsoleCapabilitySchema {
-  return {
-    id: 'cap-1',
-    accessGrantId: 'grant-1',
-    accessGrantRevision: 3,
-    environmentClass: 'experiment',
-    environmentId: 'env-1',
-    environmentRevision: 5,
-    kind: 'xterm',
-    connectionLocator: '/connect/console/session-1',
-    websocketSubprotocol: 'labweaver.console.xterm.v1',
-    issuedAt: '2026-07-16T08:00:00.000Z',
-    expiresAt: '2026-07-16T08:00:30.000Z',
-    leaseFence: null,
-    ...overrides,
-  }
-}
+const TARGET = { connectUrl: '/connect/terminals/0198f3a4-0000-7000-8000-000000000001' }
 
-function factoryThat(states: Array<[Parameters<ConsoleSocketHandlers['onStateChange']>[0], string?]>) {
-  return (_locator: string, _subprotocol: string, handlers: ConsoleSocketHandlers) => {
+function factoryThat(states: Array<[Parameters<ConsoleSocketHandlers['onStateChange']>[0], string?]>): ConsoleSocketFactory {
+  return (_locator, _subprotocol, handlers) => {
     queueMicrotask(() => {
       for (const [state, code] of states) handlers.onStateChange(state, code)
     })
@@ -40,29 +23,50 @@ describe('useConsoleSession', () => {
     const session = useConsoleSession()
     const received: string[] = []
     session.onData((d) => { if (typeof d === 'string') received.push(d) })
-    await session.connect(makeCapability(), createMockConsoleSocketFactory())
-    expect(session.status).toBe('open')
+    await session.connect(TARGET, createMockConsoleSocketFactory())
     await new Promise((r) => setTimeout(r, 0))
+    expect(session.status).toBe('open')
     expect(received.join('')).toContain('LabWeaver mock console')
+  })
+
+  it('opens the Gateway connect location without a subprotocol for terminals', async () => {
+    const session = useConsoleSession()
+    const opened: Array<[string, string | undefined]> = []
+    await session.connect(TARGET, (locator, subprotocol, handlers) => {
+      opened.push([locator, subprotocol])
+      return factoryThat([])(locator, subprotocol, handlers)
+    })
+    expect(opened).toEqual([[TARGET.connectUrl, undefined]])
   })
 
   it('maps closed-with-denied to denied status', async () => {
     const session = useConsoleSession()
-    await session.connect(makeCapability(), factoryThat([['closed', 'CONSOLE_DENIED']]))
+    await session.connect(TARGET, factoryThat([['closed', 'CONSOLE_DENIED']]))
+    await new Promise((r) => setTimeout(r, 0))
     expect(session.status).toBe('denied')
   })
 
   it('maps closed-with-expired to expired status', async () => {
     const session = useConsoleSession()
-    await session.connect(makeCapability(), factoryThat([['closed', 'CONSOLE_EXPIRED']]))
+    await session.connect(TARGET, factoryThat([['closed', 'CONSOLE_EXPIRED']]))
+    await new Promise((r) => setTimeout(r, 0))
     expect(session.status).toBe('expired')
   })
 
   it('maps socket error to error status with diagnostic', async () => {
     const session = useConsoleSession()
-    await session.connect(makeCapability(), factoryThat([['error', 'CONSOLE_UPSTREAM_UNAVAILABLE']]))
+    await session.connect(TARGET, factoryThat([['error', 'CONSOLE_UPSTREAM_UNAVAILABLE']]))
+    await new Promise((r) => setTimeout(r, 0))
     expect(session.status).toBe('error')
     expect(session.diagnostic?.code).toBe('CONSOLE_UPSTREAM_UNAVAILABLE')
+  })
+
+  it('ignores events of a socket it already replaced', async () => {
+    const session = useConsoleSession()
+    await session.connect(TARGET, factoryThat([['closed', 'CONSOLE_DENIED']]))
+    await session.connect(TARGET, factoryThat([['open']]))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(session.status).toBe('open')
   })
 })
 
@@ -70,7 +74,7 @@ describe('createMockConsoleSocketFactory', () => {
   it('echoes input like a minimal shell', async () => {
     const factory = createMockConsoleSocketFactory()
     const received: string[] = []
-    const socket = factory('/x', 'proto', {
+    const socket = factory('/x', undefined, {
       onStateChange: () => {},
       onData: (d) => { if (typeof d === 'string') received.push(d) },
     })
