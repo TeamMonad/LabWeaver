@@ -4,7 +4,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::Sha256Digest;
-use sqlx::{PgPool, Row};
+use sqlx::{Executor, Postgres, Row};
 
 use crate::{CatalogDomain, PersistenceError};
 
@@ -139,13 +139,19 @@ pub struct SchemaVerifier;
 
 impl SchemaVerifier {
     /// Classifies the live history against one catalog domain.
-    pub async fn classify(pool: &PgPool, expected: &CatalogDomain) -> SchemaStatus {
+    ///
+    /// Accepts a pool or an existing connection. Callers holding a connection
+    /// (for example, an advisory lock) should reuse it to avoid acquiring another.
+    pub async fn classify<'e, E>(executor: E, expected: &CatalogDomain) -> SchemaStatus
+    where
+        E: Executor<'e, Database = Postgres>,
+    {
         let query = format!(
             "SELECT migration_id, sha256, outcome FROM {}.schema_migrations ORDER BY migration_id",
             expected.name.schema()
         );
         let rows = match sqlx::query(sqlx::AssertSqlSafe(&*query))
-            .fetch_all(pool)
+            .fetch_all(executor)
             .await
         {
             Ok(rows) => rows,
@@ -192,11 +198,14 @@ impl SchemaVerifier {
     }
 
     /// Returns an error when a live schema is not ready.
-    pub async fn require_ready(
-        pool: &PgPool,
+    pub async fn require_ready<'e, E>(
+        executor: E,
         expected: &CatalogDomain,
-    ) -> Result<(), PersistenceError> {
-        let status = Self::classify(pool, expected).await;
+    ) -> Result<(), PersistenceError>
+    where
+        E: Executor<'e, Database = Postgres>,
+    {
+        let status = Self::classify(executor, expected).await;
         if status == SchemaStatus::Ready {
             Ok(())
         } else {
