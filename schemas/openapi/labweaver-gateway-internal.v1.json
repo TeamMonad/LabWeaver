@@ -148,6 +148,58 @@
       "AuthorizationDecisionRequest": {
         "$ref": "../contracts/v1/authorization-decision-request.schema.json"
       },
+      "BillingBinding": {
+        "additionalProperties": false,
+        "description": "Authoritative payer binding, served only to the Resource service identity.",
+        "properties": {
+          "billingProjectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sourceKind": {
+            "$ref": "#/components/schemas/BillingBindingKind"
+          }
+        },
+        "required": [
+          "sourceKind",
+          "sourceId",
+          "billingProjectId",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "BillingBindingKind": {
+        "enum": [
+          "consumer",
+          "project",
+          "course"
+        ],
+        "type": "string"
+      },
+      "BillingBindings": {
+        "additionalProperties": false,
+        "description": "Complete snapshot, not a boolean supplied by an administrator request.",
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BillingBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "BillingBindings",
+        "type": "object"
+      },
       "CancelExecution": {
         "additionalProperties": false,
         "properties": {
@@ -3573,6 +3625,82 @@
         ],
         "x-labweaver-errors": [
           "LW_MODEL_INPUT_AUTHORIZATION_DENIED"
+        ]
+      }
+    },
+    "/internal/v1/billing-bindings": {
+      "get": {
+        "operationId": "experimentBillingBindings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingBindings"
+                }
+              }
+            },
+            "description": "Actual course payer bindings; only the Resource service identity may read"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Experiment"
+        ]
+      }
+    },
+    "/internal/v1/billing-bindings/readiness": {
+      "get": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "billingBindingsReadiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingBindings"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "serviceJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
         ]
       }
     },

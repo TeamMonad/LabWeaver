@@ -35,6 +35,17 @@ macro_rules! route {
 }
 pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!(
+        "billingBindingsReadiness",
+        "get",
+        "/internal/v1/billing-bindings/readiness",
+        None,
+        "BillingBindings",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
         "listPlatformProjects",
         "get",
         "/api/v1/projects",
@@ -301,6 +312,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("PlatformOperation", PlatformOperation);
     register!("UserOperationEvent", UserOperationEvent);
     register!("UserOperationPage", Page<UserOperationEvent>);
+    register!("BillingBindings", crate::platform::BillingBindings);
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProjectReference"] =
         serde_json::to_value(schema_for!(ProjectReference))?;
@@ -343,7 +355,12 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if route.if_match {
             parameters.push(json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"},"description":"Current business revision"}));
         }
-        if route.internal && route.id != "projectUserOperation" {
+        if route.internal
+            && !matches!(
+                route.id,
+                "projectUserOperation" | "billingBindingsReadiness"
+            )
+        {
             parameters.push(json!({"name":"X-Labweaver-Caller-Token","in":"header","required":true,"schema":{"type":"string"}}));
         }
         let response = if route.status == 204 {

@@ -297,6 +297,8 @@ pub const EXPERIMENT_ROUTES: &[Route] = &[
 
 pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     if internal {
+        register::<crate::platform::BillingBindings>(doc, "BillingBindings")?;
+        doc["paths"]["/internal/v1/billing-bindings"] = json!({"get":{"operationId":"experimentBillingBindings","tags":["Experiment"],"security":[{"serviceJwt":[]}],"responses":{"200":{"description":"Actual course payer bindings; only the Resource service identity may read","content":{"application/json":{"schema":{"$ref":"#/components/schemas/BillingBindings"}}}},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"}}}});
         return Ok(());
     }
     macro_rules! reg {

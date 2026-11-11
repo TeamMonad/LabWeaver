@@ -1,6 +1,7 @@
 //! Resource authority: durable operations, Kubernetes projection and runtime data plane.
 #![allow(missing_docs, clippy::missing_errors_doc)]
 pub mod api;
+pub mod billing;
 pub mod container;
 pub mod controllers;
 pub mod data;
