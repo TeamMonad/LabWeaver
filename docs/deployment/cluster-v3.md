@@ -155,7 +155,7 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
 cargo xtask cluster build --stage dev
 cargo xtask cluster apply --stage dev --features sandbox
 cargo xtask cluster promote --from dev --to test --features sandbox
-cargo xtask cluster promote --from test --to prod --features full
+cargo xtask cluster promote --from test --to prod --features sandbox
 ```
 
 `cluster build` 默认 `--features sandbox`，只构建 V0 的九个镜像（Resource API/worker
@@ -255,15 +255,28 @@ Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页
 cargo xtask cluster smoke --stage prod
 ```
 
-先通过真实管理员业务 API 为专属 verification 项目/服务身份配置最小权限和少量
-Credits，并把其实际 ID/短期 token 获取凭据保存到 `lw-smoke-auth/auth.json`：
-`{issuer,clientId,clientSecret,verificationProjectId,smokeOnly:true,profile?,clusterId?,caFile?}`。
-不能发明项目 UUID、写 principal 或给普通脚本生产管理员凭据；缺该真实前提则拒绝运行。
+operator 先通过真实管理员业务 API 创建专属计费项目 `lw-prod-smoke`，并配置最小
+权限与少量 Credits。随后调用 `POST /api/v1/admin/clients` 创建专用 smoke consumer：
+`allowedProfiles:["python-data"]`、`maxActiveSandboxes:1`、`canDelegateSubject:false`，
+`billingProjectId` 必须为刚创建的 `lw-prod-smoke` 项目的真实 ID；`defaultClusterId`
+从真实已注册集群选取，`allowedTenants` 仅允许该 client 自身的 tenant，`enabled:true`。
+跟随返回的 `statusUrl` 等待成功，从一次性凭据响应或指定的 0600 保护回执取得真实
+`consumerId/clientId/clientSecret`。管理员凭据不能交给 canary Job。
 
-canary 仅此项目：OIDC discovery/token、创建一个 Sandbox、执行生成一个文件、发布并
-按稳定认证路径下载/核对 SHA-256、finally 删除并读回 deleted。它不列出/清理其他项目，
-不改节点/配额/组件、不做故障注入；跨域 S3 presign 跳转移除 Authorization，禁止 HTTP
-降级。账务仍由真实业务服务记录，不绕过费率/余额规则。
+将以下记录写入 **lw-prod** 的 Secret `lw-smoke-auth` 的 `auth.json`：
+`{issuer,clientId,clientSecret,consumerId,smokeOnly:true,profile?,clusterId?,caFile?}`。
+issuer 必须为生产 realm；秘密只在保护文件/Secret 中转，不输出、不进 Git。
+不能发明 consumer/project UUID、写 principal 或用已有管理员 client 代替 smoke
+consumer；缺少真实前提时拒绝运行。此处 `lw-prod-smoke` 是付款项目，不是 consumer
+会话所在的技术项目，所以创建 Sandbox 时**不传 projectId**。
+
+canary 使用该 consumer 的 client_credentials 取得短期 token，由 Supervisor 解析
+它的唯一技术项目。首次创建响应必须属于记录中的 `consumerId`；随后所有 Sandbox
+观察（包括删除回读）都检查相同 consumer 和首次返回的 `projectId`，发现范围漂移
+立即失败且不继续修改该对象。仅创建一个 Sandbox、执行生成一个文件、发布并按
+稳定认证路径下载/核对 SHA-256，finally 删除并读回 deleted。它不列出/清理其他
+consumer/项目，不改节点/配额/组件、不做故障注入；跨域 S3 presign 跳转移除
+Authorization，禁止 HTTP 降级。账务归专属付款项目，仍真实记账，不绕过费率/余额。
 
 ## 容量和未验收边界
 
