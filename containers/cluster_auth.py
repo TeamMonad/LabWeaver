@@ -17,7 +17,7 @@ def verification_environment():
     issuer = 'https://keycloak.labweaver.2018wzh.top/realms/lw-' + stage
     if auth['issuer'] != issuer:
         raise ValueError('verification realm mismatch')
-    ca = auth.get('caFile', '/etc/ssl/certs/ca-certificates.crt')
+    ca = os.environ.get('LABWEAVER_TEST_CA_FILE', auth.get('caFile', '/etc/ssl/certs/ca-certificates.crt'))
     context = ssl.create_default_context(cafile=ca)
     def fetch(url, body=None):
         if not url.startswith(issuer + '/'):
@@ -30,13 +30,33 @@ def verification_environment():
         raise ValueError('OIDC discovery issuer mismatch')
     client = auth['passwordClient']
     with tempfile.TemporaryDirectory(prefix='lw-oidc-') as directory:
-        env = {'LABWEAVER_TEST_OIDC_ISSUER': issuer, 'LABWEAVER_TEST_CA_FILE': ca, 'LABWEAVER_TEST_ALLOWED_CLIENT_IDS': client['clientId'], 'LABWEAVER_TEST_SERVICE_CLIENT_IDS': ','.join(auth['serviceClientIds'])}
-        for key, user in [('USER_A', auth['users'][0]), ('USER_B', auth['users'][1]), ('ADMIN', auth['admin'])]:
-            value = fetch(discovery['token_endpoint'], {'grant_type': 'password', 'client_id': client['clientId'], 'client_secret': client['clientSecret'], 'username': user['username'], 'password': user['password']})
-            token = value['access_token']
+        def token_file(key, value):
             path = Path(directory) / (key.lower() + '.token')
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                stream.write(token)
-            env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = str(path)
+                stream.write(value)
+            return str(path)
+        env = {'LABWEAVER_TEST_OIDC_ISSUER': issuer, 'LABWEAVER_TEST_CA_FILE': ca, 'LABWEAVER_TEST_ALLOWED_CLIENT_IDS': client['clientId'], 'LABWEAVER_TEST_SERVICE_CLIENT_IDS': ','.join(auth['serviceClientIds'])}
+        for key, user in [('USER_A', auth['users'][0]), ('USER_B', auth['users'][1]), ('ADMIN', auth['admin'])]:
+            value = fetch(discovery['token_endpoint'], {'grant_type': 'password', 'client_id': client['clientId'], 'client_secret': client['clientSecret'], 'username': user['username'], 'password': user['password']})
+            env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
+        for index, consumer in enumerate(auth['consumers']):
+            key = 'CONSUMER_' + ('A' if index == 0 else 'B')
+            value = fetch(discovery['token_endpoint'], {'grant_type': 'client_credentials', 'client_id': consumer['clientId'], 'client_secret': consumer['clientSecret'], 'audience': 'labweaver-api'})
+            env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
+        if os.environ.get('LABWEAVER_TEST_RESOURCE_CONFIG'):
+            for key, client_id, secret_file, audience in [
+                ('SUPERVISOR_SERVICE', 'labweaver-resource', '/etc/labweaver/service-client-secret', 'labweaver-supervisor'),
+                ('SANDBOX_SERVICE', 'labweaver-sandbox', '/etc/labweaver/sandbox-client-secret', 'labweaver-resource'),
+            ]:
+                value = fetch(discovery['token_endpoint'], {'grant_type': 'client_credentials', 'client_id': client_id, 'client_secret': Path(secret_file).read_text().strip(), 'audience': audience})
+                env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
+            env.update({
+                'LABWEAVER_TEST_SUPERVISOR_BASE': 'https://supervisor-service.lw-' + stage + '.svc:8443/',
+                'LABWEAVER_TEST_DIRECTORY_CLIENT_ID': 'labweaver-supervisor-directory',
+                'LABWEAVER_TEST_DIRECTORY_SECRET_FILE': '/etc/labweaver/directory-client-secret',
+                'LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE': 'https://keycloak.labweaver.2018wzh.top/admin/realms/lw-' + stage + '/',
+                'LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID': 'labweaver-supervisor-admin',
+                'LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE': '/etc/labweaver/keycloak-admin-client-secret',
+            })
         yield env

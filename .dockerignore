@@ -8,6 +8,7 @@
 !containers/**
 !crates/**
 !migrations/**
+!schemas/**
 !services/**
 !vendor/**
 !web/**

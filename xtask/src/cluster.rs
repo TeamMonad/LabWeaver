@@ -652,7 +652,7 @@ fn job(
     } else {
         Vec::<Value>::new()
     };
-    let definition = json!({
+    let mut definition = json!({
         "apiVersion":"batch/v1", "kind":"Job",
         "metadata":{"name":name,"namespace":stage.namespace(),"labels":{"labweaver.io/stage":stage.name(),"labweaver.io/verification":"true"}},
         "spec":{"backoffLimit":0,"activeDeadlineSeconds":deadline,"ttlSecondsAfterFinished":86400,"template":{
@@ -668,6 +668,38 @@ fn job(
             }
         }}
     });
+    if kind != "migration" && kind != "web" && !smoke {
+        let spec = &mut definition["spec"]["template"]["spec"];
+        if kind != "contracts" {
+            spec["serviceAccountName"] = json!("resource-worker");
+        }
+        spec["initContainers"] = json!([{
+            "name":"configuration", "image":manifest.images["resource-service"],
+            "command":["/usr/local/bin/lw-config-install"],
+            "securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},
+            "volumeMounts":[{"name":"configuration-source","mountPath":"/run/config-source","readOnly":true},{"name":"configuration","mountPath":"/etc/labweaver"}]
+        }]);
+        spec["volumes"].as_array_mut().unwrap().extend([
+            json!({"name":"configuration-source","secret":{"secretName":"verification-configuration","defaultMode":288}}),
+            json!({"name":"configuration","emptyDir":{"medium":"Memory"}}),
+            json!({"name":"tls","secret":{"secretName":"resource-service-tls","defaultMode":288}}),
+            json!({"name":"kubernetes-identity","projected":{"defaultMode":288,"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}},{"configMap":{"name":"kube-root-ca.crt","items":[{"key":"ca.crt","path":"ca.crt"}]}}]}}),
+        ]);
+        let runner = &mut spec["containers"][0];
+        runner["volumeMounts"].as_array_mut().unwrap().extend([
+            json!({"name":"configuration","mountPath":"/etc/labweaver","readOnly":true}),
+            json!({"name":"tls","mountPath":"/run/tls","readOnly":true}),
+            json!({"name":"kubernetes-identity","mountPath":"/run/kubernetes","readOnly":true}),
+        ]);
+        for (key, value) in [
+            ("LABWEAVER_TEST_RESOURCE_CONFIG", "/etc/labweaver/config.yaml".to_owned()),
+            ("LABWEAVER_TEST_KUBECONFIG", "/etc/labweaver/kubeconfig".to_owned()),
+            ("LABWEAVER_TEST_CA_FILE", "/etc/labweaver/ca.pem".to_owned()),
+            ("LABWEAVER_TEST_RESOURCE_BASE_URL", format!("https://resource-service.{}.svc:8443/", stage.namespace())),
+        ] {
+            runner["env"].as_array_mut().unwrap().push(json!({"name":key,"value":value}));
+        }
+    }
     let mut create = kube(root)?;
     create.args(["create", "-f", "-"]);
     stdin_json(create, &definition)?;

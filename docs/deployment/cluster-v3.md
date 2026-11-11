@@ -268,3 +268,18 @@ profile 的 5GiB 等 PVC 数值是**申请容量，非 NFS 硬上限**。共享�
 写入耗尽，需在 UI/容量观测中如实显示。缺 Prometheus 样本为 unavailable，不造零。
 `.158` NFS 与单控制面/同站点仍有单点；本包没有备份恢复验收、第二真实集群、MIG 或
 厂商授权 vGPU 验收。固定 images/charts 的语法通过不等于真实拉取、登录或业务成功。
+
+## dev 实际 suite / CLI 验收输入
+
+Rust contracts suite 同时包含 Supervisor 的真实身份/凭据行为测试。非 Web suite
+从 dev/test 专属 `verification-configuration` Secret 经相同 init helper 得到
+0600 配置、服务凭据和 CA，使用真实 Keycloak 临时 user/consumer/service token。
+Resource 真实 Kubernetes 测试使用现有本 stage `resource-worker` SA 与自动续转
+投影 token，仍受相同 stage VAP/RBAC；不会将 operator 管理 kubeconfig 给测试 Job。
+每个用例结束删除自己的 CREATEDB 数据库，runner 最后输出实际 passed/failed 和失败
+test name，返回首个真实非零退出码，不因第一个失败而伪称后续用例已通过。
+
+手动 CLI 验收可运行 `deploy/cluster-cli-verify.py --lw <built lw path> --output
+<protected evidence.json>`。仅接受 dev portal 和受保护的真实 consumer 凭据文件；
+两轮 CSV/PNG/ZIP、exit7、timeout、忽略 TERM 后取消均通过 `lw` 实际请求执行，
+保存 sandbox/execution/artifact ID、SHA-256 和真实删除回读，不使用业务 Mock。

@@ -19,7 +19,7 @@ if suite == 'web':
     subprocess.run(['pnpm', '--dir', 'web', 'test'], cwd=ROOT, check=True)
     raise SystemExit(0)
 packages = {
-    'contracts': {'contracts', 'auth', 'persistence'},
+    'contracts': {'contracts', 'auth', 'persistence', 'supervisor-service'},
     'sandbox': {'sandbox-service', 'resource-service'},
     'workspace': {'workspace-service', 'resource-service'},
     'experiment': {'experiment-service', 'resource-service'},
@@ -38,6 +38,7 @@ identity = sql('SELECT rolcreatedb AND NOT rolsuper AND NOT rolcreaterole AND NO
 if identity != 't':
     raise SystemExit('test database login must have CREATEDB, not superuser/CREATEROLE/replication')
 inventory = json.loads((ROOT / 'containers/test-inventory.json').read_text())
+Path('/tmp/artifact-staging').mkdir(mode=0o700, exist_ok=True)
 count = 0
 failures = []
 exit_code = 0

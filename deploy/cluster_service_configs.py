@@ -39,7 +39,7 @@ def render(root, stage, private, config, get, kubectl, save):
     if stage != 'prod':
         interactive.append('labweaver-verification')
     stage_ca = base64.b64decode(get('secret', 'stage-ca', ns)['data']['tls.crt']).decode()
-    trust = Path('/etc/ssl/certs/ca-certificates.crt').read_text() + '\n' + stage_ca
+    trust = Path('/etc/ssl/certs/ca-certificates.crt').read_text() + '\n' + stage_ca + '\n' + get('configmap', 'kube-root-ca.crt', ns)['data']['ca.crt']
     kubeadm = yaml.safe_load(get('configmap', 'kubeadm-config', 'kube-system')['data']['ClusterConfiguration'])
     cilium = get('configmap', 'cilium-config', 'kube-system')['data']
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
@@ -78,4 +78,11 @@ def render(root, stage, private, config, get, kubectl, save):
         path = private / (service + '-' + stage + '-config.json')
         save(path, files)
         sources[service] = files
+    if stage != 'prod':
+        sources['verification'] = {
+            **sources['resource-service'],
+            'directory-client-secret': sources['supervisor-service']['directory-client-secret'],
+            'keycloak-admin-client-secret': clients['labweaver-supervisor-admin'],
+            'sandbox-client-secret': clients['labweaver-sandbox'],
+        }
     return sources
