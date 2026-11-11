@@ -415,7 +415,7 @@ impl MigrationCoordinator {
             .bind(lock_b)
             .execute(&mut *connection)
             .await?;
-        let status = SchemaVerifier::classify(pool, catalog).await;
+        let status = SchemaVerifier::classify(&mut *connection, catalog).await;
         if !matches!(status, SchemaStatus::Ready | SchemaStatus::Behind) {
             return Err(PersistenceError::IdentityMismatch(
                 status
