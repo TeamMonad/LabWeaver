@@ -14,7 +14,7 @@ pub use sha256::{Sha256Digest, Sha256Error, cursor_key_id};
 pub use catalog::{CatalogDomain, CatalogMigration, MigrationCatalog};
 pub use coordinator::{
     DomainMigrationReport, MigrationCoordinator, MigrationIdentity, MigrationReport,
-    MigrationReportEnvelope,
+    MigrationReportEnvelope, ResolutionReport,
 };
 pub use schema::{Domain, SchemaStatus, SchemaVerifier};
 

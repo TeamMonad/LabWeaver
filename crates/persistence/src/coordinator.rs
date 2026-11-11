@@ -155,6 +155,28 @@ impl MigrationReportEnvelope {
     }
 }
 
+/// Audit record for an explicitly reviewed failed release attempt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolutionReport {
+    /// Original failed attempt identity.
+    pub attempt_id: String,
+    /// Original release identity.
+    pub release_id: String,
+    /// Original source commit, never replaced with the resolving build.
+    pub git_commit: String,
+    /// Original immutable build digest.
+    pub build_digest: String,
+    /// Diagnostic recorded by the failed attempt.
+    pub diagnostic: Option<String>,
+    /// Operator's explicit review reason.
+    pub reason: String,
+    /// Resolving migration Job identity.
+    pub resolved_by: String,
+    /// Observed schema status for every catalog domain.
+    pub domain_statuses: BTreeMap<Domain, String>,
+}
+
 /// Controlled release coordinator with explicit, identity-isolated pools.
 pub struct MigrationCoordinator {
     coordinator: PgPool,
@@ -288,6 +310,132 @@ impl MigrationCoordinator {
             .execute(&mut *coordinator)
             .await?;
         Ok(envelope)
+    }
+
+    /// Resolves only the latest unresolved failure after checking every domain.
+    ///
+    /// This never repairs schemas or rewrites the failed attempt's provenance.
+    /// Retain the returned JSON audit record in the migration Job log.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the acquired coordinator connection starts a fresh transaction"
+    )]
+    pub async fn resolve_failed_attempt(
+        &self,
+        catalog: &MigrationCatalog,
+        attempt_id: &str,
+        reason: &str,
+    ) -> Result<ResolutionReport, PersistenceError> {
+        validate_resolution_request(attempt_id, reason)?;
+        let mut coordinator = self.coordinator.acquire().await?;
+        require_connection_identity(&mut coordinator, "lw_release_coordinator", "platform_meta")
+            .await?;
+        let mut transaction = coordinator.begin().await?;
+        let (global_a, global_b) =
+            lock_keys(&self.identity.cluster_uuid, "labweaver:migration-release");
+        // Same release lock as apply; transaction scope releases it on every exit.
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(global_a)
+            .bind(global_b)
+            .execute(&mut *transaction)
+            .await?;
+        let attempt = sqlx::query(
+            "SELECT release_id, git_commit, build_digest, diagnostic, state, resolved_at IS NOT NULL AS resolved \
+             FROM platform_meta.release_attempts WHERE attempt_id = $1 FOR UPDATE",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| PersistenceError::Configuration("resolution attempt does not exist".to_owned()))?;
+        if attempt.try_get::<String, _>("state")? != "failed" {
+            return Err(PersistenceError::ReleaseBlocked(
+                "resolution requires a failed attempt".to_owned(),
+            ));
+        }
+        if attempt.try_get::<bool, _>("resolved")? {
+            return Err(PersistenceError::ReleaseBlocked(
+                "attempt is already resolved".to_owned(),
+            ));
+        }
+        let latest: Option<String> = sqlx::query_scalar(
+            "SELECT attempt_id FROM platform_meta.release_attempts \
+             WHERE state = 'failed' AND resolved_at IS NULL \
+             ORDER BY started_at DESC, attempt_id DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if latest.as_deref() != Some(attempt_id) {
+            return Err(PersistenceError::ReleaseBlocked(
+                "only the most recent unresolved failed attempt can be resolved".to_owned(),
+            ));
+        }
+        let domain_statuses = self.resolution_domain_statuses(catalog).await?;
+        let report = ResolutionReport {
+            attempt_id: attempt_id.to_owned(),
+            release_id: attempt.try_get("release_id")?,
+            git_commit: attempt.try_get("git_commit")?,
+            build_digest: attempt.try_get("build_digest")?,
+            diagnostic: attempt.try_get("diagnostic")?,
+            reason: reason.to_owned(),
+            resolved_by: self.identity.job_id.clone(),
+            domain_statuses,
+        };
+        let updated = sqlx::query(
+            "UPDATE platform_meta.release_attempts SET resolved_at = now() \
+             WHERE attempt_id = $1 AND state = 'failed' AND resolved_at IS NULL",
+        )
+        .bind(attempt_id)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(PersistenceError::ReleaseBlocked(
+                "failed attempt changed before resolution".to_owned(),
+            ));
+        }
+        transaction.commit().await?;
+        Ok(report)
+    }
+
+    async fn resolution_domain_statuses(
+        &self,
+        catalog: &MigrationCatalog,
+    ) -> Result<BTreeMap<Domain, String>, PersistenceError> {
+        let mut statuses = BTreeMap::new();
+        let mut refusal = None;
+        for domain in &catalog.domains {
+            let pool = self.domains.get(&domain.name).ok_or_else(|| {
+                PersistenceError::Configuration(format!("missing {} Migration pool", domain.name))
+            })?;
+            let status = match pool.acquire().await {
+                Ok(mut connection) => {
+                    require_connection_identity(
+                        &mut connection,
+                        domain.name.migration_role(),
+                        domain.name.schema(),
+                    )
+                    .await?;
+                    SchemaVerifier::classify(&mut *connection, domain).await
+                }
+                Err(_) => SchemaStatus::Unavailable,
+            };
+            let status_name = match status {
+                SchemaStatus::Ready => "ready",
+                SchemaStatus::Behind => "behind",
+                SchemaStatus::Missing => "missing",
+                _ => {
+                    let diagnostic = status.diagnostic_code().unwrap_or("DB_SCHEMA_UNKNOWN");
+                    refusal.get_or_insert_with(|| {
+                        PersistenceError::ReleaseBlocked(format!("{}: {diagnostic}", domain.name))
+                    });
+                    diagnostic
+                }
+            };
+            statuses.insert(domain.name, status_name.to_owned());
+        }
+        if let Some(error) = refusal {
+            return Err(error);
+        }
+        Ok(statuses)
     }
 
     async fn prepare_attempt(
@@ -513,6 +661,25 @@ async fn require_connection_identity(
     Ok(())
 }
 
+fn validate_resolution_request(attempt_id: &str, reason: &str) -> Result<(), PersistenceError> {
+    if attempt_id.is_empty()
+        || attempt_id.trim() != attempt_id
+        || attempt_id.len() > 256
+        || attempt_id.chars().any(char::is_control)
+    {
+        return Err(PersistenceError::Configuration(
+            "resolution attempt ID must be non-empty, trimmed, printable and at most 256 bytes"
+                .to_owned(),
+        ));
+    }
+    if reason.is_empty() || reason.trim() != reason || reason.chars().count() > 500 {
+        return Err(PersistenceError::Configuration(
+            "resolution reason must be non-empty, trimmed and at most 500 characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn lock_keys(cluster_uuid: &str, purpose: &str) -> (i32, i32) {
     let mut digest = Sha256::new();
     digest.update(cluster_uuid.as_bytes());
@@ -528,6 +695,32 @@ fn lock_keys(cluster_uuid: &str, purpose: &str) -> (i32, i32) {
 mod tests {
     use super::{MigrationIdentity, MigrationReport, MigrationReportEnvelope};
     use crate::{Sha256Digest, Sha256Error};
+
+    #[test]
+    fn resolution_request_validation() -> Result<(), crate::PersistenceError> {
+        super::validate_resolution_request("attempt", "Reviewed schema state")?;
+        super::validate_resolution_request("attempt", &"界".repeat(500))?;
+        for reason in ["", " ", " leading", "trailing ", &"x".repeat(501)] {
+            assert!(matches!(
+                super::validate_resolution_request("attempt", reason),
+                Err(crate::PersistenceError::Configuration(_))
+            ));
+        }
+        for attempt in [
+            "",
+            " ",
+            " leading",
+            "trailing ",
+            "bad\nidentity",
+            &"x".repeat(257),
+        ] {
+            assert!(matches!(
+                super::validate_resolution_request(attempt, "reviewed"),
+                Err(crate::PersistenceError::Configuration(_))
+            ));
+        }
+        Ok(())
+    }
 
     #[test]
     fn report_hash_excludes_the_envelope() -> Result<(), Box<dyn std::error::Error>> {
