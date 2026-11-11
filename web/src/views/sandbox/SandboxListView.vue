@@ -5,7 +5,10 @@
       <p>在当前项目中创建一个隔离的 Python 数据处理环境，上传文件、运行命令并发布产物。</p>
     </header>
 
-    <section class="md-card create-card" aria-labelledby="sandbox-create-title">
+    <section v-if="!canWrite" class="md-card create-card" aria-label="只读">
+      <p class="form-note" data-testid="sandbox-readonly">你在当前项目中是 viewer，只能查看会话和下载有权访问的文件，不能创建会话或运行命令。</p>
+    </section>
+    <section v-else class="md-card create-card" aria-labelledby="sandbox-create-title">
       <h2 id="sandbox-create-title">新建会话</h2>
       <AsyncStateView :state="profiles" empty-text="没有可用的规格。请联系平台管理员。" @retry="loadProfiles">
         <template #success="{ data }">
@@ -92,7 +95,7 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
-import { SANDBOX_STATUS_LABEL, formatSeconds } from '@/utils/sandbox'
+import { SANDBOX_STATUS_LABEL, formatSeconds, roleCanWrite } from '@/utils/sandbox'
 import { prepareSandboxCreate, readPendingCreate, settleSandboxCreate } from '@/utils/sandboxCommands'
 
 const router = useRouter()
@@ -100,6 +103,7 @@ const auth = useAuth()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const actorId = computed(() => actorIdFromProfile(auth.user.value?.profile))
+const canWrite = computed(() => roleCanWrite(projects.selectedProject?.effectiveRole))
 
 const profiles = ref<AsyncState<SandboxProfile[]>>({ kind: 'idle' })
 const sandboxes = ref<AsyncState<Sandbox[]>>({ kind: 'idle' })
@@ -140,21 +144,24 @@ async function loadProfiles() {
   }
 }
 
+function pageOf(project: string, cursor: string | undefined) {
+  return listSandboxes({ query: { projectId: project, limit: 50, ...(cursor ? { cursor } : {}) } })
+}
+
 let listGeneration = 0
 async function loadSandboxes() {
   const generation = ++listGeneration
   const project = projectId.value
+  if (!project) return
   seenCursors.clear()
   nextCursor.value = null
   loadMoreDiagnostic.value = null
   sandboxes.value = { kind: 'loading', message: '加载会话…' }
   try {
-    // The list covers every project the account can read; this page shows the current project.
-    const page = await readCursorPage((cursor) => listSandboxes({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seenCursors)
+    const page = await readCursorPage((cursor) => pageOf(project, cursor), undefined, seenCursors)
     if (generation !== listGeneration) return
-    const items = page.items.filter((sandbox) => sandbox.projectId === project)
     nextCursor.value = page.nextCursor
-    sandboxes.value = items.length > 0 ? { kind: 'success', data: items } : page.nextCursor ? { kind: 'success', data: [] } : { kind: 'empty' }
+    sandboxes.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
   } catch (error) {
     if (generation !== listGeneration) return
     sandboxes.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_LIST_FAILED', '加载会话失败。') }
@@ -164,17 +171,16 @@ async function loadSandboxes() {
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = sandboxes.value
-  if (!cursor || loadingMore.value || loaded.kind !== 'success') return
+  const project = projectId.value
+  if (!cursor || !project || loadingMore.value || loaded.kind !== 'success') return
   const generation = listGeneration
   loadingMore.value = true
   loadMoreDiagnostic.value = null
   try {
-    const page = await readCursorPage((next) => listSandboxes({ query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seenCursors)
+    const page = await readCursorPage((next) => pageOf(project, next), cursor, seenCursors)
     if (generation !== listGeneration) return
-    const known = new Set(loaded.data.map((sandbox) => sandbox.sandboxId))
-    const fresh = page.items.filter((sandbox) => sandbox.projectId === projectId.value && !known.has(sandbox.sandboxId))
     nextCursor.value = page.nextCursor
-    sandboxes.value = { kind: 'success', data: [...loaded.data, ...fresh] }
+    sandboxes.value = { kind: 'success', data: [...loaded.data, ...page.items] }
   } catch (error) {
     if (generation === listGeneration) loadMoreDiagnostic.value = diagnosticFromError(error, 'SANDBOX_LIST_MORE_FAILED', '加载更多会话失败。')
   } finally {
@@ -239,7 +245,7 @@ watch([projectId, actorId], ([project, actor]) => {
   retrying.value = Boolean(project && actor && readPendingCreate(actor, project))
   if (project) void loadSandboxes()
 }, { immediate: true })
-void loadProfiles()
+watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') void loadProfiles() }, { immediate: true })
 </script>
 
 <style scoped>

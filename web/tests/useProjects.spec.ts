@@ -1,16 +1,16 @@
 import { defineComponent, effectScope, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useOrganizationDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
+import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { resetProjectCatalog } from './projectCatalog'
 
 const listProjectMemberships = vi.hoisted(() => vi.fn())
-const listOrganizationUsers = vi.hoisted(() => vi.fn())
+const searchDirectoryUsers = vi.hoisted(() => vi.fn())
 const listProjects = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listPlatformMembers: listProjectMemberships, listOrganizationUsers, listPlatformProjects: listProjects }
+  return { ...actual, listPlatformMembers: listProjectMemberships, searchDirectoryUsers, listPlatformProjects: listProjects }
 })
 
 function result(items: unknown[], nextCursor: string | null = null) {
@@ -23,7 +23,7 @@ function membership(subjectId: string) {
 
 afterEach(() => {
   listProjectMemberships.mockReset()
-  listOrganizationUsers.mockReset()
+  searchDirectoryUsers.mockReset()
   listProjects.mockReset()
 })
 
@@ -237,71 +237,68 @@ describe('useProjectMemberships', () => {
   })
 })
 
-describe('useOrganizationDirectoryUsers', () => {
-  it('loads a bounded search result for the entered organization query', async () => {
-    const page = { items: [{ username: 'student-1', displayName: '学生一', enabled: true }], truncated: false }
-    listOrganizationUsers.mockResolvedValueOnce({ data: page, error: undefined })
-    const scope = effectScope()
-    let state!: ReturnType<typeof useOrganizationDirectoryUsers>
-    scope.run(() => { state = useOrganizationDirectoryUsers() })
+describe('useDirectoryUsers', () => {
+  const user = { issuer: 'https://id.example.test/realms/lw-dev', subjectId: 'sub-1', username: 'student-1', displayName: '学生一' }
 
-    await state.load('student')
-    expect(listOrganizationUsers).toHaveBeenCalledWith({ query: { query: 'student', limit: 25 } })
-    expect(state.users).toEqual({ kind: 'success', data: page })
+  it('searches the directory with the entered query', async () => {
+    searchDirectoryUsers.mockResolvedValueOnce({ data: [user], error: undefined })
+    const scope = effectScope()
+    let state!: ReturnType<typeof useDirectoryUsers>
+    scope.run(() => { state = useDirectoryUsers() })
+
+    await state.load(' student ')
+    expect(searchDirectoryUsers).toHaveBeenCalledWith({ query: { query: 'student' } })
+    expect(state.users).toEqual({ kind: 'success', data: [user] })
     scope.stop()
   })
 
-  it('explains directory unavailability while preserving the diagnostic and retry behavior', async () => {
-    const page = { items: [{ username: 'student-1', displayName: '学生一', enabled: true }], truncated: false }
-    listOrganizationUsers
-      .mockResolvedValueOnce({
-        data: undefined as never,
-        error: { diagnosticCode: 'LW_ACCESS_DIRECTORY_UNAVAILABLE', detail: 'directory offline', retryable: true } as never,
-      })
-      .mockResolvedValueOnce({ data: page, error: undefined as never })
+  it('reports no match as empty and keeps the diagnostic of a refused search', async () => {
+    searchDirectoryUsers
+      .mockResolvedValueOnce({ data: [], error: undefined })
+      .mockResolvedValueOnce({ data: undefined as never, error: { status: 403, diagnosticCode: 'LW_FORBIDDEN', detail: 'owners only', retryable: false } as never })
     const scope = effectScope()
-    let state!: ReturnType<typeof useOrganizationDirectoryUsers>
-    scope.run(() => { state = useOrganizationDirectoryUsers() })
+    let state!: ReturnType<typeof useDirectoryUsers>
+    scope.run(() => { state = useDirectoryUsers() })
 
+    await state.load('nobody')
+    expect(state.users).toEqual({ kind: 'empty' })
     await state.load('student')
-    expect(state.users).toMatchObject({ kind: 'error', diagnostic: { code: 'LW_ACCESS_DIRECTORY_UNAVAILABLE' } })
-    await state.load('student')
-    expect(state.users).toEqual({ kind: 'success', data: page })
+    expect(state.users).toMatchObject({ kind: 'error', diagnostic: { code: 'LW_FORBIDDEN', status: 403 } })
     scope.stop()
   })
 
   it('ignores a late result after a new query or clear', async () => {
     let resolveFirst!: (value: unknown) => void
     let resolveSecond!: (value: unknown) => void
-    listOrganizationUsers
+    searchDirectoryUsers
       .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
       .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
 
     const scope = effectScope()
-    let state!: ReturnType<typeof useOrganizationDirectoryUsers>
-    scope.run(() => { state = useOrganizationDirectoryUsers() })
+    let state!: ReturnType<typeof useDirectoryUsers>
+    scope.run(() => { state = useDirectoryUsers() })
     const first = state.load('old')
     const second = state.load('new')
-    resolveSecond({ data: { items: [], truncated: false }, error: undefined })
+    resolveSecond({ data: [user], error: undefined })
     await second
-    expect(state.users).toEqual({ kind: 'success', data: { items: [], truncated: false } })
+    expect(state.users).toEqual({ kind: 'success', data: [user] })
 
     state.clear()
-    resolveFirst({ data: { items: [{ username: 'old', displayName: '旧账号', enabled: true }], truncated: false }, error: undefined })
+    resolveFirst({ data: [{ ...user, subjectId: 'old' }], error: undefined })
     await first
     expect(state.users).toEqual({ kind: 'idle' })
     scope.stop()
   })
 
-  it('does not query for an empty or overlong search', async () => {
+  it('does not query for a too short or overlong search', async () => {
     const scope = effectScope()
-    let state!: ReturnType<typeof useOrganizationDirectoryUsers>
-    scope.run(() => { state = useOrganizationDirectoryUsers() })
+    let state!: ReturnType<typeof useDirectoryUsers>
+    scope.run(() => { state = useDirectoryUsers() })
 
     await state.load('x')
-    expect(listOrganizationUsers).not.toHaveBeenCalled()
-    await state.load('x'.repeat(129))
-    expect(listOrganizationUsers).not.toHaveBeenCalled()
+    expect(searchDirectoryUsers).not.toHaveBeenCalled()
+    await state.load('x'.repeat(201))
+    expect(searchDirectoryUsers).not.toHaveBeenCalled()
     expect(state.users).toMatchObject({ kind: 'error', diagnostic: { code: 'DIRECTORY_QUERY_TOO_LONG' } })
     scope.stop()
   })

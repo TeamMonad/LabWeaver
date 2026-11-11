@@ -3,7 +3,7 @@
     <h2 id="sandbox-artifacts-title">产物</h2>
     <p class="panel-note">发布会冻结所选文件的当前内容。产物独立于会话保留，会话删除后在保留期内仍可下载；到期后不可再下载。</p>
 
-    <form class="publish-form" @submit.prevent="publish">
+    <form v-if="writable" class="publish-form" @submit.prevent="publish">
       <label class="field">
         <span class="field-label">要发布的文件（相对 /workspace，每行一个）</span>
         <textarea v-model="pathsText" class="text-input mono" rows="3" placeholder="summary.csv&#10;chart.png" data-testid="sandbox-publish-paths" />
@@ -14,7 +14,7 @@
       </label>
       <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
       <div>
-        <button type="submit" class="filled-button small" :disabled="!writable || publishing" data-testid="sandbox-publish">
+        <button type="submit" class="filled-button small" :disabled="publishing" data-testid="sandbox-publish">
           {{ publishing ? '发布中…' : '发布' }}
         </button>
       </div>

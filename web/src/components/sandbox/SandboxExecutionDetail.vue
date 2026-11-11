@@ -4,10 +4,10 @@
       <h3 id="execution-detail-title">执行 <code>{{ execution.executionId }}</code></h3>
       <div class="detail-actions">
         <button
-          v-if="!finished"
+          v-if="writable && !finished"
           type="button"
           class="outlined-button small danger-button"
-          :disabled="!writable || cancelling || current.cancelRequested"
+          :disabled="cancelling || current.cancelRequested"
           data-testid="sandbox-execution-cancel"
           @click="cancel"
         >

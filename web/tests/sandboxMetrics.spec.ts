@@ -6,11 +6,10 @@ import SandboxAdminView from '@/views/supervisor/SandboxAdminView.vue'
 
 const listSandboxes = vi.hoisted(() => vi.fn())
 const getResourceMetrics = vi.hoisted(() => vi.fn())
-const getSandboxOperation = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listSandboxes, getResourceMetrics, getSandboxOperation }
+  return { ...actual, listSandboxes, getResourceMetrics }
 })
 
 vi.mock('@/composables/useProjects', () => ({
@@ -52,6 +51,8 @@ const sandbox = {
   workspaceReset: false,
   resourceId: 'r1',
   resourceStatus: 'ready',
+  subjectId: 'subject-a',
+  issuer: 'https://id.example.test/realms/lw-dev',
   idleTimeoutSeconds: 1800,
   lastActivityAt: '2026-11-11T08:00:00.000Z',
   idleExpiresAt: '2026-11-11T08:30:00.000Z',
@@ -59,11 +60,10 @@ const sandbox = {
   createdAt: '2026-11-11T08:00:00.000Z',
 }
 
-describe('SandboxAdminView metrics', () => {
+describe('SandboxAdminView', () => {
   afterEach(() => {
     listSandboxes.mockReset()
     getResourceMetrics.mockReset()
-    getSandboxOperation.mockReset()
   })
 
   async function mountView() {
@@ -76,7 +76,6 @@ describe('SandboxAdminView metrics', () => {
 
   it('renders unavailable when the metrics read fails', async () => {
     listSandboxes.mockResolvedValue({ data: { items: [sandbox], nextCursor: null }, error: undefined })
-    getSandboxOperation.mockResolvedValue({ data: { actor: 'user-a' }, error: undefined })
     getResourceMetrics.mockResolvedValue({ data: undefined, error: { status: 503, diagnosticCode: 'LW_CLUSTER_UNAVAILABLE', detail: 'down' } })
     const wrapper = await mountView()
     expect(wrapper.get('[data-testid="admin-cpu"]').text()).toBe(METRIC_UNAVAILABLE)
@@ -86,10 +85,28 @@ describe('SandboxAdminView metrics', () => {
 
   it('renders the reported values when samples exist', async () => {
     listSandboxes.mockResolvedValue({ data: { items: [sandbox], nextCursor: null }, error: undefined })
-    getSandboxOperation.mockResolvedValue({ data: { actor: 'user-a' }, error: undefined })
     getResourceMetrics.mockResolvedValue({ data: { available: true, cpuCores: 1.5, memoryBytes: 1024 ** 3, observedAt: '2026-11-11T08:00:00.000Z' }, error: undefined })
     const wrapper = await mountView()
     expect(wrapper.get('[data-testid="admin-cpu"]').text()).toBe('1.5 核')
     expect(wrapper.get('[data-testid="admin-memory"]').text()).toBe('1.00 GiB')
+  })
+
+  it('shows the session owner from the sandbox itself, without per-row lookups', async () => {
+    listSandboxes.mockResolvedValue({ data: { items: [{ ...sandbox, consumerId: '0198f3a4-0000-7000-8000-0000000000c1', tenantId: 'tenant-7' }], nextCursor: null }, error: undefined })
+    getResourceMetrics.mockResolvedValue({ data: { available: false }, error: undefined })
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('subject-a')
+    expect(wrapper.text()).toContain('租户 tenant-7')
+  })
+
+  it('asks the server to filter by subject, project and status', async () => {
+    listSandboxes.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    const wrapper = await mountView()
+    expect(listSandboxes).toHaveBeenLastCalledWith({ query: { limit: 50 } })
+
+    await wrapper.get('[data-testid="admin-filter-user"]').setValue('subject-a')
+    await wrapper.get('[data-testid="admin-filter-user"]').trigger('change')
+    await flushPromises()
+    expect(listSandboxes).toHaveBeenLastCalledWith({ query: { limit: 50, subjectId: 'subject-a' } })
   })
 })
