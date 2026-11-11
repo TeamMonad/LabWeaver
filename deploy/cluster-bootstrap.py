@@ -229,9 +229,10 @@ def route(name, ns, hostname, backend, port):
 
 def public_issuer(ns):
     issuer = get('issuer', 'public-acme', 'lw-ingress')
-    apply({'apiVersion': issuer['apiVersion'], 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': ns}, 'spec': issuer['spec']})
     token = base64.b64decode(get('secret', 'lw-cloudflare', 'lw-ingress')['data']['api-token']).decode()
     secret('lw-cloudflare', ns, {'api-token': token})
+    apply({'apiVersion': issuer['apiVersion'], 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': ns, 'annotations': {'labweaver.io/solver-config-sha256': hashlib.sha256(token.encode()).hexdigest()}}, 'spec': issuer['spec']})
+    wait('issuer', 'public-acme', ns, timeout='2m')
 
 def remove_bootstrap(kind, name, ns):
     obj = get(kind, name, ns)
@@ -365,9 +366,9 @@ elif args.action == 'ingress':
                     raise ValueError('Cloudflare DNS update failed')
         elif not http(dns_api, 'POST', record, token=token).get('success'):
             raise ValueError('Cloudflare DNS creation failed')
-    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
+    apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
     listeners = [{'name': 'http', 'port': 80, 'protocol': 'HTTP', 'allowedRoutes': {'namespaces': {'from': 'Same'}}}]
     hosts = {'portal-dev': 'dev.labweaver.2018wzh.top', 'portal-test': 'test.labweaver.2018wzh.top', 'portal-prod': 'portal.labweaver.2018wzh.top', 'runtime-dev': '*.dev.runtime.labweaver.2018wzh.top', 'runtime-test': '*.test.runtime.labweaver.2018wzh.top', 'runtime-prod': '*.runtime.labweaver.2018wzh.top', 'runtime-base-dev': 'dev.runtime.labweaver.2018wzh.top', 'runtime-base-test': 'test.runtime.labweaver.2018wzh.top', 'runtime-base-prod': 'runtime.labweaver.2018wzh.top', 'harbor-tls': REGISTRY, 'keycloak-tls': 'keycloak.labweaver.2018wzh.top'}
     for name, hostname in hosts.items():

@@ -17,7 +17,6 @@ if Path('/var/run/docker.sock').exists() or os.environ.get('DOCKER_HOST'):
     raise SystemExit('Docker/testcontainers are forbidden in cluster test runners')
 if suite == 'web':
     subprocess.run(['pnpm', '--dir', 'web', 'test'], cwd=ROOT, check=True)
-    subprocess.run(['pnpm', '--dir', 'web', 'test:e2e:live'], cwd=ROOT, check=True)
     raise SystemExit(0)
 packages = {
     'contracts': {'contracts', 'auth', 'persistence'},

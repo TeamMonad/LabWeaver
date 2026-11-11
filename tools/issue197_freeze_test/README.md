@@ -199,4 +199,4 @@ Only an approved owner can later remove the three verified synthetic files.
 This directory reuses `services/evaluation-service/src/worker.rs` and `containers/Containerfile.rust`.
 It does not duplicate schemas or implement another freeze path.
 Existing Collector and PostgreSQL tests retain core behavior coverage.
-`tools/user_acceptance.py` covers a broader Browser-based journey and is not this bounded preparation.
+The v3 cluster web suite runs Vitest; a replacement live browser suite is not yet connected. The obsolete user_acceptance harness has been removed.

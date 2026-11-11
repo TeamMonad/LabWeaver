@@ -19,7 +19,7 @@ export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-cluster
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export KUBECONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/admin.conf
 export LABWEAVER_ANSIBLE_INVENTORY=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-hosts.yaml
-export NO_PROXY="${NO_PROXY:+$NO_PROXY,}49.52.27.63,49.52.27.97,49.52.27.158,127.0.0.1,localhost,.svc,.cluster.local,10.0.0.0/8"
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}49.52.27.63,49.52.27.97,49.52.27.158,127.0.0.1,localhost,.svc,.cluster.local,.labweaver.2018wzh.top,10.0.0.0/8"
 export LABWEAVER_BOOTSTRAP_VARS=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-bootstrap.yaml
 export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 ```
@@ -129,6 +129,13 @@ cargo xtask cluster bootstrap --stage dev
 共享组件有新建和保留对象 UID 接管路径；没有归属证据的同名对象会失败，不捏造
 installation-id。旧系统角色/playbook 中仍被基础设施维护消费者引用的配置清单保留，
 它们不是 v3 业务部署入口，不得用旧 `site.yml`/wipe/playbook 恢复已清退业务。
+
+Web 的功能开关由 profile/apply 的 `features: sandbox|full` 生成 `web-runtime-config`
+ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`，内容为
+`{"features":"sandbox"}` 或 `{"features":"full"}`。Deployment 以该 JSON 摘要触发
+滚动更新；nginx 对此精确路径使用 JSON/no-store，缺文件返回 404，绝不 SPA fallback。
+当前 `--suite web` 只在集群 runner 执行 `pnpm --dir web test`（Vitest）；独立真实
+浏览器 suite 尚待接入，不调用已删除的 `test:e2e:live` 或旧 user_acceptance harness。
 
 ## Build / apply / promote
 

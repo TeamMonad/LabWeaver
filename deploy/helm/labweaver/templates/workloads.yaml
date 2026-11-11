@@ -14,7 +14,11 @@ spec:
   template:
     metadata:
       labels: {app: {{ $name }}, labweaver.io/stage: {{ $.Values.stage | quote }}}
-      annotations: {labweaver.io/source-commit: {{ $.Values.sourceCommit | quote }}}
+      annotations:
+        labweaver.io/source-commit: {{ $.Values.sourceCommit | quote }}
+        {{- if eq $name "web" }}
+        labweaver.io/runtime-config-sha256: {{ dict "features" $.Values.features | toJson | sha256sum | quote }}
+        {{- end }}
     spec:
       serviceAccountName: {{ if eq $name "resource-worker" }}resource-worker{{ else }}{{ $name }}{{ end }}
       automountServiceAccountToken: {{ eq $name "resource-worker" }}
@@ -60,6 +64,9 @@ spec:
             - {name: configuration, mountPath: /etc/labweaver, readOnly: true}
             {{- end }}
             - {name: tmp, mountPath: /tmp}
+            {{- if eq $name "web" }}
+            - {name: runtime-config, mountPath: /usr/share/nginx/html/runtime-config.json, subPath: runtime-config.json, readOnly: true}
+            {{- end }}
             {{- if ne $name "web" }}
             - {name: database-ca, mountPath: /run/database, readOnly: true}
             {{- end }}
@@ -72,6 +79,9 @@ spec:
           secret:
             secretName: {{ if eq $name "access-gateway" }}{{ $.Values.gatewayTlsSecretName }}{{ else }}{{ $name }}-tls{{ end }}
         - {name: configuration, secret: {secretName: {{ $name }}-configuration}}
+        {{- end }}
+        {{- if eq $name "web" }}
+        - {name: runtime-config, configMap: {name: web-runtime-config}}
         {{- end }}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
         {{- if ne $name "web" }}
@@ -95,6 +105,14 @@ metadata: {name: {{ $name }}}
 spec:
   selector: {app: {{ $name }}}
   ports: [{name: {{ if eq $name "web" }}http{{ else }}https{{ end }}, port: {{ $service.port }}, targetPort: service}]
+{{- end }}
+{{- if eq $name "web" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: web-runtime-config}
+data:
+  runtime-config.json: {{ dict "features" $.Values.features | toJson | quote }}
 {{- end }}
 {{- if and (ne $name "web") (ne $name "access-gateway") }}
 ---
