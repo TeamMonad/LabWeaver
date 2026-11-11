@@ -1,10 +1,10 @@
 //! Sandbox scenario contracts shared by REST, MCP and the reference client.
+use crate::UtcTimestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use crate::UtcTimestamp;
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxProfile {
     pub name: String,
@@ -14,7 +14,7 @@ pub struct SandboxProfile {
     pub memory: String,
     pub disk_gi_b: u32,
     pub runtime_class: String,
-    pub egress_extra: Vec<String>,
+    pub egress_extra: Vec<crate::resource::EgressEndpoint>,
     pub max_timeout_seconds: u32,
     pub idle_default_seconds: u32,
     pub idle_max_seconds: u32,
@@ -26,14 +26,51 @@ pub struct SandboxProfile {
 impl SandboxProfile {
     #[must_use]
     pub fn python_data(image_digest: String) -> Self {
-        Self { name: "python-data".into(), revision: 1, image_digest, cpu: "1".into(), memory: "2Gi".into(), disk_gi_b: 5, runtime_class: "labweaver-sandbox".into(), egress_extra: Vec::new(), max_timeout_seconds: 3600, idle_default_seconds: 1800, idle_max_seconds: 7200, lifetime_default_seconds: 14400, lifetime_max_seconds: 86400, max_active_per_subject: 2, enabled: true }
+        Self {
+            name: "python-data".into(),
+            revision: 1,
+            image_digest,
+            cpu: "1".into(),
+            memory: "2Gi".into(),
+            disk_gi_b: 5,
+            runtime_class: "labweaver-sandbox".into(),
+            egress_extra: Vec::new(),
+            max_timeout_seconds: 3600,
+            idle_default_seconds: 1800,
+            idle_max_seconds: 7200,
+            lifetime_default_seconds: 14400,
+            lifetime_max_seconds: 86400,
+            max_active_per_subject: 2,
+            enabled: true,
+        }
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         let digest = self.image_digest.rsplit_once("@sha256:").map(|(_, d)| d);
-        if self.name.is_empty() || self.name.len() > 63 || !self.name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || self.revision == 0 || !digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err("profile requires a DNS label name, nonzero revision and pinned image digest");
+        if self.name.is_empty()
+            || self.name.len() > 63
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || self.revision == 0
+            || !digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(
+                "profile requires a DNS label name, nonzero revision and pinned image digest",
+            );
         }
-        if self.cpu.is_empty() || self.memory.is_empty() || self.disk_gi_b == 0 || self.runtime_class != "labweaver-sandbox" || self.max_timeout_seconds == 0 || self.max_timeout_seconds > 3600 || self.idle_default_seconds == 0 || self.idle_default_seconds > self.idle_max_seconds || self.lifetime_default_seconds == 0 || self.lifetime_default_seconds > self.lifetime_max_seconds || self.max_active_per_subject == 0 {
+        if self.cpu.is_empty()
+            || self.memory.is_empty()
+            || self.disk_gi_b == 0
+            || self.runtime_class != "labweaver-sandbox"
+            || self.max_timeout_seconds == 0
+            || self.max_timeout_seconds > 3600
+            || self.idle_default_seconds == 0
+            || self.idle_default_seconds > self.idle_max_seconds
+            || self.lifetime_default_seconds == 0
+            || self.lifetime_default_seconds > self.lifetime_max_seconds
+            || self.max_active_per_subject == 0
+        {
             return Err("profile limits or sandbox runtime are invalid");
         }
         Ok(())
@@ -51,7 +88,13 @@ pub struct CreateSandbox {
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SandboxStatus { Creating, Ready, Deleting, Deleted, Failed }
+pub enum SandboxStatus {
+    Creating,
+    Ready,
+    Deleting,
+    Deleted,
+    Failed,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Sandbox {
@@ -78,7 +121,9 @@ pub struct Sandbox {
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RenewSandbox { pub idle_timeout_seconds: Option<u32> }
+pub struct RenewSandbox {
+    pub idle_timeout_seconds: Option<u32>,
+}
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxListQuery {
@@ -89,11 +134,17 @@ pub struct SandboxListQuery {
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaitQuery { pub wait_seconds: Option<u8> }
+pub struct WaitQuery {
+    pub wait_seconds: Option<u8>,
+}
 impl WaitQuery {
     pub fn seconds(self, default: u8) -> Result<u8, &'static str> {
         let value = self.wait_seconds.unwrap_or(default);
-        if value > 60 { Err("waitSeconds must be between 0 and 60") } else { Ok(value) }
+        if value > 60 {
+            Err("waitSeconds must be between 0 and 60")
+        } else {
+            Ok(value)
+        }
     }
 }
 

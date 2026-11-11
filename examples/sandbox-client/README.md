@@ -1,0 +1,53 @@
+# Sandbox REST client (`lw`)
+
+This ESM reference client uses the single `@labweaver/client-sdk` transport. It does not run a model loop. Build the generated SDK first, then install/build this package:
+
+```sh
+pnpm --dir packages/client-sdk build
+pnpm --dir examples/sandbox-client install
+pnpm --dir examples/sandbox-client build
+export PATH="$PWD/examples/sandbox-client/dist:$PATH"
+# bin name after package installation is lw; directly use node dist/main.js otherwise.
+```
+
+Set `LABWEAVER_BASE_URL` to the stage's HTTPS portal and `LABWEAVER_OAUTH_CONFIG` to a JSON file containing `{"issuer":"https://<identity-host>/realms/<stage>"}`. Use `NODE_EXTRA_CA_CERTS` for the stage CA; TLS verification is never disabled. `lw login` uses Device Authorization Grant with public client `labweaver-cli`; the URL and user code go to stderr. Token/refresh credentials are stored at `$XDG_CONFIG_HOME/labweaver/tokens.json` (or `$HOME/.config/labweaver/tokens.json`), mode 0600, with a mode 0700 directory. `lw logout` removes that file. For a provisioned external consumer, `LABWEAVER_CREDENTIALS_FILE` may identify a mode0600 JSON file with `issuer,clientId,clientSecret`; each process obtains a fresh short-lived API token. Do not commit this file.
+
+All commands print JSON (download commands write bytes to a new `--output` file). Examples:
+
+```sh
+lw login
+lw sandbox create --project PROJECT_UUID --external-session ui:UNIQUE_ID --profile python-data --wait
+lw sandbox list --limit 50
+lw sandbox get SANDBOX_UUID
+lw sandbox renew SANDBOX_UUID --idle 1800
+lw files put SANDBOX_UUID input.csv --file ./input.csv
+lw files list SANDBOX_UUID .
+lw files read SANDBOX_UUID report.md
+lw files write SANDBOX_UUID report.md --file ./report.md --if-match SHA256
+lw files get SANDBOX_UUID input.csv --output ./downloaded.csv
+lw exec --sandbox SANDBOX_UUID --wait -- python /workspace/process.py
+lw exec --sandbox SANDBOX_UUID --wait --shell 'printf hello'
+lw exec get EXECUTION_UUID --sandbox SANDBOX_UUID
+lw exec cancel EXECUTION_UUID --sandbox SANDBOX_UUID
+lw artifacts publish SANDBOX_UUID summary.csv chart.png report.md
+lw artifacts get ARTIFACT_UUID
+lw artifacts download ARTIFACT_UUID --output ./chart.png
+lw sandbox delete SANDBOX_UUID --wait
+lw logout
+```
+
+Use `--idempotency-key KEY` to retain the same mutation key across process retries. Create generates an external session ID if omitted; explicitly retain `--external-session` when wanting reuse across commands. `--wait` observes the persisted operation; it does not cancel on client disconnect. `--wait-timeout SECONDS` bounds CLI observation (default create/delete600, execution3700). The HTTP create/execute observation is at most60 seconds per request; create retains its 202 acceptance semantics. Non-success execution states remain JSON facts, not fabricated shell success; scripts must inspect `state` and `exitCode`.
+
+`./scripts/csv-two-rounds.sh` is the executable CSV scenario (requires installed `lw`, jq and sha256sum). Set `LABWEAVER_PROJECT_ID` for an interactive user; consumer callers use Supervisor's mapped project. It uploads the four specified CSV rows, computes A=6/B=3, publishes a real PNG/CSV/Markdown, then reads the same CSV without reuploading and computes Jan=2/Feb=7 plus an archive. It checks execution state and downloaded artifact SHA-256. The EXIT trap explicitly deletes and waits for cleanup. This script is not a substitute for the native pi/real-model MCP test.
+
+## Sandbox service deployment contract
+
+`LABWEAVER_SANDBOX_CONFIG` points to YAML with `bindAddress,issuer,allowedClientIds,allowedServiceClientIds,resourceServiceClientIds,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,serviceClientId,serviceClientSecretRef,supervisorBase,resourceBase,publicBase,defaultClusterId,pythonDataImageDigest,migrationsRoot`. Secrets are protected file references; all three base URLs use HTTPS. The service requires its `sandbox` migration history to be ready. The digest-pinned `python-data` profile is seeded once; later deployment config never overwrites administrators' immutable revisions. `diskGiB=5` is PVC requested capacity, **not an NFS hard quota**. Shared NFS exhaustion remains a deployment risk.
+
+Public routes are in generated OpenAPI: profile list/create/get/patch, Sandbox list/create/get/delete/renew, executions/list/get/events/cancel, files, artifact publication/list, terminals and `/api/v1/sandboxes/operations/{id}`. Resource owns artifact metadata/download endpoints even when Sandbox is not deployed; Sandbox also exposes delegating reads. Gateway owns `/api/v1/terminals/{id}/connect` and `/connect/terminals/{id}` with a one-time cookie. Actual terminal stdin writes cause Resource's service-authenticated activity callback; attach/resize/ping do not.
+
+`/mcp/sandbox` is official rmcp3.9.0 Streamable HTTP with the fixed eleven V0 tools. OAuth protected-resource metadata lives at `/.well-known/oauth-protected-resource/mcp/sandbox`; unauthenticated calls receive a Bearer challenge referencing it. Tools have no trusted principal arguments, use the same REST handlers, default to30-second create/execute observation and cap returned text at64KiB. Large/binary transfer and renewal use REST. Shell/terminal commands share `/workspace` but not interpreter memory.
+
+Background continuation never saves raw caller tokens. Resource verifies its service JWT and `X-Labweaver-On-Behalf-Of-Operation` against Sandbox's persisted exact `intent.resourceRequests`. Claims, child IDs and Resource's idempotency allow restart recovery. Session deletion cancels queued/running executions with `session_deleted` or `max_lifetime`, then waits for authoritative Resource deletion (including dedicated volumes). Published artifacts remain independently retained. Operation projection to Supervisor is retryable and does not block cleanup.
+
+GET, file reads and SSE do not refresh idle. Successful file writes, observed execution start/end, real terminal input and explicit renew do. Idle is clamped to the immutable absolute `maxExpiresAt` passed into Resource/runtime; renew cannot extend maximum lifetime. Running execution defers idle cleanup, not maximum lifetime. Unknown Resource observations remain `resourceStatus:"unknown"`, not permanent session failure.

@@ -10,6 +10,7 @@ rust-version.workspace = true
 auth = { path = "../../crates/auth" }
 contracts = { path = "../../crates/contracts" }
 persistence = { path = "../../crates/persistence" }
+resource-client = { path = "../../crates/resource-client" }
 telemetry = { path = "../../crates/telemetry" }
 axum.workspace = true
 http.workspace = true

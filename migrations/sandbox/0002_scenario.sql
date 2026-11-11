@@ -18,7 +18,8 @@ ALTER TABLE sandbox.sessions
 UPDATE sandbox.sessions SET idle_expires_at=last_activity_at + idle_timeout_seconds * interval '1 second';
 ALTER TABLE sandbox.sessions ALTER COLUMN idle_expires_at SET NOT NULL;
 ALTER TABLE sandbox.external_bindings ADD COLUMN consumer_key text NOT NULL DEFAULT '', ADD COLUMN tenant_id text NOT NULL DEFAULT '', ADD COLUMN subject_id text NOT NULL DEFAULT '';
--- The old scope is retained as issuer/client binding for human OAuth callers.
+UPDATE sandbox.external_bindings b SET consumer_key=b.scope,tenant_id=COALESCE(s.tenant_id,''),subject_id=s.subject_id FROM sandbox.sessions s WHERE s.id=b.current_sandbox_id;
+UPDATE sandbox.external_bindings SET consumer_key=scope WHERE consumer_key='';
 ALTER TABLE sandbox.external_bindings DROP CONSTRAINT external_bindings_pkey;
 ALTER TABLE sandbox.external_bindings ADD PRIMARY KEY (consumer_key,tenant_id,subject_id,external_session_id);
 ALTER TABLE sandbox.external_bindings DROP COLUMN scope;
@@ -31,9 +32,9 @@ CREATE TABLE sandbox.execution_bindings(
     sandbox_id uuid NOT NULL REFERENCES sandbox.sessions(id),
     request jsonb NOT NULL,
     actor jsonb NOT NULL,
-    status text NOT NULL CHECK(status IN ('queued','dispatched','failed','cancelled')),
+    status text NOT NULL CHECK(status IN ('queued','dispatching','dispatched','failed','cancelled')),
     result jsonb,
-    operation_id uuid NOT NULL REFERENCES sandbox.operations(operation_id),
+    operation_id uuid NOT NULL REFERENCES sandbox.operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
     created_at timestamptz(3) NOT NULL DEFAULT now()
 );
 CREATE INDEX executions_pending ON sandbox.execution_bindings(sandbox_id,created_at,execution_id) WHERE status='queued';
@@ -41,3 +42,5 @@ CREATE FUNCTION sandbox.immutable_profile_version() RETURNS trigger LANGUAGE plp
 BEGIN RAISE EXCEPTION 'profile versions are immutable'; END; $$;
 CREATE TRIGGER profile_version_immutable BEFORE UPDATE OR DELETE ON sandbox.profile_versions FOR EACH ROW EXECUTE FUNCTION sandbox.immutable_profile_version();
 ALTER TABLE sandbox.operations ADD COLUMN intent jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE sandbox.sessions DROP CONSTRAINT sessions_operation_id_fkey;
+ALTER TABLE sandbox.sessions ADD CONSTRAINT sessions_operation_id_fkey FOREIGN KEY(operation_id) REFERENCES sandbox.operations(operation_id) DEFERRABLE INITIALLY DEFERRED;
