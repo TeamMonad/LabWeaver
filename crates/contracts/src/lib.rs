@@ -38,6 +38,7 @@ pub mod platform_configuration;
 pub mod project;
 pub mod resource;
 pub mod sandbox;
+pub mod resource_catalog;
 pub mod runtime_authorization;
 pub mod schema;
 pub mod submission;

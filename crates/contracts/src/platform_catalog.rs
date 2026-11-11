@@ -362,7 +362,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     }
     Ok(())
 }
-pub(crate) fn register<T: JsonSchema>(document: &mut Value, name: &str) -> Result<(), serde_json::Error> {
+pub(crate) fn register<T: JsonSchema>(
+    document: &mut Value,
+    name: &str,
+) -> Result<(), serde_json::Error> {
     let encoded =
         serde_json::to_string(&schema_for!(T))?.replace("#/$defs/", "#/components/schemas/");
     let mut schema: Value = serde_json::from_str(&encoded)?;
