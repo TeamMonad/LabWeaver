@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type RouteRecordRaw, type Router } from 'vue-router'
-import type * as Contracts from '@/generated/contracts'
+import type * as Contracts from '@labweaver/client-sdk'
 import type * as Navigation from '@/utils/navigation'
 // Each test re-imports the shell after vi.resetModules() so module-level
 // project state starts fresh. Loading the graph once here moves the cold
@@ -18,9 +18,9 @@ const navigateTopLevel = vi.hoisted(() => vi.fn())
 // Partial: the shell also mounts SDK consumers outside the project context
 // (the unread notification count); they keep the real functions over the
 // stubbed fetch instead of failing on a missing export.
-vi.mock('@/generated/contracts', async (importOriginal) => {
+vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof Contracts>()
-  return { ...actual, listProjects, getProject }
+  return { ...actual, listPlatformProjects: listProjects, getPlatformProject: getProject }
 })
 
 // jsdom cannot leave the page: record where a top-level navigation would go.
@@ -29,8 +29,8 @@ vi.mock('@/utils/navigation', async (importOriginal) => {
   return { ...actual, navigateTopLevel }
 })
 
-const projectA = { id: 'project-a', name: '项目 A', state: 'active', revision: 1, ownerActorId: 'u', createdAt: '', updatedAt: '' }
-const projectB = { id: 'project-b', name: '项目 B', state: 'active', revision: 1, ownerActorId: 'u', createdAt: '', updatedAt: '' }
+const projectA = { id: 'project-a', name: '项目 A', billingProjectId: 'project-a', revision: 1, createdAt: '', updatedAt: '' }
+const projectB = { id: 'project-b', name: '项目 B', billingProjectId: 'project-b', revision: 1, createdAt: '', updatedAt: '' }
 
 const actorA = '01900000-0000-7000-8000-00000000000a'
 const actorB = '01900000-0000-7000-8000-00000000000b'
@@ -57,9 +57,9 @@ const ScopedPage = defineComponent({
 
 const routes: RouteRecordRaw[] = [
   { path: '/', component: ScopedPage, meta: { title: '进行中', projectScoped: true } },
-  { path: '/researcher/environments', component: ScopedPage, meta: { title: 'Work 环境', projectScoped: true, requiredRoles: ['teacher'] } },
-  { path: '/researcher/workspaces', component: ScopedPage, meta: { title: '项目与工作空间', projectScoped: true, requiredRoles: ['teacher'] } },
-  { path: '/admin/gpu-catalog', component: ScopedPage, meta: { title: 'GPU 目录' } },
+  { path: '/project-page', component: ScopedPage, meta: { title: '项目页面', projectScoped: true, requiresAuth: true } },
+  { path: '/other-project-page', component: ScopedPage, meta: { title: '另一项目页面', projectScoped: true, requiresAuth: true } },
+  { path: '/unscoped-page', component: ScopedPage, meta: { title: '全局页面' } },
 ]
 
 enableAutoUnmount(afterEach)
@@ -172,29 +172,29 @@ describe('AppShell project context', () => {
   it('keeps a role-protected project page behind the sign-in gate when nobody is signed in', async () => {
     listProjects.mockResolvedValue(problem(401, 'LW_AUTH_SESSION_REJECTED'))
     // The address a web-history router keeps in the browser bar for this page.
-    window.history.replaceState(null, '', '/researcher/environments?projectId=project-a')
+    window.history.replaceState(null, '', '/project-page?projectId=project-a')
     try {
-      const { wrapper } = await mountShell('/researcher/environments?projectId=project-a', { signedIn: false })
+      const { wrapper } = await mountShell('/project-page?projectId=project-a', { signedIn: false })
 
       const gate = wrapper.get('[data-testid="project-context-signed-out"]')
       expect(gate.text()).toContain('需要重新登录')
       expect(wrapper.find('.scoped-page').exists()).toBe(false)
       expect(mounts).toBe(0)
-      expect(document.title).toBe('需要重新登录 · Work 环境 · LabWeaver')
+      expect(document.title).toBe('需要重新登录 · 项目页面 · LabWeaver')
 
       // Signing in again goes through the BFF login and returns to this page.
       const login = gate.get('button')
       expect(login.text()).toContain('重新登录')
       await login.trigger('click')
       expect(navigateTopLevel).toHaveBeenCalledOnce()
-      expect(navigateTopLevel).toHaveBeenCalledWith(`/auth/login?return_to=${encodeURIComponent('/researcher/environments?projectId=project-a')}`)
+      expect(navigateTopLevel).toHaveBeenCalledWith(`/auth/login?return_to=${encodeURIComponent('/project-page?projectId=project-a')}`)
     } finally {
       window.history.replaceState(null, '', '/')
     }
   })
 
   it('closes an open project page when the actor can no longer be confirmed, even if the session epoch stays', async () => {
-    const { wrapper, auth, fetch, sessionEpoch } = await mountShell('/researcher/environments?projectId=project-a')
+    const { wrapper, auth, fetch, sessionEpoch } = await mountShell('/project-page?projectId=project-a')
     expect(wrapper.find('.scoped-page').exists()).toBe(true)
     const epoch = sessionEpoch.value
 
@@ -218,7 +218,7 @@ describe('AppShell project context', () => {
   })
 
   it('ends the session epoch when the session expires so the expired actor\'s list is read again', async () => {
-    const { wrapper, auth, fetch, sessionEpoch } = await mountShell('/researcher/environments?projectId=project-a')
+    const { wrapper, auth, fetch, sessionEpoch } = await mountShell('/project-page?projectId=project-a')
     const epoch = sessionEpoch.value
     const listCalls = listProjects.mock.calls.length
 
@@ -246,7 +246,7 @@ describe('AppShell project context', () => {
 
     /** A rendered protected page of actor A with one unconfirmed write command of A. */
     async function openPage() {
-      const shell = await mountShell('/researcher/environments?projectId=project-a')
+      const shell = await mountShell('/project-page?projectId=project-a')
       const commands = await import('@/utils/pendingCommands')
       commands.writePendingCommand(actorA, scope, command)
       expect(shell.wrapper.find('.scoped-page').exists()).toBe(true)
@@ -395,24 +395,24 @@ describe('AppShell project context', () => {
     }
 
     it('lets the navigation commit and leaves an unscoped page without a project', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/admin/gpu-catalog')
+      const { router, held, navigation } = await settleListDuringNavigation('/unscoped-page')
       held.release(undefined)
       await navigation
       await flushPromises()
-      expect(router.currentRoute.value.fullPath).toBe('/admin/gpu-catalog')
+      expect(router.currentRoute.value.fullPath).toBe('/unscoped-page')
     })
 
     it('writes the project into the scoped page the navigation commits to', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/researcher/environments')
+      const { router, held, navigation } = await settleListDuringNavigation('/project-page')
       held.release(undefined)
       await navigation
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/researcher/environments')
+      expect(router.currentRoute.value.path).toBe('/project-page')
       expect(router.currentRoute.value.query.projectId).toBe('project-b')
     })
 
     it('writes the project into the current page once the navigation is aborted', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/researcher/environments')
+      const { router, held, navigation } = await settleListDuringNavigation('/project-page')
       held.release(false)
       await navigation
       await flushPromises()
@@ -421,16 +421,16 @@ describe('AppShell project context', () => {
     })
 
     it('writes the project into the page a redirect ends on', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/admin/gpu-catalog')
-      held.release('/researcher/workspaces')
+      const { router, held, navigation } = await settleListDuringNavigation('/unscoped-page')
+      held.release('/other-project-page')
       await navigation
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/researcher/workspaces')
+      expect(router.currentRoute.value.path).toBe('/other-project-page')
       expect(router.currentRoute.value.query.projectId).toBe('project-b')
     })
 
     it('writes the project into the current page once a guard error ends the navigation', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/researcher/environments')
+      const { router, held, navigation } = await settleListDuringNavigation('/project-page')
       const failure = new Error('session read failed')
       held.release(failure)
       expect(await navigation).toBe(failure)
@@ -440,7 +440,7 @@ describe('AppShell project context', () => {
     })
 
     it('waits for a navigation a duplicate push cancelled, then writes the project', async () => {
-      const { router, held, navigation } = await settleListDuringNavigation('/admin/gpu-catalog')
+      const { router, held, navigation } = await settleListDuringNavigation('/unscoped-page')
       // A push to the current page runs no guard; it cancels the held navigation,
       // which only reports so once its guard returns.
       await navigate(router, '/')
@@ -454,9 +454,9 @@ describe('AppShell project context', () => {
     })
 
     it('keeps waiting for a newer navigation when an older one fails', async () => {
-      const { router, held: older, navigation: olderNavigation } = await settleListDuringNavigation('/admin/gpu-catalog')
-      const newer = holdNavigation(router, '/researcher/environments')
-      const newerNavigation = navigate(router, '/researcher/environments')
+      const { router, held: older, navigation: olderNavigation } = await settleListDuringNavigation('/unscoped-page')
+      const newer = holdNavigation(router, '/project-page')
+      const newerNavigation = navigate(router, '/project-page')
       await newer.waiting
 
       const failure = new Error('older session read failed')
@@ -469,26 +469,26 @@ describe('AppShell project context', () => {
       newer.release(undefined)
       await newerNavigation
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/researcher/environments')
+      expect(router.currentRoute.value.path).toBe('/project-page')
       expect(router.currentRoute.value.query.projectId).toBe('project-b')
     })
   })
 
   it('writes the project back when a navigation on the same page drops it', async () => {
-    const { router } = await mountShell('/researcher/environments?projectId=project-a')
-    await router.push('/researcher/environments')
+    const { router } = await mountShell('/project-page?projectId=project-a')
+    await router.push('/project-page')
     await flushPromises()
     expect(router.currentRoute.value.query.projectId).toBe('project-a')
   })
 
   it('keeps a project chosen in the selector while the navigation to it is still resolving', async () => {
-    const { router, projects } = await mountShell('/researcher/environments?projectId=project-a')
+    const { router, projects } = await mountShell('/project-page?projectId=project-a')
     expect(mounts).toBe(1)
-    const held = holdNavigation(router, '/researcher/environments')
+    const held = holdNavigation(router, '/project-page')
 
     // As the top-bar selector does: choose the project, then move the address to it.
     projects.select('project-b')
-    const navigation = navigate(router, '/researcher/environments?projectId=project-b')
+    const navigation = navigate(router, '/project-page?projectId=project-b')
     await held.waiting
     await flushPromises()
     // The address still names project A, but the choice must not be undone in the meantime.
@@ -505,30 +505,30 @@ describe('AppShell project context', () => {
 
   it('writes the selected project into the address of a scoped page', async () => {
     localStorage.setItem('labweaver_project_id', 'project-b')
-    const { router, wrapper } = await mountShell('/researcher/environments')
+    const { router, wrapper } = await mountShell('/project-page')
     expect(router.currentRoute.value.query.projectId).toBe('project-b')
     expect(wrapper.find('.scoped-page').exists()).toBe(true)
-    expect(document.title).toBe('Work 环境 · 项目 B · LabWeaver')
+    expect(document.title).toBe('项目页面 · 项目 B · LabWeaver')
   })
 
   it('lets a deep link win over the stored selection so title, selector and requests agree', async () => {
     localStorage.setItem('labweaver_project_id', 'project-b')
-    const { projects } = await mountShell('/researcher/environments?projectId=project-a')
+    const { projects } = await mountShell('/project-page?projectId=project-a')
     expect(projects.selectedProjectId).toBe('project-a')
-    expect(document.title).toBe('Work 环境 · 项目 A · LabWeaver')
+    expect(document.title).toBe('项目页面 · 项目 A · LabWeaver')
   })
 
   it('does not add a project to unscoped admin pages', async () => {
-    const { router } = await mountShell('/admin/gpu-catalog')
+    const { router } = await mountShell('/unscoped-page')
     expect(router.currentRoute.value.query.projectId).toBeUndefined()
   })
 
   it('fails closed on an inaccessible linked project and never renders the previous project page', async () => {
     localStorage.setItem('labweaver_project_id', 'project-a')
     getProject.mockResolvedValue(problem(403, 'LW_ACCESS_FORBIDDEN'))
-    const { wrapper } = await mountShell('/researcher/environments?projectId=project-x&environmentId=env-old')
+    const { wrapper } = await mountShell('/project-page?projectId=project-x&environmentId=env-old')
 
-    expect(getProject).toHaveBeenCalledWith({ path: { projectId: 'project-x' } })
+    expect(getProject).toHaveBeenCalledWith({ path: { id: 'project-x' } })
     expect(wrapper.find('.scoped-page').exists()).toBe(false)
     expect(mounts).toBe(0)
     const recovery = wrapper.get('[data-testid="project-context-recovery"]')
@@ -542,7 +542,7 @@ describe('AppShell project context', () => {
   it('explains a missing project and recovers to an accessible one without carrying object ids', async () => {
     localStorage.setItem('labweaver_project_id', 'project-a')
     getProject.mockResolvedValue(problem(404, 'LW_PROJECT_NOT_FOUND'))
-    const { wrapper, router } = await mountShell('/researcher/environments?projectId=project-x&environmentId=env-old')
+    const { wrapper, router } = await mountShell('/project-page?projectId=project-x&environmentId=env-old')
     // 404 and 403 read the same: the page never asserts whether the project exists.
     expect(wrapper.text()).toContain('项目不存在或你无权访问。')
 
@@ -554,9 +554,9 @@ describe('AppShell project context', () => {
   })
 
   it('re-creates the page when the project changes so earlier results cannot linger', async () => {
-    const { router } = await mountShell('/researcher/environments?projectId=project-a')
+    const { router } = await mountShell('/project-page?projectId=project-a')
     expect(mounts).toBe(1)
-    await router.replace({ path: '/researcher/environments', query: { projectId: 'project-b' } })
+    await router.replace({ path: '/project-page', query: { projectId: 'project-b' } })
     await flushPromises()
     expect(mounts).toBe(2)
   })
@@ -565,7 +565,7 @@ describe('AppShell project context', () => {
     localStorage.setItem('labweaver_project_id', 'project-b')
     listProjects.mockResolvedValue(problem(503, 'LW_HTTP_SERVICE_UNAVAILABLE'))
     getProject.mockResolvedValue(problem(404, 'LW_PROJECT_NOT_FOUND'))
-    const { wrapper } = await mountShell('/researcher/environments?projectId=project-x')
+    const { wrapper } = await mountShell('/project-page?projectId=project-x')
 
     expect(wrapper.find('[data-testid="project-context-list-error"]').exists()).toBe(true)
     expect(wrapper.find('.scoped-page').exists()).toBe(false)
@@ -605,7 +605,7 @@ describe('AppShell project context', () => {
 
   it('asks again after the list changes instead of reusing an earlier denial', async () => {
     getProject.mockResolvedValue(problem(403, 'LW_ACCESS_FORBIDDEN'))
-    const { wrapper, projects } = await mountShell('/researcher/environments?projectId=project-x')
+    const { wrapper, projects } = await mountShell('/project-page?projectId=project-x')
     expect(wrapper.find('[data-testid="project-context-recovery"]').exists()).toBe(true)
 
     const projectX = { ...projectA, id: 'project-x', name: '项目 X' }
@@ -624,7 +624,7 @@ describe('AppShell project context', () => {
         ? { data: { items: [projectX], nextCursor: null }, error: undefined }
         : { data: { items: [projectA, projectB], nextCursor: 'page-2' }, error: undefined }
     ))
-    const { wrapper, projects } = await mountShell('/researcher/environments?projectId=project-x')
+    const { wrapper, projects } = await mountShell('/project-page?projectId=project-x')
     await flushPromises()
 
     expect(listProjects).toHaveBeenCalledWith({ query: { limit: 50, cursor: 'page-2' } })
@@ -632,7 +632,7 @@ describe('AppShell project context', () => {
     expect(wrapper.find('[data-testid="project-context-recovery"]').exists()).toBe(false)
     expect(wrapper.find('.scoped-page').exists()).toBe(true)
     expect(projects.selectedProjectId).toBe('project-x')
-    expect(document.title).toBe('Work 环境 · 项目 X · LabWeaver')
+    expect(document.title).toBe('项目页面 · 项目 X · LabWeaver')
   })
 
   it('keeps the loaded pages when locating a linked project fails midway and continues locating on retry', async () => {
@@ -648,7 +648,7 @@ describe('AppShell project context', () => {
       }
       return { data: { items: [projectA, projectB], nextCursor: 'page-2' }, error: undefined }
     })
-    const { wrapper, router, projects } = await mountShell('/researcher/environments?projectId=project-x')
+    const { wrapper, router, projects } = await mountShell('/project-page?projectId=project-x')
     // Imported after mountShell's vi.resetModules() so it shares this test's fresh project state.
     const { default: GcpProjectSelector } = await import('@/components/layout/GcpProjectSelector.vue')
     // Test Utils applies stubs through one global hook that the latest mount replaces;
@@ -681,7 +681,7 @@ describe('AppShell project context', () => {
     expect(selector.find('.trigger-primary').text()).toBe('项目 X')
     expect(wrapper.find('[data-testid="project-context-list-error"]').exists()).toBe(false)
     expect(wrapper.find('.scoped-page').exists()).toBe(true)
-    expect(document.title).toBe('Work 环境 · 项目 X · LabWeaver')
+    expect(document.title).toBe('项目页面 · 项目 X · LabWeaver')
     selector.unmount()
   })
 })

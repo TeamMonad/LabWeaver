@@ -22,6 +22,10 @@ pub fn generate_all() -> Result<Vec<GeneratedArtifact>, GenerationError> {
         };
     }
     document!(
+        "schemas/contracts/v1/experiment-result.schema.json",
+        crate::experiment::EvaluationResult
+    );
+    document!(
         "schemas/contracts/v1/notification.schema.json",
         crate::notifications::Notification
     );
@@ -2139,6 +2143,9 @@ fn openapi(surface: ApiSurface) -> Result<Value, GenerationError> {
         schemas.remove("InternalCreateAgentRunRequest");
     }
     crate::platform_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
+    crate::resource_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
+    crate::experiment_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
+    crate::sandbox_catalog::apply(&mut value, surface == ApiSurface::GatewayInternal)?;
     let document = <utoipa::openapi::OpenApi as serde::Deserialize>::deserialize(&value)
         .map_err(|error| {
             let invalid = value["components"]["schemas"].as_object().and_then(|schemas| {

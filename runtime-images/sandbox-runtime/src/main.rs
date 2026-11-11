@@ -1,6 +1,7 @@
 //! Root-owned execution and file transport for the sandbox data plane.
 mod execution;
 mod files;
+mod grade;
 use sandbox_runtime::protocol;
 mod security;
 mod terminal;
@@ -33,6 +34,7 @@ fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("serve") => serve(),
+        Some("grade") => grade::run(args),
         Some("request") => {
             let socket = UnixStream::connect(SOCKET)?;
             let mut input = socket.try_clone()?;

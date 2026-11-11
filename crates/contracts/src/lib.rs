@@ -26,6 +26,8 @@ pub mod environment;
 pub mod evaluation;
 pub mod events;
 pub mod execution;
+pub mod experiment;
+pub mod experiment_catalog;
 pub mod foundation;
 pub mod http;
 pub mod manual_templates;
@@ -37,10 +39,14 @@ pub mod platform_catalog;
 pub mod platform_configuration;
 pub mod project;
 pub mod resource;
+pub mod resource_catalog;
 pub mod runtime_authorization;
+pub mod sandbox;
+pub mod sandbox_catalog;
 pub mod schema;
 pub mod submission;
 pub mod supply_chain;
+pub mod workspace;
 
 pub use auth::{
     AuthSession, AuthenticatedActor, AuthorizationDecision, AuthorizationDecisionRequest,

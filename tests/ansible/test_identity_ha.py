@@ -126,7 +126,6 @@ class IdentityHATests(unittest.TestCase):
         control_env = yaml.safe_load((ROOT / "deploy/helm/labweaver/values.yaml").read_text())["workloads"]["control-service"]["env"]
         self.assertIn("labweaver-agent", control_env["LABWEAVER_SERVICE_ALLOWED_CLIENT_IDS"].split(","))
         network_policy = (ROOT / "deploy/helm/labweaver/templates/network-policy.yaml").read_text()
-        self.assertIn("values: [access-service, agent-service, environment-service, evaluation-service]", network_policy)
         self.assertIn("ports: [{protocol: TCP, port: 9444}]", network_policy)
         agent_client = (ROOT / "services/agent-service/src/model_input_authorization.rs").read_text()
         self.assertIn('"LABWEAVER_CONTROL_SERVICE_AUDIENCE"', agent_client)

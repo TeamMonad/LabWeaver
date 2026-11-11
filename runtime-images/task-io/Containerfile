@@ -1,0 +1,11 @@
+# Build from the repository root. Alpine's native Rust target produces a static
+# musl executable also copied into arbitrary task images by the install init.
+FROM docker.io/library/rust:1.97.1-alpine3.21@sha256:7bae7c67364dad5ebbd4060923b34d734fbed66d7c1cf3af72aa2f062af93eb6 AS builder
+RUN apk add --no-cache musl-dev pkgconf
+WORKDIR /workspace
+COPY . .
+RUN cargo build --locked --release -p task-io
+FROM docker.io/library/alpine:3.21@sha256:48b0309ca019d89d40f670aa1bc06e426dc0931948452e8491e3d65087abc07d
+RUN apk add --no-cache ca-certificates qemu-img
+COPY --from=builder /workspace/target/release/lw-task-io /usr/local/bin/lw-task-io
+ENTRYPOINT ["lw-task-io"]

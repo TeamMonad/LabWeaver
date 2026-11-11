@@ -17,7 +17,7 @@
       <GcpProjectSelector class="drawer-project__selector" />
     </div>
 
-    <nav class="drawer-nav" aria-label="任务导航">
+    <nav class="drawer-nav" aria-label="场景导航">
       <section
         v-for="group in visibleGroups"
         :key="group.id"
@@ -51,10 +51,13 @@
       </section>
 
       <p v-if="!isAuthenticated" class="drawer-empty" role="note">
-        登录后显示可用任务。
+        登录后显示可用功能。
+      </p>
+      <p v-else-if="runtimeConfigUnavailable" class="drawer-empty" role="note">
+        无法读取本部署的功能配置。
       </p>
       <p v-else-if="visibleGroups.length === 0" class="drawer-empty" role="note">
-        当前账号未授予任何可用任务。
+        暂无可用功能。
       </p>
     </nav>
 
@@ -79,8 +82,9 @@ import { RouterLink, useRoute } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import GcpProjectSelector from '@/components/layout/GcpProjectSelector.vue'
 import { useAuth } from '@/composables/useAuth'
+import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
-import { navigationGroupsForRoles, navigationTarget, rolesFromProfile } from '@/utils/navigation'
+import { navigationTarget } from '@/utils/navigation'
 
 defineProps<{
   isModal: boolean
@@ -95,10 +99,11 @@ const emit = defineEmits<{
 const route = useRoute()
 const auth = useAuth()
 const projects = useProjects()
+const navigation = useNavigation()
 
 const isAuthenticated = computed(() => auth.isAuthenticated.value)
-const roles = computed(() => rolesFromProfile(auth.user.value?.profile))
-const visibleGroups = computed(() => isAuthenticated.value ? navigationGroupsForRoles(roles.value) : [])
+const runtimeConfigUnavailable = computed(() => navigation.runtimeConfig.value.kind === 'unavailable')
+const visibleGroups = computed(() => navigation.scenarios.value)
 const selectedProjectId = computed(() => projects.selectedProjectId)
 
 function isActive(path: string) {

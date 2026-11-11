@@ -1,4 +1,4 @@
-import type { StudentEvaluationResultSchema, StudentEvaluationStepResult } from '@/generated/contracts'
+import type { StudentEvaluationResultSchema, StudentEvaluationStepResult } from '@labweaver/client-sdk'
 
 /**
  * Student-facing reading of one evaluation result.

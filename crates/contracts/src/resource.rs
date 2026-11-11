@@ -1,5 +1,7 @@
 //! Resource request, capacity claim, and Lease contracts.
 pub mod model_costing;
+mod platform;
+pub use platform::*;
 
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;

@@ -1,0 +1,1 @@
+{"tests":[{"name":"positive integers","weight":"50.000000","argv":["python3","solution.py","1","2"],"expectedStdout":"3"},{"name":"negative integer","weight":"50.000000","argv":["python3","solution.py","-2","5"],"expectedStdout":"3"}]}

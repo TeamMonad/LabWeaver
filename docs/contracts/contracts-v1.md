@@ -42,6 +42,14 @@ Supervisor 配置由 `LABWEAVER_SUPERVISOR_CONFIG` 指向 YAML，字段：`bindA
 
 人类 CLI 原生 OAuth helper 位于 `auth::device`：Keycloak Device Authorization Grant public client 固定 `labweaver-cli`，token 文件 `$XDG_CONFIG_HOME/labweaver/tokens.json`（无 XDG 则 `$HOME/.config`），0600，logout 删除本人文件。它不是伪造用户或长期固定 token。原生 pi 使用预注册 `labweaver-pi` 的本地 callback 与原生 refresh；CLI/UI 包在各自工作包接入这些真实入口，不另写 Agent loop。
 
+## Resource v3 契约
+
+通用 DTO 位于 `contracts::resource`，新路由目录为 `resource_catalog::RESOURCE_ROUTES`。`ResourceKind` 完整包含 `container|vm|task|volume|network`；未部署能力必须返回 `capability_unavailable`，不能返回伪成功。`CreateResource` 固定携带 projectId、clusterId、owner、kind、spec。场景服务的 container spec 可带不可变 profile 快照与绝对 maxExpiresAt；普通 project 调用使用服务器授权默认值。VolumeMount 通过稳定 volume resourceId 引用卷，private 卷只允许所属 Workspace 挂载。
+
+Rust 调用方使用 `resource-client::ResourceClient`，显式传入 CA 验证的 HTTP client、HTTPS base URL 和现有 ServiceTokenClient。新动作使用 `Authorization::Caller`，转发目标 audience 服务 JWT 与原始 Caller JWT；已受理场景操作的恢复使用 `Authorization::Continuation(operationId)`，只发送服务 JWT 与 `X-Labweaver-On-Behalf-Of-Operation`。Resource 必须回读来源服务的 operation 并验证 project、owner、action 和 intent；不得把该头当作无条件授权或保存用户 token。
+
+Execution 接受可选稳定 executionId、argv/shell 二选一、cwd 和 timeoutSeconds；waitSeconds 仅用于有界观察，不属于业务幂等摘要。文件 PUT 是原始字节，If-Match 为内容 SHA256；工件路径是稳定认证下载 URL，不能把五分钟 presign 存作永久链接。终端返回稳定 terminalId，Gateway 通过内部 stream/authorize 端点使用双 JWT 连接并重新授权，真实输入才延长活动时间。
+
 ## 尚未切换的旧服务参考（不重新部署）
 
 以下小节只描述保留源码中旧调用者的行为。新 Supervisor 项目接口以本页上方和生成 OpenAPI 为准；其余旧服务及这些参考在对应新领域接管后删除。

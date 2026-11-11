@@ -1,99 +1,64 @@
-import { describe, it, expect, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createMemoryHistory } from 'vue-router'
-import GcpSearchBar from '@/components/layout/GcpSearchBar.vue'
+import { describe, expect, it } from 'vitest'
+import { loadRuntimeConfig, parseRuntimeConfig, runtimeConfig } from '@/config/runtime'
 import {
-  NAVIGATION_GROUPS,
-  consoleNavigationTarget,
-  navigationTarget,
-  navigationGroupsForRoles,
-  normalizeRoles,
+  NAVIGATION_SCENARIOS,
+  deployedScenarios,
+  isPlatformAdmin,
+  navigationItemsFor,
+  navigationScenariosFor,
+  rolesFromProfile,
 } from '@/utils/navigation'
 
-const authState = vi.hoisted(() => ({
-  user: { value: { expired: false, profile: { roles: ['admin'] } } },
-  isAuthenticated: { value: true },
-}))
-
-const projectsState = vi.hoisted(() => ({ selectedProjectId: 'project-1' as string | null }))
-
-vi.mock('@/composables/useAuth', () => ({
-  useAuth: () => authState,
-}))
-
-vi.mock('@/composables/useProjects', () => ({
-  useProjects: () => projectsState,
-}))
-
-describe('navigation rules', () => {
-  it('normalizes only the platform role claim values', () => {
-    expect(normalizeRoles(['teacher', 'platform_admin', 'teacher', 'researcher'])).toEqual(['teacher', 'admin'])
-    expect(normalizeRoles('student,admin')).toEqual(['student', 'admin'])
-    expect(normalizeRoles(['Teacher', 'platform-admin'])).toEqual([])
+describe('scenario navigation', () => {
+  it('runs only Sandbox and Supervisor in a sandbox deployment', () => {
+    expect(deployedScenarios('sandbox').map((scenario) => scenario.id)).toEqual(['sandbox', 'supervisor'])
+    expect(deployedScenarios('full').map((scenario) => scenario.id)).toEqual(['sandbox', 'workspace', 'experiment', 'supervisor'])
   })
 
-  it('makes all groups available when the user has all platform roles', () => {
-    const groups = navigationGroupsForRoles(['teacher', 'student', 'admin'])
-    expect(groups.map((group) => group.id)).toEqual(['teaching', 'student', 'work', 'admin'])
-    expect(groups.find((group) => group.id === 'work')?.items).toHaveLength(5)
+  it('shows no scenario when the deployed features are unknown', () => {
+    expect(deployedScenarios(null)).toEqual([])
+    expect(navigationScenariosFor({ features: null, platformAdmin: true })).toEqual([])
   })
 
-  it('keeps project context and global admin actions separate', () => {
-    const workspaces = NAVIGATION_GROUPS.find((group) => group.id === 'work')?.items.find((item) => item.id === 'workspaces')
-    const teacherEnvironments = NAVIGATION_GROUPS.find((group) => group.id === 'teaching')?.items.find((item) => item.id === 'teacher-environments')
-    const approval = NAVIGATION_GROUPS.find((group) => group.id === 'admin')?.items.find((item) => item.id === 'admin-resource-approval')
-    const finance = NAVIGATION_GROUPS.find((group) => group.id === 'admin')?.items.find((item) => item.id === 'admin-finance')
-    expect(workspaces && navigationTarget(workspaces, 'project with spaces')).toBe('/researcher/workspaces?projectId=project+with+spaces')
-    expect(teacherEnvironments && navigationTarget(teacherEnvironments, 'project-1')).toBe('/teacher/environments?projectId=project-1')
-    expect(teacherEnvironments && navigationTarget(teacherEnvironments, null)).toBe('/teacher/environments')
-    expect(approval && navigationTarget(approval, 'project-1')).toBe('/admin/resource-approval')
-    expect(finance && navigationTarget(finance, 'project-1')).toBe('/admin/resource-finance?projectId=project-1')
+  it('keeps Supervisor platform administration', () => {
+    expect(NAVIGATION_SCENARIOS.filter((scenario) => scenario.requiresPlatformAdmin).map((scenario) => scenario.id)).toEqual(['supervisor'])
   })
 
-  it('opens the student console only in a student context', () => {
-    expect(consoleNavigationTarget(['student'], '/student/labs', 'project-1')).toBe('/student/environments?projectId=project-1')
-    expect(consoleNavigationTarget(['teacher'], '/teacher/overview', 'project-1')).toBe('/researcher/environments?projectId=project-1')
-    expect(consoleNavigationTarget(['student'], '/student/labs', 'project-1', 'env-123')).toBe('/student/environments?projectId=project-1&environmentId=env-123')
+  it('offers no menu entry for a scenario without a routed page', () => {
+    for (const features of ['sandbox', 'full'] as const) {
+      for (const platformAdmin of [false, true]) {
+        const reader = { features, platformAdmin }
+        expect(navigationScenariosFor(reader).every((scenario) => scenario.items.length > 0)).toBe(true)
+        expect(navigationItemsFor(reader)).toHaveLength(navigationScenariosFor(reader).flatMap((scenario) => scenario.items).length)
+      }
+    }
   })
 
-  it('searches only authorized tasks and routes resource approval to its real page', async () => {
-    authState.user.value = { expired: false, profile: { roles: ['admin'] } }
-    authState.isAuthenticated.value = true
-    projectsState.selectedProjectId = 'project-1'
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
-    })
-    await router.push('/')
-    await router.isReady()
-    const wrapper = mount(GcpSearchBar, { global: { plugins: [router] } })
+  it('reads platform_admin from the verified role claim without aliasing other values', () => {
+    expect(rolesFromProfile({ roles: ['teacher', 'platform_admin', 'teacher'] })).toEqual(['teacher', 'platform_admin'])
+    expect(rolesFromProfile({ roles: 'student, platform_admin' })).toEqual(['student', 'platform_admin'])
+    expect(isPlatformAdmin({ roles: ['platform_admin'] })).toBe(true)
+    expect(isPlatformAdmin({ roles: ['admin', 'platform-admin'] })).toBe(false)
+    expect(isPlatformAdmin(null)).toBe(false)
+  })
+})
 
-    const input = wrapper.find('input[aria-label="搜索平台功能或页面"]')
-    await input.setValue('资源审批')
-    await input.trigger('focus')
-
-    expect(wrapper.find('.search-dropdown').text()).toContain('资源审批')
-    expect(wrapper.find('.item-desc').text()).toBe('平台管理 · 审核资源申请并管理资源使用授权。')
-    expect(wrapper.find('.search-dropdown').text()).not.toContain('我的实验')
-
-    await wrapper.find('.dropdown-item').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/resource-approval')
+describe('runtime config', () => {
+  it('accepts exactly the deployed feature sets', () => {
+    expect(parseRuntimeConfig({ features: 'sandbox' })).toBe('sandbox')
+    expect(parseRuntimeConfig({ features: 'full' })).toBe('full')
   })
 
-  it('explains when a task search has no matches', async () => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
-    })
-    await router.push('/')
-    await router.isReady()
-    const wrapper = mount(GcpSearchBar, { global: { plugins: [router] } })
+  it.each([null, [], 'sandbox', {}, { features: 'all' }, { features: ['sandbox'] }])('rejects %j instead of guessing a feature set', (body) => {
+    expect(() => parseRuntimeConfig(body)).toThrow()
+  })
 
-    const input = wrapper.find('input[aria-label="搜索平台功能或页面"]')
-    await input.setValue('不存在的平台功能')
-    await input.trigger('focus')
+  it('treats an unreadable config as no deployed scenario', async () => {
+    const missing = async () => new Response('not found', { status: 404 })
+    expect(await loadRuntimeConfig(missing as typeof fetch)).toMatchObject({ kind: 'unavailable' })
+    expect(runtimeConfig.value.kind).toBe('unavailable')
 
-    expect(wrapper.find('.search-empty').text()).toBe('没有匹配的平台功能或页面。')
+    const served = async () => new Response(JSON.stringify({ features: 'sandbox' }), { status: 200 })
+    expect(await loadRuntimeConfig(served as typeof fetch)).toEqual({ kind: 'ready', features: 'sandbox' })
   })
 })

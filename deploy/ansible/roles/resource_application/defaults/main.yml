@@ -27,7 +27,6 @@ resource_application_rollout_timeout: 10m
 resource_application_work_root: "/var/lib/labweaver/resource-application-work/{{ resource_application_run_id }}"
 resource_application_workloads:
   - control-service
-  - access-service
   - agent-service
   - build-executor
   - environment-service

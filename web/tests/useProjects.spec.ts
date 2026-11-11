@@ -8,17 +8,17 @@ const listProjectMemberships = vi.hoisted(() => vi.fn())
 const listOrganizationUsers = vi.hoisted(() => vi.fn())
 const listProjects = vi.hoisted(() => vi.fn())
 
-vi.mock('@/generated/contracts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/generated/contracts')>()
-  return { ...actual, listProjectMemberships, listOrganizationUsers, listProjects }
+vi.mock('@labweaver/client-sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
+  return { ...actual, listPlatformMembers: listProjectMemberships, listOrganizationUsers, listPlatformProjects: listProjects }
 })
 
 function result(items: unknown[], nextCursor: string | null = null) {
   return { data: { items, nextCursor }, error: undefined as never }
 }
 
-function membership(actorId: string) {
-  return { actorId, role: 'student', state: 'active', revision: 1 } as never
+function membership(subjectId: string) {
+  return { id: `member-${subjectId}`, issuer: 'https://issuer.example.test/realms/lw-dev', subjectId, projectId: 'project-1', role: 'viewer', createdAt: '' } as never
 }
 
 afterEach(() => {
@@ -34,7 +34,7 @@ describe('useProjects shared catalog', () => {
       return () => null
     },
   })
-  const project = { id: 'project-1', name: '项目', state: 'active', revision: 1, ownerActorId: 'actor-1', createdAt: '', updatedAt: '' }
+  const project = { id: 'project-1', name: '项目', billingProjectId: 'project-1', revision: 1, createdAt: '', updatedAt: '' }
 
   it('reads an unread catalog once and does not reload it when more consumers mount', async () => {
     resetProjectCatalog()
@@ -87,7 +87,7 @@ describe('useProjectMemberships', () => {
       kind: 'success',
       data: [membership('student-1')],
     }))
-    expect(listProjectMemberships).toHaveBeenCalledWith({ path: { projectId: 'project-1' }, query: { limit: 50 } })
+    expect(listProjectMemberships).toHaveBeenCalledWith({ path: { id: 'project-1' }, query: { limit: 50 } })
     expect(state.hasMore).toBe(false)
     scope.stop()
   })
@@ -166,7 +166,7 @@ describe('useProjectMemberships', () => {
     await vi.waitFor(() => expect(state.hasMore).toBe(true))
 
     await state.loadMore()
-    expect(listProjectMemberships).toHaveBeenLastCalledWith({ path: { projectId: 'project-1' }, query: { limit: 50, cursor: 'cursor-2' } })
+    expect(listProjectMemberships).toHaveBeenLastCalledWith({ path: { id: 'project-1' }, query: { limit: 50, cursor: 'cursor-2' } })
     expect(state.memberships).toEqual({ kind: 'success', data: [membership('student-1'), membership('student-2')] })
     expect(state.hasMore).toBe(false)
 

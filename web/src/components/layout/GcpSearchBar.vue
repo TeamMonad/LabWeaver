@@ -29,22 +29,10 @@
 
     <!-- Quick Navigation Dropdown -->
     <div
-      v-if="isFocused && (filteredItems.length > 0 || directEnvironmentTarget || query.trim())"
+      v-if="isFocused && (filteredItems.length > 0 || query.trim())"
       class="search-dropdown"
       role="listbox"
     >
-      <div v-if="directEnvironmentTarget" class="dropdown-section">
-        <div class="section-title">直达环境</div>
-        <button
-          type="button"
-          class="dropdown-item dropdown-item--highlight"
-          @click="goToEnvironment(query.trim())"
-        >
-          <SvgIcon name="desktop_windows" size="sm" class="item-icon" aria-hidden="true" />
-          <span class="item-text">进入环境控制台：<code>{{ query.trim() }}</code></span>
-        </button>
-      </div>
-
       <div v-if="filteredItems.length > 0" class="dropdown-section">
         <div class="section-title">快捷导航</div>
         <button
@@ -63,7 +51,7 @@
         </button>
       </div>
       <p
-        v-if="filteredItems.length === 0 && !directEnvironmentTarget && query.trim()"
+        v-if="filteredItems.length === 0 && query.trim()"
         class="search-empty"
         role="status"
       >
@@ -75,16 +63,11 @@
 
 <script setup lang="ts">
 import { computed, ref, onMounted, onScopeDispose } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
-import { useAuth } from '@/composables/useAuth'
+import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
-import {
-  consoleNavigationTarget,
-  navigationItemsForRoles,
-  navigationTarget,
-  rolesFromProfile,
-} from '@/utils/navigation'
+import { navigationTarget } from '@/utils/navigation'
 
 interface SearchItem {
   title: string
@@ -96,7 +79,6 @@ interface SearchItem {
 }
 
 const router = useRouter()
-const route = useRoute()
 
 const query = ref('')
 const isFocused = ref(false)
@@ -104,25 +86,16 @@ const selectedIndex = ref(0)
 const inputRef = ref<HTMLInputElement | null>(null)
 const containerRef = ref<HTMLElement | null>(null)
 
-const auth = useAuth()
+const navigation = useNavigation()
 const projects = useProjects()
-const roles = computed(() => auth.isAuthenticated.value ? rolesFromProfile(auth.user.value?.profile) : [])
-const currentPath = computed(() => route.path)
-const items = computed<SearchItem[]>(() => navigationItemsForRoles(roles.value).map((item) => ({
+const items = computed<SearchItem[]>(() => navigation.items.value.map((item) => ({
   title: item.label,
-  category: item.groupLabel,
+  category: item.scenarioLabel,
   description: item.description,
   path: navigationTarget(item, projects.selectedProjectId),
   icon: item.icon,
   keywords: item.keywords,
 })))
-
-const directEnvironmentTarget = computed(() => {
-  const q = query.value.trim()
-  const looksLikeEnvironmentId = q.startsWith('env-') || (q.length >= 8 && /^[0-9a-fA-F-]+$/.test(q))
-  if (!looksLikeEnvironmentId) return null
-  return consoleNavigationTarget(roles.value, currentPath.value, projects.selectedProjectId, q)
-})
 
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -168,22 +141,10 @@ function selectItem(item: SearchItem) {
 }
 
 function selectCurrent() {
-  if (directEnvironmentTarget.value) {
-    goToEnvironment(query.value.trim())
-    return
-  }
   if (filteredItems.value.length > 0) {
     const item = filteredItems.value[selectedIndex.value] || filteredItems.value[0]
     selectItem(item)
   }
-}
-
-function goToEnvironment(envId: string) {
-  const target = consoleNavigationTarget(roles.value, currentPath.value, projects.selectedProjectId, envId)
-  if (!target) return
-  void router.push(target)
-  closeDropdown()
-  query.value = ''
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
@@ -347,11 +308,6 @@ onScopeDispose(() => {
 .dropdown-item:hover,
 .dropdown-item--active {
   background: var(--md-sys-color-surface-container-high);
-}
-
-.dropdown-item--highlight {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
 }
 
 .item-icon {

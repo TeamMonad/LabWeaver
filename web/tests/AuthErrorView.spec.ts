@@ -40,8 +40,8 @@ describe('AuthErrorView', () => {
 
   it('renders role_denied diagnostics', () => {
     const wrapper = createWrapper('role_denied')
-    expect(wrapper.text()).toContain('无权访问该角色页面')
-    expect(wrapper.text()).toContain('当前账号没有访问该角色工作台的权限')
+    expect(wrapper.text()).toContain('无权访问该页面')
+    expect(wrapper.text()).toContain('该页面仅限平台管理员访问，当前账号没有平台管理员权限')
   })
 
   it('renders session_required diagnostics', () => {

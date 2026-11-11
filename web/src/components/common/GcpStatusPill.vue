@@ -14,19 +14,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  environmentStateLabel,
-  agentRunStateLabel,
-  resourceRequestStateLabel,
-  accessGrantStateLabel,
-  endpointHealthLabel,
-  evaluationStateLabel,
-} from '@/utils/stateLabels'
 import type { StatusPillTone } from '@/types/statusPill'
 
 interface Props {
   state: string | null | undefined
-  domain?: 'environment' | 'agent' | 'resource' | 'access' | 'endpoint' | 'evaluation' | 'custom'
+  /** Readable label; scenario pages map their own contract states. Without it the raw state is shown. */
   label?: string
   diagnostic?: string | null
   size?: 'sm' | 'md'
@@ -37,7 +29,6 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  domain: 'environment',
   label: undefined,
   diagnostic: null,
   size: 'md',
@@ -45,41 +36,21 @@ const props = withDefaults(defineProps<Props>(), {
   title: undefined,
 })
 
-const displayLabel = computed(() => {
-  if (props.label) return props.label
-  const s = props.state
-  if (!s) return '—'
-  switch (props.domain) {
-    case 'environment':
-      return environmentStateLabel(s)
-    case 'agent':
-      return agentRunStateLabel(s)
-    case 'resource':
-      return resourceRequestStateLabel(s)
-    case 'access':
-      return accessGrantStateLabel(s)
-    case 'endpoint':
-      return endpointHealthLabel(s)
-    case 'evaluation':
-      return evaluationStateLabel(s)
-    default:
-      return s
-  }
-})
+const displayLabel = computed(() => props.label || props.state || '—')
 
 const category = computed<StatusPillTone>(() => {
   if (props.tone) return props.tone
   const s = (props.state ?? '').toLowerCase()
-  if (['ready', 'running', 'active', 'succeeded', 'healthy', 'approved'].includes(s)) {
+  if (['ready', 'running', 'active', 'succeeded', 'healthy'].includes(s)) {
     return 'success'
   }
-  if (['building', 'provisioning', 'validating', 'allocating', 'updating', 'requested', 'reviewing', 'planning', 'aggregating'].includes(s)) {
+  if (['accepted', 'queued', 'creating', 'deleting', 'pending'].includes(s)) {
     return 'running'
   }
-  if (['expiring', 'partially_succeeded', 'awaiting_teacher_review'].includes(s)) {
+  if (['unknown', 'interrupted'].includes(s)) {
     return 'warning'
   }
-  if (['failed', 'error', 'rejected', 'expired', 'revoked', 'timed_out', 'infrastructure_error'].includes(s)) {
+  if (['failed', 'error', 'timed_out'].includes(s)) {
     return 'error'
   }
   return 'neutral'

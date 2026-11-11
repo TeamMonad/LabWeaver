@@ -32,7 +32,7 @@ const title = computed(() => {
     case 'session_expired':
       return '会话已过期'
     case 'role_denied':
-      return '无权访问该角色页面'
+      return '无权访问该页面'
     case 'oidc_not_configured':
       return '身份认证未配置'
     default:
@@ -47,7 +47,7 @@ const message = computed(() => {
     case 'session_expired':
       return '你的登录会话已过期，请重新登录。'
     case 'role_denied':
-      return '当前账号没有访问该角色工作台的权限。'
+      return '该页面仅限平台管理员访问，当前账号没有平台管理员权限。'
     case 'oidc_not_configured':
       return '当前部署未配置 OIDC Provider，无法完成身份认证。请联系管理员。'
     default:

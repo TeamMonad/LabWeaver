@@ -131,6 +131,11 @@ nfs_csi:
 cert_manager: v1.21.0
 kubevirt: v1.8.4
 cdi: v1.65.0
+kueue:
+  version: v0.20.2
+  image: registry.k8s.io/kueue/kueue:v0.20.2@sha256:36cf91ae547395836c75c279d38266ed0c5b2b42ea7c82aaf3f990c7a89dfc1b
+  manifest_url: https://github.com/kubernetes-sigs/kueue/releases/download/v0.20.2/manifests.yaml
+  manifest_sha256: 1ab14ecd590575ac57f50fa4cbcf529766bc2c32ba974bda1614381281ec52b4
 containerd:
   version: v2.4.0
   linux_amd64_url: https://github.com/containerd/containerd/releases/download/v2.4.0/containerd-2.4.0-linux-amd64.tar.gz

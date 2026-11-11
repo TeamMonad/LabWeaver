@@ -1,5 +1,5 @@
 import { computed, reactive, ref } from 'vue'
-import type { ConsoleCapabilitySchema } from '@/generated/contracts'
+import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
 import { createWebSocketConsoleSocket, type ConsoleSocket, type ConsoleSocketFactory } from '@/console/socket'
 import { makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 

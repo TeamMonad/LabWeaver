@@ -160,6 +160,36 @@ pub fn project_objects(
     ])
 }
 
+/// Provision once alongside project quota/policy, before queued Jobs. All task
+/// classes use this one project queue so Kueue maintains project FIFO ordering.
+pub fn project_local_queue(stage: Stage, project_id: Uuid) -> Result<DynamicObject, CoreError> {
+    dynamic(
+        "kueue.x-k8s.io/v1beta2",
+        "LocalQueue",
+        serde_json::json!({
+            "metadata":{"name":"tasks","namespace":namespace_name(stage, project_id),"labels":project_labels(stage, project_id)},
+            "spec":{"clusterQueue":format!("lw-{}-tasks",stage.as_str())}
+        }),
+    )
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    #[test]
+    fn local_queue_is_stage_scoped() -> Result<(), CoreError> {
+        let project = Uuid::now_v7();
+        let queue = project_local_queue(Stage::Test, project)?;
+        assert_eq!(
+            queue.metadata.namespace.as_deref(),
+            Some(namespace_name(Stage::Test, project).as_str())
+        );
+        assert_eq!(queue.data["spec"]["clusterQueue"], "lw-test-tasks");
+        assert_eq!(queue.metadata.name.as_deref(), Some("tasks"));
+        Ok(())
+    }
+}
+
 /// Per-resource selector prevents one profile's exceptions leaking to another
 /// session in the same project namespace. Endpoints must come from trusted
 /// platform/profile configuration, not the resource's user spec.

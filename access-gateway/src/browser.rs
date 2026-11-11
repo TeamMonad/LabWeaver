@@ -1,0 +1,417 @@
+//! Port of browser-bound one-time PKCE login, synchronizer CSRF and session rotation.
+use crate::{
+    Error, State as App,
+    store::{self, Session},
+};
+use auth::{CsrfToken, OidcTransaction, caller::VerifiedCaller};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Query, State},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Redirect, Response},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+
+pub const SESSION_COOKIE: &str = "__Host-labweaver_session";
+pub fn cookie(name: &str, value: &str, ttl: u32) -> Result<HeaderValue, Error> {
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={ttl}"
+    ))
+    .map_err(|_| Error::invalid())
+}
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> {
+    let mut found = None;
+    for value in headers.get_all(header::COOKIE) {
+        for part in value
+            .to_str()
+            .map_err(|_| Error::unauthenticated())?
+            .split(';')
+        {
+            if let Some((key, value)) = part.trim().split_once('=')
+                && key == name
+            {
+                if found.is_some() || value.is_empty() {
+                    return Err(Error::unauthenticated());
+                }
+                found = Some(value);
+            }
+        }
+    }
+    found.ok_or_else(Error::unauthenticated)
+}
+pub fn require_origin(app: &App, headers: &HeaderMap) -> Result<(), Error> {
+    if headers.get_all(header::ORIGIN).iter().count() != 1
+        || headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+            != Some(
+                app.config
+                    .portal_origin
+                    .origin()
+                    .ascii_serialization()
+                    .as_str(),
+            )
+    {
+        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+    }
+    Ok(())
+}
+pub fn require_csrf(app: &App, headers: &HeaderMap, session: &Session) -> Result<(), Error> {
+    require_origin(app, headers)?;
+    if headers.get_all("x-csrf-token").iter().count() != 1 {
+        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+    }
+    auth::verify_csrf_token(
+        &CsrfToken::from_secret(session.secrets.csrf.clone()),
+        headers.get("x-csrf-token").and_then(|v| v.to_str().ok()),
+    )
+    .map_err(|_| Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"))
+}
+pub struct Identity {
+    pub caller: VerifiedCaller,
+    pub token: String,
+    pub session: Option<Session>,
+}
+pub fn bearer(token: &str) -> Result<HeaderMap, Error> {
+    let mut headers = HeaderMap::new();
+    let mut value =
+        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::unauthenticated())?;
+    value.set_sensitive(true);
+    headers.insert(header::AUTHORIZATION, value);
+    Ok(headers)
+}
+pub async fn authenticate(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<Identity, Error> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        let caller = app
+            .callers
+            .authenticate(headers)
+            .await
+            .map_err(|_| Error::unauthenticated())?;
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(Error::unauthenticated)?
+            .to_owned();
+        return Ok(Identity {
+            caller,
+            token,
+            session: None,
+        });
+    }
+    let secret = cookie_value(headers, SESSION_COOKIE)?;
+    for _ in 0..200 {
+        let mut session = store::load_session(
+            &app.pool,
+            &app.keys,
+            secret,
+            app.config.session_idle_seconds,
+        )
+        .await?;
+        if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            require_csrf(app, headers, &session)?;
+        }
+        if let Ok(caller) = app
+            .callers
+            .authenticate(&bearer(&session.secrets.tokens.access_token)?)
+            .await
+        {
+            if caller.issuer != session.issuer
+                || caller.claims.sub != session.subject
+                || caller.client_id() != session.client_id
+            {
+                return Err(Error::unauthenticated());
+            }
+            return Ok(Identity {
+                token: session.secrets.tokens.access_token.clone(),
+                caller,
+                session: Some(session),
+            });
+        }
+        if !store::claim_refresh(&app.pool, &session).await? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        let session_id = session.id;
+        let refreshed = async {
+            let refresh = session
+                .secrets
+                .tokens
+                .refresh_token
+                .as_deref()
+                .ok_or_else(Error::unauthenticated)?;
+            let mut tokens = tokio::time::timeout(
+                Duration::from_secs(10),
+                app.provider.refresh_browser_tokens(refresh, &app.http),
+            )
+            .await
+            .map_err(|_| Error::unavailable())?
+            .map_err(|_| Error::unauthenticated())?;
+            let caller = app
+                .callers
+                .authenticate(&bearer(&tokens.access_token)?)
+                .await
+                .map_err(|_| Error::unauthenticated())?;
+            if caller.issuer != session.issuer
+                || caller.claims.sub != session.subject
+                || caller.client_id() != session.client_id
+            {
+                return Err(Error::unauthenticated());
+            }
+            if tokens.refresh_token.is_none() {
+                tokens.refresh_token = session.secrets.tokens.refresh_token.clone();
+            }
+            session.secrets.tokens = tokens;
+            store::save_tokens(&app.pool, &app.keys, &session).await?;
+            Ok::<_, Error>(Identity {
+                token: session.secrets.tokens.access_token.clone(),
+                caller,
+                session: Some(session),
+            })
+        }
+        .await;
+        if refreshed.is_err() {
+            store::revoke(&app.pool, session_id).await?;
+        }
+        return refreshed;
+    }
+    Err(Error::unavailable())
+}
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    return_to: Option<String>,
+}
+fn return_url(app: &App, path: Option<&str>) -> Result<url::Url, Error> {
+    let path = path.unwrap_or("/");
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err(Error::invalid());
+    }
+    let url = app
+        .config
+        .portal_origin
+        .join(path)
+        .map_err(|_| Error::invalid())?;
+    if url.origin() != app.config.portal_origin.origin() {
+        return Err(Error::invalid());
+    }
+    Ok(url)
+}
+fn transaction_cookie(state: &str) -> Result<String, Error> {
+    if state.len() != 64
+        || !state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(Error::unauthenticated());
+    }
+    Ok(format!("__Host-labweaver_oidc_{}", store::digest(state)))
+}
+pub async fn login(
+    State(app): State<Arc<App>>,
+    Query(query): Query<LoginQuery>,
+) -> Result<Response, Error> {
+    return_url(&app, query.return_to.as_deref())?;
+    let mut transaction = OidcTransaction::generate().map_err(|_| Error::unavailable())?;
+    transaction.return_to = query.return_to;
+    let url = app
+        .provider
+        .authorization_url(&transaction)
+        .map_err(|_| Error::unavailable())?;
+    store::save_transaction(&app.pool, &app.keys, &transaction).await?;
+    let mut response = Redirect::temporary(url.as_str()).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie(
+            &transaction_cookie(&transaction.state)?,
+            &transaction.browser_binding,
+            300,
+        )?,
+    );
+    Ok(response)
+}
+#[derive(Deserialize)]
+pub struct CallbackQuery {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+}
+pub async fn callback(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<CallbackQuery>,
+) -> Result<Response, Error> {
+    let name = transaction_cookie(&query.state)?;
+    let result = complete_login(&app, &headers, &query, &name).await;
+    let mut response = result.into_response();
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, cookie(&name, "", 0)?);
+    Ok(response)
+}
+async fn complete_login(
+    app: &App,
+    headers: &HeaderMap,
+    query: &CallbackQuery,
+    name: &str,
+) -> Result<Response, Error> {
+    let transaction = store::consume_transaction(
+        &app.pool,
+        &app.keys,
+        &query.state,
+        cookie_value(headers, name)?,
+    )
+    .await?;
+    if query.error.is_some() {
+        return Err(Error::unauthenticated());
+    }
+    let code = query
+        .code
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(Error::unauthenticated)?;
+    let (identity, tokens) = tokio::time::timeout(
+        Duration::from_secs(10),
+        app.provider
+            .exchange_code_with_tokens(code.clone(), &transaction, &app.http),
+    )
+    .await
+    .map_err(|_| Error::unavailable())?
+    .map_err(|_| Error::unauthenticated())?;
+    let caller = app
+        .callers
+        .authenticate(&bearer(&tokens.access_token)?)
+        .await
+        .map_err(|_| Error::unauthenticated())?;
+    if caller.claims.sub != identity.subject || caller.client_id() != app.config.browser_client_id {
+        return Err(Error::unauthenticated());
+    }
+    let secret = store::create_session(
+        &app.pool,
+        &app.keys,
+        store::NewSession {
+            issuer: &caller.issuer,
+            subject: &identity.subject,
+            client: caller.client_id(),
+            sid: identity.sid.as_deref(),
+            ttl: app.config.session_ttl_seconds,
+            idle: app.config.session_idle_seconds,
+            secrets: store::Secrets {
+                tokens,
+                csrf: store::random()?,
+                logout_hint: identity.logout_hint,
+            },
+        },
+    )
+    .await?;
+    // Rotation never leaves the previous browser session active.
+    if let Ok(old) = cookie_value(headers, SESSION_COOKIE)
+        && let Ok(session) =
+            store::load_session(&app.pool, &app.keys, old, app.config.session_idle_seconds).await
+    {
+        store::revoke(&app.pool, session.id).await?;
+    }
+    let mut response =
+        Redirect::temporary(return_url(app, transaction.return_to.as_deref())?.as_str())
+            .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        cookie(SESSION_COOKIE, &secret, app.config.session_ttl_seconds)?,
+    );
+    Ok(response)
+}
+fn timestamp(value: time::OffsetDateTime) -> Result<String, Error> {
+    value
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| Error::unavailable())
+}
+pub async fn session(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, Error> {
+    let identity = authenticate(&app, &headers, &Method::GET).await?;
+    let expires = identity.session.as_ref().map_or_else(
+        || {
+            time::OffsetDateTime::from_unix_timestamp(identity.caller.claims.exp)
+                .map_err(|_| Error::unauthenticated())
+        },
+        |s| Ok(s.expires_at),
+    )?;
+    let actor = store::actor_id(&identity.caller.issuer, &identity.caller.claims.sub);
+    let roles = if identity.caller.platform_admin() {
+        vec!["platform_admin"]
+    } else {
+        vec![]
+    };
+    Ok(Json(
+        json!({"actor":{"actorId":actor,"roles":roles,"expiresAt":timestamp(expires)?},"authorizationRevision":1,"scopes":[{"kind":"global"}],"expiresAt":timestamp(expires)?}),
+    ))
+}
+pub async fn csrf(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, Error> {
+    let identity = authenticate(&app, &headers, &Method::GET).await?;
+    let session = identity.session.ok_or_else(Error::unauthenticated)?;
+    Ok(Json(
+        json!({"actorId":session.actor_id,"csrfToken":session.secrets.csrf,"expiresAt":timestamp(session.expires_at)?}),
+    ))
+}
+pub async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Error> {
+    let identity = authenticate(&app, &headers, &Method::POST).await?;
+    let session = identity.session.ok_or_else(Error::unauthenticated)?;
+    let url = app
+        .provider
+        .logout_url(
+            &session.secrets.logout_hint,
+            app.config.portal_origin.as_str(),
+        )
+        .map_err(|_| Error::unavailable())?;
+    store::revoke(&app.pool, session.id).await?;
+    let mut response = Json(json!({"logoutUrl":url.as_str()})).into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, cookie(SESSION_COOKIE, "", 0)?);
+    Ok(response)
+}
+pub async fn isolate_host(
+    State(app): State<Arc<App>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let expected = app.config.portal_origin.host_str().unwrap_or("");
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<http::uri::Authority>().ok());
+    if host.as_ref().is_none_or(|h| {
+        h.host() != expected
+            || h.port_u16().unwrap_or(443)
+                != app
+                    .config
+                    .portal_origin
+                    .port_or_known_default()
+                    .unwrap_or(443)
+    }) {
+        return Error(StatusCode::NOT_FOUND, "not_found").into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response
+}
