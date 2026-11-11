@@ -27,7 +27,7 @@ REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'template-open', 'template-seal', 'service-configs'))
+parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'template-open', 'template-seal', 'service-configs'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -237,6 +237,33 @@ elif args.action == 'runtimeclass':
     if existing is None:
         permitted.append(entry)
     apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
+
+elif args.action == 'cilium':
+    cilium = lock['cilium']
+    releases = json.loads(run(['helm', 'list', '-n', 'kube-system', '-o', 'json']))
+    if not any(r['name'] == 'cilium' and r['chart'] == 'cilium-' + cilium['chart'] for r in releases):
+        raise ValueError('only the existing locked Cilium release may be changed')
+    values = yaml.safe_load(run(['helm', 'get', 'values', 'cilium', '-n', 'kube-system', '-o', 'yaml'])) or {}
+    previous = values.get('policyCIDRMatchMode', [])
+    chart = download(cilium['chart_url'], cilium['chart_sha256'], 'cilium.tgz')
+    def upgrade(mode):
+        run(['helm', 'upgrade', 'cilium', str(chart), '-n', 'kube-system', '--reuse-values', '--set-json', 'policyCIDRMatchMode=' + json.dumps(mode), '--wait', '--timeout', '10m'])
+        kubectl('-n', 'kube-system', 'rollout', 'restart', 'daemonset/cilium')
+        kubectl('-n', 'kube-system', 'rollout', 'status', 'daemonset/cilium', '--timeout=10m')
+    try:
+        if previous != ['nodes']:
+            upgrade(['nodes'])
+        agents = json.loads(kubectl('-n', 'kube-system', 'get', 'pods', '-l', 'k8s-app=cilium', '-o', 'json'))['items']
+        if len(agents) != 3:
+            raise ValueError('all three Cilium agents are required')
+        for agent in agents:
+            kubectl('-n', 'kube-system', 'exec', agent['metadata']['name'], '--', 'cilium-health', 'status', '--probe')
+        if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
+            raise ValueError('Cilium node CIDR matching did not activate')
+    except Exception:
+        if previous != ['nodes']:
+            upgrade(previous)
+        raise
 
 elif args.action == 'operators':
     cnpg = lock['high_availability']['cnpg']

@@ -71,6 +71,8 @@ kubernetes:
 crio: 1.35.5
 cilium:
   chart: 1.19.8
+  chart_url: https://helm.cilium.io/cilium-1.19.8.tgz
+  chart_sha256: 6974e74dcc01eab39385b8b8840df483ae314062c60a9e1b290df4cd38281fe0
   image: quay.io/cilium/cilium:v1.19.8@sha256:e9f7ee1f2f3a41e44339612e3b6b88170bdde7679c9c9461f287bb27702a8ecf
 gateway_api:
   standard_channel: v1.6.0
