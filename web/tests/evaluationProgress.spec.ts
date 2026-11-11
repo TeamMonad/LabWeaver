@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { EvaluationRunTaskProgress, StudentEvaluationResultSchema, TaskAttemptProgress } from '@/generated/contracts'
+import type { EvaluationRunTaskProgress, StudentEvaluationResultSchema, TaskAttemptProgress } from '@labweaver/client-sdk'
 import { pendingTaskLabel, readEvaluationTask, submissionStages } from '@/utils/evaluationProgress'
 
 const time = (value: string) => value.slice(0, 10)

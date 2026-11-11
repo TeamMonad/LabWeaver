@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import NoVncConsole from '@/components/console/NoVncConsole.vue'
-import type { ConsoleCapabilitySchema } from '@/generated/contracts'
+import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
 
 const rfbState = vi.hoisted(() => {
   class FakeRfb {

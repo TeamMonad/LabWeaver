@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { useConsoleSession } from '@/composables/useConsoleSession'
 import { createMockConsoleSocketFactory } from './consoleSocketMock'
-import type { ConsoleCapabilitySchema } from '@/generated/contracts'
+import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
 import type { ConsoleSocketHandlers } from '@/console/socket'
 
 function makeCapability(overrides: Partial<ConsoleCapabilitySchema> = {}): ConsoleCapabilitySchema {

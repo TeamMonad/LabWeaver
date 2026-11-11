@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { evaluationOutcome } from '@/utils/evaluationOutcome'
-import type { StudentEvaluationResultSchema } from '@/generated/contracts'
+import type { StudentEvaluationResultSchema } from '@labweaver/client-sdk'
 
 const base = {
   runId: 'run-1', projectId: 'project-1', courseId: null, releaseId: 'release-1', frozenSubmissionId: 'submission-1', revision: 1,

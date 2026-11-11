@@ -71,13 +71,10 @@ export function useProjectContext() {
   const auth = useAuth()
 
   // The project context belongs to the signed-in actor. A public page (the
-  // home page: no role requirement) read without one renders its own sign-in
-  // entry. A role-protected page without one stays behind the gate whatever
+  // home page: no sign-in requirement) read without one renders its own sign-in
+  // entry. A protected page without one stays behind the gate whatever
   // list was read before: the session may have expired or be unconfirmable.
-  const publicRoute = computed(() => !route.matched.some((record) => {
-    const roles: unknown = record.meta.requiredRoles
-    return Array.isArray(roles) && roles.length > 0
-  }))
+  const publicRoute = computed(() => !route.matched.some((record) => record.meta.requiresAuth || record.meta.requiresPlatformAdmin))
   const scoped = computed(() => Boolean(route.meta.projectScoped) && (auth.isAuthenticated.value || !publicRoute.value))
   const actorConfirmed = computed(() => auth.isAuthenticated.value)
   const routeProjectId = computed(() => routeProjectIdOf(route.query.projectId))
