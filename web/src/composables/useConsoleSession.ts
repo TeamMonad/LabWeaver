@@ -7,9 +7,18 @@ export type ConsoleSessionStatus =
   | 'connecting'
   | 'open'
   | 'closed'
+  /** The login session expired; sign in again. */
   | 'expired'
   | 'denied'
+  /** The terminal no longer exists. */
+  | 'gone'
   | 'error'
+
+const CLOSED_STATUS: Record<string, ConsoleSessionStatus> = {
+  CONSOLE_EXPIRED: 'expired',
+  CONSOLE_DENIED: 'denied',
+  CONSOLE_GONE: 'gone',
+}
 
 /** Where to open the WebSocket: a Gateway connect location, never a credential URL. */
 export interface ConsoleTarget {
@@ -43,7 +52,7 @@ export function useConsoleSession() {
         if (state === 'open') {
           status.value = 'open'
         } else if (state === 'closed') {
-          status.value = code === 'CONSOLE_DENIED' ? 'denied' : code === 'CONSOLE_EXPIRED' ? 'expired' : 'closed'
+          status.value = (code && CLOSED_STATUS[code]) || 'closed'
         } else if (state === 'error') {
           status.value = 'error'
           diagnostic.value = makeDiagnostic(code ?? 'CONSOLE_UPSTREAM_UNAVAILABLE', '终端连接不可用。', true)

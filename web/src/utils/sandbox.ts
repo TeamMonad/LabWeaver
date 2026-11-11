@@ -1,5 +1,14 @@
-import type { ExecutionState, ResourceMetrics, SandboxStatus } from '@labweaver/client-sdk'
+import type { EffectiveProjectRole, ExecutionState, ResourceMetrics, SandboxStatus } from '@labweaver/client-sdk'
 import { formatBytes } from '@/utils/format'
+
+/**
+ * Whether the caller's project role allows creating, executing, writing files,
+ * terminal input and publishing. Viewers only read; the server still checks
+ * every request, so this only decides which controls are offered.
+ */
+export function roleCanWrite(role: EffectiveProjectRole | null | undefined): boolean {
+  return role === 'owner' || role === 'editor' || role === 'platform_admin'
+}
 
 export const SANDBOX_STATUS_LABEL: Record<SandboxStatus, string> = {
   creating: '创建中',

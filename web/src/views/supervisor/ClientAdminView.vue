@@ -67,18 +67,25 @@
       aria-labelledby="credential-title"
       data-testid="client-credential"
     >
-      <h2 id="credential-title">新的客户端凭据已生成</h2>
-      <p>
-        客户端 <code>{{ credential.clientId }}</code> 的密钥只生成一次，已写入平台服务器上的受保护文件：
+      <h2 id="credential-title">新的客户端密钥</h2>
+      <p>客户端 <code>{{ credential.clientId }}</code>：</p>
+      <p v-if="credential.secret" class="secret-line">
+        <code class="credential-value" data-testid="client-secret">{{ credential.secret }}</code>
+        <CopyButton :text="credential.secret" label="复制密钥" />
       </p>
-      <p><code class="credential-file">{{ credential.file }}</code> <CopyButton :text="credential.file" label="复制路径" /></p>
-      <p class="hint">页面不会显示密钥本身，关闭后也不会再次显示此提示。请由有服务器权限的管理员把该文件安全地交给应用；轮换后旧密钥立即失效。</p>
-      <button type="button" class="tonal-button small" @click="credential = null">我已记录，关闭</button>
+      <p v-if="credential.file" class="secret-line">
+        <span>平台服务器上的凭据文件：</span>
+        <code class="credential-value">{{ credential.file }}</code>
+        <CopyButton :text="credential.file" label="复制路径" />
+      </p>
+      <p v-if="!credential.secret" class="hint">平台没有返回密钥（只有发起操作的管理员第一次读取结果时才会返回）。</p>
+      <p class="hint">密钥不会再次显示。请现在复制并安全地交给应用；关闭或刷新页面后无法再查看。轮换后旧密钥立即失效。</p>
+      <button type="button" class="tonal-button small" @click="credential = null">我已保存，关闭</button>
     </section>
 
-    <section v-if="createdElsewhere" class="md-card form-card" aria-label="创建进度">
-      <p>正在创建 <code>{{ createdElsewhere.clientId }}</code>：</p>
-      <OperationTracker :status-url="createdElsewhere.statusUrl" label="创建" @done="onCreateDone" />
+    <section v-if="creating" class="md-card form-card" aria-label="创建进度">
+      <p>正在创建 <code>{{ creating.clientId }}</code>：</p>
+      <OperationTracker :status-url="creating.statusUrl" label="创建" @done="onCreateDone" />
     </section>
 
     <section class="list-section" aria-labelledby="clients-title">
@@ -148,7 +155,7 @@ import { useProjects } from '@/composables/useProjects'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
-import { credentialFileOf } from '@/utils/consumerCredential'
+import { consumerCredentialOf } from '@/utils/consumerCredential'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
 interface ClientForm {
@@ -177,11 +184,11 @@ const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const operations = reactive<Record<string, { statusUrl: string; label: string; clientId: string }>>({})
-/** Shown once after a create or rotate succeeded; never read again from the server. */
-const credential = ref<{ clientId: string; file: string } | null>(null)
+/** Shown once after a create or rotate succeeded; the server returns the secret on the first read only. */
+const credential = ref<{ clientId: string; secret: string | null; file: string | null } | null>(null)
 const pending = shallowRef<{ action: 'rotate' | 'disable'; consumer: Consumer } | null>(null)
-/** A create whose consumer row is not on the loaded pages; followed outside the table. */
-const createdElsewhere = ref<{ clientId: string; statusUrl: string } | null>(null)
+/** A create in progress; its consumer ID arrives with the finished operation. */
+const creating = ref<{ clientId: string; statusUrl: string } | null>(null)
 let seen = new Set<string>()
 
 const columns: DataTableColumn[] = [
@@ -299,14 +306,8 @@ async function submit() {
       submitDiagnostic.value = diagnosticFromError(result.error, 'CLIENT_SAVE_FAILED', '保存应用接入失败；表单内容已保留。')
       return
     }
-    // A create answers only its operation. The consumer row is stored in the
-    // same transaction under its unique client ID, so the reloaded list names it.
-    const clientId = form.value.clientId
-    await load()
-    const listed = clients.value.kind === 'success' ? clients.value.data.find((consumer) => consumer.clientId === clientId) : undefined
-    const consumerId = current?.consumerId ?? listed?.consumerId
-    if (consumerId) track(consumerId, clientId, result.data.statusUrl, current ? '修改' : '创建')
-    else createdElsewhere.value = { clientId, statusUrl: result.data.statusUrl }
+    if (current) track(current.consumerId, current.clientId, result.data.statusUrl, '修改')
+    else creating.value = { clientId: form.value.clientId, statusUrl: result.data.statusUrl }
     startCreate()
   } finally {
     submitting.value = false
@@ -327,11 +328,17 @@ async function runPending() {
   track(action.consumer.consumerId, action.consumer.clientId, result.data.statusUrl, action.action === 'rotate' ? '轮换' : '停用')
 }
 
+/** Keep what a finished create/rotate returned; the secret is not readable again. */
+function showCredential(clientId: string, snapshot: StatusSnapshot) {
+  if (!snapshot.succeeded) return
+  const { clientSecret, credentialFile } = consumerCredentialOf(snapshot.result)
+  if (clientSecret || credentialFile) credential.value = { clientId, secret: clientSecret, file: credentialFile }
+}
+
 function onCreateDone(snapshot: StatusSnapshot) {
-  const created = createdElsewhere.value
-  createdElsewhere.value = null
-  const file = snapshot.succeeded ? credentialFileOf(snapshot.result) : null
-  if (file && created) credential.value = { clientId: created.clientId, file }
+  const created = creating.value
+  creating.value = null
+  if (created) showCredential(created.clientId, snapshot)
   if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'CLIENT_OPERATION_FAILED', '创建未完成。', false)
   void load()
 }
@@ -339,8 +346,7 @@ function onCreateDone(snapshot: StatusSnapshot) {
 async function onOperationDone(consumer: Consumer, snapshot: StatusSnapshot) {
   const operation = operations[consumer.consumerId]
   delete operations[consumer.consumerId]
-  const file = snapshot.succeeded ? credentialFileOf(snapshot.result) : null
-  if (file) credential.value = { clientId: operation?.clientId ?? consumer.clientId, file }
+  if (operation?.label === '轮换') showCredential(consumer.clientId, snapshot)
   if (!snapshot.succeeded) {
     actionDiagnostic.value = diagnosticFromError(snapshot.result, 'CLIENT_OPERATION_FAILED', `${operation?.label ?? '操作'}未完成。`, false)
   }
@@ -389,8 +395,18 @@ void loadProfiles()
   border-color: var(--md-sys-color-tertiary);
 }
 
-.credential-file {
+.credential-value {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
   word-break: break-all;
+}
+
+.secret-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .client-form {

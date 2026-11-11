@@ -32,12 +32,6 @@ export type AsyncState<T> =
 
 function readableDiagnosticMessage(code: string, message: string): string {
   switch (code) {
-    case 'LW_ACCESS_DIRECTORY_USERNAME_INVALID':
-      return '用户名格式无效。请输入完整的组织账号用户名。'
-    case 'LW_ACCESS_DIRECTORY_USER_NOT_FOUND':
-      return '没有找到这个账号。请确认用户名完整且正确。'
-    case 'LW_ACCESS_DIRECTORY_USER_DISABLED':
-      return '该账号已停用，不能加入项目。'
     // Browser session codes (#198): the request was not carried out for the current actor.
     case 'LW_AUTH_CSRF_REJECTED':
       return '登录会话已在其他页面变化或安全校验已失效，这次操作没有执行。'

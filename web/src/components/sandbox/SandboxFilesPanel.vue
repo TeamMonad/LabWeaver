@@ -12,21 +12,23 @@
     </header>
 
     <div class="file-actions">
-      <label class="tonal-button small upload-button" :aria-disabled="!writable || upload.kind === 'uploading'">
-        <SvgIcon name="upload" size="sm" aria-hidden="true" />
-        <span>上传文件</span>
-        <input
-          type="file"
-          class="visually-hidden"
-          :disabled="!writable || upload.kind === 'uploading'"
-          data-testid="sandbox-upload-input"
-          @change="onFileChosen"
-        />
-      </label>
-      <form class="new-file" @submit.prevent="openNewFile">
-        <input v-model.trim="newFileName" class="text-input" placeholder="新文本文件名，如 notes.md" aria-label="新文本文件名" :disabled="!writable" />
-        <button type="submit" class="outlined-button small" :disabled="!writable || !newFileName">新建文本文件</button>
-      </form>
+      <template v-if="writable">
+        <label class="tonal-button small upload-button" :aria-disabled="upload.kind === 'uploading'">
+          <SvgIcon name="upload" size="sm" aria-hidden="true" />
+          <span>上传文件</span>
+          <input
+            type="file"
+            class="visually-hidden"
+            :disabled="upload.kind === 'uploading'"
+            data-testid="sandbox-upload-input"
+            @change="onFileChosen"
+          />
+        </label>
+        <form class="new-file" @submit.prevent="openNewFile">
+          <input v-model.trim="newFileName" class="text-input" placeholder="新文本文件名，如 notes.md" aria-label="新文本文件名" />
+          <button type="submit" class="outlined-button small" :disabled="!newFileName">新建文本文件</button>
+        </form>
+      </template>
       <button type="button" class="text-button small" :disabled="listing.kind === 'loading'" @click="load">刷新</button>
     </div>
 
@@ -62,8 +64,8 @@
           <template #actions="{ row }">
             <span v-if="row.type !== 'directory'" class="row-actions">
               <button type="button" class="text-button small" @click="download(row)">下载</button>
-              <button type="button" class="text-button small" :disabled="row.size > TEXT_LIMIT" :title="row.size > TEXT_LIMIT ? '超过 1 MiB 的文件不能在页面中编辑' : undefined" @click="editor.open(row.path)">编辑</button>
-              <button type="button" class="text-button small" @click="$emit('publish', row.path)">发布为产物</button>
+              <button v-if="writable" type="button" class="text-button small" :disabled="row.size > TEXT_LIMIT" :title="row.size > TEXT_LIMIT ? '超过 1 MiB 的文件不能在页面中编辑' : undefined" @click="editor.open(row.path)">编辑</button>
+              <button v-if="writable" type="button" class="text-button small" @click="$emit('publish', row.path)">发布为产物</button>
             </span>
           </template>
         </DataTable>
@@ -124,7 +126,7 @@ import { downloadBlob, joinWorkspacePath } from '@/utils/sandbox'
 
 const props = defineProps<{
   sandboxId: string
-  /** The sandbox is ready; writes are refused otherwise. */
+  /** The sandbox is ready and the caller's role may write; otherwise the panel only lists and downloads. */
   writable: boolean
 }>()
 
@@ -252,22 +254,17 @@ function cancelUpload() {
 
 async function download(entry: FileEntry) {
   actionDiagnostic.value = null
-  const result = await getSandboxFiles({
-    path: { id: props.sandboxId },
-    query: { path: entry.path, view: 'content' },
-    responseType: 'blob',
-    timeout: 0,
-  })
+  // The SDK reads view=content as raw bytes (Blob).
+  const result = await getSandboxFiles({ path: { id: props.sandboxId }, query: { path: entry.path, view: 'content' }, timeout: 0 })
   if (result.error) {
     actionDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_FILE_DOWNLOAD_FAILED', '下载文件失败。')
     return
   }
-  const blob = result.data as unknown
-  if (!(blob instanceof Blob)) {
+  if (!(result.data instanceof Blob)) {
     actionDiagnostic.value = makeDiagnostic('SANDBOX_FILE_DOWNLOAD_INVALID', '平台返回的文件内容无效。', false)
     return
   }
-  downloadBlob(blob, entry.name)
+  downloadBlob(result.data, entry.name)
 }
 
 function openNewFile() {

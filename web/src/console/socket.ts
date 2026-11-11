@@ -36,6 +36,16 @@ function toWebSocketUrl(locator: string): string {
   return base.toString()
 }
 
+/**
+ * Gateway close codes: 4401 the login session expired (sign in again), 4403
+ * the account may no longer use this terminal, 4404 the terminal is gone.
+ */
+const CLOSE_CODES: Record<number, string> = {
+  4401: 'CONSOLE_EXPIRED',
+  4403: 'CONSOLE_DENIED',
+  4404: 'CONSOLE_GONE',
+}
+
 export function createWebSocketConsoleSocket(
   locator: string,
   subprotocol: string | undefined,
@@ -52,8 +62,7 @@ export function createWebSocketConsoleSocket(
   })
   ws.addEventListener('error', () => handlers.onStateChange('error', 'CONSOLE_UPSTREAM_UNAVAILABLE'))
   ws.addEventListener('close', (event) => {
-    const code = event.code === 4403 ? 'CONSOLE_DENIED' : event.code === 4401 ? 'CONSOLE_EXPIRED' : undefined
-    handlers.onStateChange('closed', code)
+    handlers.onStateChange('closed', CLOSE_CODES[event.code])
   })
 
   return {
