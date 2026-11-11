@@ -18,6 +18,7 @@ import time
 import sys
 import traceback
 import urllib.error
+import tempfile
 import urllib.parse
 import urllib.request
 import uuid
@@ -34,7 +35,7 @@ REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -42,6 +43,12 @@ parser.add_argument('--node', choices=('49.52.27.97', '49.52.27.158', '49.52.27.
 args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
+STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal'):
+    raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
+# Isolated Python deliberately excludes the script directory; only repository
+# helper modules, never a download/cache directory, enter its import path.
+sys.path.insert(0, str(ROOT / 'deploy'))
 
 def private_file(path):
     path = Path(path)
@@ -67,8 +74,11 @@ def run(argv, data=None, env=None):
     completed = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=ROOT)
     if completed.returncode:
         # Preserve diagnostics only in the protected operator directory; never echo secrets.
-        save(private / ('failure-' + args.action + '.json'), {'program': Path(argv[0]).name, 'returncode': completed.returncode, 'stdout': completed.stdout.decode(errors='replace'), 'stderr': completed.stderr.decode(errors='replace')})
-        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + args.action + '.json')
+        diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
+        save(private / ('failure-' + diagnostic + '.json'), {'program': Path(argv[0]).name, 'returncode': completed.returncode, 'stdout': completed.stdout.decode(errors='replace'), 'stderr': completed.stderr.decode(errors='replace')})
+        if STAGE_ONLY and 'gateway' in argv and 'patch' in argv and (b'Conflict' in completed.stderr or b'resourceVersion' in completed.stderr or b'test failed' in completed.stderr):
+            raise SystemExit(75)
+        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + diagnostic + '.json')
     return completed.stdout
 
 def kubectl(*argv, data=None):
@@ -90,8 +100,9 @@ def save(path, value):
     os.chmod(path, 0o600)
 
 def private_exception(kind, value, tb):
-    save(private / ('exception-' + args.action + '.json'), {'traceback': ''.join(traceback.format_exception(kind, value, tb))})
-    print('Bootstrap ' + args.action + ' failed; inspect protected exception-' + args.action + '.json', file=sys.stderr)
+    diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
+    save(private / ('exception-' + diagnostic + '.json'), {'traceback': ''.join(traceback.format_exception(kind, value, tb))})
+    print('Bootstrap ' + args.action + ' failed; inspect protected exception-' + diagnostic + '.json', file=sys.stderr)
 
 sys.excepthook = private_exception
 
@@ -103,6 +114,9 @@ def credentials(name, factory):
     save(path, value)
     return value
 
+if STAGE_ONLY:
+    private_file(private / 'v3-shared.json')
+    private_file(private / 'v3-registry-robot.json')
 shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
 
 # Check cluster identity on every invocation, including isolated 82/95 entrypoints.
@@ -121,6 +135,10 @@ def apply(obj):
     obj = copy.deepcopy(obj)
     meta = obj['metadata']
     existing = get(obj['kind'], meta['name'], meta.get('namespace'))
+    if STAGE_ONLY and not (meta.get('namespace') == NS or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-')))):
+        if obj['kind'] == 'ClusterRole' and meta['name'] == 'lw-resource-project' and existing and existing.get('rules') == obj.get('rules'):
+            return
+        raise ValueError('stage-only bootstrap refuses to change shared object ' + obj['kind'] + '/' + meta['name'])
     if existing:
         adoptable(existing, obj)
         meta['uid'] = existing['metadata']['uid']
@@ -133,7 +151,7 @@ def apply(obj):
             kubectl(*argv)
             meta['resourceVersion'] = get(obj['kind'], meta['name'], meta.get('namespace'))['metadata']['resourceVersion']
     meta.setdefault('annotations', {})['labweaver.io/managed-by'] = 'v3-bootstrap'
-    kubectl('apply', '--server-side', '--force-conflicts', '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
+    kubectl('apply', '--server-side', *([] if STAGE_ONLY else ['--force-conflicts']), '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
 
 def namespace(name, stage=None):
     # Only the shared node exporter needs host namespaces/hostPath.
@@ -155,8 +173,11 @@ def download(url, digest, filename):
         path = private_file(record['path'])
         if record['url'] == url and record['sha256'] == digest and hashlib.sha256(path.read_bytes()).hexdigest() == digest.removeprefix('sha256:'):
             return path
-    directory = Path(tempfile.mkdtemp(prefix='download-', dir=private))
-    path = directory / filename
+    # A fresh empty directory per download. No scripts, Python modules, Helm
+    # values or credentials are ever written beside the downloaded bytes.
+    directory = private / 'downloads'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=filename + '-', dir=directory)) / filename
     with urllib.request.urlopen(url, timeout=120) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != digest.removeprefix('sha256:'):
@@ -278,9 +299,17 @@ def public_s3():
     public_issuer(NS)
     cert('minio-public', NS, [hostname], 'public-acme')
     gateway = get('gateway', 'labweaver-public', 'lw-ingress')
+    if STAGE_ONLY:
+        baseline = json.loads((private / ('shared-prerequisites-' + STAGE + '.json')).read_text())['before']
+        if gateway['metadata']['uid'] != baseline['gatewayUid']:
+            raise ValueError('STOP: shared Gateway identity changed since the read-only preflight')
     listener = {'name': 's3-' + STAGE + '-tls', 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'Selector', 'selector': {'matchLabels': {'kubernetes.io/metadata.name': NS}}}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}}
-    gateway['spec']['listeners'] = [item for item in gateway['spec']['listeners'] if item['name'] != listener['name']] + [listener]
-    apply({'apiVersion': gateway['apiVersion'], 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': gateway['spec']})
+    previous = next((i for i, item in enumerate(gateway['spec']['listeners']) if item['name'] == listener['name']), None)
+    if previous is not None and gateway['spec']['listeners'][previous] != listener:
+        raise ValueError('existing stage S3 listener differs; shared listener replacement is forbidden')
+    if previous is None:
+        patch = [{'op': 'test', 'path': '/metadata/uid', 'value': gateway['metadata']['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': gateway['metadata']['resourceVersion']}, {'op': 'add', 'path': '/spec/listeners/-', 'value': listener}]
+        kubectl('-n', 'lw-ingress', 'patch', 'gateway', 'labweaver-public', '--type=json', '-p', json.dumps(patch))
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     route('s3-' + STAGE, NS, hostname, 's3-public', 8443)
 
@@ -353,7 +382,7 @@ if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
     restart_cri(kubectl, get, run, private, receipt, next(n for n in config['nodes'] if n['address'] == args.node))
 
-elif args.action == 'prepare':
+elif args.action in ('prepare', 'prepare-stage'):
     kubectl('get', '--raw=/readyz')
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
     if len(nodes) != 3 or not all(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) for n in nodes):
@@ -365,9 +394,16 @@ elif args.action == 'prepare':
     for name in ('cert-manager', 'cilium-operator', 'coredns'):
         ns = 'cert-manager' if name == 'cert-manager' else 'kube-system'
         kubectl('-n', ns, 'rollout', 'status', 'deployment/' + name, '--timeout=2m')
-    namespace(NS, STAGE)
-    for ns in ('lw-ingress', 'lw-registry', 'lw-identity', 'lw-monitoring'):
-        namespace(ns)
+    if args.action == 'prepare-stage':
+        from cluster_stage_bootstrap import check_shared
+        check_shared(kubectl, get, run, save, private, lock, config, STAGE)
+        namespace(NS, STAGE)
+        profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+        public_dns([profile['portalHostname'], profile['runtimeBaseHostname'], '*.' + profile['runtimeBaseHostname']])
+    else:
+        namespace(NS, STAGE)
+        for ns in ('lw-ingress', 'lw-registry', 'lw-identity', 'lw-monitoring'):
+            namespace(ns)
 
 elif args.action == 'runtimeclass':
     apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': 'labweaver-sandbox'}, 'handler': 'labweaver-sandbox', 'scheduling': {'nodeSelector': {'labweaver.io/runsc-verified': 'true'}}})
@@ -592,6 +628,10 @@ elif args.action == 's3-cors':
         raise ValueError('public S3 unexpectedly exposes MinIO administration')
     save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': hostname, 'portalOrigin': origin, 'methods': ['GET', 'HEAD'], 'preflightStatus': status, 'foreignOriginDenied': True, 'putStatus': 405, 'adminStatus': 404})
 
+elif args.action == 'stage-template':
+    from cluster_stage_bootstrap import migrate_template
+    migrate_template(kubectl, get, apply, save, private, ROOT, receipt, STAGE, args.config)
+
 elif args.action == 'stage':
     stage_authorization()
     namespace(NS, STAGE)
@@ -637,7 +677,8 @@ elif args.action == 'stage':
     mc = download(mc_lock['linux_amd64_url'], mc_lock['linux_amd64_sha256'], 'mc')
     mc.chmod(0o700)
     # Use a short-lived, stage-local port-forward only for the trusted bootstrap tool.
-    forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', NS, 'port-forward', '--address=127.0.0.1', 'service/minio', '19000:9000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    forward_port = {'dev': 19000, 'test': 19001, 'prod': 19002}[STAGE]
+    forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', NS, 'port-forward', '--address=127.0.0.1', 'service/minio', str(forward_port) + ':9000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         mc_dir = private / ('mc-' + STAGE)
         mc_dir.mkdir(mode=0o700, exist_ok=True)
@@ -645,8 +686,8 @@ elif args.action == 'stage':
         ca_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
         (ca_dir / 'stage.crt').write_text(stage_ca)
         # TLS hostname remains minio.<stage>.svc via --resolve; no insecure mode.
-        endpoint = 'https://minio.' + NS + '.svc:19000'
-        mc_args = [str(mc), '--config-dir', str(mc_dir), '--resolve', 'minio.' + NS + '.svc:19000=127.0.0.1']
+        endpoint = 'https://minio.' + NS + '.svc:' + str(forward_port)
+        mc_args = [str(mc), '--config-dir', str(mc_dir), '--resolve', 'minio.' + NS + '.svc:' + str(forward_port) + '=127.0.0.1']
         until = time.monotonic() + 30
         while True:
             try:
@@ -841,14 +882,20 @@ elif args.action == 'verify':
     # workloads. Skopeo verifies the same registry API directly and shares its
     # protected auth file with later Docker/BuildKit clients.
     auth_file = docker_dir / 'config.json'
-    run(['skopeo', 'login', '--authfile', str(auth_file), '--username', robot['username'], '--password-stdin', REGISTRY], robot['password'].encode())
-    source = lock['test_images']['busybox']
-    target = REGISTRY + '/labweaver/bootstrap-probe:' + uuid.uuid4().hex
-    run(['skopeo', 'copy', '--override-os=linux', '--override-arch=amd64', '--dest-authfile', str(auth_file), 'docker://' + source, 'docker://' + target])
-    inspect = json.loads(run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + target]))
-    digest = inspect['Digest']
-    reference = REGISTRY + '/labweaver/bootstrap-probe@' + digest
-    run(['skopeo', 'copy', '--src-authfile', str(auth_file), 'docker://' + reference, 'oci:' + str(private / ('bootstrap-probe-' + STAGE)) + ':verified'])
+    if STAGE_ONLY:
+        artifacts = http('https://' + REGISTRY + '/api/v2.0/projects/labweaver/repositories/bootstrap-probe/artifacts?page_size=1', basic=('admin', shared['harborAdmin']))
+        if not artifacts or not artifacts[0]['digest'].startswith('sha256:'):
+            raise ValueError('shared registry has no previously pushed bootstrap probe')
+        reference = REGISTRY + '/labweaver/bootstrap-probe@' + artifacts[0]['digest']
+        run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + reference])
+    else:
+        run(['skopeo', 'login', '--authfile', str(auth_file), '--username', robot['username'], '--password-stdin', REGISTRY], robot['password'].encode())
+        source = lock['test_images']['busybox']
+        target = REGISTRY + '/labweaver/bootstrap-probe:' + uuid.uuid4().hex
+        run(['skopeo', 'copy', '--override-os=linux', '--override-arch=amd64', '--dest-authfile', str(auth_file), 'docker://' + source, 'docker://' + target])
+        inspect = json.loads(run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + target]))
+        reference = REGISTRY + '/labweaver/bootstrap-probe@' + inspect['Digest']
+        run(['skopeo', 'copy', '--src-authfile', str(auth_file), 'docker://' + reference, 'oci:' + str(private / ('bootstrap-probe-' + STAGE)) + ':verified'])
     # Require all three real CRIs to pull the same pushed digest with their own configuration.
     for node in config['nodes']:
         remote = ['sudo', '-n', 'crictl', '--runtime-endpoint', node['criEndpoint'], 'pull', reference]
@@ -858,10 +905,13 @@ elif args.action == 'verify':
             run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
     from cluster_bootstrap_checks import verify
     if STAGE != 'prod':
-        verify(kubectl, get, apply, wait, private, STAGE, reference)
+        verify(kubectl, get, apply, wait, private, STAGE, reference, stage_only=STAGE_ONLY)
+    if STAGE_ONLY:
+        from cluster_stage_bootstrap import check_shared
+        check_shared(kubectl, get, run, save, private, lock, config, STAGE, compare=True)
     output = ROOT / '.tmp/cluster' / STAGE
     output.mkdir(parents=True, exist_ok=True)
-    (output / 'bootstrap.json').write_text(json.dumps({'stage': STAGE, 'registry': REGISTRY, 'clusterUid': receipt['clusterUid'], 'registryPushPullVerified': True, 'oidcDiscoveryVerified': True, 'probeImage': reference}))
+    (output / 'bootstrap.json').write_text(json.dumps({'stage': STAGE, 'registry': REGISTRY, 'clusterUid': receipt['clusterUid'], 'registryPushPullVerified': not STAGE_ONLY, 'registryReadPullVerified': True, 'sharedComponentsReused': STAGE_ONLY, 'oidcDiscoveryVerified': True, 'probeImage': reference}))
     # Do not write secrets to the receipt or copy them to the repository Docker configuration.
 
 print(json.dumps({'stage': STAGE, 'step': args.action, 'clusterUid': receipt['clusterUid']}))
