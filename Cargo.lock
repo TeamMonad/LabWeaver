@@ -5365,6 +5365,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "resource-client"
+version = "0.1.0"
+dependencies = [
+ "auth",
+ "contracts",
+ "http 1.4.2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "resource-service"
 version = "0.1.0"
 dependencies = [
