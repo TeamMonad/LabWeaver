@@ -382,5 +382,8 @@ Supervisor 的配置 init container 还挂载其私有 PVC，以同一非 root U
 
 Keycloak 26.7 的受管 client 必须保留标准 `basic` client scope，令真实签发的访问
 token 带 `sub`。常规 client 配置 basic/profile/email/roles；只读 directory client
-仅需 basic，权限仍只有 view-users。不要因 token 缺少 subject 而放宽 JWT 校验或
-补造 principal；先修复真实发行方 client scope，并用新签发 token 验收。
+使用 basic/roles 编码真实 subject 与已授予权限，管理权限仍只有 view-users。不要因
+token 缺少 subject 而放宽 JWT 校验或补造 principal；先修复发行方 scope，再用新 token 验收。
+既有 client 的 scope 分配使用真实 `/default-client-scopes/{scopeId}` Admin API，
+scopeId 从本 realm 查询得到；不能只 PUT ClientRepresentation 的 defaultClientScopes
+字段就假定绑定已经改变。bootstrap 保存实际 before/after scope 名称，身份/秘密保持不变。

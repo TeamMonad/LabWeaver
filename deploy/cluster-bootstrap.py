@@ -284,12 +284,23 @@ def public_s3():
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     route('s3-' + STAGE, NS, hostname, 's3-public', 8443)
 
+def bind_default_scopes(admin_url, client_id, names, available, token):
+    endpoint = admin_url + '/clients/' + client_id + '/default-client-scopes'
+    before = {scope['name'] for scope in http(endpoint, token=token)}
+    for name in names:
+        if name not in before:
+            http(endpoint + '/' + available[name], 'PUT', token=token)
+    after = sorted(scope['name'] for scope in http(endpoint, token=token))
+    if not set(names).issubset(after):
+        raise ValueError('Keycloak did not retain required standard client scope bindings')
+    return {'before': sorted(before), 'after': after}
+
 def directory_client():
     token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
     admin_url = IDENTITY + '/admin/realms/' + NS
     client_id = 'labweaver-supervisor-directory'
     found = http(admin_url + '/clients?clientId=' + client_id, token=token)
-    definition = {'clientId': client_id, 'enabled': True, 'protocol': 'openid-connect', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': False, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic'], 'attributes': {'labweaver-managed-by': 'v3-directory'}, 'protocolMappers': [{'name': 'realm-management-audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.client.audience': 'realm-management', 'access.token.claim': 'true'}}]}
+    definition = {'clientId': client_id, 'enabled': True, 'protocol': 'openid-connect', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': False, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic', 'roles'], 'attributes': {'labweaver-managed-by': 'v3-directory'}, 'protocolMappers': [{'name': 'realm-management-audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.client.audience': 'realm-management', 'access.token.claim': 'true'}}]}
     if found:
         if len(found) != 1 or found[0].get('attributes', {}).get('labweaver-managed-by') != 'v3-directory':
             raise ValueError('refusing to adopt an unowned directory client')
@@ -299,6 +310,8 @@ def directory_client():
         http(admin_url + '/clients', 'POST', definition, token=token)
         found = http(admin_url + '/clients?clientId=' + client_id, token=token)
     identity = found[0]['id']
+    available = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
+    save(private / ('directory-scopes-' + STAGE + '.json'), bind_default_scopes(admin_url, identity, definition['defaultClientScopes'], available, token))
     management = http(admin_url + '/clients?clientId=realm-management', token=token)[0]['id']
     user = http(admin_url + '/clients/' + identity + '/service-account-user', token=token)['id']
     role = http(admin_url + '/clients/' + management + '/roles/view-users', token=token)
@@ -682,6 +695,8 @@ elif args.action == 'stage':
     if STAGE != 'prod':
         client_defs += [{'clientId': 'labweaver-verification', 'publicClient': False, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': True}]
     client_secrets = {}
+    available_scopes = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
+    scope_evidence = {}
     for definition in client_defs:
         cid = definition['clientId']
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
@@ -698,11 +713,13 @@ elif args.action == 'stage':
         else:
             http(admin_url + '/clients', 'POST', definition, token=token)
             found = http(admin_url + '/clients?clientId=' + cid, token=token)[0]
+        scope_evidence[cid] = bind_default_scopes(admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token)
         if not definition['publicClient']:
             client_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
         if cid in ('labweaver-web', 'labweaver-cli', 'labweaver-pi', 'labweaver-verification'):
             admin_role = http(admin_url + '/roles/platform_admin', token=token)
             http(admin_url + '/clients/' + found['id'] + '/scope-mappings/realm', 'POST', [admin_role], token=token)
+    save(private / ('client-scopes-' + STAGE + '.json'), scope_evidence)
     # Map only actual service call edges; audience alone does not confer invocation authority.
     registered = {c['clientId']: c for c in http(admin_url + '/clients', token=token)}
     cli = registered['labweaver-cli']
