@@ -16,7 +16,9 @@ import uuid
 def verify(kubectl, get, apply, wait, private, stage, image):
     from kubernetes import client, config
     config.load_kube_config(os.environ['KUBECONFIG'])
-    api = client.CoreV1Api()
+    configuration = client.Configuration.get_default_copy()
+    configuration.no_proxy = os.environ.get('NO_PROXY', '')
+    api = client.CoreV1Api(client.ApiClient(configuration))
     ns = 'lw-' + stage
     evidence = {'stage': stage, 'pods': [], 'admission': {}}
     portal = ('dev' if stage == 'dev' else 'test') + '.labweaver.2018wzh.top'

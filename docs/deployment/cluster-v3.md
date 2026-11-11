@@ -19,6 +19,7 @@ export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-cluster
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export KUBECONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/admin.conf
 export LABWEAVER_ANSIBLE_INVENTORY=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-hosts.yaml
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}49.52.27.63,49.52.27.97,49.52.27.158,127.0.0.1,localhost,.svc,.cluster.local,10.0.0.0/8"
 export LABWEAVER_BOOTSTRAP_VARS=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-bootstrap.yaml
 export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 ```

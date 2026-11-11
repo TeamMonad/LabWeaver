@@ -8,6 +8,7 @@
     - name: Observe the exact V100 worker Node
       kubernetes.core.k8s_info:
         kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        no_proxy: "{{ lookup('env', 'NO_PROXY') }}"
         api_version: v1
         kind: Node
         name: "{{ kubernetes_node_name }}"
@@ -36,6 +37,7 @@
     - name: Mark VFIO-prepared worker for VM capability observation
       kubernetes.core.k8s:
         kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
+        no_proxy: "{{ lookup('env', 'NO_PROXY') }}"
         definition:
           apiVersion: v1
           kind: Node

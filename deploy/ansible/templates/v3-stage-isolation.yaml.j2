@@ -61,6 +61,14 @@ spec:
   policyName: lw-{{ stage }}-worker-boundary
   validationActions: [Deny]
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resource-worker
+  namespace: lw-{{ stage }}
+  labels: {labweaver.io/stage: '{{ stage }}'}
+automountServiceAccountToken: false
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: lw-{{ stage }}-worker-bootstrap}

@@ -78,6 +78,7 @@ spec:
         {{- if eq $name "supervisor-service" }}
         - {name: supervisor-private, persistentVolumeClaim: {claimName: supervisor-private}}
         {{- end }}
+{{- if ne $name "resource-worker" }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -85,7 +86,6 @@ metadata:
   name: {{ $name }}
   labels: {labweaver.io/stage: {{ $.Values.stage | quote }}}
 automountServiceAccountToken: false
-{{- if ne $name "resource-worker" }}
 ---
 apiVersion: v1
 kind: Service
