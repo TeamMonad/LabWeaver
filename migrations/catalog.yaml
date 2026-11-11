@@ -15,6 +15,9 @@ domains:
       - id: 1
         file: resource/0001_baseline.sql
         sha256: 7d256afeb389a2a94fe3ef1adc1cfb32e641416b15ab4aa490bafbefc796de8f
+      - id: 4
+        file: resource/0004_network_clusters.sql
+        sha256: cae8055c4782968e90906aba5a5396468c39feb8e8fa86a0df12d3f1679cb1b7
   - name: sandbox
     migrations:
       - id: 1

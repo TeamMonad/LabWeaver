@@ -258,3 +258,15 @@ cluster_tooling:
     image: mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48
     source: https://mcr.microsoft.com/v2/playwright/manifests/v1.61.1-noble
   harbor_chart_url: https://helm.goharbor.io/harbor-1.19.1.tgz
+attached_networks:
+  multus:
+    version: v4.3.2
+    manifest_url: https://raw.githubusercontent.com/k8snetworkplumbingwg/multus-cni/v4.3.2/deployments/multus-daemonset-thick.yml
+    manifest_sha256: 5e25393b382931836b48a77a085c536b133d545dc2a1254702442ea4c0f2ed73
+    image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2-thick@sha256:109b885d8752fe7a7bc3b2371750bfad6789b8b8e2d0b0820b337386ba9b93c9
+  kube_ovn:
+    version: v1.17.0
+    chart_url: https://kubeovn.github.io/kube-ovn/kube-ovn-v1.17.0.tgz
+    chart_sha256: 49eda23dd2e87c17c89505bf91c7f6dcae6da2b8f61b9b26175f0ed21921c4ff
+    non_primary_option: cni_conf.NON_PRIMARY_CNI
+    image: docker.io/kubeovn/kube-ovn:v1.17.0@sha256:a8f36c3912d1a7451c219bf8dc3421b243ebe026c1ea5ba205b1062edf72e97a

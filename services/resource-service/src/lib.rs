@@ -22,12 +22,15 @@ use contracts::resource::{
 use contracts::{Revision, UtcTimestamp};
 mod admission;
 pub mod api;
+pub mod attached_network;
 pub mod capacity;
+pub mod clusters;
 pub mod container;
 pub mod controllers;
 pub mod costing;
 pub mod credits;
 pub mod execution;
+pub mod gpu;
 pub mod messaging;
 pub mod model_costing;
 pub mod network;
