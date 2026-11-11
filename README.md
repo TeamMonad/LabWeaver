@@ -1,10 +1,8 @@
 # LabWeaver
 
-LabWeaver 是 Agent 原生的教学与科研工作环境平台。六个独立服务共同提供实验创作、容器和虚拟机、科研 Work、访问、统一评测以及资源与费用管理。
+LabWeaver 是通用资源与 Sandbox 平台，服务教学、科研、环境配置和资源管理。六个服务域（Resource、Sandbox、Supervisor、Workspace、Experiment、Access Gateway）共同提供容器和虚拟机资源、Sandbox、Workspace、原生 pi 协作、教学评测与 Credits。
 
-v3 重构由 [Issue #180](https://github.com/TeamMonad/LabWeaver/issues/180) 跟踪。目标能力不等于已经通过实机验证；实际变更、测试和未验证范围以关联 PR 为准。
-
-下一阶段见 [Sprint5 重构方案](docs/plans/sprint5-refactor-plan.md)。按细分 Issue 和 PR 交付产品功能、完整用户文档与部署运维文档，功能合入 develop，阶段稳定后由维护者发布到 main。
+现行方向见 [ADR 0019](docs/adr/0019-general-resource-and-sandbox-platform.md)，实施步骤见 [v3 重构执行计划](docs/plans/labweaver-v3-plan.md)。目标能力不等于已经通过实机验证；实际变更和测试结果写在本地提交说明与完成报告中。
 
 ## 开发
 
@@ -24,7 +22,7 @@ pnpm --dir web test
 ## 文档
 
 - [用户操作说明](docs/usage.md)
-- [Sprint5 重构方案](docs/plans/sprint5-refactor-plan.md)
+- [v3 重构执行计划](docs/plans/labweaver-v3-plan.md)
 - [开发约定](AGENTS.md)
 - [服务边界](docs/architecture/service-boundaries.md)
 - [数据所有权](docs/architecture/data-ownership.md)

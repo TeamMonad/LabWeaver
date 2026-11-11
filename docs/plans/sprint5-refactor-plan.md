@@ -1,10 +1,8 @@
 # Sprint5 重构方案
 
-日期：2026-10-12，修订：2026-10-20。规划基线：`develop@7e354381195e9124dd5afd86bd306c6a62fae496`。状态：实施中，实际进度见 Issue/PR。
+状态：已被 [ADR 0019](../adr/0019-general-resource-and-sandbox-platform.md) 与 [v3 重构执行计划](labweaver-v3-plan.md) 取代，仅作历史参考，不再约束服务划分、Agent 后端或开发流程。
 
-Sprint5 纳入已确认的完整产品目标，分阶段交付，不预设截止日期。计划修改不授权部署、发布或清空数据。
-
-入口：[Sprint5 里程碑](https://github.com/TeamMonad/LabWeaver/milestone/6) · [Epic #196](https://github.com/TeamMonad/LabWeaver/issues/196)。细分任务见第 15 节。Issue/PR 保存进度、实际测试结果和未完成事项。本文维护目标、边界和验收规则，不另建状态数据库。
+原日期：2026-10-12，修订：2026-10-20。规划基线：`develop@7e354381195e9124dd5afd86bd306c6a62fae496`。
 
 ## 1. 输入与结论边界
 
