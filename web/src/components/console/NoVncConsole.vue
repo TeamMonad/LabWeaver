@@ -10,7 +10,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import RFB from '@novnc/novnc/lib/rfb'
-import type { ConsoleCapabilitySchema } from '@/generated/contracts'
+import type { ConsoleCapabilitySchema } from '@labweaver/client-sdk'
 
 interface Props {
   capability: ConsoleCapabilitySchema

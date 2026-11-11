@@ -3,7 +3,7 @@ import type {
   EvaluationStepTaskProgress,
   StudentEvaluationResultSchema,
   TaskAttemptPhase,
-} from '@/generated/contracts'
+} from '@labweaver/client-sdk'
 import { evaluationOutcome, evaluationReason, isResourceStopCode } from '@/utils/evaluationOutcome'
 
 /**

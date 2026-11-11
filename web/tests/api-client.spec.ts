@@ -2,7 +2,7 @@ import axios, { AxiosError, AxiosHeaders } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLabWeaverApiClient, type CsrfTokenRequest } from '@/api/client'
 import { recordSessionActor } from '@/api/session'
-import { createClient } from '@/generated/contracts/client'
+import { createClient } from '@labweaver/client-sdk/client'
 import { diagnosticFromError, extractProblemDetails, makeDiagnostic } from '@/types/async'
 
 vi.mock('@/config', () => ({
@@ -427,8 +427,8 @@ describe('browser session changes (#198)', () => {
     it('stamps generated SDK functions on the default client the same way', async () => {
       const { session, client, axios: transportAxios } = await freshTransport()
       await client.initializeSdkClient()
-      const { client: sdkClient } = await import('@/generated/contracts/client.gen')
-      const { createProject } = await import('@/generated/contracts')
+      const { client: sdkClient } = await import('@labweaver/client-sdk/client.gen')
+      const { createPlatformProject } = await import('@labweaver/client-sdk')
       session.recordSessionActor('actor-a')
       vi.spyOn(transportAxios, 'get').mockResolvedValue(csrfFor('actor-b', 'token-of-b'))
       const transport = sdkClient.getConfig().axios
@@ -436,8 +436,9 @@ describe('browser session changes (#198)', () => {
       const adapter = vi.fn(async (config) => ({ data: {}, status: 201, statusText: 'Created', headers: {}, config }))
       transport.defaults.adapter = adapter
 
-      const result = await createProject({
-        body: { name: 'A 的项目' } as never,
+      const result = await createPlatformProject({
+        headers: { 'Idempotency-Key': 'key-a' },
+        body: { name: 'A 的项目' },
         requestValidator: async () => { session.recordSessionActor('actor-b') },
       })
 
@@ -445,7 +446,7 @@ describe('browser session changes (#198)', () => {
       expect(adapter).toHaveBeenCalledTimes(0)
 
       // A call entered in the current epoch is sent.
-      expect((await createProject({ body: { name: 'B 的项目' } as never })).error).toBeUndefined()
+      expect((await createPlatformProject({ headers: { 'Idempotency-Key': 'key-b' }, body: { name: 'B 的项目' } })).error).toBeUndefined()
       expect(adapter).toHaveBeenCalledOnce()
     })
   })
@@ -908,7 +909,7 @@ describe('generated SSE authentication (#198)', () => {
     const { client } = await freshTransport()
     const { getOidcAccessToken } = await import('@/composables/useAuth')
     vi.mocked(getOidcAccessToken).mockResolvedValueOnce(undefined)
-    const { client: defaultClient } = await import('@/generated/contracts/client.gen')
+    const { client: defaultClient } = await import('@labweaver/client-sdk/client.gen')
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     await client.initializeSdkClient()

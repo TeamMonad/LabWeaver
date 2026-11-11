@@ -7,18 +7,17 @@ import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import GcpActionBar from '@/components/common/GcpActionBar.vue'
 import GcpFilterBar from '@/components/common/GcpFilterBar.vue'
 import GcpProjectSelector from '@/components/layout/GcpProjectSelector.vue'
-import { createProject, listProjects } from '@/generated/contracts'
+import { createPlatformProject as createProject, listPlatformProjects as listProjects } from '@labweaver/client-sdk'
 import { useProjects } from '@/composables/useProjects'
 import { resetProjectCatalog } from './projectCatalog'
+import type * as Navigation from '@/utils/navigation'
 
 const projects = [
   {
     id: 'project-cs101',
     name: 'CS101 Operating Systems',
     description: 'Course project',
-    ownerActorId: 'teacher-1',
-    courseId: 'cs101-operating-systems',
-    state: 'active' as const,
+    billingProjectId: 'project-cs101',
     revision: 1,
     createdAt: '2026-07-11T10:00:00.000Z',
     updatedAt: '2026-07-11T10:00:00.000Z',
@@ -27,18 +26,26 @@ const projects = [
     id: 'project-ai201',
     name: 'AI201 Model Engineering',
     description: 'Second project',
-    ownerActorId: 'teacher-1',
-    courseId: 'ai201-model-engineering',
-    state: 'archived' as const,
+    billingProjectId: 'project-cs101',
     revision: 1,
     createdAt: '2026-07-11T10:00:00.000Z',
     updatedAt: '2026-07-11T10:00:00.000Z',
   },
 ]
 
-vi.mock('@/generated/contracts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/generated/contracts')>()
-  return { ...actual, createProject: vi.fn(), listProjects: vi.fn() }
+vi.mock('@labweaver/client-sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
+  return { ...actual, createPlatformProject: vi.fn(), listPlatformProjects: vi.fn() }
+})
+
+// No scenario page exists yet, so the detail-route behavior is exercised
+// against a test-local list page that owns `/project-page/*`.
+vi.mock('@/utils/navigation', async (importOriginal) => {
+  const actual = await importOriginal<typeof Navigation>()
+  return {
+    ...actual,
+    projectScopedBasePath: (path: string) => path === '/project-page' || path.startsWith('/project-page/') ? '/project-page' : null,
+  }
 })
 
 const ProjectContextHarness = defineComponent({
@@ -69,42 +76,32 @@ describe('GCP Console Components', () => {
   })
 
   describe('GcpStatusPill', () => {
-    it('renders correct label and status class for environment ready state', () => {
+    it('shows the page-supplied label and colours a ready state as success', () => {
       const wrapper = mount(GcpStatusPill, {
-        props: { state: 'ready', domain: 'environment' },
+        props: { state: 'ready', label: '就绪' },
       })
-      expect(wrapper.text()).toBe('运行中')
-      expect(wrapper.find('.gcp-status-pill').classes()).toContain('gcp-status-pill--ready')
+      expect(wrapper.text()).toBe('就绪')
+      expect(wrapper.find('.gcp-status-pill').classes()).toContain('gcp-status-pill--success')
     })
 
-    it('renders pulsing indicator for in-progress provisioning state', () => {
+    it('pulses while a long operation is in progress', () => {
       const wrapper = mount(GcpStatusPill, {
-        props: { state: 'provisioning', domain: 'environment' },
+        props: { state: 'creating', label: '创建中' },
       })
-      expect(wrapper.text()).toBe('置备中')
       expect(wrapper.find('.status-indicator').classes()).toContain('status-indicator--pulse')
     })
 
     it('renders error class for failed states', () => {
       const wrapper = mount(GcpStatusPill, {
-        props: { state: 'failed', domain: 'environment' },
+        props: { state: 'failed', label: '失败' },
       })
-      expect(wrapper.text()).toBe('失败')
-      expect(wrapper.find('.gcp-status-pill').classes()).toContain('gcp-status-pill--failed')
+      expect(wrapper.find('.gcp-status-pill').classes()).toContain('gcp-status-pill--error')
     })
 
-    it('supports agent domain state mappings', () => {
-      const wrapper = mount(GcpStatusPill, {
-        props: { state: 'partially_succeeded', domain: 'agent' },
-      })
-      expect(wrapper.text()).toBe('部分成功')
-    })
-
-    it('supports resource domain state mappings', () => {
-      const wrapper = mount(GcpStatusPill, {
-        props: { state: 'active', domain: 'resource' },
-      })
-      expect(wrapper.text()).toBe('使用中')
+    it('shows an unmapped state verbatim instead of hiding it', () => {
+      const wrapper = mount(GcpStatusPill, { props: { state: 'brand_new_state' } })
+      expect(wrapper.text()).toBe('brand_new_state')
+      expect(wrapper.find('.gcp-status-pill').classes()).toContain('gcp-status-pill--neutral')
     })
   })
 
@@ -173,9 +170,6 @@ describe('GCP Console Components', () => {
       expect(wrapper.text()).not.toContain('project-cs101')
       await wrapper.find('.selector-trigger').trigger('click')
       await vi.waitFor(() => expect(wrapper.find('.selector-menu').text()).toContain('AI201 Model Engineering'))
-      expect(wrapper.find('.selector-menu').text()).toContain('可用')
-      expect(wrapper.find('.selector-menu').text()).toContain('已归档')
-      expect(wrapper.find('.selector-menu').text()).not.toContain('运行中')
       expect(wrapper.find('.selector-menu').text()).not.toContain('project-cs101')
     })
 
@@ -202,9 +196,9 @@ describe('GCP Console Components', () => {
     it('marks a linked project the account cannot list as unavailable instead of naming another project', async () => {
       const router = createRouter({
         history: createMemoryHistory(),
-        routes: [{ path: '/researcher/environments', component: { template: '<div />' }, meta: { projectScoped: true } }],
+        routes: [{ path: '/project-page', component: { template: '<div />' }, meta: { projectScoped: true } }],
       })
-      await router.push({ path: '/researcher/environments', query: { projectId: 'project-missing' } })
+      await router.push({ path: '/project-page', query: { projectId: 'project-missing' } })
       await router.isReady()
       const wrapper = mount(GcpProjectSelector, { global: { plugins: [router] } })
       await vi.waitFor(() => expect(wrapper.find('.trigger-primary').text()).toBe('项目不可用'))
@@ -215,9 +209,9 @@ describe('GCP Console Components', () => {
     it('names the project the page shows until the navigation to a newly chosen project commits', async () => {
       const router = createRouter({
         history: createMemoryHistory(),
-        routes: [{ path: '/researcher/environments', component: { template: '<div />' }, meta: { projectScoped: true } }],
+        routes: [{ path: '/project-page', component: { template: '<div />' }, meta: { projectScoped: true } }],
       })
-      await router.push({ path: '/researcher/environments', query: { projectId: 'project-cs101' } })
+      await router.push({ path: '/project-page', query: { projectId: 'project-cs101' } })
       await router.isReady()
       // As the app guard does while it reads the session: the next navigation waits.
       // `Promise.withResolvers` is outside the project's ES2020 lib, so the executor form captures the resolver.
@@ -266,10 +260,10 @@ describe('GCP Console Components', () => {
     it('updates the current route and clears project-owned selections when switching projects', async () => {
       const router = createRouter({
         history: createMemoryHistory(),
-        routes: [{ path: '/researcher/software', component: { template: '<div />' } }],
+        routes: [{ path: '/project-page', component: { template: '<div />' } }],
       })
       await router.push({
-        path: '/researcher/software',
+        path: '/project-page',
         query: {
           projectId: 'project-cs101',
           mode: 'template',
@@ -300,12 +294,12 @@ describe('GCP Console Components', () => {
       const router = createRouter({
         history: createMemoryHistory(),
         routes: [
-          { path: '/student/results', component: { template: '<div />' } },
-          { path: '/student/results/:runId', component: { template: '<div />' } },
+          { path: '/project-page', component: { template: '<div />' } },
+          { path: '/project-page/:objectId', component: { template: '<div />' } },
         ],
       })
       await router.push({
-        path: '/student/results/result-old',
+        path: '/project-page/result-old',
         query: { projectId: 'project-cs101', mode: 'template', filter: 'failed', runId: 'result-old' },
       })
       await router.isReady()
@@ -314,7 +308,7 @@ describe('GCP Console Components', () => {
       await wrapper.find('.selector-trigger').trigger('click')
       await vi.waitFor(() => expect(wrapper.findAll('.project-item')).toHaveLength(2))
       await wrapper.findAll('.project-item')[1].trigger('click')
-      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/student/results'))
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/project-page'))
 
       expect(router.currentRoute.value.query).toEqual(expect.objectContaining({ mode: 'template', filter: 'failed', projectId: 'project-ai201' }))
       expect(router.currentRoute.value.query.runId).toBeUndefined()
@@ -325,12 +319,12 @@ describe('GCP Console Components', () => {
       const router = createRouter({
         history: createMemoryHistory(),
         routes: [
-          { path: '/student/results', component: { template: '<div />' } },
-          { path: '/student/results/:runId', component: { template: '<div />' } },
+          { path: '/project-page', component: { template: '<div />' } },
+          { path: '/project-page/:objectId', component: { template: '<div />' } },
         ],
       })
       await router.push({
-        path: '/student/results/result-current',
+        path: '/project-page/result-current',
         query: {
           mode: 'template',
           filter: 'failed',
@@ -348,7 +342,7 @@ describe('GCP Console Components', () => {
       await wrapper.findAll('.project-item')[0].trigger('click')
       await vi.waitFor(() => expect(router.currentRoute.value.query.projectId).toBe('project-cs101'))
 
-      expect(router.currentRoute.value.path).toBe('/student/results/result-current')
+      expect(router.currentRoute.value.path).toBe('/project-page/result-current')
       expect(router.currentRoute.value.query).toEqual(expect.objectContaining({
         projectId: 'project-cs101',
         mode: 'template',

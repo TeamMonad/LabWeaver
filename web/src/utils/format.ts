@@ -39,14 +39,13 @@ export function newUuidV7(): string {
 }
 
 /**
- * Build the If-Match header value for a revision.
+ * Build the If-Match header value for a business revision.
  *
- * The Public API contract uses strong ETags: the backend parses the quoted
- * `"rev-<n>"` form via `StrongEtag::parse` (crates/contracts/src/http.rs) and
- * rejects unquoted or weak validators.
+ * The v3 services read `If-Match` as the current positive revision, quoted or
+ * not (supervisor-service `api::revision`); a stale value answers 409.
  */
 export function ifMatch(revision: number): string {
-  return `"rev-${revision}"`
+  return `"${revision}"`
 }
 
 export function formatTimestamp(iso: string): string {

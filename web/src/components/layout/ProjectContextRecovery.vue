@@ -20,14 +20,8 @@
           <SvgIcon name="swap_horiz" size="sm" aria-hidden="true" />
           <span>切换到「{{ state.fallback.name }}」</span>
         </button>
-        <RouterLink
-          :to="{ path: '/researcher/workspaces' }"
-          class="outlined-button"
-        >
-          查看我的项目
-        </RouterLink>
-        <RouterLink :to="{ path: '/' }" class="text-button">
-          返回进行中
+        <RouterLink :to="{ path: '/' }" class="outlined-button">
+          返回首页
         </RouterLink>
       </div>
 
@@ -74,8 +68,6 @@ const reason = computed(() => {
       return '项目不存在或你无权访问。'
     case 'not-listed':
       return '这个项目不在你的项目列表中，不能在这里打开。'
-    case 'archived-or-hidden':
-      return '这个项目已归档，不能继续在这里操作。'
     default:
       return props.state.diagnostic?.message ?? '暂时无法确认这个项目能否访问。'
   }
@@ -86,8 +78,8 @@ const nextStep = computed(() => {
       ? '请切换到你可以访问的项目；如果你认为应该能访问这个项目，请联系项目 Owner 或管理员确认。'
       : '你目前没有可访问的项目。如果你认为应该能访问这个项目，请联系项目 Owner 或管理员确认。'
   }
-  if (props.state.fallback) return '请切换到你可以访问的项目，或回到项目列表重新选择。'
-  return '你目前没有可访问的项目。请在“项目与工作空间”创建项目，或联系项目 Owner 邀请你加入。'
+  if (props.state.fallback) return '请切换到你可以访问的项目，或回到首页重新选择。'
+  return '你目前没有可访问的项目。请联系项目 Owner 邀请你加入。'
 })
 
 function switchTo(projectId: string) {
