@@ -62,7 +62,6 @@
               @pointermove="activeIndex = index"
             >
               <span class="project-info"><strong>{{ project.name }}</strong></span>
-              <span class="project-state">{{ project.state === 'active' ? '可用' : '已归档' }}</span>
             </button>
             <p v-if="filteredProjects(data).length === 0" class="empty-results">{{ projects.hasMore ? '已加载的项目中未找到匹配项' : '未找到匹配项目' }}</p>
           </div>
@@ -98,7 +97,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import { PROJECT_OWNED_QUERY_KEYS } from '@/composables/useProjectContext'
 import { useProjects } from '@/composables/useProjects'
-import type { ProjectSchema } from '@/generated/contracts'
+import type { PlatformProject } from '@labweaver/client-sdk'
 import { projectScopedBasePath } from '@/utils/navigation'
 
 const projects = useProjects()
@@ -130,7 +129,7 @@ const routeProjectUnavailable = computed(() => {
 // The trigger names the project the page shows. A selection whose navigation
 // is still pending (the guard reads the session first) is not current yet:
 // naming it early reports a switch the page has not made.
-const activeProject = computed<ProjectSchema | null>(() => {
+const activeProject = computed<PlatformProject | null>(() => {
   if (!routeNamesProject.value) return projects.selectedProject
   const settled = projects.settledProjects
   return settled.kind === 'success' ? settled.data.find((project) => project.id === routeProjectId.value) ?? null : null
@@ -140,7 +139,7 @@ const triggerLabel = computed(() => {
   return activeProject.value?.name ?? '选择项目'
 })
 
-function filteredProjects(items: ProjectSchema[]) {
+function filteredProjects(items: PlatformProject[]) {
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return items
   return items.filter((project) => project.name.toLowerCase().includes(query) || project.id.toLowerCase().includes(query))
@@ -262,7 +261,6 @@ onScopeDispose(() => {
 .selector-trigger--unavailable .trigger-icon { color: var(--md-sys-color-warning); }
 .project-info { display: flex; min-width: 0; flex-direction: column; gap: var(--space-1); }
 .project-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--md-sys-body-medium); }
-.project-state, .empty-results { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
-.project-state { flex-shrink: 0; }
+.empty-results { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .empty-results { padding: var(--space-6); text-align: center; }
 </style>

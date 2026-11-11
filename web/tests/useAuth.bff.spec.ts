@@ -16,14 +16,14 @@ describe('BFF browser session', () => {
     vi.unstubAllEnvs()
   })
 
-  it('loads the safe actor, role, and course context without browser OIDC configuration', async () => {
+  it('loads the actor and its verified platform roles without browser OIDC configuration', async () => {
     // This spec asserts BFF session semantics itself, so it pins the auth mode
     // explicitly instead of inheriting the mode from the test environment.
     vi.stubEnv('VITE_API_AUTH_MODE', 'bff')
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       actor: {
         actorId: '01900000-0000-7000-8000-000000000001',
-        roles: ['teacher'],
+        roles: ['platform_admin'],
         expiresAt: '2099-01-01T00:00:00.000Z',
       },
       authorizationRevision: 2,
@@ -43,10 +43,10 @@ describe('BFF browser session', () => {
       credentials: 'include',
     }))
     expect(auth.isAuthenticated.value).toBe(true)
-    expect(auth.user.value?.profile).toMatchObject({
+    // Roles are kept verbatim (no admin alias) and course scopes are Experiment business, not session profile.
+    expect(auth.user.value?.profile).toEqual({
       actor_id: '01900000-0000-7000-8000-000000000001',
-      roles: ['teacher'],
-      course_id: '01900000-0000-7000-8000-000000000002',
+      roles: ['platform_admin'],
     })
   })
 

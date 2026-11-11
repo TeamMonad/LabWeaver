@@ -572,6 +572,53 @@
         "title": "CreateResource",
         "type": "object"
       },
+      "CreateSandbox": {
+        "additionalProperties": false,
+        "properties": {
+          "clusterId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalSessionId": {
+            "type": "string"
+          },
+          "idleTimeoutSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "maxLifetimeSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "externalSessionId",
+          "profile"
+        ],
+        "title": "CreateSandbox",
+        "type": "object"
+      },
       "CreateTerminal": {
         "additionalProperties": false,
         "title": "CreateTerminal",
@@ -1495,6 +1542,21 @@
         "title": "PublishedArtifacts",
         "type": "object"
       },
+      "RenewSandbox": {
+        "additionalProperties": false,
+        "properties": {
+          "idleTimeoutSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "RenewSandbox",
+        "type": "object"
+      },
       "Resource": {
         "additionalProperties": false,
         "properties": {
@@ -1856,6 +1918,495 @@
         "format": "uint64",
         "minimum": 1,
         "type": "integer"
+      },
+      "Sandbox": {
+        "additionalProperties": false,
+        "properties": {
+          "clusterId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "effectiveProfile": {
+            "$ref": "#/components/schemas/SandboxProfile"
+          },
+          "externalSessionId": {
+            "type": "string"
+          },
+          "failure": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idleExpiresAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "idleTimeoutSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lastActivityAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "maxExpiresAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "observedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "previousSandboxId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resourceStatus": {
+            "type": "string"
+          },
+          "sandboxId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SandboxStatus"
+          },
+          "statusUrl": {
+            "type": "string"
+          },
+          "workspaceReset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sandboxId",
+          "projectId",
+          "clusterId",
+          "externalSessionId",
+          "status",
+          "statusUrl",
+          "operationId",
+          "effectiveProfile",
+          "generation",
+          "workspaceReset",
+          "resourceStatus",
+          "idleTimeoutSeconds",
+          "lastActivityAt",
+          "idleExpiresAt",
+          "maxExpiresAt",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "SandboxExecution": {
+        "additionalProperties": false,
+        "description": "Sandbox may durably queue an execution before Resource has allocated its ID.",
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cancelReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CancelReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancelRequested": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "diagnosticCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "exitCode": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outputAvailable": {
+            "type": "boolean"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExecutionState"
+          },
+          "stderr": {
+            "$ref": "#/components/schemas/OutputPreview"
+          },
+          "stdout": {
+            "$ref": "#/components/schemas/OutputPreview"
+          },
+          "timeoutSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "executionId",
+          "state",
+          "cwd",
+          "timeoutSeconds",
+          "createdAt",
+          "cancelRequested",
+          "stdout",
+          "stderr",
+          "outputAvailable"
+        ],
+        "type": "object"
+      },
+      "SandboxExecutionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SandboxExecution"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "SandboxOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "actorIssuer": {
+            "type": "string"
+          },
+          "billingProjectId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "intent": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "objectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "scope": {
+            "type": [
+              "array",
+              "boolean",
+              "integer",
+              "null",
+              "number",
+              "object",
+              "string"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          }
+        },
+        "required": [
+          "operationId",
+          "objectId",
+          "actor",
+          "actorIssuer",
+          "clientId",
+          "action",
+          "status",
+          "intent",
+          "createdAt"
+        ],
+        "title": "SandboxOperation",
+        "type": "object"
+      },
+      "SandboxPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Sandbox"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "SandboxProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "diskGiB": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "egressExtra": {
+            "items": {
+              "$ref": "#/components/schemas/EgressEndpoint"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "idleDefaultSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idleMaxSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imageDigest": {
+            "type": "string"
+          },
+          "lifetimeDefaultSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lifetimeMaxSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxActivePerSubject": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxTimeoutSeconds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runtimeClass": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "imageDigest",
+          "cpu",
+          "memory",
+          "diskGiB",
+          "runtimeClass",
+          "egressExtra",
+          "maxTimeoutSeconds",
+          "idleDefaultSeconds",
+          "idleMaxSeconds",
+          "lifetimeDefaultSeconds",
+          "lifetimeMaxSeconds",
+          "maxActivePerSubject",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "SandboxProfilePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SandboxProfile"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "SandboxStatus": {
+        "enum": [
+          "creating",
+          "ready",
+          "deleting",
+          "deleted",
+          "failed"
+        ],
+        "type": "string"
       },
       "SetBillingProject": {
         "additionalProperties": false,

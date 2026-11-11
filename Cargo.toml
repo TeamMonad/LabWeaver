@@ -10,12 +10,15 @@ members = [
   "crates/task-execution",
   "crates/telemetry",
   "runtime-images/sandbox-runtime",
+  "runtime-images/task-io",
   "xtask",
   "services/agent-service",
   "services/control-service",
   "services/environment-service",
   "services/evaluation-service",
+  "services/experiment-service",
   "services/resource-service",
+  "services/sandbox-service",
   "services/supervisor-service",
 ]
 

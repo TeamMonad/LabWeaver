@@ -1,6 +1,6 @@
 import { ref, computed, watch } from 'vue'
 import { UserManager, type User, WebStorageStateStore } from 'oidc-client-ts'
-import type { AuthSession, CsrfTokenResponseSchema, LogoutBrowserSessionResponse } from '@/generated/contracts'
+import type { AuthSession, CsrfTokenResponseSchema, LogoutBrowserSessionResponse } from '@labweaver/client-sdk'
 import { API_AUTH_MODE, DIRECT_OIDC_ENABLED, OIDC_CONFIG } from '@/config'
 import {
   identityReadPending,
@@ -17,15 +17,14 @@ import {
   trackIdentityRead,
 } from '@/api/session'
 import { actorIdFromProfile, navigateTopLevel } from '@/utils/navigation'
-import { syncTrackedSubmissionOwner } from '@/utils/trackedSubmissions'
 import { syncPendingCommandOwner } from '@/utils/pendingCommands'
 
 interface BffUser {
   expired: boolean
   profile: {
     actor_id: string
+    /** Platform role claims as the BFF verified them; `platform_admin` gates Supervisor. */
     roles: string[]
-    course_id?: string | null
   }
 }
 
@@ -45,8 +44,7 @@ const error = ref<Error | null>(null)
 // Browser-local data belongs to one actor: signing in as someone else, signing
 // out or losing the session discards what the previous actor left behind. The
 // initial unauthenticated state (before the session is read) is not a sign-out.
-watch(() => actorIdFromProfile(user.value?.profile), (actorId, previous) => {
-  if (actorId || previous) syncTrackedSubmissionOwner(actorId)
+watch(() => actorIdFromProfile(user.value?.profile), (actorId) => {
   // Unconfirmed write commands survive an identity that is only temporarily
   // unknown (network error, 503): they are dropped for another actor here and
   // on a confirmed sign-out in `confirmSignedOut`.
@@ -116,13 +114,11 @@ export const SESSION_READ_TIMEOUT_MS = 15_000
 function bffUser(session: AuthSession): BffUser {
   const expiresAt = Date.parse(session.expiresAt)
   if (!Number.isFinite(expiresAt)) throw new Error('BFF session returned an invalid expiry')
-  const course = session.scopes.find((scope) => 'course_id' in scope)
   return {
     expired: expiresAt <= Date.now(),
     profile: {
       actor_id: session.actor.actorId,
-      roles: session.actor.roles.map((role) => role === 'platform_admin' ? 'admin' : role),
-      ...(course && 'course_id' in course ? { course_id: course.course_id } : {}),
+      roles: [...session.actor.roles],
     },
   }
 }

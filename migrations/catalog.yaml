@@ -20,6 +20,9 @@ domains:
       - id: 1
         file: sandbox/0001_baseline.sql
         sha256: 0e263dceee1d131ca29e0eb047771511a5d1f0eaaf650bc8c12b88e4df56d5e6
+      - id: 2
+        file: sandbox/0002_scenario.sql
+        sha256: 8c58146abc5f0c25336058ce9c023fe097a5982d43556e38671c16af962074ed
   - name: workspace
     migrations:
       - id: 1
@@ -30,6 +33,9 @@ domains:
       - id: 1
         file: experiment/0001_baseline.sql
         sha256: 2975d1bdd5ebf8d5b6a98fbd2fc73f1b0fa52d45d5ec4500e83c849cadb6323e
+      - id: 2
+        file: experiment/0002_teaching_workflows.sql
+        sha256: 375da4e1af5dfb75fd069915cd50d37f802542a85d6787afcfc9830e8bd3069b
   - name: access
     migrations:
       - id: 1

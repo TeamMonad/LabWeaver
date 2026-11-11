@@ -4,7 +4,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import NavigationDrawer from '@/components/layout/NavigationDrawer.vue'
 
 const authState = vi.hoisted(() => ({
-  user: { value: { expired: false, profile: { roles: ['teacher', 'student', 'platform_admin'] } } },
+  user: { value: { expired: false, profile: { roles: ['platform_admin'] } } },
   isAuthenticated: { value: true },
 }))
 
@@ -26,6 +26,9 @@ vi.mock('@/composables/useProjects', () => ({
   useProjects: () => projectsState,
 }))
 
+const runtimeState = vi.hoisted(() => ({ value: { kind: 'ready', features: 'sandbox' } as Record<string, unknown> }))
+vi.mock('@/config/runtime', () => ({ runtimeConfig: runtimeState }))
+
 async function createWrapper() {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -42,50 +45,37 @@ async function createWrapper() {
 
 describe('NavigationDrawer', () => {
   beforeEach(() => {
-    authState.user.value = { expired: false, profile: { roles: ['teacher', 'student', 'platform_admin'] } }
+    authState.user.value = { expired: false, profile: { roles: ['platform_admin'] } }
     authState.isAuthenticated.value = true
     projectsState.selectedProjectId = 'project-1'
+    runtimeState.value = { kind: 'ready', features: 'sandbox' }
   })
 
-  it('shows every authorized task group at the same time', async () => {
+  it('lists no scenario while no scenario has a routed page, and says so', async () => {
     const { wrapper } = await createWrapper()
 
-    expect(wrapper.findAll('[data-nav-group]')).toHaveLength(4)
-    expect(wrapper.text()).toContain('教学管理')
-    expect(wrapper.text()).toContain('我的实验')
-    expect(wrapper.text()).toContain('项目与工作')
-    expect(wrapper.text()).toContain('平台管理')
-    expect(wrapper.text()).not.toContain('工作台角色')
-    expect(wrapper.findAll('.drawer-item')).toHaveLength(20)
+    expect(wrapper.findAll('[data-nav-group]')).toHaveLength(0)
+    expect(wrapper.findAll('.drawer-item')).toHaveLength(0)
+    expect(wrapper.text()).toContain('暂无可用功能')
+    for (const retired of ['教学管理', '我的实验', '项目与工作', '平台管理']) expect(wrapper.text()).not.toContain(retired)
   })
 
-  it('uses project context only for project-scoped destinations', async () => {
-    const { wrapper } = await createWrapper()
-    const href = (label: string) => wrapper.findAll('a').find((link) => link.text().includes(label))?.attributes('href')
-
-    expect(href('项目与工作空间')).toBe('/researcher/workspaces?projectId=project-1')
-    expect(href('资源审批')).toBe('/admin/resource-approval')
-    expect(href('GPU 目录')).toBe('/admin/gpu-catalog')
-  })
-
-  it('does not expose another role’s task group', async () => {
-    authState.user.value = { expired: false, profile: { roles: ['teacher'] } }
+  it('explains an unreadable deployment config instead of guessing scenarios', async () => {
+    runtimeState.value = { kind: 'unavailable', reason: 'HTTP 404' }
     const { wrapper } = await createWrapper()
 
-    expect(wrapper.text()).toContain('教学管理')
-    expect(wrapper.text()).toContain('项目与工作')
-    expect(wrapper.text()).not.toContain('我的实验')
-    expect(wrapper.text()).not.toContain('平台管理')
+    expect(wrapper.findAll('[data-nav-group]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('无法读取本部署的功能配置')
   })
 
-  it('does not retain task links from an expired session', async () => {
-    authState.user.value = { expired: true, profile: { roles: ['teacher', 'student', 'platform_admin'] } }
+  it('does not retain links from an expired session', async () => {
+    authState.user.value = { expired: true, profile: { roles: ['platform_admin'] } }
     authState.isAuthenticated.value = false
     const { wrapper } = await createWrapper()
 
     expect(wrapper.findAll('[data-nav-group]')).toHaveLength(0)
     expect(wrapper.findAll('.drawer-item')).toHaveLength(0)
-    expect(wrapper.text()).toContain('登录后显示可用任务')
+    expect(wrapper.text()).toContain('登录后显示可用功能')
   })
 
   describe('modal (compact viewport)', () => {

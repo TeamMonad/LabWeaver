@@ -29,9 +29,11 @@ sha2.workspace = true
 subtle.workspace = true
 sqlx.workspace = true
 telemetry = { path = "../../crates/telemetry" }
+tempfile.workspace = true
+tokio-util.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -45,8 +47,6 @@ base64.workspace = true
 jsonwebtoken.workspace = true
 rcgen.workspace = true
 task-execution = { path = "../../crates/task-execution" }
-tempfile.workspace = true
 testcontainers = { version = "=0.25.0", features = ["blocking", "properties-config"] }
 testcontainers-modules = { version = "0.13.0", features = ["postgres"] }
 tower.workspace = true
-tokio-util.workspace = true

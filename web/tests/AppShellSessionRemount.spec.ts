@@ -11,10 +11,10 @@ import '@/components/layout/AppShell.vue'
 const listProjects = vi.hoisted(() => vi.fn())
 const getProject = vi.hoisted(() => vi.fn())
 
-vi.mock('@/generated/contracts', () => ({ listProjects, getProject }))
+vi.mock('@labweaver/client-sdk', () => ({ listPlatformProjects: listProjects, getPlatformProject: getProject }))
 
-const projectA = { id: 'project-a', name: '项目 A', state: 'active', revision: 1, ownerActorId: 'u', createdAt: '', updatedAt: '' }
-const projectB = { id: 'project-b', name: '项目 B', state: 'active', revision: 1, ownerActorId: 'u', createdAt: '', updatedAt: '' }
+const projectA = { id: 'project-a', name: '项目 A', billingProjectId: 'project-a', revision: 1, createdAt: '', updatedAt: '' }
+const projectB = { id: 'project-b', name: '项目 B', billingProjectId: 'project-b', revision: 1, createdAt: '', updatedAt: '' }
 const actorA = '01900000-0000-7000-8000-00000000000a'
 const actorB = '01900000-0000-7000-8000-00000000000b'
 
@@ -42,8 +42,8 @@ const DraftPage = defineComponent({
 })
 
 const routes: RouteRecordRaw[] = [
-  { path: '/student/ssh-keys', component: DraftPage, meta: { title: 'SSH 公钥', projectScoped: true } },
-  { path: '/admin/platform', component: DraftPage, meta: { title: '平台配置' } },
+  { path: '/project-page', component: DraftPage, meta: { title: '项目页面', projectScoped: true } },
+  { path: '/unscoped-page', component: DraftPage, meta: { title: '全局页面' } },
 ]
 
 enableAutoUnmount(afterEach)
@@ -87,7 +87,7 @@ describe('AppShell after another actor takes over the browser session (#198)', (
 
   it('drops the previous actor\'s page and draft and waits for the new actor\'s project list', async () => {
     listProjects.mockResolvedValue({ data: { items: [projectA], nextCursor: null }, error: undefined })
-    const { wrapper, auth } = await mountAsActorA('/student/ssh-keys?projectId=project-a')
+    const { wrapper, auth } = await mountAsActorA('/project-page?projectId=project-a')
     await wrapper.get('[data-testid="draft"]').setValue('ssh-ed25519 AAAA actor-a-draft')
     expect(mounts).toBe(1)
 
@@ -109,7 +109,7 @@ describe('AppShell after another actor takes over the browser session (#198)', (
 
   it('re-creates a page outside any project when the actor changes', async () => {
     listProjects.mockResolvedValue({ data: { items: [projectA], nextCursor: null }, error: undefined })
-    const { wrapper, auth } = await mountAsActorA('/admin/platform')
+    const { wrapper, auth } = await mountAsActorA('/unscoped-page')
     await wrapper.get('[data-testid="draft"]').setValue('actor A unsaved setting')
 
     await auth.loadUser()
@@ -121,7 +121,7 @@ describe('AppShell after another actor takes over the browser session (#198)', (
 
   it('keeps the project context recovery when the new actor cannot open the linked project', async () => {
     listProjects.mockResolvedValue({ data: { items: [projectA], nextCursor: null }, error: undefined })
-    const { wrapper, auth } = await mountAsActorA('/student/ssh-keys?projectId=project-a')
+    const { wrapper, auth } = await mountAsActorA('/project-page?projectId=project-a')
     expect(mounts).toBe(1)
 
     listProjects.mockResolvedValue({ data: { items: [projectB], nextCursor: null }, error: undefined })

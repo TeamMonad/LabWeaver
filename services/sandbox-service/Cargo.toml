@@ -1,0 +1,40 @@
+[package]
+name = "sandbox-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+auth = { path = "../../crates/auth" }
+contracts = { path = "../../crates/contracts" }
+persistence = { path = "../../crates/persistence" }
+resource-client = { path = "../../crates/resource-client" }
+telemetry = { path = "../../crates/telemetry" }
+axum.workspace = true
+http.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tower.workspace = true
+uuid.workspace = true
+futures-util.workspace = true
+schemars.workspace = true
+url.workspace = true
+rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
+
+
+[lints]
+workspace = true
