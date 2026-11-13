@@ -174,6 +174,120 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
 当前 `--suite web` 只在集群 runner 执行 `pnpm --dir web test`（Vitest）；独立真实
 浏览器 suite 尚待接入，不调用已删除的 `test:e2e:live` 或旧 user_acceptance harness。
 
+## M1 平台底座（V0）
+
+`v3-bootstrap.yml` 在 `v3-node-prerequisites.yml` 之后依次导入以下 playbook，全部可重复执行；
+共享对象只在完整 bootstrap 中变更，stage-only 运行发现差异即停止。
+
+1. **`v3-data-disk.yml`（只作用于 `.158`，先于 Rawfile）**：`blkid` 必须显示 UUID
+   `e89120dd-a32c-43b1-b6f0-457c30fa0b48` 且唯一为 `ext4`，否则 STOP；从不运行
+   mkfs/wipefs/fdisk。按 UUID 写 fstab（`defaults,nofail`）挂到 `/var/lib/labweaver/data`，
+   建 `{nfs,rawfile}` 子目录，再把 `data/rawfile` bind mount 到 `/var/lib/labweaver/rawfile`
+   （`x-systemd.requires-mounts-for`）。`/etc/exports.d/labweaver-data.exports` 只导出
+   `data/nfs` 给 `.63/.97/.158` 三个地址；原 `/srv/nfs/k8s` 导出与 `nfs-rwx` 不变。
+   随后建 StorageClass `lw-nfs-data`（`nfs.csi.k8s.io`，Delete，可扩容）和
+   PrometheusRule `lw-data-disk`（可用 <15% warning，<5% critical）。
+2. **`v3-user-runtime.yml`（两 worker，逐台）**：`v3-node-config.py runtime` 是
+   `/etc/containerd/labweaver-v3.toml` 的唯一写者，写 `labweaver-user`、
+   `labweaver-privileged`（runc v2、SystemdCgroup、后者 `privileged_without_host_devices`）和
+   带 `TypeUrl/ConfigPath` 的 `labweaver-sandbox`；`/etc/containerd/runsc-labweaver.toml` 只在
+   有宿主驱动 GPU 的节点写 `nvproxy = "true"`。配置有变化时才经两分钟 `cri-restart` 门重启。
+   Localhost seccomp `labweaver/user-nested.json` 由锁定的 moby profile 生成（追加
+   unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 无条件允许），
+   AppArmor `labweaver-user-nested` 用 `apparmor_parser -r -W` 加载。之后按探测事实
+   打标签：`labweaver.io/user-runtime=true`；`gpu-node=true` 只给 `.158`（检测结果与清单不符即
+   STOP）；直连 `https://pypi.org/simple/pip/` 返回 200 才保留 `egress-direct=true`；
+   `node-group` 只在缺失时设为 `general`。RuntimeClass：`labweaver-user`、
+   `labweaver-privileged`（选 `user-runtime`）、`labweaver-task`（handler `labweaver-sandbox`，
+   选 `runsc-verified`）；旧 `labweaver-sandbox` 与 `nvidia` 保留到 M7。
+3. **`v3-rawfile.yml`**：OpenEBS chart 4.6.2（sha256 与全部 `helm.sh/images` 摘要在
+   `platform_foundation.openebs`）只启用 Rawfile；lvm/zfs/hostpath/mayastor、loki、alloy
+   与快照全部关闭。安装前先 `helm template`，渲染出任何非 Rawfile 对象或未锁定镜像即
+   STOP。Namespace `openebs` 为 PSA privileged；控制器与节点插件只调度到 `user-runtime`。
+   存储池 `default`：`/var/lib/labweaver/rawfile/`，`reservedCapacity: 30%`（plain）。
+   StorageClass `lw-rawfile`：WaitForFirstConsumer、可扩容、ext4、`thinProvision`、`-m 0`。
+   不部署 snapshot controller。
+4. **`v3-kueue.yml`**：只安装锁定的 Kueue 控制器；ResourceFlavor/ClusterQueue/LocalQueue
+   由 Resource worker（M5）收敛，bootstrap 不再渲染。
+5. **`v3-gpu-device-plugin.yml`**：单个 DaemonSet `kube-system/nvidia-device-plugin`
+   （v0.17.0 digest 锁定，`runtimeClassName: nvidia`，nvml 发现 + cdi-annotations，
+   选 `gpu-node=true`），init/sidecar `config-manager` 按节点标签
+   `nvidia.com/device-plugin.config` 从 ConfigMap `nvidia-device-plugin-configs` 选配置
+   （`exclusive`、`time-slice-{2,4,8,10,16}`，`renameByDefault` → `nvidia.com/gpu.shared`）。
+   标签只在缺失时设为 `exclusive`。迁移时先等新插件让 `.158` 出现 `nvidia.com/gpu: 1`，
+   再按观测 UID 删除旧 `nvidia-gpu-device-plugin-{exclusive,shared}` DaemonSet/ConfigMap
+   和 `labweaver.io/gpu-mode` 标签。
+6. **docker-mirror**：`lw-registry/docker-mirror`（registry 3.0.0 digest，`proxy.ttl 168h`，
+   PVC 100Gi `lw-nfs-data`，经 `49.52.27.95:7897` 出网）。Service
+   `docker-mirror.lw-registry.svc:5000` 纯 HTTP；CNP 入站只允许项目 Namespace 中带
+   `labweaver.io/docker-mode in (rootless,privileged)` 的 Pod，出站只允许 DNS 和代理。
+7. **stage action**（`v3-stage-isolation.yaml.j2` + `cluster_platform.images_namespace`）：
+   - `lw-resource-project` 增加 `secrets`、`configmaps`、`pods/log` 与 CDI `datasources`；
+     `lw-<stage>-worker-bootstrap` 可 get 四个 LabWeaver RuntimeClass。
+   - `lw-node-reader`（nodes get/list/watch）为每个 stage 的 resource-worker 绑定；
+     集群范围 pods list/watch 只存在于 `lw-node-admin`。
+   - VAP `lw-node-admin-labels`：stage worker 更新 Node 时只能改 `labweaver.io/node-group`
+     与 `nvidia.com/device-plugin.config`（值有白名单），spec/taints/annotations 不可变。
+   - `worker-boundary`：项目 Namespace enforce 只能是 baseline，或在
+     `labweaver.io/privileged-containers=true` 时为 privileged；warn/audit 固定 baseline。
+   - VAP `lw-<stage>-project-pods`：除按实时读取的 virt-controller/cdi-deployment SA
+     精确放行外，项目 Pod 必须 `hostUsers:false`（或 `labweaver-task`），不用 host
+     网络/PID/IPC/hostPath/hostPort，privileged 只能配 `labweaver-privileged` +
+     `hostUsers:false`，Localhost 配置只能是两个 LabWeaver profile，RuntimeClass 只能是三者之一。
+   - Namespace `lw-<stage>-images`：PSA baseline、`labweaver.io/stage`，RoleBinding
+     `lw-<stage>-worker` → `lw-resource-project`；CNP 只放行 DNS、本 stage `minio:9000`
+     与 `images.linuxcontainers.org:443`，`lw-<stage>` 中额外 NetworkPolicy 只向该
+     Namespace 开放 MinIO 9000。导入 Job（`labweaver-task`）与 selftest（`labweaver-user`）
+     都在这里运行。
+8. **verify**：三个 RuntimeClass 的 handler/selector、两 worker 的标签与 seccomp/AppArmor、
+   `.158` 挂载 UUID 与 bind、两个 StorageClass、Rawfile 节点插件在两 worker Ready、Kueue 与
+   docker-mirror Available、device plugin Ready 且 allocatable 与模式一致、docker-mirror
+   真实上游拉取。dev/test 还创建 1Gi `lw-nfs-data` + `lw-rawfile` 读写探针和两 worker 的
+   `labweaver-user` 用户命名空间探针（uid_map ≥65536、AppArmor、嵌套 unshare），并以
+   resource-worker 身份 dry-run 证明 project-pods 拒绝 hostPath Pod、标签白名单生效。
+   证据写受保护目录 `platform-<stage>.json`。
+
+### node-admin 移交
+
+节点分组和 GPU 模式只由一个 stage 持有，取自受保护 bootstrap 变量
+`labweaver_node_admin_stage`（默认 `dev`）。该 stage 的 bootstrap 创建
+`ClusterRoleBinding/lw-<stage>-node-admin`；其他 stage 的 bootstrap 按 UID precondition 删除
+自己的同名绑定，Resource 设置渲染 `node_admin=false`，页面只读并显示持有 stage。
+M7.4 移交 prod：把变量改为 `prod`，先 `cargo xtask cluster bootstrap --stage prod`，再重跑
+dev 与 test 的 bootstrap 撤销其绑定，最后用
+`kubectl auth can-i patch nodes --as=system:serviceaccount:lw-<stage>:resource-worker`
+确认只有 prod 为 yes。
+
+### Rawfile 容量与告警
+
+- `.158` 的池在 3.6 TB 数据盘上（bind mount），`.97` 的池在根盘 `/var/lib/labweaver/rawfile`。
+  每池保留 30%，卷精简置备：申请容量之和可以超过实际空间，写满由告警发现。
+- ServiceMonitor `openebs/rawfile-localpv-node` 抓取节点插件指标；PrometheusRule
+  `lw-rawfile`：`rawfile_pool_remaining_capacity_bytes` <20 GiB warning、<10 GiB critical，
+  `.158` 根盘可用 <15% critical；`lw-data-disk` 见上。Resource 的节点页面从同一指标读余量，
+  无样本时显示"不可用"。
+- Rawfile 卷是节点本地卷：节点故障期间卷不可用，挂载它的容器/VM 固定在该节点。
+
+### GPU 模式切换
+
+- 由 node-admin stage 的 Resource 修改 `.158` 的 `nvidia.com/device-plugin.config`；
+  config-manager sidecar 发现标签变化后切换配置并向插件发送 SIGHUP，allocatable 在
+  `nvidia.com/gpu: 1`（exclusive）与 `nvidia.com/gpu.shared: N`（time-slice-N）之间切换。
+- 有任何 stage 的 Pod 占用 `nvidia.com/gpu*` 时 Resource 返回 409 `gpu_in_use`；时间片
+  没有显存隔离。`.97` 的 V100 绑定 vfio-pci，只用于 VM 直通，不提供切换。
+- 手工核对：`kubectl get node v1-worker-158 -o jsonpath='{.status.allocatable}'`。
+
+### 残余风险
+
+- `labweaver-user`/`labweaver-privileged` 是 runc：与宿主共享内核，隔离依赖 Pod 用户
+  命名空间、seccomp 与 AppArmor；`user-nested` 放开的嵌套命名空间 syscall 扩大了内核攻击面。
+- NFS `/srv/nfs/k8s` 仍以 `no_root_squash` 导出给整个 `/24`；新数据盘导出只给三个节点地址，
+  但同样 `no_root_squash`：任一节点 root 可读写全部 `lw-nfs-data` 卷。
+- `.158` 同时是 NFS 服务器、数据盘与 P40 所在节点：该节点故障时全部 NFS 卷不可用。
+- 数据盘挂载为 `nofail`：盘缺失时节点照常启动，但 bind 目标为空目录；verify 会因 UUID
+  不符失败，Rawfile 池不得在未挂载状态下使用。
+- docker-mirror 是单副本、无认证的只读缓存，依赖外部代理 `49.52.27.95:7897`。
+
 ## Build / apply / promote
 
 ```sh
