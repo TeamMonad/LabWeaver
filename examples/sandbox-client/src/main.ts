@@ -124,7 +124,7 @@ async function main(): Promise<unknown> {
   client.setConfig({ baseURL: target.origin });
   const [group, action, id, path] = words;
   if (group === 'sandbox') {
-    if (action === 'create') return waitSandbox(await request('post', '/api/v1/sandboxes', { externalSessionId: flags.get('external-session') || `cli:${randomUUID()}`, projectId: flags.get('project'), clusterId: flags.get('cluster'), profile: flags.get('profile') || 'python-data', idleTimeoutSeconds: duration('idle'), maxLifetimeSeconds: duration('max-lifetime') }, { waitSeconds: flags.has('wait') ? 60 : 0 }) as Json);
+    if (action === 'create') return waitSandbox(await request('post', '/api/v1/sandboxes', { externalSessionId: flags.get('external-session') || `cli:${randomUUID()}`, projectId: flags.get('project'), clusterId: flags.get('cluster'), profile: flags.get('profile') || 'ubuntu-24.04', idleTimeoutSeconds: duration('idle'), maxLifetimeSeconds: duration('max-lifetime') }, { waitSeconds: flags.has('wait') ? 60 : 0 }) as Json);
     if (action === 'list') return request('get', '/api/v1/sandboxes', undefined, { cursor: flags.get('cursor'), limit: duration('limit') });
     const endpoint = `/api/v1/sandboxes/${required('sandbox ID', id)}`;
     if (action === 'get') return request('get', endpoint);

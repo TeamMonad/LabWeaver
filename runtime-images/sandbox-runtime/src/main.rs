@@ -1,10 +1,13 @@
 //! Root-owned execution and file transport for the sandbox data plane.
+mod docker;
 mod execution;
 mod files;
 mod grade;
 use sandbox_runtime::protocol;
 mod security;
 mod terminal;
+mod toolbox;
+mod user;
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
@@ -26,6 +29,13 @@ const WORK: &str = "/workspace";
 fn main() {
     if let Err(error) = run() {
         eprintln!("lw-runtime: {error}");
+        if let Some(diagnostic) = error.downcast_ref::<user::Diagnostic>() {
+            // Resource reads the terminated container message; no values are included.
+            let _ = fs::write(
+                "/dev/termination-log",
+                serde_json::json!({"diagnosticCode": diagnostic.code}).to_string(),
+            );
+        }
         std::process::exit(1);
     }
 }
@@ -52,8 +62,13 @@ fn run() -> Result<()> {
         Some("supervise") => {
             execution::supervise(Path::new(args.get(2).ok_or("missing directory")?))
         }
+        Some("docker-supervise") => docker::supervise(),
+        Some("install-toolbox") => {
+            toolbox::install(Path::new(args.get(2).ok_or("missing destination")?))
+        }
+        Some("selftest") => toolbox::selftest(),
         Some("file-helper") => {
-            security::drop_user()?;
+            security::drop_user(user::Account::resolve()?.gid, true)?;
             let request: Request = serde_json::from_str(args.get(2).ok_or("missing request")?)?;
             let mut input = io::stdin().lock();
             let mut output = ResponseWriter {
@@ -71,7 +86,10 @@ fn run() -> Result<()> {
         Some("terminal-attach") => {
             terminal::attach(args.get(2).ok_or("missing terminalId")?.parse()?)
         }
-        _ => Err("usage: lw-runtime serve|request".into()),
+        _ => Err(
+            "usage: lw-runtime serve|request|install-toolbox <dest>|selftest|grade -- <argv>"
+                .into(),
+        ),
     }
 }
 
@@ -93,16 +111,23 @@ fn serve() -> Result<()> {
                 .into(),
         );
     }
+    // Account, sudoers and Docker prerequisites are written before capabilities shrink.
+    let context = user::prepare()?;
+    let gid = context.account.gid;
+    // The Secret is read exactly once and kept in memory; values are never logged.
+    let user_env = user::load_user_env()?;
     security::root_caps()?;
     private_dir(Path::new(STATE))?;
     private_dir(Path::new("/run/labweaver"))?;
     // Public traversal is needed for the UID1000 tmux socket; control.sock stays 0600.
     fs::set_permissions("/run/labweaver", fs::Permissions::from_mode(0o755))?;
     fs::create_dir_all(WORK)?;
-    security::chown(WORK, 1000, 1000)?;
+    security::chown(Path::new(WORK), user::UID, gid)?;
     fs::create_dir_all("/run/labweaver/activity")?;
-    security::chown("/run/labweaver/activity", 1000, 1000)?;
-    // Lifetime is required: absence must not turn an orphaned resource into an immortal one.
+    security::chown(Path::new("/run/labweaver/activity"), user::UID, gid)?;
+    if context.docker != user::DockerMode::None {
+        docker::start()?;
+    }
     let expiry = std::env::var("LW_MAX_EXPIRES_AT")?;
     let expiry = protocol::timestamp(&expiry)?;
     let timeout_cap = std::env::var("LW_MAX_TIMEOUT_SECONDS")
@@ -117,7 +142,8 @@ fn serve() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("another runtime owns state".into());
     }
-    let mut engine = execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap)?;
+    let mut engine =
+        execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap, context, user_env)?;
     engine.recover()?;
     let engine = Arc::new(Mutex::new(engine));
     // Separate from the scheduler lock: a large upload must not delay deadlines.

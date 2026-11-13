@@ -23,8 +23,85 @@ const COMPONENTS: &[&str] = &[
     "test-runner",
     "web-test-runner",
     "migration",
-    "python-data",
+    // Runtime images, in dependency order: ubuntu-24.04-docker builds FROM ubuntu-24.04.
+    "toolbox",
+    "ubuntu-24.04",
+    "ubuntu-24.04-docker",
+    "cuda-check",
+    "task-io",
 ];
+
+/// Containerfile path plus its locked `--build-arg` pairs.
+type RuntimeBuild = (String, Vec<(&'static str, String)>);
+
+/// Containerfile and locked build args for `runtime-images/*` components; `None` for
+/// components built from `containers/Containerfile.cluster`.
+fn runtime_image(
+    component: &str,
+    versions: &serde_yaml::Value,
+    images: &BTreeMap<String, String>,
+) -> Result<Option<RuntimeBuild>, AppError> {
+    let lock = |path: &[&str]| locked(versions, path).map(str::to_owned);
+    let toolbox = |name: &str, field: &str| lock(&["runtime_toolbox", name, field]);
+    let docker = |field: &str| lock(&["runtime_images", "docker_apt", field]);
+    let args = match component {
+        "toolbox" => vec![
+            ("TOOLBOX_BUILDER", lock(&["runtime_toolbox", "builder"])?),
+            ("BASH_URL", toolbox("bash", "url")?),
+            ("BASH_SHA256", toolbox("bash", "sha256")?),
+            ("NCURSES_URL", toolbox("ncurses", "url")?),
+            ("NCURSES_SHA256", toolbox("ncurses", "sha256")?),
+            ("LIBEVENT_URL", toolbox("libevent", "url")?),
+            ("LIBEVENT_SHA256", toolbox("libevent", "sha256")?),
+            ("TMUX_URL", toolbox("tmux", "url")?),
+            ("TMUX_SHA256", toolbox("tmux", "sha256")?),
+        ],
+        "ubuntu-24.04" => vec![
+            ("UBUNTU_BASE", lock(&["runtime_images", "ubuntu_base"])?),
+            (
+                "CA_BUNDLE_IMAGE",
+                lock(&["platform_images", "bases", "gateway_runtime"])?,
+            ),
+            (
+                "UBUNTU_SNAPSHOT",
+                lock(&["runtime_images", "ubuntu_snapshot"])?,
+            ),
+        ],
+        "ubuntu-24.04-docker" => vec![
+            (
+                "BASE",
+                images.get("ubuntu-24.04").cloned().ok_or_else(|| {
+                    invalid("ubuntu-24.04 must be built before ubuntu-24.04-docker")
+                })?,
+            ),
+            ("DOCKER_APT_REPOSITORY", docker("repository")?),
+            ("DOCKER_APT_KEY_SHA256", docker("key_sha256")?),
+            ("DOCKER_CE_VERSION", docker("docker_ce")?),
+            ("CONTAINERD_IO_VERSION", docker("containerd_io")?),
+            ("COMPOSE_PLUGIN_VERSION", docker("compose_plugin")?),
+            ("BUILDX_PLUGIN_VERSION", docker("buildx_plugin")?),
+        ],
+        "cuda-check" => vec![
+            ("CUDA_DEVEL", lock(&["runtime_images", "cuda_devel"])?),
+            ("CUDA_RUNTIME", lock(&["runtime_images", "cuda_runtime"])?),
+        ],
+        "task-io" => vec![
+            (
+                "TASK_IO_BUILDER",
+                lock(&["platform_images", "bases", "gateway_builder"])?,
+            ),
+            (
+                "TASK_IO_RUNTIME",
+                lock(&["platform_images", "bases", "gateway_runtime"])?,
+            ),
+        ],
+        _ => return Ok(None),
+    };
+    Ok(Some((
+        format!("runtime-images/{component}/Containerfile"),
+        args,
+    )))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -162,7 +239,10 @@ impl DigestManifest {
         if self.schema_version != 1
             || self.source_commit.len() != 40
             || !hex(&self.source_commit)
-            || !COMPONENTS.iter().filter(|component| !["test-runner", "web-test-runner"].contains(component)).all(|component| self.images.contains_key(*component))
+            || !COMPONENTS
+                .iter()
+                .filter(|component| !["test-runner", "web-test-runner"].contains(component))
+                .all(|component| self.images.contains_key(*component))
         {
             return Err(invalid("invalid digest manifest identity/components"));
         }
@@ -227,9 +307,17 @@ fn run_command(command: &mut Command) -> Result<String, AppError> {
                 && fs::symlink_metadata(directory)
                     .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
             {
-                let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io)?.as_nanos();
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(io)?
+                    .as_nanos();
                 let path = directory.join(format!("command-{stamp}.log"));
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(io)?;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .map_err(io)?;
                 file.write_all(&output.stdout).map_err(io)?;
                 file.write_all(&output.stderr).map_err(io)?;
                 eprintln!("Protected command diagnostics: {}", path.display());
@@ -348,7 +436,12 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     run_command(&mut c)?;
     Ok(())
 }
-fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> Result<(), AppError> {
+fn build(
+    root: &Path,
+    stage: Stage,
+    features: Features,
+    services_only: bool,
+) -> Result<(), AppError> {
     let versions = lock(root)?;
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
@@ -367,7 +460,8 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
         || receipt["registry"] != REGISTRY
         || receipt["oidcDiscoveryVerified"] != true
         || (receipt["registryPushPullVerified"] != true
-            && !(receipt["sharedComponentsReused"] == true && receipt["registryReadPullVerified"] == true))
+            && !(receipt["sharedComponentsReused"] == true
+                && receipt["registryReadPullVerified"] == true))
     {
         return Err(invalid(
             "bootstrap verification receipt is missing or invalid",
@@ -381,25 +475,54 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
         .map_err(io)?
         .as_nanos();
     let existing_builder = std::env::var("LABWEAVER_BUILDX_BUILDER").ok();
-    let builder = existing_builder.clone().unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
+    let builder = existing_builder
+        .clone()
+        .unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
     if existing_builder.is_some() {
         if !builder.starts_with(&format!("lw-v3-{}-", stage.name())) {
             return Err(invalid("reused builder must belong to this stage"));
         }
-        let image = run_command(command(root, "docker").args(["inspect", &format!("buildx_buildkit_{builder}0"), "--format", "{{.Config.Image}} "]))?;
+        let image = run_command(command(root, "docker").args([
+            "inspect",
+            &format!("buildx_buildkit_{builder}0"),
+            "--format",
+            "{{.Config.Image}} ",
+        ]))?;
         if image.trim() != locked(&versions, &["platform_images", "buildkit_image"])? {
-            return Err(invalid("reused builder does not use the locked BuildKit image"));
+            return Err(invalid(
+                "reused builder does not use the locked BuildKit image",
+            ));
         }
     } else {
         let mut create = command(root, "docker");
         create.args([
-            "buildx", "create", "--name", &builder, "--driver", "docker-container",
-            "--driver-opt", &format!("image={}", locked(&versions, &["platform_images", "buildkit_image"])?),
-            "--driver-opt", "network=host",
+            "buildx",
+            "create",
+            "--name",
+            &builder,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            &format!(
+                "image={}",
+                locked(&versions, &["platform_images", "buildkit_image"])?
+            ),
+            "--driver-opt",
+            "network=host",
         ]);
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        ] {
             if let Ok(value) = std::env::var(name) {
-                create.args(["--driver-opt", &format!("\"env.{name}={}\"", value.replace('"', "\"\""))]);
+                create.args([
+                    "--driver-opt",
+                    &format!("\"env.{name}={}\"", value.replace('"', "\"\"")),
+                ]);
             }
         }
         run_command(&mut create)?;
@@ -426,11 +549,12 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
             let metadata = state_dir(root, stage).join(format!("{component}-build.json"));
             let tag = format!("{REGISTRY}/labweaver/{component}:{commit}-{epoch}");
             let mut c = command(root, "docker");
-            let dockerfile = if *component == "python-data" {
-                "runtime-images/python-data/Containerfile"
-            } else {
-                "containers/Containerfile.cluster"
-            };
+            let runtime = runtime_image(component, &versions, &images)?;
+            let dockerfile = runtime
+                .as_ref()
+                .map_or("containers/Containerfile.cluster", |(file, _)| {
+                    file.as_str()
+                });
             c.args([
                 "buildx",
                 "build",
@@ -446,40 +570,51 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
                 "--metadata-file",
             ])
             .arg(&metadata);
-            if *component != "python-data" {
+            if let Some((_, args)) = &runtime {
+                for (name, value) in args {
+                    c.args(["--build-arg", &format!("{name}={value}")]);
+                }
+            } else {
                 c.args(["--target", target]);
+                for (name, value) in [
+                    (
+                        "RUST_BUILDER",
+                        locked(&versions, &["platform_images", "bases", "rust_builder"])?,
+                    ),
+                    (
+                        "RUST_RUNTIME",
+                        locked(&versions, &["platform_images", "bases", "rust_runtime"])?,
+                    ),
+                    (
+                        "NODE_BUILDER",
+                        locked(&versions, &["platform_images", "bases", "node_builder"])?,
+                    ),
+                    (
+                        "WEB_RUNTIME",
+                        locked(&versions, &["platform_images", "bases", "web_runtime"])?,
+                    ),
+                    (
+                        "PLAYWRIGHT",
+                        locked(&versions, &["cluster_tooling", "playwright", "image"])?,
+                    ),
+                    (
+                        "PNPM_VERSION",
+                        locked(&versions, &["platform_images", "pnpm"])?,
+                    ),
+                    ("SERVICE", component),
+                    ("SOURCE_COMMIT", &commit),
+                ] {
+                    c.args(["--build-arg", &format!("{name}={value}")]);
+                }
             }
-            for (name, value) in [
-                (
-                    "RUST_BUILDER",
-                    locked(&versions, &["platform_images", "bases", "rust_builder"])?,
-                ),
-                (
-                    "RUST_RUNTIME",
-                    locked(&versions, &["platform_images", "bases", "rust_runtime"])?,
-                ),
-                (
-                    "NODE_BUILDER",
-                    locked(&versions, &["platform_images", "bases", "node_builder"])?,
-                ),
-                (
-                    "WEB_RUNTIME",
-                    locked(&versions, &["platform_images", "bases", "web_runtime"])?,
-                ),
-                (
-                    "PLAYWRIGHT",
-                    locked(&versions, &["cluster_tooling", "playwright", "image"])?,
-                ),
-                (
-                    "PNPM_VERSION",
-                    locked(&versions, &["platform_images", "pnpm"])?,
-                ),
-                ("SERVICE", component),
-                ("SOURCE_COMMIT", &commit),
+            for name in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "NO_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "no_proxy",
             ] {
-                c.args(["--build-arg", &format!("{name}={value}")]);
-            }
-            for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
                 if let Ok(value) = std::env::var(name) {
                     c.args(["--build-arg", &format!("{name}={value}")]);
                 }
@@ -496,7 +631,12 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
                 format!("{REGISTRY}/labweaver/{component}@{digest}"),
             );
         }
-        let manifest = DigestManifest { schema_version: 1, stage, source_commit: commit, images };
+        let manifest = DigestManifest {
+            schema_version: 1,
+            stage,
+            source_commit: commit,
+            images,
+        };
         save_manifest(root, &manifest)
     })();
     let cleanup = if existing_builder.is_none() {
@@ -543,7 +683,13 @@ fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result
                 locked(&versions, &["platform_foundation", "minio"])?
             ),
         ]);
-        c.args(["--set-string", &format!("minio.publicProxyImage={}", locked(&versions, &["platform_images", "bases", "web_runtime"])?)]);
+        c.args([
+            "--set-string",
+            &format!(
+                "minio.publicProxyImage={}",
+                locked(&versions, &["platform_images", "bases", "web_runtime"])?
+            ),
+        ]);
         c.arg("--post-renderer")
             .arg(root.join("deploy/helm-post-render.py"));
     }
@@ -561,7 +707,9 @@ fn apply(
         return Err(invalid("apply stage mismatch"));
     }
     if matches!(features, Features::Full)
-        && !["workspace-service", "experiment-service"].iter().all(|name| manifest.images.contains_key(*name))
+        && !["workspace-service", "experiment-service"]
+            .iter()
+            .all(|name| manifest.images.contains_key(*name))
     {
         return Err(invalid("full apply requires cluster build --features full"));
     }
@@ -734,12 +882,24 @@ fn job(
             json!({"name":"gateway-tls","mountPath":"/run/gateway-tls","readOnly":true}),
         ]);
         for (key, value) in [
-            ("LABWEAVER_TEST_RESOURCE_CONFIG", "/etc/labweaver/config.yaml".to_owned()),
-            ("LABWEAVER_TEST_KUBECONFIG", "/etc/labweaver/kubeconfig".to_owned()),
+            (
+                "LABWEAVER_TEST_RESOURCE_CONFIG",
+                "/etc/labweaver/config.yaml".to_owned(),
+            ),
+            (
+                "LABWEAVER_TEST_KUBECONFIG",
+                "/etc/labweaver/kubeconfig".to_owned(),
+            ),
             ("LABWEAVER_TEST_CA_FILE", "/etc/labweaver/ca.pem".to_owned()),
-            ("LABWEAVER_TEST_RESOURCE_BASE_URL", format!("https://resource-service.{}.svc:8443/", stage.namespace())),
+            (
+                "LABWEAVER_TEST_RESOURCE_BASE_URL",
+                format!("https://resource-service.{}.svc:8443/", stage.namespace()),
+            ),
         ] {
-            runner["env"].as_array_mut().unwrap().push(json!({"name":key,"value":value}));
+            runner["env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":key,"value":value}));
         }
     }
     let mut create = kube(root)?;
@@ -815,7 +975,11 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
     let root = repository_root();
     match workflow {
         ClusterCommand::Bootstrap { stage } => bootstrap(&root, stage),
-        ClusterCommand::Build { stage, features, services_only } => {
+        ClusterCommand::Build {
+            stage,
+            features,
+            services_only,
+        } => {
             if stage == Stage::Prod {
                 return Err(invalid("production only receives promoted digests"));
             }
@@ -824,14 +988,29 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
         ClusterCommand::Apply { stage, features } => {
             apply(&root, stage, features, &load_manifest(&root, stage)?)
         }
-        ClusterCommand::MigrationResolve { stage, attempt, reason } => {
+        ClusterCommand::MigrationResolve {
+            stage,
+            attempt,
+            reason,
+        } => {
             if reason.trim().is_empty() {
                 return Err(invalid("migration resolution requires a nonempty reason"));
             }
             job(
-                &root, stage, &load_manifest(&root, stage)?, "migration-resolve",
-                &["/usr/local/bin/lw-migrate", "resolve", "--attempt", &attempt.to_string(), "--reason", &reason],
-                900, false,
+                &root,
+                stage,
+                &load_manifest(&root, stage)?,
+                "migration-resolve",
+                &[
+                    "/usr/local/bin/lw-migrate",
+                    "resolve",
+                    "--attempt",
+                    &attempt.to_string(),
+                    "--reason",
+                    &reason,
+                ],
+                900,
+                false,
             )
         }
         ClusterCommand::Test { stage, suite } => {

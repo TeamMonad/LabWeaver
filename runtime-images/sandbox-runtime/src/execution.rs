@@ -5,6 +5,7 @@ use crate::{
         Request, Result,
     },
     security,
+    user::{self, Context},
 };
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,9 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupted(_: i32) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
+/// Set by the grade lifecycle before it signals every process in the namespace; the
+/// scheduler must then leave supervisor exits to that cleanup instead of exiting PID1.
+pub static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn atomic(path: &Path, value: &impl Serialize) -> Result<()> {
     let temp = path.with_extension(format!("{}.tmp", Uuid::now_v7()));
@@ -150,9 +154,18 @@ pub struct Engine {
     cap: u64,
     generation: Generation,
     expired: bool,
+    context: Context,
+    /// Mounted env.json, read once by PID1. Passed to supervisors over a pipe, never argv.
+    user_env: BTreeMap<String, String>,
 }
 impl Engine {
-    pub fn load(root: PathBuf, expiry: i64, cap: u64) -> Result<Self> {
+    pub fn load(
+        root: PathBuf,
+        expiry: i64,
+        cap: u64,
+        context: Context,
+        user_env: BTreeMap<String, String>,
+    ) -> Result<Self> {
         let generation = Generation {
             pod_uid: std::env::var("LW_POD_UID")?,
             container_id: std::env::var("LW_CONTAINER_ID").ok(),
@@ -167,6 +180,8 @@ impl Engine {
             cap,
             generation,
             expired: false,
+            context,
+            user_env,
         })
     }
     pub fn recover(&mut self) -> Result<()> {
@@ -207,7 +222,7 @@ impl Engine {
                 )?;
             }
             // All tmux sessions are in the one dedicated socket for this resource.
-            let mut command = user_command("tmux");
+            let mut command = self.user_command(user::TMUX);
             command
                 .args(["-S", "/run/labweaver/activity/tmux.sock", "kill-server"])
                 .stdout(Stdio::null())
@@ -222,9 +237,10 @@ impl Engine {
                     let _ = child.wait();
                 }
                 self.active = None;
-            } else if child
-                .as_mut()
-                .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+            } else if !SHUTTING_DOWN.load(Ordering::SeqCst)
+                && child
+                    .as_mut()
+                    .is_some_and(|child| child.try_wait().ok().flatten().is_some())
             {
                 // Without its subreaper we cannot prove the tree is gone. Exiting PID1
                 // kills the entire namespace; the container restart reconciles interrupted.
@@ -239,13 +255,19 @@ impl Engine {
                 if record.terminal() {
                     continue;
                 }
-                let child = Command::new(std::env::current_exe()?)
+                let mut child = Command::new(std::env::current_exe()?)
                     .arg("supervise")
                     .arg(&dir)
                     .env("LW_RUNTIME_PARENT", std::process::id().to_string())
-                    .stdin(Stdio::null())
+                    .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .spawn()?;
+                let mut stdin = child.stdin.take().ok_or("missing supervisor stdin")?;
+                // A failed handoff is detected by tick() as a supervisor lost before receipt.
+                if let Err(error) = serde_json::to_writer(&mut stdin, &self.user_env) {
+                    eprintln!("execution environment handoff failed: {error}");
+                }
+                drop(stdin);
                 self.active = Some((id, Some(child)));
                 break;
             }
@@ -345,7 +367,7 @@ impl Engine {
                     return Err("conflict: maxLifetime reached".into());
                 }
                 let name = format!("t-{}", terminal_id.simple());
-                let mut command = user_command("tmux");
+                let mut command = self.user_command(user::TMUX);
                 let exists = command
                     .args([
                         "-S",
@@ -359,7 +381,8 @@ impl Engine {
                     .status()?
                     .success();
                 if !exists {
-                    let status = user_command("tmux")
+                    let status = self
+                        .user_command(user::TMUX)
                         .args([
                             "-S",
                             "/run/labweaver/activity/tmux.sock",
@@ -369,7 +392,7 @@ impl Engine {
                             &name,
                             "-c",
                             crate::WORK,
-                            "/bin/bash",
+                            self.context.shell,
                         ])
                         .status()?;
                     if !status.success() {
@@ -377,26 +400,30 @@ impl Engine {
                     }
                 }
                 Ok(
-                    json!({"terminalId":terminal_id,"session":name,"socketPath":"/run/labweaver/activity/tmux.sock","attachArgv":["lw-runtime","terminal-attach",terminal_id.to_string()],"activityPath":"/run/labweaver/activity/input"}),
+                    json!({"terminalId":terminal_id,"session":name,"socketPath":"/run/labweaver/activity/tmux.sock","attachArgv":[user::RUNTIME,"terminal-attach",terminal_id.to_string()],"activityPath":"/run/labweaver/activity/input"}),
                 )
             }
             _ => Err("invalid engine operation".into()),
         }
     }
-}
-fn user_command(program: &str) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", "/home/sandbox")
-        .env("TERM", "xterm-256color");
-    unsafe {
-        command.pre_exec(|| {
-            security::drop_user().map_err(|error| io::Error::other(error.to_string()))
-        });
+    /// UID1000 process with the user environment and the platform variables on top.
+    fn user_command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(&self.user_env)
+            .envs(self.context.env(true));
+        let gid = self.context.account.gid;
+        let no_new_privs = self.context.no_new_privs();
+        // SAFETY: drop_user only issues async-signal-safe syscalls.
+        unsafe {
+            command.pre_exec(move || {
+                security::drop_user(gid, no_new_privs)
+                    .map_err(|error| io::Error::other(error.to_string()))
+            });
+        }
+        command
     }
-    command
 }
 fn preview(dir: &Path, stream: &str) -> Result<Value> {
     let mut file = File::open(dir.join(stream))?;
@@ -519,6 +546,16 @@ fn output(dir: &Path, after: Option<String>, limit: usize) -> Result<Value> {
 
 pub fn supervise(dir: &Path) -> Result<()> {
     security::root_caps()?;
+    // PID1 writes the in-memory user environment to stdin, then closes it.
+    let mut handoff = Vec::new();
+    io::stdin()
+        .lock()
+        .take(1024 * 1024)
+        .read_to_end(&mut handoff)?;
+    let user_env: BTreeMap<String, String> =
+        serde_json::from_slice(&handoff).map_err(|_| "invalid execution environment handoff")?;
+    drop(handoff);
+    let context = Context::load()?;
     // A dedicated subreaper keeps escaped sessions and leaderless pipelines in this execution.
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error().into());
@@ -556,25 +593,24 @@ pub fn supervise(dir: &Path) -> Result<()> {
         command.args(&argv[1..]);
         command
     } else {
-        let mut command = Command::new("/bin/bash");
+        let mut command = Command::new(context.shell);
+        // Non-login: a login profile could replace the image/toolbox PATH contract.
         command.args([
-            "-lc",
+            "-c",
             record.request.shell.as_deref().ok_or("missing shell")?,
         ]);
         command
     };
-    command
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", "/home/sandbox")
-        .env("LANG", "C.UTF-8");
+    command.env_clear().envs(&user_env).envs(context.env(false));
     let cwd = record.request.cwd.clone();
+    let gid = context.account.gid;
+    let no_new_privs = context.no_new_privs();
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            security::drop_user().map_err(|e| io::Error::other(e.to_string()))?;
+            security::drop_user(gid, no_new_privs).map_err(|e| io::Error::other(e.to_string()))?;
             let directory = crate::files::cwd(&cwd).map_err(|e| io::Error::other(e.to_string()))?;
             if libc::fchdir(directory.as_raw_fd()) != 0 {
                 return Err(io::Error::last_os_error());

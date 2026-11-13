@@ -1,5 +1,5 @@
 //! tmux attachment with a PTY, actual-input activity and resize forwarding.
-use crate::{protocol::Result, security};
+use crate::{protocol::Result, security, user};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -12,7 +12,9 @@ extern "C" fn resized(_: i32) {
 }
 
 pub fn attach(id: uuid::Uuid) -> Result<()> {
-    security::drop_user()?;
+    let context = user::Context::load()?;
+    // The attach client never needs setuid helpers; the tmux server owns the shell.
+    security::drop_user(context.account.gid, true)?;
     // O_NOCTTY keeps the proxy from stealing the caller's controlling terminal.
     let fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if fd < 0 {
@@ -36,7 +38,7 @@ pub fn attach(id: uuid::Uuid) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut command = Command::new("tmux");
+    let mut command = Command::new(user::TMUX);
     command.args([
         "-S",
         "/run/labweaver/activity/tmux.sock",
@@ -44,11 +46,7 @@ pub fn attach(id: uuid::Uuid) -> Result<()> {
         "-t",
         &format!("t-{}", id.simple()),
     ]);
-    command
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("TERM", "xterm-256color")
-        .env("HOME", "/home/sandbox");
+    command.env_clear().envs(context.env(true));
     command
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)

@@ -7,26 +7,88 @@ capability-relative access are retained; old Control/Agent admission types are n
 
 ## Container contract
 
-* Run `lw-runtime serve` as **PID1, UID/GID 0**, `allowPrivilegeEscalation: false`, drop
-  all capabilities and add only `SETUID, SETGID, KILL, CHOWN`. It also restricts its
-  own permitted/effective set and enables `no_new_privs`.
-* Inject `LW_POD_UID` from the actual Pod UID and **required** `LW_MAX_EXPIRES_AT`
-  as an absolute RFC3339 time. `LW_MAX_TIMEOUT_SECONDS` defaults to 3600 (positive
-  integer). Optional `LW_CONTAINER_ID` must be the observed real container ID, never
-  a fabricated identifier. Generation also records PID1 start ticks and a per-start
-  runtime UUID. Container ID is null if not provided.
-* Mount the UID1000 workspace PVC subpath at `/workspace`; mount a **different,
-  root-owned subpath** at `/var/lib/lw-runtime`, mode 0700. Do not mount the latter
-  anywhere accessible to children. Receipts/logs survive Pod replacement on that PVC.
-  The runtime chowns the workspace root, not all existing files.
-* `/run/labweaver/control.sock` is root-owned 0600. Only the platform's fixed
-  kube-exec command `lw-runtime request` (container runtime UID0) may use it. Workload
-  children, file helpers and PTYs drop all saved IDs to 1000:1000, clear groups and
-  capabilities, and receive no platform environment or credentials.
+The runtime is not baked into workload images. It ships in the files-only `toolbox`
+image (`runtime-images/toolbox/Containerfile`):
+`/opt/labweaver/bin/{lw-runtime,bash,tmux}` (static musl) and
+`/opt/labweaver/share/terminfo` (`xterm-256color`, `screen`, `screen-256color`,
+`tmux`, `tmux-256color`).
+
+* Init container: toolbox image, `["/opt/labweaver/bin/lw-runtime","install-toolbox","/toolbox"]`
+  with an emptyDir at `/toolbox`. It copies the files root-owned (binaries 0755).
+* Main container: any linux/amd64 image, the same emptyDir read-only at `/opt/labweaver`,
+  command `["/opt/labweaver/bin/lw-runtime","serve"]` as **PID1, UID/GID 0**.
+  Kube-exec uses the absolute path `/opt/labweaver/bin/lw-runtime request`.
+* Environment: `LW_POD_UID` (actual Pod UID), **required** `LW_MAX_EXPIRES_AT` (absolute
+  RFC3339), `LW_MAX_TIMEOUT_SECONDS` (default 3600), `LW_SUDO` (`true|false`, default
+  false), `LW_DOCKER_MODE` (`none|rootless|privileged`, default none),
+  `LW_DOCKER_MIRROR` (`host[:port]`, plain HTTP mirror; optional). Optional
+  `LW_CONTAINER_ID` must be the observed real container ID, never fabricated.
+* User environment: Secret at `/run/labweaver/env/env.json` (0400), a JSON object of
+  string values (plain env and secret env merged). PID1 reads it once and keeps it in
+  memory. Execution supervisors receive it over a pipe, never argv or files. Values
+  are never logged or written to receipts. Names must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`;
+  `PATH`, `HOME`, `USER`, `LW_*`, `LABWEAVER_*` and `LD_*` are rejected.
+* Mounts: workspace PVC subPath at `/workspace`; a **different root-owned** subPath at
+  `/var/lib/lw-runtime` (0700, never visible to children); in Docker modes a third subPath
+  at `/var/lib/lw-docker`. Kubelet creates subPath directories as root. `serve` chowns
+  `/workspace` to the account and prepares `/var/lib/lw-docker` (rootless: UID1000,
+  privileged: root, 0700).
+
+### Account, shell and child environment
+
+`serve` adopts the image's existing UID 1000 `/etc/passwd` entry (name, primary group,
+home). If none exists, it appends `sandbox:x:1000:1000::/home/sandbox:/bin/sh`, and adds
+`sandbox:x:1000:` to `/etc/group` when GID 1000 is free. The home is made 0700, owned by
+1000 and its primary group. The shell is the image's `/bin/bash` if present, otherwise
+`/opt/labweaver/bin/bash`. Shell executions run `<shell> -c` (non-login, so distribution
+profiles cannot replace PATH). Terminal sessions run the same shell inside the toolbox
+tmux.
+
+Every user process gets a cleared environment: `env.json`, then (taking precedence)
+`PATH=<PID1 PATH or /usr/local/bin:/usr/bin:/bin>:/opt/labweaver/bin`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `LANG=C.UTF-8`, and in Docker modes `DOCKER_HOST`. Terminals also get
+`TERM=xterm-256color` and `TERMINFO_DIRS=/opt/labweaver/share/terminfo`. Children drop
+all saved IDs to 1000 and keep only the account's primary group, with no capabilities.
+
+### Privilege modes
+
+PID1 restricts itself to `CHOWN, KILL, SETGID, SETUID` and does **not** set
+`no_new_privs`. Children set `no_new_privs` only when `LW_SUDO=false` and
+`LW_DOCKER_MODE=none`. File helpers and the terminal attach client always set it.
+
+* `LW_SUDO=true`: `/usr/bin/sudo` must exist, be root-owned and setuid. `serve` writes
+  `/etc/sudoers.d/labweaver` (0440, `<user> ALL=(ALL) NOPASSWD:ALL`). Otherwise `serve`
+  exits with `{"diagnosticCode":"sudo_unavailable"}` in `/dev/termination-log`.
+  `LW_SUDO=false` removes that file.
+* `LW_DOCKER_MODE=rootless`: `/etc/subuid` and `/etc/subgid` get `<user>:1:999` and
+  `<user>:1001:64535` (other users' lines are kept). `dockerd-rootless.sh` runs as UID1000
+  with `XDG_RUNTIME_DIR=/run/user/1000`, slirp4netns networking and the builtin port
+  driver. Socket: `unix:///run/user/1000/docker.sock`.
+* `LW_DOCKER_MODE=privileged`: root `dockerd --group <user gid>`; socket
+  `unix:///var/run/docker.sock`.
+* Both modes use `--data-root /var/lib/lw-docker`, plus
+  `--registry-mirror http://$LW_DOCKER_MIRROR --insecure-registry $LW_DOCKER_MIRROR` when a
+  mirror is set. A dedicated root `docker-supervise` subreaper restarts the daemon with
+  exponential backoff (1s→30s, reset after a 30s run) and reaps orphaned shims. Daemon
+  output goes to `/var/lib/lw-runtime/dockerd.log` (rotated once at 16 MiB).
+
+### Self-test
+
+`lw-runtime selftest` (root, toolbox mounted, no mutation) prints one JSON line and also
+writes it to `/dev/termination-log` when that file exists:
+`{"user","uid","home","shell":"image|toolbox","sudo":"ok|unavailable","docker":"ok|unavailable","tmux":"ok"}`.
+`sudo=ok` means `/usr/bin/sudo` is root-owned and setuid. `docker=ok` means
+`dockerd`, `dockerd-rootless.sh`, `rootlesskit` and `slirp4netns` are on the image PATH
+(plus sbin), and `newuidmap`/`newgidmap` are root-owned and setuid. A toolbox tmux that
+cannot run fails the command.
+
+### Control socket
+
+* `/run/labweaver/control.sock` is root-owned 0600. Only the platform's fixed kube-exec
+  command `/opt/labweaver/bin/lw-runtime request` (container UID0) may use it.
 * `/run/labweaver` is traversable (0755) solely so UID1000 can reach its tmux socket
   in `/run/labweaver/activity`. This does not grant control-socket access.
-* Use gVisor in deployment. Local Docker tests use runc and are **not** gVisor or
-  cluster acceptance. NFS capacity is a PVC request, not a per-session hard quota.
+* Local Docker tests use runc and are **not** gVisor, user-namespace or cluster acceptance.
 
 Only one managed execution runs at a time. New IDs are durably queued FIFO before
 launch. Cancel and dispatch serialize in the runtime. Replaying an ID with the same
@@ -68,7 +130,7 @@ type Request =
 ```
 
 IDs are UUID strings. argv and shell are mutually exclusive; argv must be nonempty.
-There is no implicit shell for argv. An explicit shell always uses `/bin/bash -lc`.
+There is no implicit shell for argv. An explicit shell uses the resolved shell with `-c`.
 `cwd` defaults to `/workspace` and must be a component descendant of that directory.
 `timeoutSeconds` defaults to 120 and is in 1..LW_MAX_TIMEOUT_SECONDS.
 Unknown JSON fields are rejected. Nullable optional fields can be omitted. For
@@ -184,12 +246,15 @@ not serialized behind the execution FIFO.
 ## Local checks
 
 ```sh
-export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-runtime
+export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/runtime
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo fmt -p sandbox-runtime
 cargo clippy -p sandbox-runtime --all-targets -- -D warnings
-docker build -f runtime-images/python-data/Containerfile -t labweaver-python-data:r1 .
-python3 runtime-images/sandbox-runtime/tests/run_behavior.py labweaver-python-data:r1
+cargo test -p sandbox-runtime --locked
+# Build args are the matching entries in deploy/versions.lock.yml (see xtask cluster.rs).
+docker build -f runtime-images/toolbox/Containerfile -t labweaver-toolbox:local --build-arg ... .
+docker build -f runtime-images/ubuntu-24.04/Containerfile -t labweaver-ubuntu-24.04:local --build-arg ... .
+python3 runtime-images/sandbox-runtime/tests/run_behavior.py labweaver-ubuntu-24.04:local labweaver-toolbox:local
 ```
 
 The runner creates only uniquely labelled temporary Docker containers, uses the

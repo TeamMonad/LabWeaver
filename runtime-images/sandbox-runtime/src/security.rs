@@ -1,5 +1,6 @@
 use crate::protocol::Result;
 use std::io;
+use std::path::Path;
 
 #[repr(C)]
 struct CapHeader {
@@ -37,16 +38,17 @@ fn caps(mask: u32) -> Result<()> {
     Ok(())
 }
 
+/// Restrict the root runtime itself. `no_new_privs` is deliberately not set here: the
+/// Pod-selected sudo/Docker modes need setuid helpers and a full-capability dockerd.
 pub fn root_caps() -> Result<()> {
     // SAFETY: these syscalls accept no pointers.
     if unsafe { libc::geteuid() } != 0 {
         return Err("serve requires UID0".into());
     }
-    caps((1 << 0) | (1 << 5) | (1 << 6) | (1 << 7))?; // CHOWN,KILL,SETGID,SETUID
-    no_new_privileges()
+    caps((1 << 0) | (1 << 5) | (1 << 6) | (1 << 7)) // CHOWN,KILL,SETGID,SETUID
 }
 
-pub fn no_new_privileges() -> Result<()> {
+fn no_new_privileges() -> Result<()> {
     // SAFETY: fixed prctl argument.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error().into());
@@ -54,20 +56,25 @@ pub fn no_new_privileges() -> Result<()> {
     Ok(())
 }
 
-pub fn drop_user() -> Result<()> {
-    no_new_privileges()?;
-    // SAFETY: supplementary groups are cleared before dropping all saved IDs.
-    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
-        || unsafe { libc::setresgid(1000, 1000, 1000) } != 0
-        || unsafe { libc::setresuid(1000, 1000, 1000) } != 0
+/// Become UID1000 with only its primary group and no capabilities. Async-signal-safe:
+/// callable from `pre_exec`.
+pub fn drop_user(gid: u32, no_new_privs: bool) -> Result<()> {
+    if no_new_privs {
+        no_new_privileges()?;
+    }
+    let groups = [gid];
+    // SAFETY: groups outlives the call; all saved IDs are replaced.
+    if unsafe { libc::setgroups(1, groups.as_ptr()) } != 0
+        || unsafe { libc::setresgid(gid, gid, gid) } != 0
+        || unsafe { libc::setresuid(crate::user::UID, crate::user::UID, crate::user::UID) } != 0
     {
         return Err(io::Error::last_os_error().into());
     }
     caps(0)
 }
 
-pub fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
-    let path = std::ffi::CString::new(path)?;
+pub fn chown(path: &Path, uid: u32, gid: u32) -> Result<()> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
     // SAFETY: path is NUL terminated.
     if unsafe { libc::chown(path.as_ptr(), uid, gid) } != 0 {
         return Err(io::Error::last_os_error().into());

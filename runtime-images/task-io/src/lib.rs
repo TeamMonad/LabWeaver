@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
+pub mod oci;
 /// Sanitized transfer failure; callers must not print underlying URL errors.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Immutable input download capability issued by Resource.
@@ -47,6 +48,9 @@ pub struct Receipt {
     pub size: u64,
     /// Actual lowercase SHA256 hex.
     pub sha256: String,
+    /// Disk virtual size reported by `verify-disk`; absent for other receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_size: Option<u64>,
 }
 /// Atomic marker written by the trusted process supervisor.
 #[derive(Debug, Deserialize, Serialize)]
@@ -161,6 +165,7 @@ pub async fn download(
             path: entry.path.clone(),
             size,
             sha256,
+            virtual_size: None,
         })
     }
     .await;
@@ -218,6 +223,7 @@ pub async fn upload(
         path: entry.path.clone(),
         size: state.0,
         sha256: format!("{:x}", state.1.finalize()),
+        virtual_size: None,
     })
 }
 

@@ -1,0 +1,15 @@
+# CUDA check image: prints `4 6` from [1,2]+[3,4] on the GPU; any CUDA error exits 1.
+# CUDA 12.9 is the last release that compiles offline for Pascal (sm_61, P40) and
+# Volta (sm_70, V100). ARGs are pinned digests from deploy/versions.lock.yml.
+ARG CUDA_DEVEL
+ARG CUDA_RUNTIME
+FROM ${CUDA_DEVEL} AS build
+COPY runtime-images/cuda-check/vector_add.cu /src/vector_add.cu
+RUN mkdir -p /out \
+    && nvcc -O2 -Wno-deprecated-gpu-targets \
+       -gencode arch=compute_61,code=sm_61 -gencode arch=compute_70,code=sm_70 \
+       -o /out/vector_add /src/vector_add.cu
+
+FROM ${CUDA_RUNTIME}
+COPY --from=build /out/vector_add /usr/local/bin/vector_add
+CMD ["/usr/local/bin/vector_add"]
