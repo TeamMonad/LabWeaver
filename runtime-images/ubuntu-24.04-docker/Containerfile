@@ -1,0 +1,37 @@
+# ubuntu-24.04 plus Docker for LW_DOCKER_MODE=rootless|privileged. ARG BASE is the pushed
+# ubuntu-24.04 digest; Docker packages and the apt key are pinned in versions.lock.yml.
+ARG BASE
+FROM ${BASE}
+ARG DOCKER_APT_REPOSITORY
+ARG DOCKER_APT_KEY_SHA256
+ARG DOCKER_CE_VERSION
+ARG CONTAINERD_IO_VERSION
+ARG COMPOSE_PLUGIN_VERSION
+ARG BUILDX_PLUGIN_VERSION
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+# Ubuntu may ship newuidmap/newgidmap with file capabilities instead of setuid, and that
+# xattr can be lost in image layers, so setuid is forced and root ownership asserted.
+RUN for value in "$DOCKER_APT_REPOSITORY" "$DOCKER_APT_KEY_SHA256" "$DOCKER_CE_VERSION" \
+        "$CONTAINERD_IO_VERSION" "$COMPOSE_PLUGIN_VERSION" "$BUILDX_PLUGIN_VERSION"; do \
+         test -n "$value" || exit 1; \
+       done \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL -o /etc/apt/keyrings/docker.asc "${DOCKER_APT_REPOSITORY}/gpg" \
+    && echo "${DOCKER_APT_KEY_SHA256}  /etc/apt/keyrings/docker.asc" | sha256sum -c - \
+    && printf 'Types: deb\nURIs: %s\nSuites: noble\nComponents: stable\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
+       "${DOCKER_APT_REPOSITORY}" > /etc/apt/sources.list.d/docker.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+       "docker-ce=${DOCKER_CE_VERSION}" "docker-ce-cli=${DOCKER_CE_VERSION}" \
+       "docker-ce-rootless-extras=${DOCKER_CE_VERSION}" "containerd.io=${CONTAINERD_IO_VERSION}" \
+       "docker-compose-plugin=${COMPOSE_PLUGIN_VERSION}" "docker-buildx-plugin=${BUILDX_PLUGIN_VERSION}" \
+       uidmap slirp4netns iptables fuse-overlayfs \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && for helper in /usr/bin/newuidmap /usr/bin/newgidmap; do \
+         { test "$(stat -c %u "$helper")" = 0 && test -u "$helper"; } || exit 1; \
+       done \
+    && for tool in dockerd dockerd-rootless.sh rootlesskit slirp4netns; do \
+         command -v "$tool" >/dev/null || exit 1; \
+       done

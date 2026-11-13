@@ -59,6 +59,10 @@ fn runtime_image(
         "ubuntu-24.04" => vec![
             ("UBUNTU_BASE", lock(&["runtime_images", "ubuntu_base"])?),
             (
+                "CA_BUNDLE_IMAGE",
+                lock(&["platform_images", "bases", "gateway_runtime"])?,
+            ),
+            (
                 "UBUNTU_SNAPSHOT",
                 lock(&["runtime_images", "ubuntu_snapshot"])?,
             ),

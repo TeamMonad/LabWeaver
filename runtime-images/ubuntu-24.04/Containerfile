@@ -1,0 +1,34 @@
+# Ubuntu 24.04 workload base. lw-runtime is NOT in this image: the toolbox init container
+# mounts it at /opt/labweaver. The image's own `ubuntu` (UID 1000) account is adopted.
+# Build from the repository root; ARGs come from deploy/versions.lock.yml via xtask.
+ARG UBUNTU_BASE
+ARG CA_BUNDLE_IMAGE
+FROM ${CA_BUNDLE_IMAGE} AS ca
+
+FROM ${UBUNTU_BASE}
+ARG UBUNTU_SNAPSHOT
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+# snapshot.ubuntu.com is HTTPS-only and the base has no CA store, so the first fetch
+# trusts the locked Alpine base's bundle; packages are still archive-key verified.
+COPY --from=ca /etc/ssl/certs/ca-certificates.crt /tmp/bootstrap-ca.crt
+RUN test -n "${UBUNTU_SNAPSHOT}" \
+    && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources \
+    && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+       "${UBUNTU_SNAPSHOT}" > /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt update \
+    && apt-get -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt install -y --no-install-recommends ca-certificates \
+    && rm /tmp/bootstrap-ca.crt \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends sudo curl git bash tmux \
+       python3 python3-venv python3-pip fonts-noto-cjk locales \
+    && rm -rf /var/lib/apt/lists/* \
+    && test "$(id -u ubuntu)" = 1000 \
+    && test -u /usr/bin/sudo && test "$(stat -c %u /usr/bin/sudo)" = 0
+COPY runtime-images/ubuntu-24.04/requirements.lock /usr/local/share/labweaver/requirements.lock
+RUN python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes \
+       --only-binary=:all: --no-deps -r /usr/local/share/labweaver/requirements.lock \
+    && /opt/venv/bin/pip check \
+    && chown -R 1000:1000 /opt/venv
+ENV PATH=/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
