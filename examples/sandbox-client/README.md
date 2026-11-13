@@ -57,3 +57,18 @@ GET, file reads and SSE do not refresh idle. Successful file writes, observed ex
 `services/sandbox-service/tests/sessions.rs` compiles locally with `cargo test -p sandbox-service --no-run`; behavior runs only in the stage test Job. It uses the existing per-case database helper with `LABWEAVER_TEST_DATABASE_URL` and `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`, never testcontainers or a business database. Signed identity prerequisites are `LABWEAVER_TEST_OIDC_ISSUER`, `LABWEAVER_TEST_ALLOWED_CLIENT_IDS`, `LABWEAVER_TEST_CA_FILE`, and protected `LABWEAVER_TEST_USER_A_TOKEN_FILE`. Consumer quota coverage additionally uses protected `LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE`, `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`, and HTTPS `LABWEAVER_TEST_SUPERVISOR_BASE`. The real verification consumer must permit delegation, allow `python-data`, have an allowed tenant, and set `maxActiveSandboxes=2`.
 
 These transaction tests cover concurrent single-generation acceptance, exact key replay, profile/deleting conflicts, recreation with previous ID/workspace reset, old-key replay, queued cancellation/operation status, deletion reason, immutable profiles, bounded renewal, read-only inactivity, ordinary-user delegation rejection, and cross-subject consumer limits. Their isolated database fixtures do not claim to verify Kubernetes cleanup. The integrated `cargo xtask cluster test --stage dev --suite sandbox` must separately exercise real Resource/runtime creation, dispatch, recovery, terminal input, TTL cleanup, artifact retention and both CSV rounds. Browser and native pi/model verification remain separate suites.
+
+## VM SSH
+
+`lw vm tunnel` and `lw vm ssh` require Node.js 22.19 or newer: they use Node's built-in `WebSocket` (undici), which accepts the custom request headers the tunnel needs, so no extra dependency is installed. They work with both `lw login` tokens and `LABWEAVER_CREDENTIALS_FILE`, and trust `NODE_EXTRA_CA_CERTS` like every other command.
+
+```sh
+lw vm ssh VM_RESOURCE_UUID -- -l ubuntu
+lw vm ssh VM_RESOURCE_UUID -- -l ubuntu uname -a
+lw vm ssh VM_RESOURCE_UUID -- -l ubuntu -L 8080:localhost:80 -N
+lw vm tunnel VM_RESOURCE_UUID   # raw TCP stream to the VM's port 22 on stdin/stdout
+```
+
+`lw vm tunnel` requests a one-time ticket (`POST /api/v1/resources/{id}/tunnels {port:22}`, valid 30 s, owner/editor only), then opens `wss://<LABWEAVER_BASE_URL host>/connect/tunnels/<tunnelId>` with `Authorization: Bearer` and `X-Labweaver-Tunnel-Ticket`. It copies stdin to binary frames and binary frames to stdout, and never prints the token or ticket. It exits 0 when the server closes normally (1000). Any other close prints a JSON error on stderr and exits 1: `tunnel_unauthenticated` (4401), `tunnel_forbidden` (4403), `tunnel_gone` (4404), or `tunnel_connect_failed` (1006, a rejected upgrade or dropped connection; the WebSocket API exposes no HTTP status). Ticket request failures use the usual HTTP error JSON. WebSocket has no half-close, so EOF on stdin stops sending but the tunnel stays open until the server closes it or the process is terminated, which is what ssh does to a ProxyCommand.
+
+`lw vm ssh` runs the system `ssh` with `-o ProxyCommand='<node>' '<this CLI>' vm tunnel <id>`, `-o HostKeyAlias=lw-<id>` and the placeholder host `lw-<id>`, then appends everything after `--` unchanged. It inherits stdio and exits with ssh's exit code. The VM's host key is stored in your `known_hosts` under `lw-<id>`, so it stays stable across tunnels. The login user is whatever the image uses (for example `-l ubuntu`). You can use the same ProxyCommand in `~/.ssh/config` for VS Code Remote-SSH or `scp`.

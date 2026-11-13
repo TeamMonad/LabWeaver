@@ -5,6 +5,10 @@ import { readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { constants } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { login, logout, accessToken } from './oauth.js';
 
@@ -20,8 +24,62 @@ function required(name: string, value: string | undefined): string { if (!value)
 function duration(name: string): number | undefined { const value = flags.get(name); if (value === undefined) return undefined; const result = Number(value); if (!Number.isInteger(result) || result < 1) throw new Error(`--${name} must be a positive integer`); return result; }
 const base = process.env.LABWEAVER_BASE_URL;
 async function request(method: 'get' | 'post' | 'delete' | 'put', url: string, body?: unknown, query?: Json, headers?: Record<string, string>): Promise<unknown> {
-  const response = await client.request<unknown, unknown, true>({ method: ({ get: 'GET', post: 'POST', delete: 'DELETE', put: 'PUT' } as const)[method], url, body, query, throwOnError: true, headers: { Authorization: `Bearer ${await accessToken()}`, ...(method === 'get' ? {} : { 'Idempotency-Key': flags.get('idempotency-key') || randomUUID() }), ...headers } });
+  const authorization = headers?.Authorization ?? `Bearer ${await accessToken()}`;
+  const response = await client.request<unknown, unknown, true>({ method: ({ get: 'GET', post: 'POST', delete: 'DELETE', put: 'PUT' } as const)[method], url, body, query, throwOnError: true, headers: { ...(method === 'get' ? {} : { 'Idempotency-Key': flags.get('idempotency-key') || randomUUID() }), ...headers, Authorization: authorization } });
   return response.data;
+}
+// Commands that own stdout (tunnel bytes, ssh) return this instead of a JSON result.
+const streamed = Symbol('streamed');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Gateway close codes for /connect/tunnels (shared with terminals); 1006 is a failed upgrade or dropped connection.
+const CLOSE_CODES: Record<number, string> = { 4401: 'tunnel_unauthenticated', 4403: 'tunnel_forbidden', 4404: 'tunnel_gone', 1006: 'tunnel_connect_failed' };
+const HIGH_WATER = 1 << 20;
+class TunnelClosed extends Error { constructor(readonly closeCode: number) { super(`Tunnel closed with WebSocket code ${closeCode}`); } }
+function resourceId(value: string | undefined): string { const result = required('resource ID', value); if (!UUID.test(result)) throw new Error('resource ID must be a UUID'); return result; }
+async function tunnel(target: URL, id: string): Promise<typeof streamed> {
+  if (typeof WebSocket !== 'function') throw new Error('lw vm tunnel requires Node.js 22 or newer (global WebSocket)');
+  // One token for both steps: Resource binds the ticket to the actor that requested it.
+  const authorization = `Bearer ${await accessToken()}`;
+  const grant = await request('post', `/api/v1/resources/${id}/tunnels`, { port: 22 }, undefined, { Authorization: authorization }) as Json;
+  if (typeof grant.tunnelId !== 'string' || typeof grant.ticket !== 'string') throw new Error('Tunnel response lacks tunnelId or ticket');
+  const url = new URL(`/connect/tunnels/${encodeURIComponent(grant.tunnelId)}`, target.origin); url.protocol = 'wss:';
+  // tsconfig's default lib includes DOM, whose WebSocket type lacks Node's (undici) `headers` init option.
+  const NodeWebSocket = WebSocket as unknown as new (url: URL, init: { headers: Record<string, string> }) => WebSocket;
+  const socket = new NodeWebSocket(url, { headers: { Authorization: authorization, 'X-Labweaver-Tunnel-Ticket': grant.ticket } });
+  socket.binaryType = 'arraybuffer';
+  const stdin = process.stdin;
+  return new Promise<typeof streamed>((resolve, reject) => {
+    socket.addEventListener('open', () => stdin.on('data', (chunk: Buffer) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(chunk);
+      if (socket.bufferedAmount > HIGH_WATER) {
+        stdin.pause();
+        void (async () => { while (socket.readyState === WebSocket.OPEN && socket.bufferedAmount > HIGH_WATER / 2) await delay(5); stdin.resume(); })();
+      }
+    }), { once: true });
+    // WebSocket has no half-close: stdin EOF stops sending, and the tunnel ends when the server closes (sshd disconnect) or ssh kills this proxy.
+    socket.addEventListener('message', (event) => {
+      if (typeof event.data === 'string') { reject(new TunnelClosed(1003)); socket.close(1003); return; }
+      process.stdout.write(Buffer.from(event.data as ArrayBuffer));
+    });
+    socket.addEventListener('close', (event) => { if (event.code === 1000) resolve(streamed); else reject(new TunnelClosed(event.code)); });
+    // A rejected upgrade (HTTP 401/403/404) fires only `error`, without `close`; the API exposes no HTTP status.
+    socket.addEventListener('error', () => reject(new TunnelClosed(1006)));
+    process.stdout.on('error', (error) => { reject(error); socket.close(1000); });
+  }).finally(() => stdin.destroy());
+}
+async function ssh(id: string): Promise<typeof streamed> {
+  // ssh runs ProxyCommand through the user's shell after %-token expansion.
+  const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const proxy = [process.execPath, fileURLToPath(import.meta.url), 'vm', 'tunnel', id].map(quote).join(' ').replaceAll('%', '%%');
+  const host = `lw-${id}`;
+  const child = spawn('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, host, ...argv], { stdio: 'inherit' });
+  const ignore = () => {}; process.on('SIGINT', ignore);
+  try {
+    const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
+    process.exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
+  } finally { process.off('SIGINT', ignore); }
+  return streamed;
 }
 async function waitSandbox(value: Json): Promise<Json> {
   if (!flags.has('wait')) return value;
@@ -87,13 +145,21 @@ async function main(): Promise<unknown> {
       await pipeline(response.data, createWriteStream(output, { flags: 'wx', mode: 0o600 })); return { artifactId: id, output };
     }
   }
-  throw new Error('Commands: login/logout; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download. See README.md for arguments.');
+  if (group === 'vm') {
+    if (action === 'tunnel') return tunnel(target, resourceId(id));
+    if (action === 'ssh') return ssh(resourceId(id));
+    throw new Error('Use lw vm tunnel RESOURCE_ID | lw vm ssh RESOURCE_ID [-- SSH ARGS...]');
+  }
+  throw new Error('Commands: login/logout; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm tunnel/ssh. See README.md for arguments.');
 }
-try { const value = await main(); process.stdout.write(`${JSON.stringify(value)}\n`); }
+try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {
+  if (error instanceof TunnelClosed) { process.stderr.write(`${JSON.stringify({ error: { diagnosticCode: CLOSE_CODES[error.closeCode] ?? 'tunnel_closed', detail: error.message }, closeCode: error.closeCode })}\n`); process.exitCode = 1; }
+  else {
   // Never print Axios request/config objects, which contain credentials.
   const value = error as { response?: { status?: number; data?: unknown }; message?: string };
   const data = value.response?.data;
   const problem = data && typeof data === 'object' && 'diagnosticCode' in data ? data as { diagnosticCode: unknown; detail?: unknown; requestId?: unknown } : undefined;
   process.stderr.write(`${JSON.stringify({ error: problem ? { diagnosticCode: problem.diagnosticCode, detail: problem.detail, requestId: problem.requestId } : value.message || 'Request failed', status: value.response?.status })}\n`); process.exitCode = 1;
+  }
 }
