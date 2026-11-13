@@ -1,0 +1,691 @@
+//! Console and tunnel relays with real stage OIDC, database and gateway code; only the
+//! owning Resource service is replaced, at its HTTPS/WS boundary, by a local stand-in
+//! that verifies the forwarded service JWT and original caller token like Resource does.
+use super::*;
+use access_gateway::{config::Route, relay::TUNNEL_TICKET};
+use axum::{
+    Router,
+    extract::{
+        Path, State as Shared, WebSocketUpgrade,
+        ws::{CloseFrame, Message as Upstream, WebSocket},
+    },
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+    service::TowerToHyperService,
+};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
+use rustls::{ServerConfig, pki_types::PrivateKeyDer};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashSet, VecDeque},
+    io::Cursor,
+    net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+
+type Client =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+async fn sleep_until(unix: i64) {
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(unix - now()).unwrap_or(0),
+    ))
+    .await;
+}
+
+/// One verified request reaching the Resource boundary.
+struct Call {
+    stream: bool,
+    endpoint: Uuid,
+    subject: String,
+    caller_token: String,
+    ticket: Option<String>,
+    at: i64,
+}
+#[derive(Default)]
+struct Boundary {
+    /// Scripted authorize statuses, consumed in order; 204 once exhausted.
+    authorize: VecDeque<u16>,
+    /// Unconsumed tunnel tickets this Resource issued.
+    tickets: HashSet<String>,
+    calls: Vec<Call>,
+    received: Vec<Vec<u8>>,
+    texts: usize,
+    /// Resource ends the stream normally after the first data frame.
+    close_after_first: bool,
+}
+struct Resource {
+    callers: CallerTokenVerifier,
+    services: ServiceTokenVerifier,
+    boundary: Mutex<Boundary>,
+}
+impl Resource {
+    fn with<R>(&self, f: impl FnOnce(&mut Boundary) -> R) -> R {
+        f(&mut self.boundary.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+    async fn record(&self, headers: &HeaderMap, endpoint: Uuid, stream: bool) -> bool {
+        let Ok((_, caller)) = self
+            .callers
+            .authenticate_forwarded(&self.services, headers)
+            .await
+        else {
+            return false;
+        };
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let call = Call {
+            stream,
+            endpoint,
+            subject: caller.claims.sub,
+            caller_token: header("x-labweaver-caller-token").unwrap_or_default(),
+            ticket: header(TUNNEL_TICKET),
+            at: now(),
+        };
+        self.with(|b| b.calls.push(call));
+        true
+    }
+}
+async fn authorize(
+    Shared(resource): Shared<Arc<Resource>>,
+    Path((kind, id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if !matches!(kind.as_str(), "consoles" | "tunnels") {
+        return StatusCode::NOT_FOUND;
+    }
+    if !resource.record(&headers, id, false).await {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let code = resource.with(|b| b.authorize.pop_front()).unwrap_or(204);
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
+async fn stream(
+    Shared(resource): Shared<Arc<Resource>>,
+    Path((kind, id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !resource.record(&headers, id, true).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let ticket = headers.get(TUNNEL_TICKET).and_then(|v| v.to_str().ok());
+    let admitted = match kind.as_str() {
+        // sha256/consumed/actor checks are Resource's; here: issued and unconsumed.
+        "tunnels" => ticket.is_some_and(|t| resource.with(|b| b.tickets.remove(t))),
+        "consoles" => ticket.is_none(),
+        _ => false,
+    };
+    if !admitted {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let close_after_first = resource.with(|b| b.close_after_first);
+    ws.on_upgrade(move |socket| echo(resource, socket, close_after_first))
+}
+async fn echo(resource: Arc<Resource>, mut socket: WebSocket, close_after_first: bool) {
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            Upstream::Binary(bytes) => {
+                resource.with(|b| b.received.push(bytes.to_vec()));
+                let reply = if close_after_first {
+                    Upstream::Close(Some(CloseFrame {
+                        code: 1000,
+                        reason: "".into(),
+                    }))
+                } else {
+                    Upstream::Binary(bytes)
+                };
+                if socket.send(reply).await.is_err() || close_after_first {
+                    return;
+                }
+            }
+            Upstream::Text(_) => resource.with(|b| b.texts += 1),
+            Upstream::Close(_) => return,
+            Upstream::Ping(_) | Upstream::Pong(_) => {}
+        }
+    }
+}
+
+async fn serve_tls(listener: TcpListener, router: Router, config: Arc<ServerConfig>) {
+    let acceptor = TlsAcceptor::from(config);
+    while let Ok((stream, _)) = listener.accept().await {
+        let acceptor = acceptor.clone();
+        let router = router.clone();
+        tokio::spawn(async move {
+            let Ok(stream) = acceptor.accept(stream).await else {
+                return;
+            };
+            let _ = Builder::new(TokioExecutor::new())
+                .serve_connection_with_upgrades(
+                    TokioIo::new(stream),
+                    TowerToHyperService::new(router),
+                )
+                .await;
+        });
+    }
+}
+fn tls_material() -> TestResult<(String, Arc<ServerConfig>)> {
+    let mut authority = CertificateParams::new(Vec::<String>::new())?;
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    authority.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    let ca = CertifiedIssuer::self_signed(authority, KeyPair::generate()?)?;
+    let mut leaf = CertificateParams::new(vec!["localhost".to_owned()])?;
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let key = KeyPair::generate()?;
+    let certificate = leaf.signed_by(&key, &ca)?;
+    let certificates = rustls_pemfile::certs(&mut Cursor::new(certificate.pem().as_bytes()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let private: PrivateKeyDer<'static> =
+        rustls_pemfile::private_key(&mut Cursor::new(key.serialize_pem().as_bytes()))?
+            .ok_or("private key missing")?;
+    let mut config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certificates, private)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok((ca.pem(), Arc::new(config)))
+}
+
+struct Abort(tokio::task::JoinHandle<()>);
+impl Drop for Abort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+struct Harness {
+    app: Arc<State>,
+    resource: Arc<Resource>,
+    gateway: SocketAddr,
+    _servers: [Abort; 2],
+}
+async fn harness(pool: sqlx::PgPool) -> TestResult<Harness> {
+    let (ca, tls) = tls_material()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = url::Url::parse(&format!(
+        "https://localhost:{}/",
+        listener.local_addr()?.port()
+    ))?;
+    let app = fixture_with(pool, ca.as_bytes(), |config| {
+        let audience = config.route("/api/v1/resources")?.audience.clone();
+        config.routes.push(Route {
+            prefixes: vec!["/api/v1/consoles".into(), "/api/v1/tunnels".into()],
+            base_url: base,
+            audience,
+            enabled: true,
+        });
+        Ok(())
+    })
+    .await?;
+    let services = ServiceTokenVerifier::discover(
+        ServiceAuthConfig::new(
+            &app.config.issuer,
+            app.config.route("/api/v1/tunnels")?.audience.clone(),
+            BTreeSet::from([app.config.service_client_id.clone()]),
+            BTreeSet::from(["invoke".into()]),
+            app.config.jwt_algorithms.clone(),
+            600,
+            5,
+            TransportSecurityMode::Strict,
+        )?,
+        app.http.clone(),
+    )
+    .await?;
+    let resource = Arc::new(Resource {
+        callers: app.callers.clone(),
+        services,
+        boundary: Mutex::default(),
+    });
+    let routes = Router::new()
+        .route("/internal/v1/{kind}/{id}/authorize", post(authorize))
+        .route("/internal/v1/{kind}/{id}/stream", get(stream))
+        .with_state(resource.clone());
+    let upstream = Abort(tokio::spawn(serve_tls(listener, routes, tls)));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let gateway = listener.local_addr()?;
+    let routes = router(app.clone());
+    let downstream = Abort(tokio::spawn(async move {
+        let _ = axum::serve(listener, routes).await;
+    }));
+    Ok(Harness {
+        app,
+        resource,
+        gateway,
+        _servers: [upstream, downstream],
+    })
+}
+impl Harness {
+    fn origin(&self) -> String {
+        self.app.config.portal_origin.origin().ascii_serialization()
+    }
+    async fn subject(&self, token: &str) -> TestResult<String> {
+        Ok(self
+            .app
+            .callers
+            .authenticate(&browser::bearer(token)?)
+            .await?
+            .claims
+            .sub)
+    }
+    /// WS upgrade on the portal host; `Err(status)` when refused before upgrading.
+    async fn upgrade(
+        &self,
+        path: &str,
+        headers: &[(&'static str, String)],
+    ) -> TestResult<Result<Client, u16>> {
+        let mut request = format!("ws://{}{path}", self.gateway).into_client_request()?;
+        let host = self
+            .app
+            .config
+            .portal_origin
+            .host_str()
+            .ok_or("portal host missing")?;
+        request.headers_mut().insert(header::HOST, host.parse()?);
+        for (name, value) in headers {
+            request.headers_mut().append(*name, value.parse()?);
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((socket, _)) => Ok(Ok(socket)),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                Ok(Err(response.status().as_u16()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    fn ticket(&self) -> TestResult<String> {
+        let ticket = store::random()?;
+        self.resource.with(|b| b.tickets.insert(ticket.clone()));
+        Ok(ticket)
+    }
+    async fn tunnel(&self, id: Uuid, user: &str) -> TestResult<Client> {
+        let headers = [
+            ("authorization", format!("Bearer {user}")),
+            (TUNNEL_TICKET, self.ticket()?),
+        ];
+        match self
+            .upgrade(&format!("/connect/tunnels/{id}"), &headers)
+            .await?
+        {
+            Ok(socket) => Ok(socket),
+            Err(status) => Err(format!("tunnel upgrade refused with {status}").into()),
+        }
+    }
+    async fn console_cookie(&self, id: Uuid, user: &str) -> TestResult<String> {
+        let response = router(self.app.clone())
+            .oneshot(
+                request(
+                    &self.app,
+                    Method::POST,
+                    &format!("/api/v1/consoles/{id}/connect"),
+                )
+                .header(header::AUTHORIZATION, format!("Bearer {user}"))
+                .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let set = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .ok_or("handoff cookie missing")?
+            .to_str()?
+            .to_owned();
+        assert!(set.contains("Max-Age=30") && set.contains("HttpOnly"));
+        let cookie = set.split(';').next().ok_or("empty cookie")?.to_owned();
+        assert!(cookie.starts_with(&format!("__Host-labweaver_console_{}=", id.simple())));
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(body["connectUrl"], format!("/connect/consoles/{id}"));
+        Ok(cookie)
+    }
+    async fn console(&self, id: Uuid, user: &str) -> TestResult<Client> {
+        let headers = [
+            ("cookie", self.console_cookie(id, user).await?),
+            ("origin", self.origin()),
+        ];
+        match self
+            .upgrade(&format!("/connect/consoles/{id}"), &headers)
+            .await?
+        {
+            Ok(socket) => Ok(socket),
+            Err(status) => Err(format!("console upgrade refused with {status}").into()),
+        }
+    }
+    /// Sends one data frame and requires Resource and the client to see identical bytes.
+    async fn round_trip(&self, socket: &mut Client, bytes: &[u8]) -> TestResult {
+        socket.send(Frame::Binary(bytes.to_vec().into())).await?;
+        let echoed = next_binary(socket).await?;
+        assert!(echoed == bytes, "client bytes changed in transit");
+        let received = self.resource.with(|b| b.received.last().cloned());
+        assert!(
+            received.as_deref() == Some(bytes),
+            "Resource bytes changed in transit"
+        );
+        Ok(())
+    }
+}
+fn payload() -> Vec<u8> {
+    // Every byte value, near the 1 MiB relay frame limit.
+    (0..=255u8).cycle().take(1_000_003).collect()
+}
+async fn next_binary(socket: &mut Client) -> TestResult<Vec<u8>> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(15), socket.next())
+            .await?
+            .ok_or("relay ended")??
+        {
+            Frame::Binary(bytes) => return Ok(bytes.to_vec()),
+            Frame::Close(frame) => return Err(format!("relay closed: {frame:?}").into()),
+            _ => {}
+        }
+    }
+}
+async fn next_close(socket: &mut Client) -> TestResult<u16> {
+    while let Some(frame) = socket.next().await {
+        if let Frame::Close(close) = frame? {
+            return Ok(close.map_or(1005, |c| u16::from(c.code)));
+        }
+    }
+    Err("relay ended without a close frame".into())
+}
+async fn closed(socket: &mut Client) -> TestResult<u16> {
+    tokio::time::timeout(Duration::from_secs(15), next_close(socket)).await?
+}
+fn control(value: &Value) -> Frame {
+    Frame::Text(value.to_string().into())
+}
+
+#[tokio::test]
+async fn console_connect_requires_portal_origin_and_one_use_cookie_and_relays_bytes_unchanged()
+-> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let id = Uuid::now_v7();
+        let cookie = h.console_cookie(id, &user).await?;
+        let path = format!("/connect/consoles/{id}");
+        for origin in [None, Some("https://attacker.invalid".to_owned())] {
+            let mut headers = vec![("cookie", cookie.clone())];
+            headers.extend(origin.map(|origin| ("origin", origin)));
+            assert_eq!(h.upgrade(&path, &headers).await?.err(), Some(403));
+        }
+        let headers = [("cookie", cookie), ("origin", h.origin())];
+        let mut socket = h
+            .upgrade(&path, &headers)
+            .await?
+            .map_err(|s| s.to_string())?;
+        h.round_trip(&mut socket, &[0, 255, 0x1b, b'\n']).await?;
+        h.round_trip(&mut socket, &payload()).await?;
+        // Consoles carry no text protocol.
+        socket.send(control(&json!({"type": "resize"}))).await?;
+        assert_eq!(closed(&mut socket).await?, 1008);
+        assert_eq!(h.upgrade(&path, &headers).await?.err(), Some(401));
+        let subject = h.subject(&user).await?;
+        h.resource.with(|b| {
+            assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 1);
+            assert!(
+                b.calls
+                    .iter()
+                    .all(|c| c.endpoint == id && c.subject == subject && c.ticket.is_none())
+            );
+            assert_eq!(b.texts, 0);
+        });
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn console_reauthorization_denial_closes_4403_and_upstream_end_stays_4404() -> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        // handoff, connect, then the bridge's first periodic check.
+        h.resource.with(|b| b.authorize.extend([204, 204, 403]));
+        let mut denied = h.console(Uuid::now_v7(), &user).await?;
+        assert_eq!(closed(&mut denied).await?, 4403);
+        h.resource.with(|b| b.close_after_first = true);
+        let mut ended = h.console(Uuid::now_v7(), &user).await?;
+        ended.send(Frame::Binary(vec![1, 2, 3].into())).await?;
+        assert_eq!(closed(&mut ended).await?, 4404);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tunnel_requires_bearer_and_ticket_refuses_cookies_and_relays_bytes_unchanged() -> TestResult
+{
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let (portal_session, _) = session(&h.app, user.clone()).await?;
+        let cookie = format!("{}={portal_session}", browser::SESSION_COOKIE);
+        let bearer = format!("Bearer {user}");
+        let id = Uuid::now_v7();
+        let path = format!("/connect/tunnels/{id}");
+        let ticket = h.ticket()?;
+        for headers in [
+            vec![(TUNNEL_TICKET, ticket.clone())],
+            vec![("cookie", cookie.clone()), (TUNNEL_TICKET, ticket.clone())],
+            vec![
+                ("cookie", cookie),
+                ("authorization", bearer.clone()),
+                (TUNNEL_TICKET, ticket.clone()),
+            ],
+            vec![("authorization", bearer.clone())],
+        ] {
+            assert_eq!(h.upgrade(&path, &headers).await?.err(), Some(401));
+        }
+        assert_eq!(h.resource.with(|b| b.calls.len()), 0);
+        let headers = [("authorization", bearer), (TUNNEL_TICKET, ticket.clone())];
+        let mut socket = h
+            .upgrade(&path, &headers)
+            .await?
+            .map_err(|s| s.to_string())?;
+        h.round_trip(&mut socket, b"SSH-2.0-OpenSSH_9.6\r\n")
+            .await?;
+        h.round_trip(&mut socket, &payload()).await?;
+        // Resource consumed the one-use ticket.
+        assert_eq!(h.upgrade(&path, &headers).await?.err(), Some(401));
+        let subject = h.subject(&user).await?;
+        h.resource.with(|b| {
+            assert!(
+                b.calls
+                    .iter()
+                    .all(|c| c.endpoint == id && c.subject == subject)
+            );
+            assert!(
+                b.calls
+                    .iter()
+                    .filter(|c| c.stream)
+                    .all(|c| c.ticket.as_deref() == Some(ticket.as_str()))
+            );
+            assert!(
+                b.calls
+                    .iter()
+                    .filter(|c| !c.stream)
+                    .all(|c| c.ticket.is_none())
+            );
+        });
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tunnel_reauthorization_denial_closes_4403() -> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        h.resource.with(|b| b.authorize.push_back(403));
+        let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
+        assert_eq!(closed(&mut socket).await?, 4403);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tunnel_control_frames_reject_other_subjects_4401_and_unknown_messages_1008() -> TestResult
+{
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let other = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        for (message, code) in [
+            (json!({"type": "token", "token": other}), 4401),
+            (json!({"type": "token", "token": "not-a-jwt"}), 4401),
+            (json!({"type": "resize", "cols": 80, "rows": 24}), 1008),
+        ] {
+            let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
+            socket.send(control(&message)).await?;
+            assert_eq!(closed(&mut socket).await?, code);
+        }
+        // Control frames are consumed by the gateway, never relayed.
+        assert_eq!(h.resource.with(|b| b.texts), 0);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tunnel_upstream_normal_close_is_passed_through_as_1000() -> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        h.resource.with(|b| b.close_after_first = true);
+        let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
+        socket
+            .send(Frame::Binary(b"exit\n".to_vec().into()))
+            .await?;
+        assert_eq!(closed(&mut socket).await?, 1000);
+        Ok(())
+    })
+    .await
+}
+
+/// Real password grant for the same verification user as `USER_A`, as the runner does.
+async fn mint_user_a(app: &State) -> TestResult<String> {
+    let auth: Value = serde_json::from_slice(&std::fs::read(std::env::var(
+        "LABWEAVER_VERIFICATION_AUTH_FILE",
+    )?)?)?;
+    if auth["issuer"].as_str() != Some(app.config.issuer.as_str()) {
+        return Err("verification realm mismatch".into());
+    }
+    let discovery: Value = app
+        .http
+        .get(format!(
+            "{}/.well-known/openid-configuration",
+            app.config.issuer
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let endpoint = discovery["token_endpoint"]
+        .as_str()
+        .filter(|e| e.starts_with(&format!("{}/", app.config.issuer)))
+        .ok_or("token endpoint escaped its realm")?;
+    let field = |value: &Value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("verification auth field missing")
+    };
+    let form = [
+        ("grant_type", "password".to_owned()),
+        ("client_id", field(&auth["passwordClient"]["clientId"])?),
+        (
+            "client_secret",
+            field(&auth["passwordClient"]["clientSecret"])?,
+        ),
+        ("username", field(&auth["users"][0]["username"])?),
+        ("password", field(&auth["users"][0]["password"])?),
+    ];
+    let tokens: Value = app
+        .http
+        .post(endpoint)
+        .form(&form)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(field(&tokens["access_token"])?)
+}
+
+/// Runs for the remaining lifetime of the `USER_A` token plus one reauthorization period.
+#[tokio::test]
+async fn tunnel_token_frame_keeps_the_relay_past_the_original_token_expiry() -> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let original = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let caller = h
+            .app
+            .callers
+            .authenticate(&browser::bearer(&original)?)
+            .await?;
+        let expires = caller.claims.exp;
+        let issued = caller
+            .claims
+            .claims
+            .get("iat")
+            .and_then(Value::as_i64)
+            .ok_or("iat missing")?;
+        if expires - issued <= 75 || now() >= expires - 20 {
+            return Err("USER_A token must outlive one reauthorization period".into());
+        }
+        let (renewed_id, stale_id) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut renewed = h.tunnel(renewed_id, &original).await?;
+        let mut stale = h.tunnel(stale_id, &original).await?;
+        h.round_trip(&mut renewed, b"before").await?;
+        h.round_trip(&mut stale, b"before").await?;
+        sleep_until(expires - 10).await;
+        let fresh = mint_user_a(&h.app).await?;
+        let current = h
+            .app
+            .callers
+            .authenticate(&browser::bearer(&fresh)?)
+            .await?;
+        assert_eq!(current.claims.sub, caller.claims.sub);
+        assert!(current.claims.exp > expires + 70);
+        renewed
+            .send(control(&json!({"type": "token", "token": fresh})))
+            .await?;
+        // Ticks are 60 s apart, so each relay is rechecked at least once after `expires`.
+        sleep_until(expires + 66).await;
+        assert_eq!(closed(&mut stale).await?, 4401);
+        h.round_trip(&mut renewed, b"after").await?;
+        h.resource.with(|b| {
+            assert!(b.calls.iter().any(|c| !c.stream
+                && c.endpoint == renewed_id
+                && c.at >= expires
+                && c.caller_token == fresh));
+        });
+        Ok(())
+    })
+    .await
+}

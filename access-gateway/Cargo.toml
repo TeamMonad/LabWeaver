@@ -36,6 +36,7 @@ uuid.workspace = true
 [dev-dependencies]
 tower.workspace = true
 scraper.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true
