@@ -2,8 +2,12 @@
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use task_io::oci::Rejected;
 use task_io::{Completion, Download, Error, Receipt, Upload};
 use tokio::io::AsyncReadExt;
+
+/// Largest accepted disk virtual size (2 TiB).
+const MAX_VIRTUAL_SIZE: u64 = 2 << 40;
 
 fn invalid() -> Error {
     std::io::Error::other("invalid task-io invocation or protocol failure").into()
@@ -28,7 +32,7 @@ async fn report(receipts: &[Receipt]) -> Result<(), Error> {
     println!("{}", String::from_utf8(encoded)?);
     Ok(())
 }
-async fn disk_receipt(path: &Path) -> Result<Receipt, Error> {
+async fn disk_receipt(path: &Path, virtual_size: u64) -> Result<Receipt, Error> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut buffer = vec![0_u8; 1024 * 1024];
     let mut hash = Sha256::new();
@@ -45,27 +49,93 @@ async fn disk_receipt(path: &Path) -> Result<Receipt, Error> {
         path: "disk.img".into(),
         size,
         sha256: format!("{:x}", hash.finalize()),
+        virtual_size: Some(virtual_size),
     })
 }
-async fn qemu_info(path: &str, format: &str) -> Result<(), Error> {
-    if !["raw", "qcow2"].contains(&format) {
-        return Err(invalid());
+/// Reject external references in the image header before qemu-img opens it at all.
+fn disk_header(header: &[u8], format: &str) -> Result<(), Error> {
+    let be32 = |at: usize| {
+        header
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let be64 = |at: usize| {
+        header
+            .get(at..at + 8)
+            .map(|b| u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    };
+    let qcow2 = header.starts_with(b"QFI\xfb");
+    match format {
+        "qcow2" => {
+            let version = be32(4).ok_or(Rejected("truncated qcow2 header"))?;
+            if !qcow2 || !(version == 2 || version == 3) {
+                return Err(Rejected("not a qcow2 v2/v3 image").into());
+            }
+            if be64(8) != Some(0) {
+                return Err(Rejected("qcow2 backing files are not allowed").into());
+            }
+            if be32(32) != Some(0) {
+                return Err(Rejected("encrypted qcow2 images are not allowed").into());
+            }
+            // Incompatible feature bit 2: external data file.
+            if version == 3 && be64(72).is_none_or(|features| features & 0b100 != 0) {
+                return Err(Rejected("qcow2 external data files are not allowed").into());
+            }
+        }
+        "raw" => {
+            let vdi = header
+                .get(64..68)
+                .is_some_and(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 0xbeda_107f);
+            if qcow2
+                || vdi
+                || [&b"KDMV"[..], b"vhdxfile", b"conectix"]
+                    .iter()
+                    .any(|magic| header.starts_with(magic))
+            {
+                return Err(Rejected("raw upload carries another disk format header").into());
+            }
+        }
+        _ => return Err(Rejected("disk format must be raw or qcow2").into()),
     }
+    Ok(())
+}
+/// Validate format, size and the absence of backing/data files; returns the virtual size.
+async fn qemu_info(path: &str, format: &str) -> Result<u64, Error> {
+    let mut header = Vec::with_capacity(512);
+    tokio::fs::File::open(path)
+        .await?
+        .take(512)
+        .read_to_end(&mut header)
+        .await?;
+    disk_header(&header, format)?;
+    // No `-f`: qemu-img probes the format itself, which must equal the declared one.
     let output = tokio::process::Command::new("qemu-img")
-        .args(["info", "--output=json", "-f", format, path])
+        .args(["info", "--output=json", path])
         .kill_on_drop(true)
         .output()
         .await?;
     if !output.status.success() || output.stdout.len() > 65536 {
-        return Err(invalid());
+        return Err(Rejected("qemu-img cannot read the disk").into());
     }
     let info: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    if info["format"] != format
-        || info.get("backing-filename").is_some()
-        || info.get("data-file").is_some()
-        || info["virtual-size"].as_u64().is_none_or(|n| n == 0)
+    if info["format"] != format {
+        return Err(Rejected("probed disk format differs from the declared format").into());
+    }
+    if info.get("backing-filename").is_some()
+        || info.get("full-backing-filename").is_some()
+        || info.pointer("/format-specific/data/data-file").is_some()
+        || info["encrypted"] == true
     {
-        return Err(invalid());
+        return Err(Rejected("disk references external files or is encrypted").into());
+    }
+    let virtual_size = info["virtual-size"].as_u64().unwrap_or(0);
+    if virtual_size == 0 || virtual_size > MAX_VIRTUAL_SIZE || !virtual_size.is_multiple_of(512) {
+        return Err(
+            Rejected("disk virtual size must be a positive multiple of 512 up to 2 TiB").into(),
+        );
+    }
+    if format == "raw" && tokio::fs::metadata(path).await?.len() != virtual_size {
+        return Err(Rejected("raw disk size differs from its virtual size").into());
     }
     if format == "qcow2"
         && !tokio::process::Command::new("qemu-img")
@@ -75,9 +145,9 @@ async fn qemu_info(path: &str, format: &str) -> Result<(), Error> {
             .await?
             .success()
     {
-        return Err(invalid());
+        return Err(Rejected("qcow2 consistency check failed").into());
     }
-    Ok(())
+    Ok(virtual_size)
 }
 async fn run_command(root: &str, command: &[&str]) -> Result<i32, Error> {
     // Ordinary task command, never trusted grading. The pod runs this
@@ -158,11 +228,30 @@ async fn run() -> Result<i32, Error> {
             report(&receipts).await?;
         }
         ["verify-disk", source, format] => {
-            qemu_info(source, format).await?;
-            report(&[disk_receipt(Path::new(source)).await?]).await?;
+            let virtual_size = qemu_info(source, format).await?;
+            report(&[disk_receipt(Path::new(source), virtual_size).await?]).await?;
+        }
+        ["oci-from-rootfs", rootfs, sha256, output] => {
+            let (rootfs, sha256, output) = (
+                PathBuf::from(rootfs),
+                (*sha256).to_owned(),
+                PathBuf::from(output),
+            );
+            let receipts = tokio::task::spawn_blocking(move || {
+                task_io::oci::from_rootfs(&rootfs, &sha256, &output)
+            })
+            .await??;
+            report(&receipts).await?;
+        }
+        ["oci-check", archive, output] => {
+            let (archive, output) = (PathBuf::from(archive), PathBuf::from(output));
+            let receipts =
+                tokio::task::spawn_blocking(move || task_io::oci::check(&archive, &output))
+                    .await??;
+            report(&receipts).await?;
         }
         ["convert", source, format, target] => {
-            qemu_info(source, format).await?;
+            let virtual_size = qemu_info(source, format).await?;
             let temporary = PathBuf::from(format!("{target}.partial"));
             let status = tokio::process::Command::new("qemu-img")
                 .args(["convert", "-f", format, "-O", "raw", source])
@@ -175,7 +264,7 @@ async fn run() -> Result<i32, Error> {
             }
             tokio::fs::File::open(&temporary).await?.sync_all().await?;
             tokio::fs::rename(&temporary, target).await?;
-            report(&[disk_receipt(Path::new(target)).await?]).await?;
+            report(&[disk_receipt(Path::new(target), virtual_size).await?]).await?;
         }
         ["install", destination] => {
             tokio::fs::copy(std::env::current_exe()?, destination).await?;
@@ -196,11 +285,51 @@ async fn run() -> Result<i32, Error> {
 }
 #[tokio::main]
 async fn main() -> ExitCode {
-    if let Ok(code) = run().await {
-        ExitCode::from(u8::try_from(code).unwrap_or(1))
-    } else {
-        // reqwest errors may contain signed URLs. Never print them.
-        eprintln!("task_io_failed: transfer, integrity, disk or completion protocol failed");
-        ExitCode::FAILURE
+    match run().await {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(error) => {
+            if let Some(rejected) = error.downcast_ref::<Rejected>() {
+                // Fixed, input-free reason for image/disk validation failures.
+                eprintln!("task_io_rejected: {rejected}");
+                let message =
+                    serde_json::json!({"diagnosticCode":"task_io_rejected","detail":rejected.0});
+                let _ = std::fs::write("/dev/termination-log", message.to_string());
+            } else {
+                // reqwest errors may contain signed URLs. Never print them.
+                eprintln!(
+                    "task_io_failed: transfer, integrity, disk or completion protocol failed"
+                );
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::disk_header;
+
+    fn qcow2(version: u32, backing: u64, crypt: u32, features: u64) -> Vec<u8> {
+        let mut header = vec![0_u8; 104];
+        header[..4].copy_from_slice(b"QFI\xfb");
+        header[4..8].copy_from_slice(&version.to_be_bytes());
+        header[8..16].copy_from_slice(&backing.to_be_bytes());
+        header[32..36].copy_from_slice(&crypt.to_be_bytes());
+        header[72..80].copy_from_slice(&features.to_be_bytes());
+        header
+    }
+
+    #[test]
+    fn disk_headers_reject_backing_data_file_encryption_and_disguised_raw() {
+        assert!(disk_header(&qcow2(3, 0, 0, 0), "qcow2").is_ok());
+        assert!(disk_header(&qcow2(2, 0, 0, 0), "qcow2").is_ok());
+        assert!(disk_header(&qcow2(3, 4096, 0, 0), "qcow2").is_err());
+        assert!(disk_header(&qcow2(3, 0, 1, 0), "qcow2").is_err());
+        assert!(disk_header(&qcow2(3, 0, 0, 0b100), "qcow2").is_err());
+        assert!(disk_header(&qcow2(3, 0, 0, 0), "raw").is_err());
+        assert!(disk_header(b"KDMV....", "raw").is_err());
+        assert!(disk_header(&[0_u8; 512], "raw").is_ok());
+        assert!(disk_header(&[0_u8; 512], "qcow2").is_err());
+        assert!(disk_header(&[0_u8; 512], "vmdk").is_err());
     }
 }
