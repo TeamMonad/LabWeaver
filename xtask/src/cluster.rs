@@ -715,12 +715,23 @@ fn job(
             json!({"name":"configuration","emptyDir":{"medium":"Memory"}}),
             json!({"name":"tls","secret":{"secretName":"resource-service-tls","defaultMode":288}}),
             json!({"name":"kubernetes-identity","projected":{"defaultMode":288,"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}},{"configMap":{"name":"kube-root-ca.crt","items":[{"key":"ca.crt","path":"ca.crt"}]}}]}}),
+            // access-gateway integration tests: the gateway's real stage config and
+            // serving certificate. Its runtime database-url is deliberately not
+            // projected; the runner points the config at the per-case test database.
+            json!({"name":"gateway-configuration","secret":{"secretName":"access-gateway-configuration","defaultMode":288,"items":[
+                {"key":"config.yaml","path":"config.yaml"},{"key":"ca.pem","path":"ca.pem"},
+                {"key":"browser-client-secret","path":"browser-client-secret"},
+                {"key":"service-client-secret","path":"service-client-secret"},
+                {"key":"session-keyring","path":"session-keyring"}]}}),
+            json!({"name":"gateway-tls","secret":{"secretName":"access-gateway-public-tls","defaultMode":288}}),
         ]);
         let runner = &mut spec["containers"][0];
         runner["volumeMounts"].as_array_mut().unwrap().extend([
             json!({"name":"configuration","mountPath":"/etc/labweaver","readOnly":true}),
             json!({"name":"tls","mountPath":"/run/tls","readOnly":true}),
             json!({"name":"kubernetes-identity","mountPath":"/run/kubernetes","readOnly":true}),
+            json!({"name":"gateway-configuration","mountPath":"/run/gateway-config-source","readOnly":true}),
+            json!({"name":"gateway-tls","mountPath":"/run/gateway-tls","readOnly":true}),
         ]);
         for (key, value) in [
             ("LABWEAVER_TEST_RESOURCE_CONFIG", "/etc/labweaver/config.yaml".to_owned()),
