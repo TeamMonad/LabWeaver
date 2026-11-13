@@ -133,7 +133,7 @@
       ansible.builtin.assert:
         that:
           - groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | selectattr('gpu') | map(attribute='address') | list == ['49.52.27.158']
-        fail_msg: STOP: GPU detection differs from the verified inventory (.158 P40 host driver, .97 V100 on vfio-pci)
+        fail_msg: "STOP: GPU detection differs from the verified inventory (.158 P40 host driver, .97 V100 on vfio-pci)"
     - name: Write protected per-worker probe facts
       ansible.builtin.copy:
         content: "{{ groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | list | to_json }}"

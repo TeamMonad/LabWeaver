@@ -20,7 +20,7 @@
     - name: STOP unless the authorized UUID is exactly one ext4 filesystem
       ansible.builtin.assert:
         that: [v3_data_blkid.rc == 0, "v3_data_blkid.stdout_lines == ['ext4']"]
-        fail_msg: STOP: UUID {{ v3_data_uuid }} is not a single ext4 filesystem; no mkfs/wipefs/fdisk is ever run
+        fail_msg: "STOP: UUID {{ v3_data_uuid }} is not a single ext4 filesystem; no mkfs/wipefs/fdisk is ever run"
     - name: Create the mount point
       ansible.builtin.file: {path: "{{ v3_data_root }}", state: directory, owner: root, group: root, mode: '0755'}
     - name: Mount the data disk by UUID (fstab, nofail)

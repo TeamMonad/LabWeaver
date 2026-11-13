@@ -124,11 +124,11 @@
           {'op': 'test', 'path': '/metadata/resourceVersion', 'value': item.metadata.resourceVersion}] +
          (gpu_device_plugin_legacy_labels | select('in', item.metadata.labels) |
           map('replace', '~', '~0') | map('replace', '/', '~1') |
-          map('regex_replace', '^(.*)$', '{"op": "remove", "path": "/metadata/labels/\\1"}') |
+          map('regex_replace', '^', '{"op": "remove", "path": "/metadata/labels/') | map('regex_replace', '$', '"}') |
           map('from_json') | list) +
          (gpu_device_plugin_legacy_annotations | select('in', item.metadata.annotations | default({})) |
           map('replace', '~', '~0') | map('replace', '/', '~1') |
-          map('regex_replace', '^(.*)$', '{"op": "remove", "path": "/metadata/annotations/\\1"}') |
+          map('regex_replace', '^', '{"op": "remove", "path": "/metadata/annotations/') | map('regex_replace', '$', '"}') |
           map('from_json') | list) }}
   loop: "{{ gpu_device_plugin_nodes.resources }}"
   loop_control: {label: "{{ item.metadata.name }}"}
