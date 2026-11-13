@@ -1,0 +1,23 @@
+---
+- name: Wait for every scheduled plugin Pod to be Ready
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ gpu_device_plugin_namespace }}", rollout, status, daemonset/nvidia-device-plugin, --timeout=5m]
+  changed_when: false
+
+- name: Wait until each GPU node advertises the resource of its configured mode
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+    name: "{{ item.metadata.name }}"
+  loop: "{{ gpu_device_plugin_nodes.resources }}"
+  loop_control: {label: "{{ item.metadata.name }}"}
+  register: gpu_device_plugin_allocatable
+  vars:
+    gpu_mode: "{{ (gpu_device_plugin_allocatable.resources | default([{}]))[0].metadata.labels[gpu_device_plugin_config_label] | default(gpu_device_plugin_default_config) }}"
+    gpu_allocatable: "{{ (gpu_device_plugin_allocatable.resources | default([{}]))[0].status.allocatable | default({}) }}"
+  until: >-
+    gpu_device_plugin_allocatable.resources | length == 1 and
+    ((gpu_mode == 'exclusive' and gpu_allocatable['nvidia.com/gpu'] | default('0') | int >= 1) or
+     (gpu_mode.startswith('time-slice-') and gpu_allocatable['nvidia.com/gpu.shared'] | default('0') == gpu_mode | replace('time-slice-', '')))
+  retries: 30
+  delay: 5

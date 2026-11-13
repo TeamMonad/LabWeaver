@@ -41,6 +41,63 @@ platform_foundation:
     builder_image: docker.io/library/golang:1.24-alpine@sha256:757779acac4af1b349a20f357c7296097b4a0b89da4ad0e370b339060077282a
     runtime_image: docker.io/library/alpine:3.21@sha256:48b0309ca019d89d40f670aa1bc06e426dc0931948452e8491e3d65087abc07d
   buildkit_rootless: docker.io/moby/buildkit:v0.31.1-rootless@sha256:946cf909534b789c9b84af75e6d4f8cb23c3b9cb387daec5ba0f4878a3e4647c
+  # OpenEBS umbrella chart; only the Rawfile engine is rendered (all other
+  # engines, Loki/Alloy, snapshot CRDs/controller and the upgrade hook are off).
+  # `images` pins every image listed in the chart's helm.sh/images annotation.
+  openebs:
+    chart: 4.6.2
+    repository: https://openebs.github.io/openebs
+    chart_url: https://openebs.github.io/openebs/openebs-4.6.2.tgz
+    chart_sha256: 87c759684e23832115466813d6f16aa0920bed7b9c1b4b63e1cff64ca6023629
+    rawfile_chart: 0.15.3
+    images:
+      "docker.io/grafana/alloy:v1.8.1": sha256:7790f6f7fbd8e4486b4b6c6fc6a7293a73605bb79aaa7f49003cb366943724f6
+      "docker.io/grafana/loki:3.4.2": sha256:58a6c186ce78ba04d58bfe2a927eff296ba733a430df09645d56cdc158f3ba08
+      "docker.io/kiwigrid/k8s-sidecar:1.30.2": sha256:cdb361e67b1b5c4945b6e943fbf5909badaaeb51595eaf75fb7493b3abbbe10f
+      "docker.io/nats:2.9.17-alpine": sha256:1a7b320b294218d11b48ddcd1552a18a74ae8790c80ba5372726c58d0a5ee295
+      "docker.io/natsio/nats-box:0.13.8": sha256:5719180ba4114f7ff8fdd1ce724f002b2fdbf50a3222a8574d3a5d5122e6bdaa
+      "docker.io/natsio/nats-server-config-reloader:0.10.1": sha256:e414cc7e6f59575d4b1001b0cae21286ffb3ae3a5d38a6ae4f74550ea638c82f
+      "docker.io/natsio/prometheus-nats-exporter:0.11.0": sha256:31c02aac089a0e9bc5cd9bd1726064f8c6bfa771acbef85a8be88a687e87daba
+      "docker.io/openebs/alpine-bash:4.6.0": sha256:366d6c5f18c3ea9d54f5ddb4fd4e305ae40339137ba24818d86fbd0d0b590dbc
+      "docker.io/openebs/alpine-sh:4.6.0": sha256:640c187dccdaa305ce96deba8b57387aeab15e3456deff2efc0470e38f355369
+      "docker.io/openebs/etcd:3.6.4-debian-12-r0": sha256:c86c06f1ce6a08b6df21eb7a9655b1818778b64c85b5cbb8413ebf7534789730
+      "docker.io/openebs/kubectl:1.25.15": sha256:7a8d6955f40da47707896368ec4e7f9029ca643986af4ebcf4cbeb7798f0f896
+      "docker.io/openebs/linux-utils:4.6.0": sha256:a3043d266b1c06fb42377ced0c3fc190c66e1e83ae1efda7670ed73feb4ede14
+      "docker.io/openebs/lvm-driver:1.10.1": sha256:41f73aba7f31eee4a033053d9c2f203e007a838c14823f3fd472c50651a98999
+      "docker.io/openebs/mayastor-agent-core:v2.12.2": sha256:00429e4874788eeb15e1c2e3233046a3cac1dc1745ca8a09bd05e442dc23012d
+      "docker.io/openebs/mayastor-agent-ha-cluster:v2.12.2": sha256:cb2fa3bfc1f8c7812a6f33dc63240be4ce2c5aadf070cd1e1373e7a08d0dcb1a
+      "docker.io/openebs/mayastor-agent-ha-node:v2.12.2": sha256:964cbb43c5e5bf6ae715b73c555cb921a85b87b0b637134fdd13f3a7b5cc18ab
+      "docker.io/openebs/mayastor-api-rest:v2.12.2": sha256:0c646268cd8c62777153dc52cf1e767712dc35c185747cc97e8758bc1358e87b
+      "docker.io/openebs/mayastor-csi-controller:v2.12.2": sha256:38a82f29f77770d824887696e68ded236a275957d8dfad28048e984f8f55834d
+      "docker.io/openebs/mayastor-csi-node:v2.12.2": sha256:cbf8343037356c690e79f61c9e6f260e9f796670c2bb00db98b2c1c72b449053
+      "docker.io/openebs/mayastor-eventing-aggregator:v2.12.2": sha256:4c12f06983b4a8ba798b49960dd5c11528dc628b53d199d099cee148b8283bf4
+      "docker.io/openebs/mayastor-io-engine:v2.12.2": sha256:0161a3e6f902bc3766eb651abe11ed28b826e8bdcd8be063f73e8173462dc561
+      "docker.io/openebs/mayastor-metrics-exporter-io-engine:v2.12.2": sha256:a57c47d3e624650403fbaab94f5d2859cbe3c94c3106895647d2791eb92e8e71
+      "docker.io/openebs/mayastor-obs-callhome-stats:v2.12.2": sha256:cfb042c35b9286d670459ecf42c31fb9368e8fcfd80607c2738d245b46202a0b
+      "docker.io/openebs/mayastor-obs-callhome:v2.12.2": sha256:4c25179ca592e68d57496f368156ecaabf35a9663439b2881b734161326558a7
+      "docker.io/openebs/mayastor-operator-diskpool:v2.12.2": sha256:7cd50e41324c58b39154ed401b5495d98c4debda6e234637b1b75b7ae8c4fd57
+      "docker.io/openebs/mc:RELEASE.2024-11-21T17-21-54Z": sha256:4d1b85539919aeac2a707271b8368f86a18682c714ec8bb18e767f85db96346f
+      "docker.io/openebs/minio:RELEASE.2024-12-18T13-15-44Z": sha256:bb04e41fc1b876c5f752ea3c5957a73db73a1fb7df49ce6bb95f722f0abfb1ba
+      "docker.io/openebs/provisioner-localpv:4.6.0": sha256:99f5116f5cb83fb9d046ef5ff5b8ea98da90e7da5250d7b101bd650662238a0a
+      "docker.io/openebs/rawfile-localpv:v0.15.3": sha256:96fd7987ea7918e5c9012f0719378c7ab5bb16c76ac10ccb66b99aaa0c39f0be
+      "docker.io/openebs/zfs-driver:2.11.2": sha256:0234692bb4a48b3e70d0bc25f3327ca2b6f1c93d57a066eea755a5c0d94bfb2d
+      "quay.io/prometheus-operator/prometheus-config-reloader:v0.81.0": sha256:959d47672fbff2776a04ec62b8afcec89e8c036af84dc5fade50019dab212746
+      "registry.k8s.io/sig-storage/csi-attacher:v4.8.1": sha256:69888dba58159c8bc0d7c092b9fb97900c9ca8710d088b0b7ea7bd9052df86f6
+      "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.13.0": sha256:d7138bcc3aa5f267403d45ad4292c95397e421ea17a0035888850f424c7de25d
+      "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.17.0": sha256:f9de845b170155199f2a2a3f9531cf13d78e31235e9db6b6582a8b0db0a50dad
+      "registry.k8s.io/sig-storage/csi-provisioner:v5.2.0": sha256:d5e46da8aff7d73d6f00c761dae94472bcda6e78f4f17b3802dc89d44de0111b
+      "registry.k8s.io/sig-storage/csi-provisioner:v6.1.0": sha256:e5900dc98b0d02f317ea9572f3824983c47a2fb5d5fe2b160aedf1b99c14c9e4
+      "registry.k8s.io/sig-storage/csi-provisioner:v6.3.0": sha256:a4b0b1a37605b7b04a293e136edf7006ec1786a8eb3f4e5a945f81d667dcc371
+      "registry.k8s.io/sig-storage/csi-resizer:v1.13.2": sha256:8ddd178ba5d08973f1607f9b84619b58320948de494b31c9d7cd5375b316d6d4
+      "registry.k8s.io/sig-storage/csi-resizer:v2.0.0": sha256:4a95d94e57ad82f6977cd8d4fdcfcfc0b83f02d990e4e7715b688c20970a906d
+      "registry.k8s.io/sig-storage/csi-resizer:v2.2.1": sha256:ea1d25e23479000c7e8eeb92d827df66258df4e482ca054c5e7ce3fc0f5c41a5
+      "registry.k8s.io/sig-storage/csi-snapshotter:v8.2.0": sha256:dd788d79cf4c1b8edee6d9b80b8a1ebfc51a38a365c5be656986b129be9ac784
+      "registry.k8s.io/sig-storage/csi-snapshotter:v8.6.0": sha256:42af0929bcd60a43499825c078a60ff0534e08af8fbeb283aa391be40feb9f3e
+      "registry.k8s.io/sig-storage/snapshot-controller:v8.2.0": sha256:9dade8f2f3ab29e3919c41b343f8d77b12178ac51f25574d7ed2d45a3e3ef69d
+      "registry.k8s.io/sig-storage/snapshot-controller:v8.6.0": sha256:81e79f205083f105e573ba2ebfe5964ede7f69a154e8627f53ebbbccd3ed9f70
+  nvidia_device_plugin: nvcr.io/nvidia/k8s-device-plugin:v0.17.0@sha256:7089559ce6153018806857f5049085bae15b3bf6f1c8bd19d8b12f707d087dea
+  # Docker Hub pull-through cache in lw-registry (plain HTTP, read-only, no credentials).
+  docker_mirror: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
   admin_tools:
     nats_cli:
       version: v0.4.0
@@ -187,7 +244,19 @@ test_images:
   busybox: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   cirros: quay.io/kubevirt/cirros-container-disk-demo@sha256:e2a45211b1f4a73e40b5356e503786c6dc7b5fb003b5d1d4ffa0a450a3dfdefe
   kind_node: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
-  registry: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+# Source pins for the node-local user-runtime security profiles.
+security_profiles:
+  # moby/profiles seccomp module (vendored by moby docker-v29.9.3); the
+  # generator resolves its conditions for amd64 and the user-runtime caps.
+  moby_seccomp:
+    version: seccomp/v0.2.4
+    url: https://raw.githubusercontent.com/moby/profiles/seccomp/v0.2.4/seccomp/default.json
+    sha256: 785b2429264afba4d594320337cb17f144f3c7d51585f9805eef72e28f4f9334
+  # Template the committed deploy/ansible/files/labweaver-user-nested.apparmor is derived from.
+  containerd_apparmor_template:
+    version: v2.4.0
+    url: https://raw.githubusercontent.com/containerd/containerd/v2.4.0/contrib/apparmor/template.go
+    sha256: 6ad2c6d7dec5c4b8ef2b992265982181441942927d9d93c5d31bb670f1a24207
 # Reviewed container base images the deployment requires in Harbor and
 # registers in the Agent platform image catalog at startup. The binding is the
 # authoring binding a generated Dockerfile may name; the reviewed digest is the

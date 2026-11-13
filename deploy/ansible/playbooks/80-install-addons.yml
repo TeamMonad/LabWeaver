@@ -4,7 +4,5 @@
   gather_facts: false
   roles:
     - cluster_addons
-    - role: gpu_device_plugin
-      tags: [gpu-device-plugin]
     - role: fastapi_dls
       tags: [fastapi-dls]

@@ -31,6 +31,24 @@
 - import_playbook: 82-public-ingress.yml
 - import_playbook: 95-harbor.yml
 - import_playbook: v3-node-prerequisites.yml
+# M1 order: .158 data disk before Rawfile; user runtime labels before Rawfile/GPU.
+- import_playbook: v3-data-disk.yml
+- import_playbook: v3-user-runtime.yml
+- import_playbook: v3-rawfile.yml
+- import_playbook: v3-kueue.yml
+- import_playbook: v3-gpu-device-plugin.yml
+
+- name: Reconcile the shared Docker Hub pull-through cache
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Reconcile docker-mirror in lw-registry on lw-nfs-data
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", docker-mirror, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      no_log: true
+      changed_when: true
 
 - name: Create shared identity then isolated stage dependencies and verify access
   hosts: localhost

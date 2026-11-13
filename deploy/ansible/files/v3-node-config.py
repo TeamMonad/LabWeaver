@@ -63,16 +63,29 @@ if action == 'verify-registry-proxy':
         raise SystemExit('STOP: active CRI environment still lacks the Harbor bypass')
     print(json.dumps({key: active[key] for key in ('NO_PROXY', 'no_proxy')}))
 elif action in ('runtime', 'verify-runtime'):
+    # `runtime [--gpu-node]` is the single writer of the managed drop-in and
+    # the runsc shim config; nvproxy is enabled only on verified GPU nodes.
+    gpu_node = '--gpu-node' in sys.argv[2:]
+    runsc_config = '/etc/containerd/runsc-labweaver.toml'
+    runsc_content = '[runsc_config]\n' + ('nvproxy = "true"\n' if gpu_node else '')
     config_file = Path('/etc/containerd/config.toml')
     effective = tomllib.loads(subprocess.check_output(['containerd', 'config', 'dump'], text=True))
     if effective.get('version') != 4:
         raise SystemExit('expected existing containerd v2 config version 4; do not replace CRI')
     plugin = effective['plugins']['io.containerd.cri.v1.runtime']['containerd']
-    if plugin['default_runtime_name'] == 'labweaver-sandbox':
-        raise SystemExit('gVisor must not become the default host runtime')
+    if plugin['default_runtime_name'] in ('labweaver-sandbox', 'labweaver-user', 'labweaver-privileged'):
+        raise SystemExit('LabWeaver handlers must not become the default host runtime')
     if action == 'verify-runtime':
-        if plugin['runtimes']['labweaver-sandbox']['runtime_type'] != 'io.containerd.runsc.v1':
-            raise SystemExit('runtime handler mismatch')
+        runtimes = plugin['runtimes']
+        sandbox = runtimes['labweaver-sandbox']
+        if sandbox['runtime_type'] != 'io.containerd.runsc.v1' or sandbox.get('options', {}).get('TypeUrl') != 'io.containerd.runsc.v1.options' or sandbox.get('options', {}).get('ConfigPath') != runsc_config:
+            raise SystemExit('labweaver-sandbox handler mismatch')
+        for name, privileged in (('labweaver-user', False), ('labweaver-privileged', True)):
+            handler = runtimes[name]
+            if handler['runtime_type'] != 'io.containerd.runc.v2' or handler.get('options', {}).get('SystemdCgroup') is not True or handler.get('privileged_without_host_devices') is not privileged:
+                raise SystemExit(name + ' handler mismatch')
+        if Path(runsc_config).read_text() != runsc_content:
+            raise SystemExit('runsc shim configuration mismatch')
         if effective['plugins']['io.containerd.cri.v1.images']['registry']['config_path'] != '/etc/containerd/certs.d':
             raise SystemExit('registry config_path mismatch')
         raise SystemExit(0)
@@ -93,10 +106,20 @@ elif action in ('runtime', 'verify-runtime'):
             text = line + '\n' + text
         tomllib.loads(text)
         changed |= write(config_file, text, 0o644)
-    override = "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.labweaver-sandbox]\nruntime_type = 'io.containerd.runsc.v1'\nsandboxer = 'podsandbox'\n[plugins.'io.containerd.cri.v1.images'.registry]\nconfig_path = '/etc/containerd/certs.d'\n"
+    runc = "runtime_type = 'io.containerd.runc.v2'\nsandboxer = 'podsandbox'\n"
+    prefix = "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."
+    override = (prefix + "labweaver-sandbox]\nruntime_type = 'io.containerd.runsc.v1'\nsandboxer = 'podsandbox'\n"
+                + prefix + "labweaver-sandbox.options]\nTypeUrl = 'io.containerd.runsc.v1.options'\nConfigPath = '" + runsc_config + "'\n"
+                + prefix + "labweaver-user]\n" + runc + "privileged_without_host_devices = false\n"
+                + prefix + "labweaver-user.options]\nSystemdCgroup = true\n"
+                + prefix + "labweaver-privileged]\n" + runc + "privileged_without_host_devices = true\n"
+                + prefix + "labweaver-privileged.options]\nSystemdCgroup = true\n"
+                + "[plugins.'io.containerd.cri.v1.images'.registry]\nconfig_path = '/etc/containerd/certs.d'\n")
+    tomllib.loads(override)
     existing_path = effective['plugins']['io.containerd.cri.v1.images'].get('registry', {}).get('config_path', '')
     if existing_path not in ('', '/etc/containerd/certs.d'):
         raise SystemExit('unreviewed registry config_path; do not replace it')
+    changed |= write(runsc_config, runsc_content, 0o644)
     changed |= write(dropin, override, 0o644)
     print('changed' if changed else 'unchanged')
 else:

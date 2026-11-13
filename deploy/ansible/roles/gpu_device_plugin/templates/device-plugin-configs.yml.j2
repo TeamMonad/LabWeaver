@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-device-plugin-configs
+  namespace: {{ gpu_device_plugin_namespace }}
+  annotations: {labweaver.io/managed-by: v3-bootstrap}
+  labels: {app.kubernetes.io/name: nvidia-device-plugin}
+data:
+  exclusive: |
+    version: v1
+{% for replicas in gpu_device_plugin_time_slice_replicas %}
+  time-slice-{{ replicas }}: |
+    version: v1
+    sharing:
+      timeSlicing:
+        renameByDefault: true
+        failRequestsGreaterThanOne: true
+        resources:
+          - name: nvidia.com/gpu
+            replicas: {{ replicas }}
+{% endfor %}

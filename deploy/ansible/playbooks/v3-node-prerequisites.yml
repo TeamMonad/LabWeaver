@@ -1,5 +1,5 @@
 ---
-- name: Verify worker-only gVisor without changing CRI or main CNI
+- name: Install worker-only gVisor without changing CRI or main CNI
   hosts: workers
   gather_facts: false
   become: true
@@ -44,23 +44,6 @@
     - name: Reject a different runsc release
       ansible.builtin.assert:
         that: ["v3_lock.gvisor.version | regex_replace('^release-', '') in v3_runsc.stdout"]
-    - name: Install locked distro TOML parser through the controller
-      ansible.builtin.include_tasks: ../tasks/v3-toml.yml
-    - name: Copy targeted runtime configuration helper
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../files/v3-node-config.py"
-        dest: /var/tmp/lw-v3-node-config.py
-        mode: '0700'
-    - name: Add only the named handler and registry config path
-      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-node-config.py, runtime]}
-      register: v3_runtime_config
-      changed_when: "v3_runtime_config.stdout | trim == 'changed'"
-    - name: Reload containerd only when its managed drop-in changed
-      ansible.builtin.systemd: {name: containerd, state: restarted}
-      when: v3_runtime_config.changed
-    - name: Verify handler in effective containerd config
-      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-node-config.py, verify-runtime]}
-      changed_when: false
 
 - name: Install Harbor trust and credentials for each existing CRI
   hosts: k8s_cluster
@@ -111,44 +94,3 @@
     - name: Remove temporary credential transfer input
       ansible.builtin.file: {path: /var/tmp/lw-v3-registry.json, state: absent}
       no_log: true
-
-- name: Adopt retained RuntimeClass by recorded UID and label only verified workers
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  become: false
-  tags: [runtime]
-  tasks:
-    - name: Read exact inventoried workers before any Node patch
-      kubernetes.core.k8s_info:
-        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
-        no_proxy: "{{ lookup('env', 'NO_PROXY') }}"
-        api_version: v1
-        kind: Node
-        name: "{{ hostvars[item].kubernetes_node_name }}"
-      loop: "{{ groups['workers'] }}"
-      register: v3_nodes
-    - name: Reject missing replaced or address-mismatched Node identities
-      ansible.builtin.assert:
-        that:
-          - item.resources | length == 1
-          - item.resources[0].metadata.uid == hostvars[item.item].kubernetes_node_uid
-          - hostvars[item.item].ansible_host in (item.resources[0].status.addresses | map(attribute='address') | list)
-      loop: "{{ v3_nodes.results }}"
-    - name: Label verified worker nodes
-      kubernetes.core.k8s:
-        kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
-        no_proxy: "{{ lookup('env', 'NO_PROXY') }}"
-        state: present
-        definition:
-          apiVersion: v1
-          kind: Node
-          metadata:
-            name: "{{ item.resources[0].metadata.name }}"
-            uid: "{{ item.resources[0].metadata.uid }}"
-            labels: {labweaver.io/worker: 'true', labweaver.io/runsc-verified: 'true'}
-      loop: "{{ v3_nodes.results }}"
-    - name: Reconcile RuntimeClass through the UID-fenced bootstrap helper
-      ansible.builtin.command:
-        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", runtimeclass, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
-      changed_when: true

@@ -1,0 +1,17 @@
+---
+# M1.4: single NVIDIA device plugin with config-manager (exclusive / time-slice-N).
+# Runs after v3-user-runtime.yml, which declares labweaver.io/gpu-node.
+- name: Reconcile the NVIDIA device plugin
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+      no_proxy: "{{ lookup('ansible.builtin.env', 'NO_PROXY') }}"
+    kubernetes.core.k8s_json_patch:
+      kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+      no_proxy: "{{ lookup('ansible.builtin.env', 'NO_PROXY') }}"
+  roles:
+    - gpu_device_plugin

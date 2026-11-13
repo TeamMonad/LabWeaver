@@ -1,204 +1,137 @@
 ---
-- name: Validate the explicit GPU device-plugin configuration
-  ansible.builtin.assert:
-    that:
-      - gpu_device_plugin_namespace is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
-      - gpu_device_plugin_node_label is match('^[a-z0-9]([-a-z0-9./]*[a-z0-9])?$')
-      - gpu_device_plugin_exclusive_nodes is sequence
-      - gpu_device_plugin_exclusive_nodes is not string
-      - gpu_device_plugin_shared_nodes is sequence
-      - gpu_device_plugin_shared_nodes is not string
-      - gpu_device_plugin_shared_replicas | int >= 2
-      - gpu_device_plugin_exclusive_resource_name == 'nvidia.com/gpu'
-      - gpu_device_plugin_shared_resource_name == 'nvidia.com/gpu.shared'
-      - gpu_device_plugin_device_discovery_strategy in ['nvml', 'auto']
-      - gpu_device_plugin_device_list_strategy in ['envvar', 'volume-mounts', 'cdi-annotations']
-      - gpu_device_plugin_cdi_path is match('^/')
-      - gpu_device_plugin_driver_root is match('^/')
-      - gpu_device_plugin_termination_message_path is match('^/')
-      - >-
-        (gpu_device_plugin_exclusive_nodes | intersect(gpu_device_plugin_shared_nodes) | length) == 0
-  when: gpu_device_plugin_enabled | bool
+# Single nvidia-device-plugin DaemonSet on labweaver.io/gpu-node=true nodes.
+# The role only sets labels that are missing and never claims ownership of
+# them: node-admin (Resource) changes nvidia.com/device-plugin.config later.
+- name: Read GPU nodes declared by v3-user-runtime
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+    label_selectors: ["{{ gpu_device_plugin_node_selector_label }}=true"]
+  register: gpu_device_plugin_nodes
 
-- name: Require at least one selected GPU node when the plugin is enabled
+- name: Require at least one GPU node
   ansible.builtin.assert:
-    that:
-      - (gpu_device_plugin_exclusive_nodes | length) + (gpu_device_plugin_shared_nodes | length) > 0
+    that: [gpu_device_plugin_nodes.resources | length > 0]
     fail_msg: GPU_DEVICE_PLUGIN_NODES_REQUIRED
-  when: gpu_device_plugin_enabled | bool
 
-- name: Verify the exact GPU targets before any deletion or node patch
-  ansible.builtin.include_tasks: ownership.yml
-  when: gpu_device_plugin_enabled | bool
-
-- name: Remove the legacy single-mode NVIDIA device-plugin DaemonSet
-  kubernetes.core.k8s:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    state: absent
-    api_version: apps/v1
-    kind: DaemonSet
-    namespace: "{{ gpu_device_plugin_namespace }}"
-    name: nvidia-gpu-device-plugin
-    delete_options:
-      preconditions:
-        uid: "{{ gpu_device_plugin_legacy.resources[0].metadata.uid }}"
-        resourceVersion: "{{ gpu_device_plugin_legacy.resources[0].metadata.resourceVersion }}"
-  when:
-    - gpu_device_plugin_enabled | bool
-    - gpu_device_plugin_remove_legacy_daemonset | bool
-    - gpu_device_plugin_legacy.resources | length == 1
-
-- name: Compute the selected GPU node set owned by this role
-  ansible.builtin.set_fact:
-    gpu_device_plugin_selected_nodes: >-
-      {{ (gpu_device_plugin_exclusive_nodes + gpu_device_plugin_shared_nodes) | unique | list }}
-  when: gpu_device_plugin_enabled | bool
-
-- name: Remove stale GPU mode labels owned by this role
+- name: Set the device-plugin config label only where it is missing
   kubernetes.core.k8s_json_patch:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
+    api_version: v1
+    kind: Node
+    name: "{{ item.metadata.name }}"
+    patch:
+      - {op: test, path: /metadata/uid, value: "{{ item.metadata.uid }}"}
+      - {op: test, path: /metadata/resourceVersion, value: "{{ item.metadata.resourceVersion }}"}
+      - op: add
+        path: "/metadata/labels/{{ gpu_device_plugin_config_label | replace('~', '~0') | replace('/', '~1') }}"
+        value: "{{ gpu_device_plugin_default_config }}"
+  loop: "{{ gpu_device_plugin_nodes.resources }}"
+  loop_control: {label: "{{ item.metadata.name }}"}
+  when: gpu_device_plugin_config_label not in item.metadata.labels
+
+- name: Reconcile plugin identity, RBAC and per-mode configurations
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ item }}"
+  loop:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: nvidia-device-plugin
+        namespace: "{{ gpu_device_plugin_namespace }}"
+        annotations: {labweaver.io/managed-by: v3-bootstrap}
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: nvidia-device-plugin
+        annotations: {labweaver.io/managed-by: v3-bootstrap}
+      rules:
+        - {apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: nvidia-device-plugin
+        annotations: {labweaver.io/managed-by: v3-bootstrap}
+      roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nvidia-device-plugin}
+      subjects:
+        - {kind: ServiceAccount, name: nvidia-device-plugin, namespace: "{{ gpu_device_plugin_namespace }}"}
+    - "{{ lookup('template', 'device-plugin-configs.yml.j2') | from_yaml }}"
+  loop_control: {label: "{{ item.kind }}/{{ item.metadata.name }}"}
+
+- name: Reconcile the single nvidia-device-plugin DaemonSet
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'device-plugin-daemonset.yml.j2') | from_yaml }}"
+
+- name: Wait for the plugin rollout
+  ansible.builtin.include_tasks: ready.yml
+
+- name: Read retired plugin objects
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    namespace: "{{ gpu_device_plugin_namespace }}"
+    name: "{{ item.name }}"
+  loop: "{{ gpu_device_plugin_legacy_objects }}"
+  loop_control: {label: "{{ item.kind }}/{{ item.name }}"}
+  register: gpu_device_plugin_legacy
+
+- name: Delete retired plugin objects by observed UID
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.item.api_version }}"
+    kind: "{{ item.item.kind }}"
+    namespace: "{{ gpu_device_plugin_namespace }}"
+    name: "{{ item.item.name }}"
+    delete_options:
+      preconditions: {uid: "{{ item.resources[0].metadata.uid }}"}
+    wait: true
+    wait_timeout: 180
+  loop: "{{ gpu_device_plugin_legacy.results }}"
+  loop_control: {label: "{{ item.item.kind }}/{{ item.item.name }}"}
+  when: item.resources | length == 1
+  register: gpu_device_plugin_legacy_deleted
+
+# A retired plugin removes its kubelet socket on shutdown; re-register the new
+# plugin after any retired DaemonSet is gone and re-check allocatable.
+- name: Restart the plugin after retiring the old DaemonSets
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ gpu_device_plugin_namespace }}", rollout, restart, daemonset/nvidia-device-plugin]
+  when: gpu_device_plugin_legacy_deleted.results | selectattr('changed', 'defined') | selectattr('changed') | selectattr('item.item.kind', 'equalto', 'DaemonSet') | list | length > 0
+  changed_when: true
+  register: gpu_device_plugin_restarted
+
+- name: Wait for the re-registered plugin
+  ansible.builtin.include_tasks: ready.yml
+  when: gpu_device_plugin_restarted is changed
+
+- name: Re-read GPU nodes for retired label cleanup
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+    label_selectors: ["{{ gpu_device_plugin_node_selector_label }}=true"]
+  register: gpu_device_plugin_nodes
+
+- name: Remove retired GPU-mode labels and ownership annotation
+  kubernetes.core.k8s_json_patch:
     api_version: v1
     kind: Node
     name: "{{ item.metadata.name }}"
     patch: >-
       {{ [{'op': 'test', 'path': '/metadata/uid', 'value': item.metadata.uid},
-          {'op': 'test', 'path': '/metadata/resourceVersion', 'value': item.metadata.resourceVersion},
-          {'op': 'test', 'path': '/metadata/annotations/labweaver.io~1gpu-plugin-installation-id', 'value': labweaver_installation_id}] +
-         ([{'op': 'remove', 'path': '/metadata/labels/' ~ (gpu_device_plugin_node_label | replace('~', '~0') | replace('/', '~1'))}]
-          if gpu_device_plugin_node_label in item.metadata.labels else []) +
-         [{'op': 'remove', 'path': '/metadata/labels/labweaver.io~1gpu-plugin-managed'},
-          {'op': 'remove', 'path': '/metadata/annotations/labweaver.io~1gpu-plugin-installation-id'}] }}
-  loop: "{{ gpu_device_plugin_managed_nodes.resources }}"
-  loop_control:
-    label: "{{ item.metadata.name }}"
-  when:
-    - gpu_device_plugin_enabled | bool
-    - item.metadata.name not in gpu_device_plugin_selected_nodes
-    - item.metadata.annotations['labweaver.io/gpu-plugin-installation-id'] | default('') == labweaver_installation_id
-
-- name: Label nodes selected for exclusive GPU allocation
-  kubernetes.core.k8s_json_patch:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    api_version: v1
-    kind: Node
-    name: "{{ item.resources[0].metadata.name }}"
-    patch:
-      - {op: test, path: /metadata/uid, value: "{{ item.resources[0].metadata.uid }}"}
-      - {op: test, path: /metadata/resourceVersion, value: "{{ item.resources[0].metadata.resourceVersion }}"}
-      - op: add
-        path: /metadata/labels
-        value: >-
-          {{ item.resources[0].metadata.labels | default({}) |
-             combine({gpu_device_plugin_node_label: 'exclusive', 'labweaver.io/gpu-plugin-managed': 'true'}) }}
-      - op: add
-        path: /metadata/annotations
-        value: >-
-          {{ item.resources[0].metadata.annotations | default({}) |
-             combine({'labweaver.io/gpu-plugin-installation-id': labweaver_installation_id}) }}
-  loop: "{{ gpu_device_plugin_selected_observations.results }}"
-  when:
-    - gpu_device_plugin_enabled | bool
-    - item.item in gpu_device_plugin_exclusive_nodes
-
-- name: Label nodes selected for shared GPU allocation
-  kubernetes.core.k8s_json_patch:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    api_version: v1
-    kind: Node
-    name: "{{ item.resources[0].metadata.name }}"
-    patch:
-      - {op: test, path: /metadata/uid, value: "{{ item.resources[0].metadata.uid }}"}
-      - {op: test, path: /metadata/resourceVersion, value: "{{ item.resources[0].metadata.resourceVersion }}"}
-      - op: add
-        path: /metadata/labels
-        value: >-
-          {{ item.resources[0].metadata.labels | default({}) |
-             combine({gpu_device_plugin_node_label: 'shared', 'labweaver.io/gpu-plugin-managed': 'true'}) }}
-      - op: add
-        path: /metadata/annotations
-        value: >-
-          {{ item.resources[0].metadata.annotations | default({}) |
-             combine({'labweaver.io/gpu-plugin-installation-id': labweaver_installation_id}) }}
-  loop: "{{ gpu_device_plugin_selected_observations.results }}"
-  when:
-    - gpu_device_plugin_enabled | bool
-    - item.item in gpu_device_plugin_shared_nodes
-
-- name: Reconcile exclusive NVIDIA device-plugin configuration
-  kubernetes.core.k8s:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    state: present
-    apply: true
-    definition:
-      apiVersion: v1
-      kind: ConfigMap
-      metadata:
-        name: nvidia-gpu-device-plugin-exclusive-config
-        namespace: "{{ gpu_device_plugin_namespace }}"
-        annotations:
-          labweaver.io/installation-id: "{{ labweaver_installation_id }}"
-        labels:
-          app.kubernetes.io/name: nvidia-gpu-device-plugin
-          labweaver.io/gpu-mode: exclusive
-      data:
-        config.yaml: |-
-          version: v1
-  when:
-    - gpu_device_plugin_enabled | bool
-    - gpu_device_plugin_exclusive_nodes | length > 0
-
-- name: Reconcile shared NVIDIA device-plugin configuration
-  kubernetes.core.k8s:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    state: present
-    apply: true
-    definition:
-      apiVersion: v1
-      kind: ConfigMap
-      metadata:
-        name: nvidia-gpu-device-plugin-shared-config
-        namespace: "{{ gpu_device_plugin_namespace }}"
-        annotations:
-          labweaver.io/installation-id: "{{ labweaver_installation_id }}"
-        labels:
-          app.kubernetes.io/name: nvidia-gpu-device-plugin
-          labweaver.io/gpu-mode: shared
-      data:
-        config.yaml: |-
-          version: v1
-          sharing:
-            timeSlicing:
-              renameByDefault: true
-              failRequestsGreaterThanOne: true
-              resources:
-                - name: {{ gpu_device_plugin_exclusive_resource_name }}
-                  replicas: {{ gpu_device_plugin_shared_replicas }}
-  when:
-    - gpu_device_plugin_enabled | bool
-    - gpu_device_plugin_shared_nodes | length > 0
-
-- name: Reconcile exclusive NVIDIA device-plugin DaemonSet
-  kubernetes.core.k8s:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    state: present
-    apply: true
-    definition: "{{ lookup('template', 'device-plugin-daemonset.yml.j2') | from_yaml }}"
-  vars:
-    gpu_device_plugin_mode: exclusive
-    gpu_device_plugin_config_name: nvidia-gpu-device-plugin-exclusive-config
-  when:
-    - gpu_device_plugin_enabled | bool
-    - gpu_device_plugin_exclusive_nodes | length > 0
-
-- name: Reconcile shared NVIDIA device-plugin DaemonSet
-  kubernetes.core.k8s:
-    kubeconfig: "{{ gpu_device_plugin_kubeconfig }}"
-    state: present
-    apply: true
-    definition: "{{ lookup('template', 'device-plugin-daemonset.yml.j2') | from_yaml }}"
-  vars:
-    gpu_device_plugin_mode: shared
-    gpu_device_plugin_config_name: nvidia-gpu-device-plugin-shared-config
-  when:
-    - gpu_device_plugin_enabled | bool
-    - gpu_device_plugin_shared_nodes | length > 0
+          {'op': 'test', 'path': '/metadata/resourceVersion', 'value': item.metadata.resourceVersion}] +
+         (gpu_device_plugin_legacy_labels | select('in', item.metadata.labels) |
+          map('replace', '~', '~0') | map('replace', '/', '~1') |
+          map('regex_replace', '^', '{"op": "remove", "path": "/metadata/labels/') | map('regex_replace', '$', '"}') |
+          map('from_json') | list) +
+         (gpu_device_plugin_legacy_annotations | select('in', item.metadata.annotations | default({})) |
+          map('replace', '~', '~0') | map('replace', '/', '~1') |
+          map('regex_replace', '^', '{"op": "remove", "path": "/metadata/annotations/') | map('regex_replace', '$', '"}') |
+          map('from_json') | list) }}
+  loop: "{{ gpu_device_plugin_nodes.resources }}"
+  loop_control: {label: "{{ item.metadata.name }}"}
+  when: >-
+    (gpu_device_plugin_legacy_labels | select('in', item.metadata.labels) | list | length > 0) or
+    (gpu_device_plugin_legacy_annotations | select('in', item.metadata.annotations | default({})) | list | length > 0)

@@ -38,11 +38,19 @@ spec:
         ((object == null || (object.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
         'labweaver.io/project-id' in object.metadata.labels &&
         object.metadata.name == 'lw-{{ stage }}-p-' + object.metadata.labels['labweaver.io/project-id'].replace('-', '') &&
-        object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'baseline')) &&
+        'pod-security.kubernetes.io/enforce' in object.metadata.labels &&
+        (object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'baseline' ||
+         (object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'privileged' &&
+          'labweaver.io/privileged-containers' in object.metadata.labels &&
+          object.metadata.labels['labweaver.io/privileged-containers'] == 'true')) &&
+        ['pod-security.kubernetes.io/warn', 'pod-security.kubernetes.io/audit'].all(k,
+          k in object.metadata.labels && object.metadata.labels[k] == 'baseline'))) &&
         (oldObject == null || (oldObject.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
         'labweaver.io/project-id' in oldObject.metadata.labels &&
         oldObject.metadata.name == 'lw-{{ stage }}-p-' + oldObject.metadata.labels['labweaver.io/project-id'].replace('-', ''))))
-      message: Project namespaces require immutable stage/project identity and baseline PodSecurity.
+      message: >-
+        Project namespaces require immutable stage/project identity, warn/audit baseline and
+        enforce baseline (privileged only with labweaver.io/privileged-containers=true).
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -105,7 +113,7 @@ metadata: {name: lw-{{ stage }}-worker-bootstrap}
 rules:
   - apiGroups: [node.k8s.io]
     resources: [runtimeclasses]
-    resourceNames: [labweaver-sandbox]
+    resourceNames: [labweaver-sandbox, labweaver-user, labweaver-privileged, labweaver-task]
     verbs: [get]
   - apiGroups: [""]
     resources: [namespaces]
@@ -135,7 +143,7 @@ kind: ClusterRole
 metadata: {name: lw-resource-project}
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, services, persistentvolumeclaims, resourcequotas, limitranges, events]
+    resources: [pods, pods/log, services, persistentvolumeclaims, resourcequotas, limitranges, events, secrets, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [pods/exec]
@@ -147,7 +155,7 @@ rules:
     resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io, cilium.io, k8s.cni.cncf.io, kueue.x-k8s.io, kubevirt.io, cdi.kubevirt.io]
-    resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes]
+    resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes, datasources]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -194,3 +202,173 @@ metadata: {name: lw-{{ stage }}-worker-leases}
 spec:
   policyName: lw-{{ stage }}-worker-leases
   validationActions: [Deny]
+---
+# Node read access for every stage worker (scheduling facts, GPU holders, PV placement).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lw-node-reader}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: lw-{{ stage }}-node-reader}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-reader}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+---
+# Node group / GPU mode switching. Only the single node-admin stage
+# (bootstrap var labweaver_node_admin_stage) is bound; other stages delete
+# their own binding during bootstrap.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lw-node-admin}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+{% if node_admin %}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: lw-{{ stage }}-node-admin}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-admin}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+{% endif %}
+---
+# Shared across stages: whichever stage worker holds lw-node-admin may only
+# change the two bootstrap-declared labels; spec, taints and annotations are fixed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-node-admin-labels}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [nodes]
+  matchConditions:
+    - name: stage-worker
+      expression: request.userInfo.username.matches('^system:serviceaccount:lw-(dev|test|prod):(resource-worker|test-runner)$')
+  variables:
+    - name: managed
+      expression: "['labweaver.io/node-group', 'nvidia.com/device-plugin.config']"
+    - name: newLabels
+      expression: "object == null || !has(object.metadata.labels) ? {'': ''} : object.metadata.labels"
+    - name: oldLabels
+      expression: "oldObject == null || !has(oldObject.metadata.labels) ? {'': ''} : oldObject.metadata.labels"
+  validations:
+    - expression: request.operation == 'UPDATE'
+      message: Stage workers may not create or delete Nodes.
+    - expression: object.spec == oldObject.spec
+      message: Stage workers may not change Node spec (including taints).
+    - expression: >-
+        (has(object.metadata.annotations) ? object.metadata.annotations : {'': ''}) ==
+        (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {'': ''})
+      message: Stage workers may not change Node annotations.
+    - expression: >-
+        variables.oldLabels.all(k, k in variables.managed || (k in variables.newLabels && variables.newLabels[k] == variables.oldLabels[k])) &&
+        variables.newLabels.all(k, k in variables.managed || k in variables.oldLabels)
+      message: Stage workers may only change labweaver.io/node-group and nvidia.com/device-plugin.config.
+    - expression: >-
+        !('labweaver.io/node-group' in variables.newLabels) ||
+        variables.newLabels['labweaver.io/node-group'].matches('^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$')
+      message: labweaver.io/node-group must be a DNS label of at most 32 characters.
+    - expression: >-
+        !('nvidia.com/device-plugin.config' in variables.newLabels) ||
+        variables.newLabels['nvidia.com/device-plugin.config'].matches('^(exclusive|time-slice-(2|4|8|10|16))$')
+      message: nvidia.com/device-plugin.config must be exclusive or time-slice-{2,4,8,10,16}.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-node-admin-labels}
+spec:
+  policyName: lw-node-admin-labels
+  validationActions: [Deny]
+---
+# Every non-KubeVirt/CDI Pod in this stage's project namespaces: user namespace
+# (or gVisor task), no host namespaces/paths/ports, privileged only through
+# labweaver-privileged in a user namespace, Localhost profiles only the
+# LabWeaver nested profiles, and only the three LabWeaver RuntimeClasses.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-{{ stage }}-project-pods}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: not-kubevirt-or-cdi-controller
+      expression: "!(request.userInfo.username in [{% for sa in project_pod_controllers %}'{{ sa }}'{{ ', ' if not loop.last }}{% endfor %}])"
+  variables:
+    - name: containers
+      expression: "object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])"
+    - name: runtimeClass
+      expression: "has(object.spec.runtimeClassName) ? object.spec.runtimeClassName : ''"
+    - name: userNamespace
+      expression: "has(object.spec.hostUsers) && object.spec.hostUsers == false"
+    - name: annotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {'': ''}"
+  validations:
+    - expression: variables.runtimeClass in ['labweaver-user', 'labweaver-privileged', 'labweaver-task']
+      message: runtimeClassName must be labweaver-user, labweaver-privileged or labweaver-task.
+    - expression: variables.userNamespace || variables.runtimeClass == 'labweaver-task'
+      message: Project Pods require hostUsers=false unless they run in labweaver-task (gVisor).
+    - expression: >-
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
+        !(has(object.spec.hostPID) && object.spec.hostPID) &&
+        !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: Project Pods may not use host network, PID or IPC namespaces.
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"
+      message: Project Pods may not mount hostPath volumes.
+    - expression: "variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))"
+      message: Project Pods may not use hostPort.
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+          !c.securityContext.privileged ||
+          (variables.runtimeClass == 'labweaver-privileged' && variables.userNamespace))
+      message: privileged is only allowed with runtimeClassName labweaver-privileged and hostUsers=false.
+    - expression: >-
+        (!has(object.spec.securityContext) || !has(object.spec.securityContext.seccompProfile) ||
+          object.spec.securityContext.seccompProfile.type != 'Localhost' ||
+          (has(object.spec.securityContext.seccompProfile.localhostProfile) &&
+           object.spec.securityContext.seccompProfile.localhostProfile == 'labweaver/user-nested.json')) &&
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.seccompProfile) ||
+          c.securityContext.seccompProfile.type != 'Localhost' ||
+          (has(c.securityContext.seccompProfile.localhostProfile) &&
+           c.securityContext.seccompProfile.localhostProfile == 'labweaver/user-nested.json'))
+      message: The only allowed Localhost seccomp profile is labweaver/user-nested.json.
+    - expression: >-
+        (!has(object.spec.securityContext) || !has(object.spec.securityContext.appArmorProfile) ||
+          object.spec.securityContext.appArmorProfile.type != 'Localhost' ||
+          (has(object.spec.securityContext.appArmorProfile.localhostProfile) &&
+           object.spec.securityContext.appArmorProfile.localhostProfile == 'labweaver-user-nested')) &&
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.appArmorProfile) ||
+          c.securityContext.appArmorProfile.type != 'Localhost' ||
+          (has(c.securityContext.appArmorProfile.localhostProfile) &&
+           c.securityContext.appArmorProfile.localhostProfile == 'labweaver-user-nested')) &&
+        variables.annotations.all(k, !k.startsWith('container.apparmor.security.beta.kubernetes.io/') ||
+          !variables.annotations[k].startsWith('localhost/') || variables.annotations[k] == 'localhost/labweaver-user-nested')
+      message: The only allowed Localhost AppArmor profile is labweaver-user-nested.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-{{ stage }}-project-pods}
+spec:
+  policyName: lw-{{ stage }}-project-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: labweaver.io/stage, operator: In, values: ['{{ stage }}']}
+        - {key: labweaver.io/project-id, operator: Exists}

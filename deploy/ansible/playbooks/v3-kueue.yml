@@ -1,24 +1,24 @@
 ---
-# Run explicitly from bootstrap after shared operators. This playbook installs
-# shared Kueue once and reconciles only the requested stage's quota objects.
-- name: Install digest-locked Kueue and stage queues
+# M1.3: imported by v3-bootstrap.yml. Installs only the shared, digest-locked
+# Kueue controller. ResourceFlavors, the stage ClusterQueue and LocalQueues are
+# owned and converged by the Resource worker (plan M5), not by bootstrap.
+- name: Install digest-locked Kueue controller
   hosts: localhost
   connection: local
   gather_facts: false
   become: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+      no_proxy: "{{ lookup('ansible.builtin.env', 'NO_PROXY') }}"
   vars:
     versions: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../versions.lock.yml') | from_yaml }}"
   tasks:
-    - name: Validate explicit stage and capacity inputs
+    - name: Validate explicit stage and cluster access
       ansible.builtin.assert:
         that:
           - stage in ['dev', 'test', 'prod']
           - lookup('ansible.builtin.env', 'KUBECONFIG') | length > 0
-          - kueue_cpu_quota is defined
-          - kueue_memory_quota is defined
-          - kueue_node_labels is defined
-          - kueue_node_labels | length > 0
-          - kueue_gpu_flavors | default([]) is sequence
     - name: Create temporary installation directory
       ansible.builtin.tempfile:
         state: directory
@@ -66,13 +66,6 @@
               type: Available
               status: 'True'
             wait_timeout: 300
-        - name: Apply stage ResourceFlavors and ClusterQueue
-          kubernetes.core.k8s:
-            state: present
-            apply: true
-            server_side_apply:
-              field_manager: labweaver-kueue-bootstrap
-            definition: "{{ lookup('ansible.builtin.template', playbook_dir + '/../templates/v3-kueue-stage.yaml.j2') | from_yaml_all | select | list }}"
       always:
         - name: Remove exact temporary directory
           ansible.builtin.file:

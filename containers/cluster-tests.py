@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 import urllib.parse
+import shutil
+import tempfile
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cluster_auth import verification_environment
@@ -20,7 +22,7 @@ if suite == 'web':
     subprocess.run(['pnpm', '--dir', 'web', 'test'], cwd=ROOT, check=True)
     raise SystemExit(0)
 packages = {
-    'contracts': {'contracts', 'auth', 'persistence', 'supervisor-service'},
+    'contracts': {'contracts', 'auth', 'persistence', 'supervisor-service', 'access-gateway'},
     'sandbox': {'sandbox-service', 'resource-service'},
     'workspace': {'workspace-service', 'resource-service'},
     'experiment': {'experiment-service', 'resource-service'},
@@ -51,6 +53,36 @@ if suite == 'contracts':
     except Exception as error:
         failures.append({'package': 'cluster-boundary', 'test': 'kubernetes_stage_and_runner_identity_fence', 'detail': str(error), 'exitCode': 1})
         exit_code = 1
+GATEWAY_SOURCE = Path('/run/gateway-config-source')
+GATEWAY_TLS = Path('/run/gateway-tls')
+
+def gateway_environment(directory, case_url):
+    """Real stage access-gateway config, re-pointed at 0600 copies and this case's database."""
+    required = ['config.yaml', 'ca.pem', 'browser-client-secret', 'service-client-secret', 'session-keyring']
+    missing = [name for name in required if not (GATEWAY_SOURCE / name).is_file()] + [name for name in ('tls.crt', 'tls.key') if not (GATEWAY_TLS / name).is_file()]
+    if missing:
+        raise SystemExit('access-gateway tests require the mounted stage gateway configuration; missing: ' + ', '.join(missing))
+    def copy(source, name):
+        fd = os.open(Path(directory) / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as output, open(source, 'rb') as stream:
+            shutil.copyfileobj(stream, output)
+    for name in required[1:]:
+        copy(GATEWAY_SOURCE / name, name)
+    for name in ('tls.crt', 'tls.key'):
+        copy(GATEWAY_TLS / name, name)
+    fd = os.open(Path(directory) / 'database-url', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as output:
+        output.write(case_url)
+    text = (GATEWAY_SOURCE / 'config.yaml').read_text()
+    if '/etc/labweaver/' not in text or '/run/tls/' not in text:
+        raise SystemExit('access-gateway stage configuration no longer uses the reviewed file-reference layout')
+    text = text.replace('/etc/labweaver/', directory + '/').replace('/run/tls/', directory + '/')
+    fd = os.open(Path(directory) / 'config.yaml', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as output:
+        output.write(text)
+    return {'LABWEAVER_TEST_GATEWAY_CONFIG': str(Path(directory) / 'config.yaml')}
+if 'access-gateway' in packages and not any(target['package'] == 'access-gateway' for target in inventory.values()):
+    raise SystemExit('access-gateway test binaries are missing from the runner inventory; refusing to skip them')
 for binary, target in inventory.items():
     package = target['package']
     if package not in packages:
@@ -64,8 +96,9 @@ for binary, target in inventory.items():
         case_url = urllib.parse.urlunsplit(parsed._replace(path='/' + database))
         env = {**os.environ, 'LABWEAVER_TEST_DATABASE_URL': case_url, 'DATABASE_URL': case_url, 'DOCKER_HOST': 'unix:///nonexistent/testcontainers-forbidden.sock'}
         try:
-            with verification_environment() as identity:
-                completed = subprocess.run([binary, '--exact', case, '--test-threads=1', '--include-ignored'], cwd=ROOT, env={**env, **identity})
+            with verification_environment() as identity, tempfile.TemporaryDirectory(prefix='lw-gateway-') as gateway_dir:
+                extra = gateway_environment(gateway_dir, case_url) if package == 'access-gateway' else {}
+                completed = subprocess.run([binary, '--exact', case, '--test-threads=1', '--include-ignored'], cwd=ROOT, env={**env, **identity, **extra})
             count += 1
             if completed.returncode:
                 failures.append({'package': package, 'binary': binary, 'test': case, 'exitCode': completed.returncode})
