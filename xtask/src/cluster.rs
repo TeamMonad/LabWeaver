@@ -235,7 +235,10 @@ impl DigestManifest {
         if self.schema_version != 1
             || self.source_commit.len() != 40
             || !hex(&self.source_commit)
-            || !COMPONENTS.iter().filter(|component| !["test-runner", "web-test-runner"].contains(component)).all(|component| self.images.contains_key(*component))
+            || !COMPONENTS
+                .iter()
+                .filter(|component| !["test-runner", "web-test-runner"].contains(component))
+                .all(|component| self.images.contains_key(*component))
         {
             return Err(invalid("invalid digest manifest identity/components"));
         }
@@ -300,9 +303,17 @@ fn run_command(command: &mut Command) -> Result<String, AppError> {
                 && fs::symlink_metadata(directory)
                     .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
             {
-                let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io)?.as_nanos();
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(io)?
+                    .as_nanos();
                 let path = directory.join(format!("command-{stamp}.log"));
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(io)?;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .map_err(io)?;
                 file.write_all(&output.stdout).map_err(io)?;
                 file.write_all(&output.stderr).map_err(io)?;
                 eprintln!("Protected command diagnostics: {}", path.display());
@@ -421,7 +432,12 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     run_command(&mut c)?;
     Ok(())
 }
-fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> Result<(), AppError> {
+fn build(
+    root: &Path,
+    stage: Stage,
+    features: Features,
+    services_only: bool,
+) -> Result<(), AppError> {
     let versions = lock(root)?;
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
@@ -440,7 +456,8 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
         || receipt["registry"] != REGISTRY
         || receipt["oidcDiscoveryVerified"] != true
         || (receipt["registryPushPullVerified"] != true
-            && !(receipt["sharedComponentsReused"] == true && receipt["registryReadPullVerified"] == true))
+            && !(receipt["sharedComponentsReused"] == true
+                && receipt["registryReadPullVerified"] == true))
     {
         return Err(invalid(
             "bootstrap verification receipt is missing or invalid",
@@ -454,25 +471,54 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
         .map_err(io)?
         .as_nanos();
     let existing_builder = std::env::var("LABWEAVER_BUILDX_BUILDER").ok();
-    let builder = existing_builder.clone().unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
+    let builder = existing_builder
+        .clone()
+        .unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
     if existing_builder.is_some() {
         if !builder.starts_with(&format!("lw-v3-{}-", stage.name())) {
             return Err(invalid("reused builder must belong to this stage"));
         }
-        let image = run_command(command(root, "docker").args(["inspect", &format!("buildx_buildkit_{builder}0"), "--format", "{{.Config.Image}} "]))?;
+        let image = run_command(command(root, "docker").args([
+            "inspect",
+            &format!("buildx_buildkit_{builder}0"),
+            "--format",
+            "{{.Config.Image}} ",
+        ]))?;
         if image.trim() != locked(&versions, &["platform_images", "buildkit_image"])? {
-            return Err(invalid("reused builder does not use the locked BuildKit image"));
+            return Err(invalid(
+                "reused builder does not use the locked BuildKit image",
+            ));
         }
     } else {
         let mut create = command(root, "docker");
         create.args([
-            "buildx", "create", "--name", &builder, "--driver", "docker-container",
-            "--driver-opt", &format!("image={}", locked(&versions, &["platform_images", "buildkit_image"])?),
-            "--driver-opt", "network=host",
+            "buildx",
+            "create",
+            "--name",
+            &builder,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            &format!(
+                "image={}",
+                locked(&versions, &["platform_images", "buildkit_image"])?
+            ),
+            "--driver-opt",
+            "network=host",
         ]);
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        ] {
             if let Ok(value) = std::env::var(name) {
-                create.args(["--driver-opt", &format!("\"env.{name}={}\"", value.replace('"', "\"\""))]);
+                create.args([
+                    "--driver-opt",
+                    &format!("\"env.{name}={}\"", value.replace('"', "\"\"")),
+                ]);
             }
         }
         run_command(&mut create)?;
@@ -557,7 +603,14 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
                     c.args(["--build-arg", &format!("{name}={value}")]);
                 }
             }
-            for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+            for name in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "NO_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "no_proxy",
+            ] {
                 if let Ok(value) = std::env::var(name) {
                     c.args(["--build-arg", &format!("{name}={value}")]);
                 }
@@ -574,7 +627,12 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
                 format!("{REGISTRY}/labweaver/{component}@{digest}"),
             );
         }
-        let manifest = DigestManifest { schema_version: 1, stage, source_commit: commit, images };
+        let manifest = DigestManifest {
+            schema_version: 1,
+            stage,
+            source_commit: commit,
+            images,
+        };
         save_manifest(root, &manifest)
     })();
     let cleanup = if existing_builder.is_none() {
@@ -621,7 +679,13 @@ fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result
                 locked(&versions, &["platform_foundation", "minio"])?
             ),
         ]);
-        c.args(["--set-string", &format!("minio.publicProxyImage={}", locked(&versions, &["platform_images", "bases", "web_runtime"])?)]);
+        c.args([
+            "--set-string",
+            &format!(
+                "minio.publicProxyImage={}",
+                locked(&versions, &["platform_images", "bases", "web_runtime"])?
+            ),
+        ]);
         c.arg("--post-renderer")
             .arg(root.join("deploy/helm-post-render.py"));
     }
@@ -639,7 +703,9 @@ fn apply(
         return Err(invalid("apply stage mismatch"));
     }
     if matches!(features, Features::Full)
-        && !["workspace-service", "experiment-service"].iter().all(|name| manifest.images.contains_key(*name))
+        && !["workspace-service", "experiment-service"]
+            .iter()
+            .all(|name| manifest.images.contains_key(*name))
     {
         return Err(invalid("full apply requires cluster build --features full"));
     }
@@ -801,12 +867,24 @@ fn job(
             json!({"name":"kubernetes-identity","mountPath":"/run/kubernetes","readOnly":true}),
         ]);
         for (key, value) in [
-            ("LABWEAVER_TEST_RESOURCE_CONFIG", "/etc/labweaver/config.yaml".to_owned()),
-            ("LABWEAVER_TEST_KUBECONFIG", "/etc/labweaver/kubeconfig".to_owned()),
+            (
+                "LABWEAVER_TEST_RESOURCE_CONFIG",
+                "/etc/labweaver/config.yaml".to_owned(),
+            ),
+            (
+                "LABWEAVER_TEST_KUBECONFIG",
+                "/etc/labweaver/kubeconfig".to_owned(),
+            ),
             ("LABWEAVER_TEST_CA_FILE", "/etc/labweaver/ca.pem".to_owned()),
-            ("LABWEAVER_TEST_RESOURCE_BASE_URL", format!("https://resource-service.{}.svc:8443/", stage.namespace())),
+            (
+                "LABWEAVER_TEST_RESOURCE_BASE_URL",
+                format!("https://resource-service.{}.svc:8443/", stage.namespace()),
+            ),
         ] {
-            runner["env"].as_array_mut().unwrap().push(json!({"name":key,"value":value}));
+            runner["env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":key,"value":value}));
         }
     }
     let mut create = kube(root)?;
@@ -882,7 +960,11 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
     let root = repository_root();
     match workflow {
         ClusterCommand::Bootstrap { stage } => bootstrap(&root, stage),
-        ClusterCommand::Build { stage, features, services_only } => {
+        ClusterCommand::Build {
+            stage,
+            features,
+            services_only,
+        } => {
             if stage == Stage::Prod {
                 return Err(invalid("production only receives promoted digests"));
             }
@@ -891,14 +973,29 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
         ClusterCommand::Apply { stage, features } => {
             apply(&root, stage, features, &load_manifest(&root, stage)?)
         }
-        ClusterCommand::MigrationResolve { stage, attempt, reason } => {
+        ClusterCommand::MigrationResolve {
+            stage,
+            attempt,
+            reason,
+        } => {
             if reason.trim().is_empty() {
                 return Err(invalid("migration resolution requires a nonempty reason"));
             }
             job(
-                &root, stage, &load_manifest(&root, stage)?, "migration-resolve",
-                &["/usr/local/bin/lw-migrate", "resolve", "--attempt", &attempt.to_string(), "--reason", &reason],
-                900, false,
+                &root,
+                stage,
+                &load_manifest(&root, stage)?,
+                "migration-resolve",
+                &[
+                    "/usr/local/bin/lw-migrate",
+                    "resolve",
+                    "--attempt",
+                    &attempt.to_string(),
+                    "--reason",
+                    &reason,
+                ],
+                900,
+                false,
             )
         }
         ClusterCommand::Test { stage, suite } => {
