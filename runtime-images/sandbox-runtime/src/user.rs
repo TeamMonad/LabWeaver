@@ -321,6 +321,83 @@ pub fn setuid_root(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.mode() & 0o4000 != 0)
 }
 
+/// Root-owned, not group/other-writable file whose `security.capability` xattr grants
+/// `cap` in permitted with the effective flag set (VFS cap v2 or v3 layout).
+pub fn root_file_capability(path: &Path, cap: u32) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || cap >= 32 {
+        return false;
+    }
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut buffer = [0_u8; 24];
+    // SAFETY: both pointers are valid for the given lengths for the duration of the call.
+    let size = unsafe {
+        libc::getxattr(
+            name.as_ptr(),
+            c"security.capability".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    file_capability_grants(
+        buffer
+            .get(..usize::try_from(size).unwrap_or(0))
+            .unwrap_or(&[]),
+        cap,
+    )
+}
+
+fn file_capability_grants(raw: &[u8], cap: u32) -> bool {
+    let word = |at: usize| {
+        raw.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (Some(magic), Some(permitted)) = (word(0), word(4)) else {
+        return false;
+    };
+    let revision = magic & 0xff00_0000;
+    let valid_len = match revision {
+        0x0200_0000 => raw.len() == 20,
+        0x0300_0000 => raw.len() == 24,
+        _ => false,
+    };
+    valid_len && magic & 1 == 1 && permitted & (1 << cap) != 0
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::file_capability_grants;
+    fn raw(magic: u32, permitted: u32, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0_u8; len];
+        bytes[..4].copy_from_slice(&magic.to_le_bytes());
+        bytes[4..8].copy_from_slice(&permitted.to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn effective_permitted_capability_is_required() {
+        assert!(file_capability_grants(&raw(0x0200_0001, 1 << 7, 20), 7));
+        assert!(file_capability_grants(&raw(0x0300_0001, 1 << 6, 24), 6));
+        assert!(
+            !file_capability_grants(&raw(0x0200_0000, 1 << 7, 20), 7),
+            "no effective flag"
+        );
+        assert!(
+            !file_capability_grants(&raw(0x0200_0001, 1 << 6, 20), 7),
+            "other capability"
+        );
+        assert!(
+            !file_capability_grants(&raw(0x0200_0001, 1 << 7, 24), 7),
+            "v2 with v3 length"
+        );
+        assert!(!file_capability_grants(&[], 7));
+    }
+}
+
 /// Rootless Docker maps every Pod-namespace ID except container root and the user itself.
 fn subids(existing: &str, name: &str) -> String {
     let mut text: String = existing
