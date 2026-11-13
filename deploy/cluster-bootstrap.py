@@ -35,11 +35,12 @@ REGISTRY = 'harbor.labweaver.2018wzh.top'
 IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
 parser.add_argument('--node', choices=('49.52.27.97', '49.52.27.158', '49.52.27.63'))
+parser.add_argument('--facts', type=Path, help='protected per-worker runtime probe facts (runtimeclass action)')
 args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
@@ -69,6 +70,11 @@ lock = yaml.safe_load((ROOT / 'deploy/versions.lock.yml').read_text())
 receipt = json.loads(private_file(config['cleanupReceipt']).read_text())
 if receipt.get('oldBusinessCleared') is not True or not receipt.get('clusterUid'):
     raise ValueError('bootstrap requires the completed authoritative cleanup receipt')
+# Single stage that owns Node label/GPU-mode changes; read from the protected
+# bootstrap vars file so bootstrap, apply and service-configs always agree.
+NODE_ADMIN_STAGE = config.get('labweaver_node_admin_stage', 'dev')
+if NODE_ADMIN_STAGE not in ('dev', 'test', 'prod'):
+    raise ValueError('labweaver_node_admin_stage must be dev, test or prod')
 
 def run(argv, data=None, env=None):
     completed = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=ROOT)
@@ -134,9 +140,13 @@ def adoptable(existing, desired):
 def apply(obj):
     obj = copy.deepcopy(obj)
     meta = obj['metadata']
+    stage_owned = meta.get('namespace') in (NS, NS + '-images') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-')))
+    # Shared cluster objects carry the digest of their desired definition, so a
+    # stage-only run can prove it would not change them.
+    digest = None if stage_owned else hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
     existing = get(obj['kind'], meta['name'], meta.get('namespace'))
-    if STAGE_ONLY and not (meta.get('namespace') == NS or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-')))):
-        if obj['kind'] == 'ClusterRole' and meta['name'] == 'lw-resource-project' and existing and existing.get('rules') == obj.get('rules'):
+    if STAGE_ONLY and not stage_owned:
+        if existing and (existing['metadata'].get('annotations', {}).get('labweaver.io/desired-sha256') == digest or (obj['kind'] == 'ClusterRole' and existing.get('rules') == obj.get('rules'))):
             return
         raise ValueError('stage-only bootstrap refuses to change shared object ' + obj['kind'] + '/' + meta['name'])
     if existing:
@@ -151,11 +161,14 @@ def apply(obj):
             kubectl(*argv)
             meta['resourceVersion'] = get(obj['kind'], meta['name'], meta.get('namespace'))['metadata']['resourceVersion']
     meta.setdefault('annotations', {})['labweaver.io/managed-by'] = 'v3-bootstrap'
+    if digest:
+        meta['annotations']['labweaver.io/desired-sha256'] = digest
     kubectl('apply', '--server-side', *([] if STAGE_ONLY else ['--force-conflicts']), '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
 
-def namespace(name, stage=None):
-    # Only the shared node exporter needs host namespaces/hostPath.
-    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': 'privileged' if name == 'lw-monitoring' else 'baseline'}
+def namespace(name, stage=None, enforce=None):
+    # Only the shared node exporter (lw-monitoring) and the Rawfile CSI node
+    # plugin (openebs) need host namespaces/hostPath/privileged.
+    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': enforce or ('privileged' if name == 'lw-monitoring' else 'baseline')}
     if stage:
         labels['labweaver.io/stage'] = stage
     apply({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}})
@@ -359,8 +372,24 @@ def stage_authorization():
     # Install the admission fence before granting its corresponding stage identity.
     from jinja2 import Environment, StrictUndefined
     template = (ROOT / 'deploy/ansible/templates/v3-stage-isolation.yaml.j2').read_text()
-    for obj in yaml.safe_load_all(Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE)):
-        apply(obj)
+    # KubeVirt/CDI controllers create virt-launcher/importer Pods in project
+    # namespaces; their exact identities are read from the live installation.
+    controllers = []
+    for ns, deployment in (('kubevirt', 'virt-controller'), ('cdi', 'cdi-deployment')):
+        account = get('deployment', deployment, ns)['spec']['template']['spec']['serviceAccountName']
+        controllers.append('system:serviceaccount:' + ns + ':' + account)
+    rendered = Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE, node_admin=STAGE == NODE_ADMIN_STAGE, project_pod_controllers=controllers)
+    for obj in yaml.safe_load_all(rendered):
+        if obj:
+            apply(obj)
+    if STAGE != NODE_ADMIN_STAGE:
+        # Only the node-admin stage keeps Node patch rights; others revoke their own binding.
+        binding = get('clusterrolebinding', NS + '-node-admin')
+        if binding:
+            adoptable(binding, binding)
+            uri = '/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/' + NS + '-node-admin'
+            kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': binding['metadata']['uid']}}).encode())
+            kubectl('wait', 'clusterrolebinding/' + NS + '-node-admin', '--for=delete', '--timeout=2m')
     obsolete = get('lease', 'resource-worker', NS)
     if obsolete:
         adoptable(obsolete, obsolete)
@@ -421,6 +450,22 @@ elif args.action == 'runtimeclass':
     if existing is None:
         permitted.append(entry)
     apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
+    from cluster_platform import runtimeclasses, node_labels
+    runtimeclasses(apply)
+    facts = json.loads(private_file(args.facts).read_text())
+    save(private / 'node-runtime-labels.json', node_labels(kubectl, receipt, facts))
+
+elif args.action == 'data-disk':
+    from cluster_platform import data_disk
+    data_disk(apply)
+
+elif args.action == 'rawfile':
+    from cluster_platform import rawfile
+    rawfile(lock, private, download, run, save, namespace, helm, apply)
+
+elif args.action == 'docker-mirror':
+    from cluster_platform import docker_mirror
+    docker_mirror(lock, apply, kubectl)
 
 elif args.action == 'cilium':
     cilium = lock['cilium']
@@ -635,6 +680,8 @@ elif args.action == 'stage-template':
 elif args.action == 'stage':
     stage_authorization()
     namespace(NS, STAGE)
+    from cluster_platform import images_namespace
+    images_namespace(apply, STAGE)
     stage_ca = ca(NS)
     public_issuer(NS)
     values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
@@ -903,9 +950,10 @@ elif args.action == 'verify':
             run(remote)
         else:
             run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
-    from cluster_bootstrap_checks import verify
+    from cluster_bootstrap_checks import verify, verify_platform
+    verify_platform(kubectl, get, apply, wait, private, STAGE, reference, lock, mutate=STAGE != 'prod')
     if STAGE != 'prod':
-        verify(kubectl, get, apply, wait, private, STAGE, reference, stage_only=STAGE_ONLY)
+        verify(kubectl, get, apply, wait, private, STAGE, reference, stage_only=STAGE_ONLY, node_admin_stage=NODE_ADMIN_STAGE)
     if STAGE_ONLY:
         from cluster_stage_bootstrap import check_shared
         check_shared(kubectl, get, run, save, private, lock, config, STAGE, compare=True)
