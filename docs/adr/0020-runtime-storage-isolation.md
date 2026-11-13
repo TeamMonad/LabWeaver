@@ -19,6 +19,8 @@ Pod 用户命名空间只映射 65536 个 gid，`net.ipv4.ping_group_range` 上�
 
 rootless Docker 的 `newuidmap`/`newgidmap` 在 Pod 用户命名空间内必须用文件 capability（`cap_setuid`/`cap_setgid=ep`）：setuid-root 版本写 `uid_map` 返回 `EPERM`，相同二进制带文件 capability 则成功（dev 实测 S2）。镜像能力 `docker=ok` 据此判定；rootlesskit 还需要镜像内有 `ip`（iproute2）。
 
+GPU 队列任务当前不可用（dev 实测 S5）：`labweaver-task`（gVisor `release-20260914.0`，nvproxy，驱动 580.178.04）中 P40 运行 `cuda-check` 报 `cudaMalloc … invalid argument`，同一镜像在 runc（`labweaver-user`，S4）输出 `4 6`。按计划预案，GPU 任务返回 409 `capability_unavailable`，不改用 runc；GPU 只能经容器或 VM 直通使用。
+
 ### 存储
 
 - 容器工作区与 `backing: local` 卷使用 OpenEBS Rawfile（StorageClass `lw-rawfile`，RWO，节点本地，精简置备，ext4）。Rawfile 支持 Pod 用户命名空间的 idmap 挂载。挂载同一 local 卷的容器和 VM 调度到 PV 所在节点。
