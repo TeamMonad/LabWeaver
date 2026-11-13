@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Behavior assertions executed INSIDE the built python-data image, against PID1."""
+"""Behavior assertions executed INSIDE the workload image (toolbox mounted), against PID1."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import sys
 import time
@@ -13,6 +14,8 @@ import uuid
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
 TRACKED = {}
+RUNTIME = "/opt/labweaver/bin/lw-runtime"
+SECRET_SHA256 = hashlib.sha256(b"s3cr3t-behavior-value").hexdigest()
 
 
 def process_identity(pid):
@@ -41,7 +44,7 @@ def observe_tree(identifier, supervisor):
 
 
 def wire(body, payload=b""):
-    process = subprocess.run(["lw-runtime", "request"], input=json.dumps(body).encode() + b"\n" + payload,
+    process = subprocess.run([RUNTIME, "request"], input=json.dumps(body).encode() + b"\n" + payload,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
     assert process.returncode == 0, process.stderr
     first, _, raw = process.stdout.partition(b"\n")
@@ -100,17 +103,37 @@ def gone(identifier):
         assert current is None or current[1] != ticks, (identifier, pid, ticks, current)
 
 
+def child_identity(expect_nnp):
+    probe = ("import hashlib,os,pwd; u=pwd.getpwuid(1000); s=open('/proc/self/status').read();"
+             "assert os.getuid()==1000 and os.getgid()==u.pw_gid and os.getgroups()==[u.pw_gid], os.getgroups();"
+             "assert 'CapEff:\\t0000000000000000' in s;"
+             f"assert 'NoNewPrivs:\\t{1 if expect_nnp else 0}' in s, s;"
+             "e=os.environ; assert e['HOME']==u.pw_dir and e['USER']==u.pw_name and e['LOGNAME']==u.pw_name, dict(e);"
+             "assert e['PATH'].startswith('/opt/venv/bin:') and e['PATH'].endswith(':/opt/labweaver/bin'), e['PATH'];"
+             "assert e['LANG']=='C.UTF-8' and e['SHELL']=='/bin/bash' and e['A']=='1';"
+             f"assert hashlib.sha256(e['TOKEN'].encode()).hexdigest()=='{SECRET_SHA256}';"
+             "assert not any(k.startswith('LW_') for k in e) and 'DOCKER_HOST' not in e;"
+             "print('identity-ok', u.pw_name)")
+    identifier, _ = start(argv=["python", "-c", probe])
+    assert "identity-ok" in wait(identifier, "succeeded")["stdout"]["text"]
+
+
 def normal():
     # This is the production entrypoint, not a test daemon or alternate backend.
-    assert Path("/proc/1/cmdline").read_bytes().startswith(b"lw-runtime\x00serve")
+    assert Path("/proc/1/cmdline").read_bytes().startswith(RUNTIME.encode() + b"\x00serve")
     root_status = Path("/proc/1/status").read_text()
     assert "CapEff:\t00000000000000e1" in root_status, root_status
     assert (Path("/var/lib/lw-runtime").stat().st_mode & 0o777) == 0o700
     assert (Path("/run/labweaver/control.sock").stat().st_mode & 0o777) == 0o600
-    child = 'import os; assert os.getuid()==1000 and os.getgid()==1000; s=open("/proc/self/status").read(); assert "CapEff:\\t0000000000000000" in s; print("identity-ok")'
-    identifier, _ = start(argv=["python", "-c", child])
-    assert "identity-ok" in wait(identifier, "succeeded")["stdout"]["text"]
-    print("PASS production PID1, private state/socket, UID/GID1000 and empty child capabilities", flush=True)
+    child_identity(expect_nnp=True)
+    home = Path(pwd.getpwuid(1000).pw_dir)
+    assert (home.stat().st_mode & 0o777) == 0o700 and home.stat().st_uid == 1000
+    assert not Path("/etc/sudoers.d/labweaver").exists()
+    identifier, _ = start("sudo -n true")
+    assert wait(identifier)["exitCode"] != 0
+    identifier, _ = start(argv=["bash", "-c", "printf %s \"$A\""])
+    assert wait(identifier, "succeeded")["stdout"]["text"] == "1"
+    print("PASS production PID1, UID1000 image account/primary group, env.json, PATH rule, no_new_privs and sudo denied", flush=True)
 
     identifier, body = start(argv=["/bin/bash", "-c", "printf out; printf err >&2; exit 0"])
     result = wait(identifier, "succeeded")
@@ -242,19 +265,25 @@ def normal():
 
     terminal_id = str(uuid.uuid4())
     terminal = request("terminalOpen", terminalId=terminal_id)
+    assert terminal["attachArgv"][0] == RUNTIME
     assert request("terminalOpen", terminalId=terminal_id)["session"] == terminal["session"]
     marker = Path(terminal["activityPath"])
     assert not marker.exists()
     process = subprocess.Popen(terminal["attachArgv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    process.stdin.write(b"printf terminal-ok > /workspace/terminal-proof\n"); process.stdin.flush()
+    process.stdin.write(b'printf "%s|%s|%s" "$TERM" "$TERMINFO_DIRS" "$A" > /workspace/terminal-proof\n'); process.stdin.flush()
     deadline = time.monotonic() + 5
     while not Path("/workspace/terminal-proof").exists() and time.monotonic() < deadline:
         time.sleep(.04)
-    assert Path("/workspace/terminal-proof").read_text() == "terminal-ok"
+    time.sleep(.2)
+    term, terminfo, value = Path("/workspace/terminal-proof").read_text().split("|")
+    assert terminfo == "/opt/labweaver/share/terminfo" and value == "1" and term, (term, terminfo, value)
     assert marker.exists()
     process.stdin.close(); process.wait(timeout=5)
     assert request("terminalOpen", terminalId=terminal_id)["session"] == terminal["session"]
-    print("PASS persistent tmux, actual-input activity and detached session reuse", flush=True)
+    for record in Path("/var/lib/lw-runtime").rglob("*"):
+        if record.is_file():
+            assert b"s3cr3t-behavior-value" not in record.read_bytes(), record
+    print("PASS persistent toolbox tmux, terminal env, actual-input activity, detached reuse, no secret in runtime state", flush=True)
 
     identifier, body = start("echo once >> /workspace/restart-proof; sleep 120")
     running(identifier)
@@ -284,5 +313,15 @@ def lifetime():
     print("PASS absolute maxExpiresAt without API connection, max_lifetime reason and new-start rejection", flush=True)
 
 
+def sudo():
+    child_identity(expect_nnp=False)
+    sudoers = Path("/etc/sudoers.d/labweaver")
+    assert (sudoers.stat().st_mode & 0o777) == 0o440 and sudoers.stat().st_uid == 0
+    identifier, _ = start("sudo -n id -u")
+    result = wait(identifier, "succeeded")
+    assert result["stdout"]["text"].strip() == "0", result
+    print("PASS LW_SUDO=true: no_new_privs off, sudoers 0440, sudo -n id -u -> 0", flush=True)
+
+
 if __name__ == "__main__":
-    {"normal": normal, "restart": restart, "lifetime": lifetime}[sys.argv[1]]()
+    {"normal": normal, "restart": restart, "lifetime": lifetime, "sudo": sudo}[sys.argv[1]]()

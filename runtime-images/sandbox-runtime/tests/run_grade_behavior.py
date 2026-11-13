@@ -11,7 +11,11 @@ import io
 import json
 import tarfile
 
+# usage: run_grade_behavior.py <image> [toolbox volume]. With a volume (workload images),
+# lw-runtime comes from the read-only toolbox mount; grader-reference bundles its own.
 image = sys.argv[1] if len(sys.argv) > 1 else 'labweaver-grader-reference:e1'
+toolbox = ['--mount', f'type=volume,src={sys.argv[2]},dst=/opt/labweaver,readonly'] if len(sys.argv) > 2 else []
+runtime = '/opt/labweaver/bin/lw-runtime' if toolbox else 'lw-runtime'
 script = Path(__file__).with_name('grade_behavior.py').resolve()
 for mode, expected in [('success',0),('failure',7),('outlives',0)]:
     name = 'lw-grade-test-' + uuid.uuid4().hex[:12]
@@ -21,9 +25,10 @@ for mode, expected in [('success',0),('failure',7),('outlives',0)]:
             subprocess.run(['docker','run','--detach','--name',name,'--label','labweaver.io/test=sandbox-runtime',
                 '--cap-drop=ALL','--cap-add=SETUID','--cap-add=SETGID','--cap-add=KILL','--cap-add=CHOWN',
                 '--security-opt=no-new-privileges:true','--env','LW_MAX_EXPIRES_AT='+expiry,
+                '--env','LW_POD_UID='+str(uuid.uuid4()),*toolbox,
                 '--mount',f'type=bind,src={work},dst=/workspace',
                 '--mount',f'type=bind,src={script},dst=/opt/grade-behavior.py,readonly',
-                '--entrypoint','lw-runtime',image,'grade','--','python3','/opt/grade-behavior.py',mode],check=True)
+                '--entrypoint',runtime,image,'grade','--','python3','/opt/grade-behavior.py',mode],check=True)
             result = subprocess.run(['docker','wait',name],check=True,capture_output=True,text=True,timeout=45)
             assert int(result.stdout.strip()) == expected, result
             copied = subprocess.run(['docker','cp',name+':/grader/results/.lw-grader-complete.json','-'],check=True,capture_output=True,timeout=10)
