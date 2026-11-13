@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import sys
 import time
 import uuid
 import zipfile
@@ -74,6 +75,16 @@ try:
     created = cli('sandbox', 'create', '--external-session', 'manual-csv:' + str(uuid.uuid4()), '--profile', 'python-data', '--wait')
     sandbox = created['sandboxId']
     result['sandbox'] = created
+    if created['status'] != 'ready' and created.get('resourceId'):
+        capture = subprocess.run([
+            sys.executable, '-I', str(Path(__file__).with_name('cluster-resource-diagnostics.py')),
+            '--resource', created['resourceId'], '--project', created['projectId'],
+            '--since', created['createdAt'], '--output-dir', str(args.output.parent),
+        ], check=False)
+        result['createDiagnostics'] = {
+            'exitCode': capture.returncode,
+            'evidence': str(args.output.parent / ('resource-diagnostics-' + created['resourceId'] + '.json')),
+        }
     assert created['status'] == 'ready', created
     with tempfile.TemporaryDirectory(prefix='lw-cli-verification-') as directory:
         work = Path(directory)

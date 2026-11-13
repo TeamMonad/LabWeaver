@@ -467,3 +467,9 @@ permittedHostDevices。缺型号时只允许受信管理员提供节点型号事
 未重命名 `.shared` 的 time-slicing 不冒充 exclusive。vGPU 必须额外有厂商授权
 license Secret；历史 mdev 配置不能视为授权。MIG/vGPU、真实跨集群、附属拓扑通信、
 回滚以及真实 CUDA/VM 回收仍须后续集群 suite 验收，解析样本/语法检查不能替代。
+
+若 CLI 创建在有界等待后仍 creating/unknown，不直接重试。脚本在 finally 清理前
+以真实 consumer 读取 Resource 和其 operation，并保存该项目 Namespace 的
+StatefulSet/PVC/Pod/events、stage Lease holder/renewTime 与创建时段 worker 日志。
+`deploy/cluster-resource-diagnostics.py` 只读，不修复数据、不加 RBAC、不重放创建；
+原始诊断只写指定 0700 目录的 0600 文件，主场景仍明确失败并执行显式删除。
