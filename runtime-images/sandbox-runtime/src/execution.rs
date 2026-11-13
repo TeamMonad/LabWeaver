@@ -30,6 +30,9 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupted(_: i32) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
+/// Set by the grade lifecycle before it signals every process in the namespace; the
+/// scheduler must then leave supervisor exits to that cleanup instead of exiting PID1.
+pub static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn atomic(path: &Path, value: &impl Serialize) -> Result<()> {
     let temp = path.with_extension(format!("{}.tmp", Uuid::now_v7()));
@@ -234,9 +237,10 @@ impl Engine {
                     let _ = child.wait();
                 }
                 self.active = None;
-            } else if child
-                .as_mut()
-                .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+            } else if !SHUTTING_DOWN.load(Ordering::SeqCst)
+                && child
+                    .as_mut()
+                    .is_some_and(|child| child.try_wait().ok().flatten().is_some())
             {
                 // Without its subreaper we cannot prove the tree is gone. Exiting PID1
                 // kills the entire namespace; the container restart reconciles interrupted.

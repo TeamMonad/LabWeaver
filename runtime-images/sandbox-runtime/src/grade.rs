@@ -35,6 +35,8 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             eprintln!("trusted grader lifecycle failed: {e}");
             1
         });
+        // Stop the scheduler from treating the supervisor's death below as a crash.
+        crate::execution::SHUTTING_DOWN.store(true, Ordering::SeqCst);
         // Only this PID namespace is targeted. PID1 is excluded by kill(-1).
         // Student children may have reparented or changed process groups; neither avoids cleanup.
         unsafe {
