@@ -255,6 +255,9 @@ async fn create(
     }) {
         return Err(Error::forbidden());
     }
+    // Idempotency digests and replays see secret values only as HMACs.
+    let digest_body = s.worker.secrets.redact(&raw);
+    let mut body = body;
     if let Some(replay) = s
         .store
         .replay(
@@ -263,7 +266,7 @@ async fn create(
             "POST",
             "/api/v1/resources",
             &json!({}),
-            &raw,
+            &digest_body,
             "create",
         )
         .await?
@@ -293,8 +296,25 @@ async fn create(
         ));
     }
     let id = Uuid::now_v7();
+    let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Container {
-        let spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
+        let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
+        if !spec.secret_env_names.is_empty() {
+            return Err(Error::invalid("secretEnvNames is assigned by Resource"));
+        }
+        crate::secret::validate(&spec.env, &spec.secret_env)?;
+        let secret_values = std::mem::take(&mut spec.secret_env);
+        if !secret_values.is_empty() {
+            sealed = Some(s.worker.secrets.encrypt(id, &secret_values)?);
+        }
+        // The stored spec keeps names only; values exist solely as ciphertext.
+        if let Some(stored) = body.spec.as_object_mut() {
+            stored.remove("secretEnv");
+            stored.insert(
+                "secretEnvNames".into(),
+                serde_json::to_value(secret_values.keys().collect::<Vec<_>>())?,
+            );
+        }
         let (profile, egress_revision) = crate::profile::authorize(
             &s.store.pool,
             &s.worker.kube,
@@ -418,19 +438,20 @@ async fn create(
     }
     let accepted = s
         .store
-        .accept(
+        .accept_with_secret(
             &a,
             key(&h)?,
             "POST",
             "/api/v1/resources",
             &json!({}),
-            &raw,
+            &digest_body,
             id,
             body.project_id,
             "create",
             &request,
             202,
             Value::Null,
+            sealed.as_ref(),
         )
         .await?;
     response(accepted)
@@ -584,6 +605,7 @@ async fn update(
         return response(replay);
     }
     let before = expected_native_fingerprint(&s, &a, &h, id).await?;
+    let mut body = body;
     let spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
     let old: ContainerResourceSpec = serde_json::from_value(r.spec)?;
     if serde_json::to_value(&spec.profile)? != serde_json::to_value(&old.profile)?
@@ -591,6 +613,30 @@ async fn update(
         || spec.max_expires_at != old.max_expires_at
     {
         return Err(Error::forbidden());
+    }
+    if !spec.secret_env.is_empty() {
+        return Err(Error::invalid(
+            "secretEnv is write-once; recreate the resource to change it",
+        ));
+    }
+    if !spec.secret_env_names.is_empty() && spec.secret_env_names != old.secret_env_names {
+        return Err(Error::invalid("secretEnvNames is assigned by Resource"));
+    }
+    if let Some(name) = old
+        .secret_env_names
+        .iter()
+        .find(|name| spec.env.contains_key(*name))
+    {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!("{name} appears in both env and secretEnv"),
+        ));
+    }
+    if let Some(stored) = body.spec.as_object_mut() {
+        stored.insert(
+            "secretEnvNames".into(),
+            serde_json::to_value(&old.secret_env_names)?,
+        );
     }
     change(
         &s,

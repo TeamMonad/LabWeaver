@@ -273,6 +273,7 @@ impl RuntimeFixture {
         } = start_supervisor(&config, pool).await?;
         let services = fixture_resource_verifier(&mut config, http.clone()).await?;
         let platform = config.platform()?;
+        let secrets = config.secret_keys()?;
         let tokens = test_tokens(
             &config.issuer,
             config.service_client_id,
@@ -311,6 +312,7 @@ impl RuntimeFixture {
             outbound_http: http.clone(),
             outbound_tokens: tokens.clone(),
             supervisor_base: supervisor_base.clone(),
+            secrets,
         };
         let identity = resource_service::identity::Identity {
             callers,

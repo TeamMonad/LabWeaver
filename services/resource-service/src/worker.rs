@@ -45,6 +45,7 @@ pub struct Worker {
     pub outbound_http: reqwest::Client,
     pub outbound_tokens: auth::ServiceTokenClient,
     pub supervisor_base: url::Url,
+    pub secrets: crate::secret::SecretKeys,
 }
 impl Worker {
     async fn scoped_resource(&self, id: Uuid) -> Result<contracts::resource::Resource, Error> {
@@ -570,6 +571,10 @@ impl Worker {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM resource.secret_env WHERE resource_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE resource.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
         finish(&mut tx, operation, &json!({"resourceId":id,"deleted":true})).await?;
         tx.commit().await?;
@@ -890,7 +895,7 @@ impl Worker {
             if env_changed {
                 // env.json is read at start; a new revision rolls the Pod.
                 plan.env_revision += 1;
-                let env = Self::container_env(plan);
+                let env = self.container_env(plan).await?;
                 client.apply_env_secret(plan, &env).await?;
             }
             let mut rendered = container::render_container(plan)?;
@@ -948,7 +953,7 @@ impl Worker {
                 .await?;
         let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        let env = Self::container_env(&plan);
+        let env = self.container_env(&plan).await?;
         for object in container::plan_create(&plan, &self.facts, &self.endpoints, &env)? {
             let recorded = refs.iter().find(|r| {
                 r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
@@ -980,9 +985,27 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
-    /// Merged `env.json` content written to the env Secret.
-    fn container_env(plan: &ContainerPlan) -> std::collections::BTreeMap<String, String> {
-        plan.spec.env.clone()
+    /// Merged `env.json` content: plain `env` plus decrypted `secretEnv`.
+    async fn container_env(
+        &self,
+        plan: &ContainerPlan,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let row =
+            sqlx::query("SELECT key_id,payload FROM resource.secret_env WHERE resource_id=$1")
+                .bind(plan.resource_id)
+                .fetch_optional(&self.store.pool)
+                .await?;
+        let secret = match row {
+            Some(row) => self.secrets.decrypt(
+                plan.resource_id,
+                &auth::EncryptedValue {
+                    key_id: row.try_get("key_id")?,
+                    payload: row.try_get("payload")?,
+                },
+            )?,
+            None => std::collections::BTreeMap::new(),
+        };
+        crate::secret::merge(&plan.spec.env, secret)
     }
     async fn capture_cleanup_targets(
         &self,

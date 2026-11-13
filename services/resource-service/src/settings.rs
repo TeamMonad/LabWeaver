@@ -141,6 +141,14 @@ impl Config {
             prometheus_base: self.prometheus_base.clone(),
         })
     }
+    /// Loads the secretEnv keyring and idempotency HMAC key from their protected files.
+    pub fn secret_keys(&self) -> Result<crate::secret::SecretKeys, String> {
+        crate::secret::SecretKeys::load(
+            &self.secret_keyring_ref,
+            self.active_secret_key_id.clone(),
+            &self.idempotency_hmac_key_ref,
+        )
+    }
 }
 fn default_worker_service_account() -> String {
     "resource-worker".into()

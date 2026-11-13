@@ -4368,6 +4368,7 @@ dependencies = [
  "base64 0.22.1",
  "contracts",
  "futures-util",
+ "hmac 0.12.1",
  "http 1.4.2",
  "hyper-util",
  "k8s-openapi",

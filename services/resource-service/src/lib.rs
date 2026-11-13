@@ -15,6 +15,7 @@ pub mod kubevirt;
 pub mod limits;
 pub mod network;
 pub mod profile;
+pub mod secret;
 pub mod settings;
 pub mod storage;
 pub mod store;

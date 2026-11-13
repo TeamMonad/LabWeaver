@@ -221,6 +221,41 @@ impl Store {
         status: u16,
         response: Value,
     ) -> Result<Accepted, Error> {
+        self.accept_with_secret(
+            actor,
+            key,
+            method,
+            route,
+            params,
+            body,
+            resource_id,
+            project_id,
+            action,
+            request,
+            status,
+            response,
+            None,
+        )
+        .await
+    }
+    /// `accept` for a create that also stores its encrypted `secretEnv` atomically.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn accept_with_secret(
+        &self,
+        actor: &Actor,
+        key: &str,
+        method: &'static str,
+        route: &'static str,
+        params: &Value,
+        body: &Value,
+        resource_id: Uuid,
+        project_id: Uuid,
+        action: &str,
+        request: &Value,
+        status: u16,
+        response: Value,
+        secret: Option<&auth::EncryptedValue>,
+    ) -> Result<Accepted, Error> {
         let digest = MutationRequest {
             method,
             route_template: route,
@@ -267,6 +302,16 @@ impl Store {
             sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,spec,plan,actor,max_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
                 .bind(resource_id).bind(project_id).bind(request["billingProjectId"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(||Error::invalid("Billing identity absent"))?).bind(create.cluster_id).bind(enum_text(&create.owner.owner_service)?).bind(create.owner.owner_id).bind(enum_text(&create.kind)?).bind(create.spec).bind(request.get("plan")).bind(serde_json::to_value(actor)?).bind(request["maxExpiresAt"].as_str().map(crate::parse_time).transpose()?.map(UtcTimestamp::get)).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO resource.resource_projection(resource_id,status) VALUES($1,'creating')").bind(resource_id).execute(&mut *tx).await?;
+            if let Some(secret) = secret {
+                sqlx::query(
+                    "INSERT INTO resource.secret_env(resource_id,key_id,payload) VALUES($1,$2,$3)",
+                )
+                .bind(resource_id)
+                .bind(&secret.key_id)
+                .bind(&secret.payload)
+                .execute(&mut *tx)
+                .await?;
+            }
         } else {
             lock_acceptance_state(&mut tx, resource_id, action, request).await?;
         }

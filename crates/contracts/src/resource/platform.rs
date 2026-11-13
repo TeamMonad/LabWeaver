@@ -70,6 +70,12 @@ pub struct CreateResource {
 pub struct ContainerResourceSpec {
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// Write-only: accepted on create, never returned. Values are encrypted by Resource.
+    #[serde(default, skip_serializing)]
+    pub secret_env: std::collections::BTreeMap<String, String>,
+    /// Server-assigned names of the stored `secretEnv` values; rejected on create.
+    #[serde(default)]
+    pub secret_env_names: Vec<String>,
     #[serde(default)]
     pub ports: Vec<u16>,
     #[serde(default)]
