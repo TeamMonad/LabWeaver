@@ -1,0 +1,91 @@
+---
+# M1.9: .158 3.6 TB data disk (runs before Rawfile). Never formats, wipes or
+# repartitions: the existing ext4 filesystem is only mounted by its UUID.
+- name: Mount the .158 data disk and export its NFS subtree
+  hosts: workers
+  gather_facts: false
+  become: true
+  vars:
+    v3_data_uuid: e89120dd-a32c-43b1-b6f0-457c30fa0b48
+    v3_data_root: /var/lib/labweaver/data
+  tasks:
+    - name: Only the .158 worker carries the data disk
+      ansible.builtin.meta: end_host
+      when: ansible_host != '49.52.27.158'
+    - name: Read the filesystem type of the authorized UUID
+      ansible.builtin.command: {argv: [blkid, -t, "UUID={{ v3_data_uuid }}", -o, value, -s, TYPE]}
+      register: v3_data_blkid
+      failed_when: false
+      changed_when: false
+    - name: STOP unless the authorized UUID is exactly one ext4 filesystem
+      ansible.builtin.assert:
+        that: [v3_data_blkid.rc == 0, "v3_data_blkid.stdout_lines == ['ext4']"]
+        fail_msg: STOP: UUID {{ v3_data_uuid }} is not a single ext4 filesystem; no mkfs/wipefs/fdisk is ever run
+    - name: Create the mount point
+      ansible.builtin.file: {path: "{{ v3_data_root }}", state: directory, owner: root, group: root, mode: '0755'}
+    - name: Mount the data disk by UUID (fstab, nofail)
+      ansible.posix.mount:
+        path: "{{ v3_data_root }}"
+        src: "UUID={{ v3_data_uuid }}"
+        fstype: ext4
+        opts: defaults,nofail
+        dump: '0'
+        passno: '2'
+        state: mounted
+    - name: Verify the mounted filesystem is the authorized UUID
+      ansible.builtin.command: {argv: [findmnt, -n, -o, UUID, "{{ v3_data_root }}"]}
+      register: v3_data_mounted
+      changed_when: false
+      failed_when: v3_data_mounted.stdout | trim != v3_data_uuid
+    - name: Create NFS and Rawfile subtrees on the data disk
+      ansible.builtin.file: {path: "{{ v3_data_root }}/{{ item }}", state: directory, owner: root, group: root, mode: '0755'}
+      loop: [nfs, rawfile]
+    - name: Create the Rawfile pool mount point
+      ansible.builtin.file: {path: /var/lib/labweaver/rawfile, state: directory, owner: root, group: root, mode: '0755'}
+    - name: Bind the data-disk Rawfile subtree onto the Rawfile pool path
+      ansible.posix.mount:
+        path: /var/lib/labweaver/rawfile
+        src: "{{ v3_data_root }}/rawfile"
+        fstype: none
+        opts: "bind,nofail,x-systemd.requires-mounts-for={{ v3_data_root }}"
+        dump: '0'
+        passno: '0'
+        state: mounted
+    - name: Verify the Rawfile pool is the data-disk bind mount
+      ansible.builtin.command: {argv: [findmnt, -n, -o, SOURCE, /var/lib/labweaver/rawfile]}
+      register: v3_rawfile_bind
+      changed_when: false
+      failed_when: not (v3_rawfile_bind.stdout | trim).endswith('[/rawfile]')
+    - name: Create the exports drop-in directory
+      ansible.builtin.file: {path: /etc/exports.d, state: directory, owner: root, group: root, mode: '0755'}
+    - name: Export the data-disk NFS subtree to the three node addresses only
+      ansible.builtin.copy:
+        dest: /etc/exports.d/labweaver-data.exports
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # Managed by LabWeaver v3 bootstrap (v3-data-disk.yml). /srv/nfs/k8s is unchanged.
+          {{ v3_data_root }}/nfs 49.52.27.63(rw,sync,no_subtree_check,no_root_squash) 49.52.27.97(rw,sync,no_subtree_check,no_root_squash) 49.52.27.158(rw,sync,no_subtree_check,no_root_squash)
+      register: v3_data_exports
+    - name: Re-export when the drop-in changed
+      ansible.builtin.command: {argv: [exportfs, -ra]}
+      when: v3_data_exports.changed
+      changed_when: true
+    - name: Verify the export is active
+      ansible.builtin.command: {argv: [exportfs, -v]}
+      register: v3_exports_active
+      changed_when: false
+      failed_when: (v3_data_root ~ '/nfs') not in v3_exports_active.stdout
+
+- name: Reconcile lw-nfs-data and data-disk alerts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Apply StorageClass and PrometheusRule
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", data-disk, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      no_log: true
+      changed_when: true

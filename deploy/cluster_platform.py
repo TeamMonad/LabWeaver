@@ -28,6 +28,8 @@ def node_labels(kubectl, receipt, facts):
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
     applied = []
     for fact in facts:
+        if not isinstance(fact.get('gpu'), bool) or not isinstance(fact.get('egressDirect'), bool):
+            raise ValueError('worker probe facts must carry boolean gpu/egressDirect')
         node = [n for n in nodes if any(a['address'] == fact['address'] for a in n['status']['addresses'])]
         if len(node) != 1 or node[0]['metadata']['uid'] not in retained:
             raise ValueError('worker node for ' + fact['address'] + ' is missing or not in the retained UID inventory')

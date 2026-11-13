@@ -143,7 +143,7 @@ kind: ClusterRole
 metadata: {name: lw-resource-project}
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, services, persistentvolumeclaims, resourcequotas, limitranges, events, secrets]
+    resources: [pods, pods/log, services, persistentvolumeclaims, resourcequotas, limitranges, events, secrets, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [pods/exec]
@@ -155,7 +155,7 @@ rules:
     resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io, cilium.io, k8s.cni.cncf.io, kueue.x-k8s.io, kubevirt.io, cdi.kubevirt.io]
-    resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes]
+    resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes, datasources]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

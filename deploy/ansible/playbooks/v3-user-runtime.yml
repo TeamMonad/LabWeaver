@@ -1,0 +1,146 @@
+---
+# M1.1: LabWeaver user runtimes on the two workers. One writer for the
+# containerd drop-in (runc user/privileged handlers + runsc options), activated
+# only through the UID-fenced two-minute CRI restart gate; Localhost seccomp and
+# AppArmor profiles; then node labels and RuntimeClasses from localhost.
+- name: Install user runtime handlers and nested security profiles on workers
+  hosts: workers
+  gather_facts: false
+  become: true
+  serial: 1
+  # Canonical inventory names order .97, then .158.
+  order: reverse_sorted
+  vars:
+    v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
+    v3_seccomp_dir: /var/lib/kubelet/seccomp/labweaver
+  tasks:
+    - name: Restrict runtime maintenance to the two authorized workers
+      ansible.builtin.assert:
+        that: ["ansible_host in ['49.52.27.97', '49.52.27.158']"]
+    - name: Observe the worker kernel release for seccomp condition resolution
+      ansible.builtin.command: {argv: [uname, -r]}
+      register: v3_kernel
+      changed_when: false
+    - name: Detect a GPU bound to the host NVIDIA driver (VFIO-bound GPUs are not runtime GPUs)
+      ansible.builtin.command: {argv: [nvidia-smi, -L]}
+      register: v3_nvidia
+      failed_when: false
+      changed_when: false
+    - name: Probe direct (proxy-free) egress to PyPI
+      ansible.builtin.command:
+        argv: [curl, --noproxy, '*', -sS, -o, /dev/null, -w, '%{http_code}', --max-time, '10', 'https://pypi.org/simple/pip/']
+      register: v3_egress
+      failed_when: false
+      changed_when: false
+    - name: Record this worker's runtime facts
+      ansible.builtin.set_fact:
+        v3_runtime_fact:
+          address: "{{ ansible_host }}"
+          gpu: "{{ v3_nvidia.rc == 0 and 'GPU 0:' in v3_nvidia.stdout }}"
+          egressDirect: "{{ v3_egress.stdout | trim == '200' }}"
+    - name: Create an empty controller directory for the downloaded moby profile
+      ansible.builtin.tempfile: {state: directory, prefix: lw-moby-seccomp-}
+      register: v3_seccomp_download
+      delegate_to: localhost
+      become: false
+    - name: Create a separate controller directory for the generated profile
+      ansible.builtin.tempfile: {state: directory, prefix: lw-user-nested-}
+      register: v3_seccomp_output
+      delegate_to: localhost
+      become: false
+    - name: Generate and install the Localhost seccomp profile
+      block:
+        - name: Download the checksum-pinned moby default seccomp profile
+          ansible.builtin.get_url:
+            url: "{{ v3_lock.security_profiles.moby_seccomp.url }}"
+            checksum: "sha256:{{ v3_lock.security_profiles.moby_seccomp.sha256 }}"
+            dest: "{{ v3_seccomp_download.path }}/default.json"
+            mode: '0600'
+            timeout: 120
+          delegate_to: localhost
+          become: false
+        - name: Resolve conditions and append the nested-namespace allow rule
+          ansible.builtin.command:
+            argv: [python3, -I, "{{ playbook_dir }}/../files/v3-seccomp-user-nested.py", "{{ v3_seccomp_download.path }}/default.json", "{{ v3_seccomp_output.path }}/user-nested.json", "{{ v3_kernel.stdout | trim }}"]
+          delegate_to: localhost
+          become: false
+          changed_when: false
+        - name: Create the kubelet Localhost seccomp directory
+          ansible.builtin.file: {path: "{{ v3_seccomp_dir }}", state: directory, owner: root, group: root, mode: '0755'}
+        - name: Install labweaver/user-nested.json
+          ansible.builtin.copy:
+            src: "{{ v3_seccomp_output.path }}/user-nested.json"
+            dest: "{{ v3_seccomp_dir }}/user-nested.json"
+            owner: root
+            group: root
+            mode: '0644'
+      always:
+        - name: Remove controller profile directories
+          ansible.builtin.file: {path: "{{ item }}", state: absent}
+          loop: ["{{ v3_seccomp_download.path }}", "{{ v3_seccomp_output.path }}"]
+          delegate_to: localhost
+          become: false
+    - name: Install the labweaver-user-nested AppArmor profile
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/labweaver-user-nested.apparmor"
+        dest: /etc/apparmor.d/labweaver-user-nested
+        owner: root
+        group: root
+        mode: '0644'
+      register: v3_apparmor_file
+    - name: Read loaded AppArmor profiles
+      ansible.builtin.command: {argv: [cat, /sys/kernel/security/apparmor/profiles]}
+      register: v3_apparmor_loaded
+      changed_when: false
+    - name: Load or replace the AppArmor profile
+      ansible.builtin.command: {argv: [apparmor_parser, -r, -W, /etc/apparmor.d/labweaver-user-nested]}
+      when: v3_apparmor_file.changed or 'labweaver-user-nested (enforce)' not in v3_apparmor_loaded.stdout_lines
+      changed_when: true
+    - name: Install locked distro TOML parser through the controller
+      ansible.builtin.include_tasks: ../tasks/v3-toml.yml
+    - name: Copy targeted runtime configuration helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/v3-node-config.py"
+        dest: /var/tmp/lw-v3-node-config.py
+        mode: '0700'
+    - name: Write user/privileged/sandbox handlers and the runsc shim config
+      ansible.builtin.command:
+        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'runtime'] + (['--gpu-node'] if v3_runtime_fact.gpu | bool else []) }}"
+      register: v3_runtime_config
+      changed_when: "v3_runtime_config.stdout | trim == 'changed'"
+    - name: Activate handler changes only through the two-minute preservation gate
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", cri-restart, --node, "{{ ansible_host }}", --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      delegate_to: localhost
+      become: false
+      no_log: true
+      changed_when: true
+      when: v3_runtime_config.changed
+    - name: Verify all LabWeaver handlers in the effective containerd config
+      ansible.builtin.command:
+        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'verify-runtime'] + (['--gpu-node'] if v3_runtime_fact.gpu | bool else []) }}"
+      changed_when: false
+
+- name: Label verified workers and reconcile RuntimeClasses
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
+  tasks:
+    - name: Require exactly one host-driver GPU worker (the P40 on .158)
+      ansible.builtin.assert:
+        that:
+          - groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | selectattr('gpu') | map(attribute='address') | list == ['49.52.27.158']
+        fail_msg: STOP: GPU detection differs from the verified inventory (.158 P40 host driver, .97 V100 on vfio-pci)
+    - name: Write protected per-worker probe facts
+      ansible.builtin.copy:
+        content: "{{ groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | list | to_json }}"
+        dest: "{{ v3_private }}/node-runtime-facts.json"
+        mode: '0600'
+    - name: Reconcile RuntimeClasses and UID-fenced worker labels
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", runtimeclass, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}", --facts, "{{ v3_private }}/node-runtime-facts.json"]
+      no_log: true
+      changed_when: true
