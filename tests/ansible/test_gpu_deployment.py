@@ -67,111 +67,119 @@ def render_ansible_value(value, **values):
 
 
 class GpuDeploymentTests(unittest.TestCase):
-    def test_device_plugin_renders_writable_termination_and_read_only_devices(self) -> None:
-        defaults = load_yaml(
-            ROOT / "deploy/ansible/roles/gpu_device_plugin/defaults/main.yml"
+    @staticmethod
+    def _role_values():
+        defaults = load_yaml(ROOT / "deploy/ansible/roles/gpu_device_plugin/defaults/main.yml")
+        values = {key: value for key, value in defaults.items() if key != "gpu_device_plugin_image"}
+        values["gpu_device_plugin_image"] = (
+            load_yaml(ROOT / "deploy/versions.lock.yml")["platform_foundation"]["nvidia_device_plugin"]
         )
-        tasks = load_yaml(ROOT / "deploy/ansible/roles/gpu_device_plugin/tasks/main.yml")
-        template = render_file(
-            ROOT
-            / "deploy/ansible/roles/gpu_device_plugin/templates/device-plugin-daemonset.yml.j2",
-            gpu_device_plugin_mode="exclusive",
-            gpu_device_plugin_namespace="kube-system",
-            labweaver_installation_id='019fa9d0-0000-7000-8000-000000000142',
-            gpu_device_plugin_node_label="labweaver.io/gpu-mode",
-            gpu_device_plugin_config_name="nvidia-gpu-device-plugin-exclusive-config",
-            gpu_device_plugin_image=defaults["gpu_device_plugin_image"],
-            gpu_device_plugin_device_discovery_strategy="nvml",
-            gpu_device_plugin_device_list_strategy="cdi-annotations",
-            gpu_device_plugin_cdi_path="/var/run/cdi",
-            gpu_device_plugin_driver_root="/run/nvidia/driver",
-            gpu_device_plugin_termination_message_path="/var/lib/nvidia-device-plugin/termination-log",
-        )
-        daemonset = yaml.safe_load(template)
+        return defaults, values
+
+    def test_single_daemonset_with_config_manager_init_and_sidecar(self) -> None:
+        defaults, values = self._role_values()
+        daemonset = yaml.safe_load(render_file(
+            ROOT / "deploy/ansible/roles/gpu_device_plugin/templates/device-plugin-daemonset.yml.j2", **values))
+        self.assertEqual(daemonset["metadata"]["name"], "nvidia-device-plugin")
+        self.assertEqual(daemonset["metadata"]["namespace"], "kube-system")
         pod = daemonset["spec"]["template"]["spec"]
-        container = pod["containers"][0]
-        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
-        volumes = {volume["name"]: volume for volume in pod["volumes"]}
-        environment = {item["name"]: item["value"] for item in container["env"]}
-
-        self.assertEqual(defaults["gpu_device_plugin_exclusive_resource_name"], "nvidia.com/gpu")
-        self.assertEqual(defaults["gpu_device_plugin_shared_resource_name"], "nvidia.com/gpu.shared")
-        self.assertRegex(
-            defaults["gpu_device_plugin_image"],
-            r"^nvcr\.io/nvidia/k8s-device-plugin:v0\.17\.0@sha256:[0-9a-f]{64}$",
-        )
-        self.assertNotEqual(
-            defaults["gpu_device_plugin_exclusive_resource_name"],
-            defaults["gpu_device_plugin_shared_resource_name"],
-        )
-        self.assertEqual(
-            container["terminationMessagePath"],
-            defaults["gpu_device_plugin_termination_message_path"],
-        )
-        self.assertEqual(
-            mounts["termination-log"]["mountPath"],
-            "/var/lib/nvidia-device-plugin",
-        )
-        self.assertEqual(volumes["termination-log"]["emptyDir"], {})
-        self.assertEqual(mounts["dev"]["mountPath"], "/dev")
-        self.assertTrue(mounts["dev"]["readOnly"])
+        self.assertEqual(pod["nodeSelector"], {"labweaver.io/gpu-node": "true"})
+        self.assertTrue(pod["shareProcessNamespace"])
         self.assertEqual(pod["runtimeClassName"], "nvidia")
-        self.assertEqual(mounts["sys-pci-devices"]["mountPath"], "/sys/bus/pci/devices")
-        self.assertTrue(mounts["sys-pci-devices"]["readOnly"])
-        self.assertEqual(environment["NVIDIA_DRIVER_ROOT"], "/run/nvidia/driver")
-        self.assertEqual(mounts["driver-root"]["mountPath"], "/driver-root")
+        self.assertEqual(pod["serviceAccountName"], "nvidia-device-plugin")
+        self.assertRegex(values["gpu_device_plugin_image"],
+                         r"^nvcr\.io/nvidia/k8s-device-plugin:v0\.17\.0@sha256:[0-9a-f]{64}$")
+
+        def env(container):
+            return {item["name"]: item.get("value") for item in container["env"] if "value" in item}
+        init = {c["name"]: c for c in pod["initContainers"]}
+        main = {c["name"]: c for c in pod["containers"]}
+        self.assertEqual(set(init), {"config-manager-init"})
+        self.assertEqual(set(main), {"config-manager", "nvidia-device-plugin"})
+        common = {"NODE_LABEL": "nvidia.com/device-plugin.config", "CONFIG_FILE_SRCDIR": "/available-configs",
+                  "CONFIG_FILE_DST": "/config/config.yaml", "DEFAULT_CONFIG": "exclusive"}
+        self.assertLessEqual(common.items(), env(init["config-manager-init"]).items())
+        self.assertEqual(env(init["config-manager-init"])["ONESHOT"], "true")
+        sidecar = env(main["config-manager"])
+        self.assertLessEqual(common.items(), sidecar.items())
+        self.assertEqual((sidecar["ONESHOT"], sidecar["SEND_SIGNAL"], sidecar["SIGNAL"], sidecar["PROCESS_TO_SIGNAL"]),
+                         ("false", "true", "1", "nvidia-device-plugin"))
+        plugin = main["nvidia-device-plugin"]
+        self.assertIn("--device-list-strategy=cdi-annotations", plugin["args"])
+        self.assertIn("--device-discovery-strategy=nvml", plugin["args"])
+        self.assertIn("--config-file=/config/config.yaml", plugin["args"])
+        for container in [*pod["initContainers"], *pod["containers"]]:
+            self.assertEqual(container["image"], values["gpu_device_plugin_image"])
+            self.assertNotIn("privileged", container["securityContext"])
+            self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+        mounts = {m["name"]: m for m in plugin["volumeMounts"]}
+        volumes = {v["name"]: v for v in pod["volumes"]}
+        self.assertTrue(mounts["dev"]["readOnly"])
         self.assertTrue(mounts["driver-root"]["readOnly"])
-        self.assertEqual(volumes["driver-root"]["hostPath"]["path"], "/run/nvidia/driver")
-        self.assertEqual(volumes["cdi"]["hostPath"]["type"], "DirectoryOrCreate")
-        self.assertNotIn("readOnly", mounts["cdi"])
-        self.assertNotIn("privileged", container["securityContext"])
+        self.assertEqual(volumes["driver-root"]["hostPath"]["path"], "/")
+        self.assertEqual(volumes["available-configs"]["configMap"]["name"], "nvidia-device-plugin-configs")
+        self.assertEqual(volumes["config"]["emptyDir"], {})
+        self.assertEqual(mounts["termination-log"]["mountPath"], "/var/lib/nvidia-device-plugin")
+        self.assertEqual(plugin["terminationMessagePath"], defaults["gpu_device_plugin_termination_message_path"])
+        self.assertNotIn("gpu-mode", json.dumps(daemonset))
 
-        ownership = load_yaml(ROOT / 'deploy/ansible/roles/gpu_device_plugin/tasks/ownership.yml')
-        cleanup = task_named(tasks, 'Remove stale GPU mode labels owned by this role')
-        node = {'metadata': {'name': 'gpu-worker', 'uid': 'node-uid', 'resourceVersion': '17',
-                            'labels': {'labweaver.io/gpu-mode': 'shared', 'unrelated': 'preserved'},
-                            'annotations': {'labweaver.io/gpu-plugin-installation-id': 'installation'}}}
-        cleanup_patch = render_ansible_value(
-            cleanup['kubernetes.core.k8s_json_patch']['patch'], item=node,
-            gpu_device_plugin_node_label='labweaver.io/gpu-mode', labweaver_installation_id='installation',
-        )
-        read_managed = task_named(ownership, 'Read nodes previously labelled by this GPU device-plugin role')
-        self.assertEqual(read_managed['kubernetes.core.k8s_info']['label_selectors'],
-                         ['labweaver.io/gpu-plugin-managed=true'])
-        self.assertEqual([operation['op'] for operation in cleanup_patch[:3]], ['test', 'test', 'test'])
-        self.assertEqual(cleanup_patch[-2]['path'], '/metadata/labels/labweaver.io~1gpu-plugin-managed')
-        self.assertEqual(cleanup_patch[-1]['path'], '/metadata/annotations/labweaver.io~1gpu-plugin-installation-id')
-        for mode in ('exclusive', 'shared'):
-            task = task_named(tasks, f'Label nodes selected for {mode} GPU allocation')
-            patch = render_definition(task['kubernetes.core.k8s_json_patch']['patch'],
-                                      item={'resources': [node]}, gpu_device_plugin_node_label='labweaver.io/gpu-mode',
-                                      labweaver_installation_id='installation')
-            self.assertEqual(patch[0], {'op': 'test', 'path': '/metadata/uid', 'value': 'node-uid'})
-            self.assertEqual(patch[1], {'op': 'test', 'path': '/metadata/resourceVersion', 'value': '17'})
-            self.assertEqual(patch[2]['value'], {'labweaver.io/gpu-mode': mode,
-                                              'labweaver.io/gpu-plugin-managed': 'true', 'unrelated': 'preserved'})
-            self.assertEqual(patch[3]['value']['labweaver.io/gpu-plugin-installation-id'], 'installation')
+    def test_configmap_has_exactly_exclusive_and_time_slice_modes(self) -> None:
+        _, values = self._role_values()
+        configmap = yaml.safe_load(render_file(
+            ROOT / "deploy/ansible/roles/gpu_device_plugin/templates/device-plugin-configs.yml.j2", **values))
+        self.assertEqual(configmap["metadata"]["name"], "nvidia-device-plugin-configs")
+        self.assertEqual(set(configmap["data"]),
+                         {"exclusive", *(f"time-slice-{n}" for n in (2, 4, 8, 10, 16))})
+        self.assertEqual(yaml.safe_load(configmap["data"]["exclusive"]), {"version": "v1"})
+        for replicas in (2, 4, 8, 10, 16):
+            config = yaml.safe_load(configmap["data"][f"time-slice-{replicas}"])
+            sharing = config["sharing"]["timeSlicing"]
+            self.assertEqual(config["version"], "v1")
+            self.assertTrue(sharing["renameByDefault"])
+            self.assertTrue(sharing["failRequestsGreaterThanOne"])
+            self.assertEqual(sharing["resources"], [{"name": "nvidia.com/gpu", "replicas": replicas}])
 
-    def test_device_plugin_shared_config_renders_time_slicing(self) -> None:
+    def test_config_label_is_set_only_when_missing(self) -> None:
+        _, values = self._role_values()
         tasks = load_yaml(ROOT / "deploy/ansible/roles/gpu_device_plugin/tasks/main.yml")
-        shared_task = task_named(tasks, "Reconcile shared NVIDIA device-plugin configuration")
-        config_text = shared_task["kubernetes.core.k8s"]["definition"]["data"]["config.yaml"]
-        config = yaml.safe_load(
-            Environment(undefined=StrictUndefined)
-            .from_string(config_text)
-            .render(
-                gpu_device_plugin_exclusive_resource_name="nvidia.com/gpu",
-                gpu_device_plugin_shared_replicas=10,
-            )
-        )
+        task = task_named(tasks, "Set the device-plugin config label only where it is missing")
+        self.assertEqual(task["when"], "gpu_device_plugin_config_label not in item.metadata.labels")
+        node = {"metadata": {"name": "gpu-worker", "uid": "node-uid", "resourceVersion": "17", "labels": {}}}
+        patch = render_definition(task["kubernetes.core.k8s_json_patch"]["patch"], item=node, **values)
+        self.assertEqual(patch[0], {"op": "test", "path": "/metadata/uid", "value": "node-uid"})
+        self.assertEqual(patch[1], {"op": "test", "path": "/metadata/resourceVersion", "value": "17"})
+        self.assertEqual(patch[2], {"op": "add", "path": "/metadata/labels/nvidia.com~1device-plugin.config",
+                                    "value": "exclusive"})
+        # The role never writes labweaver.io/gpu-node; v3-user-runtime owns it.
+        self.assertNotIn("labweaver.io~1gpu-node", json.dumps(tasks))
 
-        self.assertEqual(config["version"], "v1")
-        sharing = config["sharing"]["timeSlicing"]
-        self.assertTrue(sharing["renameByDefault"])
-        self.assertEqual(
-            sharing["resources"],
-            [{"name": "nvidia.com/gpu", "replicas": 10}],
-        )
+    def test_retired_objects_and_labels_are_removed_by_observed_identity(self) -> None:
+        _, values = self._role_values()
+        tasks = load_yaml(ROOT / "deploy/ansible/roles/gpu_device_plugin/tasks/main.yml")
+        names = {(o["kind"], o["name"]) for o in values["gpu_device_plugin_legacy_objects"]}
+        self.assertLessEqual({("DaemonSet", "nvidia-gpu-device-plugin-exclusive"),
+                              ("DaemonSet", "nvidia-gpu-device-plugin-shared"),
+                              ("ConfigMap", "nvidia-gpu-device-plugin-exclusive-config"),
+                              ("ConfigMap", "nvidia-gpu-device-plugin-shared-config")}, names)
+        delete = task_named(tasks, "Delete retired plugin objects by observed UID")
+        self.assertEqual(delete["kubernetes.core.k8s"]["state"], "absent")
+        self.assertEqual(delete["kubernetes.core.k8s"]["delete_options"]["preconditions"]["uid"],
+                         "{{ item.resources[0].metadata.uid }}")
+        order = [task["name"] for task in tasks]
+        self.assertLess(order.index("Wait for the plugin rollout"), order.index("Delete retired plugin objects by observed UID"))
+        cleanup = task_named(tasks, "Remove retired GPU-mode labels and ownership annotation")
+        node = {"metadata": {"name": "gpu-worker", "uid": "node-uid", "resourceVersion": "9",
+                             "labels": {"labweaver.io/gpu-mode": "exclusive", "labweaver.io/gpu-plugin-managed": "true",
+                                        "unrelated": "kept"},
+                             "annotations": {"labweaver.io/gpu-plugin-installation-id": "old"}}}
+        patch = render_ansible_value(cleanup["kubernetes.core.k8s_json_patch"]["patch"], item=node, **values)
+        self.assertEqual(patch[:2], [{"op": "test", "path": "/metadata/uid", "value": "node-uid"},
+                                     {"op": "test", "path": "/metadata/resourceVersion", "value": "9"}])
+        self.assertEqual(patch[2:], [
+            {"op": "remove", "path": "/metadata/labels/labweaver.io~1gpu-mode"},
+            {"op": "remove", "path": "/metadata/labels/labweaver.io~1gpu-plugin-managed"},
+            {"op": "remove", "path": "/metadata/annotations/labweaver.io~1gpu-plugin-installation-id"},
+        ])
 
     def test_kubevirt_mdev_configuration_renders_node_scoped_api_shape(self) -> None:
         defaults = load_yaml(ROOT / "deploy/ansible/roles/kubevirt/defaults/main.yml")
