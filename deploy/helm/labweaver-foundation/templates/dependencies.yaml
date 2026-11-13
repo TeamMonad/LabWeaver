@@ -22,9 +22,9 @@ spec:
     topologyKey: kubernetes.io/hostname
   resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
 ---
-# The stage chart's default-deny ingress (stage-services) only admits the stage and
-# lw-ingress; NetworkPolicies are additive, so admit the CNPG operator to the
-# instance-manager status endpoint it polls for readiness and failover.
+# Self-contained ingress for the database Pods (this chart also runs in lw-identity,
+# which has no stage default-deny): its own namespace on every port, plus the CNPG
+# operator on the instance-manager status endpoint it polls for readiness/failover.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: business-db-operator}
@@ -32,6 +32,7 @@ spec:
   podSelector: {matchLabels: {cnpg.io/cluster: business-db}}
   policyTypes: [Ingress]
   ingress:
+    - from: [{podSelector: {}}]
     - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}}]
       ports: [{port: 8000, protocol: TCP}]
 {{- end }}
