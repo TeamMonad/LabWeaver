@@ -79,8 +79,10 @@ writes it to `/dev/termination-log` when that file exists:
 `{"user","uid","home","shell":"image|toolbox","sudo":"ok|unavailable","docker":"ok|unavailable","tmux":"ok"}`.
 `sudo=ok` means `/usr/bin/sudo` is root-owned and setuid. `docker=ok` means
 `dockerd`, `dockerd-rootless.sh`, `rootlesskit` and `slirp4netns` are on the image PATH
-(plus sbin), and `newuidmap`/`newgidmap` are root-owned and setuid. A toolbox tmux that
-cannot run fails the command.
+(plus sbin), and `newuidmap`/`newgidmap` are root-owned, not group/other-writable and
+carry the effective file capabilities `cap_setuid`/`cap_setgid`. Setuid-root mappers are
+not accepted: inside a Pod user namespace they fail with `EPERM` writing `uid_map`. A
+toolbox tmux that cannot run fails the command.
 
 ### Control socket
 

@@ -10,8 +10,8 @@ ARG COMPOSE_PLUGIN_VERSION
 ARG BUILDX_PLUGIN_VERSION
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
-# Ubuntu may ship newuidmap/newgidmap with file capabilities instead of setuid, and that
-# xattr can be lost in image layers, so setuid is forced and root ownership asserted.
+# Inside a Pod user namespace setuid-root newuidmap/newgidmap fail with EPERM on uid_map
+# (dev spike S2); file capabilities work, so setuid is removed and caps are asserted.
 RUN for value in "$DOCKER_APT_REPOSITORY" "$DOCKER_APT_KEY_SHA256" "$DOCKER_CE_VERSION" \
         "$CONTAINERD_IO_VERSION" "$COMPOSE_PLUGIN_VERSION" "$BUILDX_PLUGIN_VERSION"; do \
          test -n "$value" || exit 1; \
@@ -26,12 +26,17 @@ RUN for value in "$DOCKER_APT_REPOSITORY" "$DOCKER_APT_KEY_SHA256" "$DOCKER_CE_V
        "docker-ce=${DOCKER_CE_VERSION}" "docker-ce-cli=${DOCKER_CE_VERSION}" \
        "docker-ce-rootless-extras=${DOCKER_CE_VERSION}" "containerd.io=${CONTAINERD_IO_VERSION}" \
        "docker-compose-plugin=${COMPOSE_PLUGIN_VERSION}" "docker-buildx-plugin=${BUILDX_PLUGIN_VERSION}" \
-       uidmap slirp4netns iptables fuse-overlayfs \
+       uidmap slirp4netns iptables iproute2 fuse-overlayfs libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
-    && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && setcap cap_setuid=ep /usr/bin/newuidmap \
+    && setcap cap_setgid=ep /usr/bin/newgidmap \
+    && getcap /usr/bin/newuidmap | grep -q 'cap_setuid=ep' \
+    && getcap /usr/bin/newgidmap | grep -q 'cap_setgid=ep' \
     && for helper in /usr/bin/newuidmap /usr/bin/newgidmap; do \
-         { test "$(stat -c %u "$helper")" = 0 && test -u "$helper"; } || exit 1; \
+         { test "$(stat -c %u "$helper")" = 0 && test ! -u "$helper"; } || exit 1; \
        done \
+    && command -v ip >/dev/null \
     && for tool in dockerd dockerd-rootless.sh rootlesskit slirp4netns; do \
          command -v "$tool" >/dev/null || exit 1; \
        done

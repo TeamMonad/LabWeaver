@@ -17,7 +17,6 @@ const DOCKER_TOOLS: &[&str] = &[
     "rootlesskit",
     "slirp4netns",
 ];
-const ID_MAPPERS: &[&str] = &["newuidmap", "newgidmap"];
 
 /// Copy `bin/{lw-runtime,bash,tmux}` and `share/terminfo` from the toolbox image root
 /// (the parent of this executable's `bin`) into `destination`, root-owned.
@@ -89,15 +88,18 @@ fn search(path: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Docker is usable when the daemon/RootlessKit tools are on the child PATH and the ID
-/// mappers are root-owned setuid binaries (file capabilities can be lost in image layers).
+/// mappers carry file capabilities. Inside a Pod user namespace setuid-root mappers get
+/// EPERM writing `uid_map`; `cap_setuid`/`cap_setgid` file capabilities work (dev S2).
 pub fn docker_ok(context: &Context) -> bool {
     let path = format!("{}:/usr/local/sbin:/usr/sbin:/sbin", context.image_path());
     DOCKER_TOOLS
         .iter()
         .all(|tool| search(&path, tool).is_some())
-        && ID_MAPPERS
+        && [("newuidmap", 7), ("newgidmap", 6)]
             .iter()
-            .all(|tool| search(&path, tool).is_some_and(|p| user::setuid_root(&p)))
+            .all(|(tool, cap)| {
+                search(&path, tool).is_some_and(|p| user::root_file_capability(&p, *cap))
+            })
 }
 
 pub fn selftest() -> Result<()> {
