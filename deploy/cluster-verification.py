@@ -83,21 +83,12 @@ if selected:
 if len(clusters) != 1:
     raise ValueError('verification needs exactly one registered real cluster, or verificationClusterId selecting an actual returned cluster')
 cluster_id = clusters[0]['id']
-profile_revision = None
-if args.seed_profile:
-    manifest = json.loads((ROOT / '.tmp/cluster' / stage / 'digests.json').read_text())
-    profile = api('/api/v1/sandbox-profiles/python-data')
-    revision = profile['revision']
-    profile['imageDigest'] = manifest['images']['python-data']
-    profile['enabled'] = True
-    profile = api('/api/v1/sandbox-profiles/python-data', 'PATCH', profile, 'python-data-profile-' + str(revision), revision)
-    profile_revision = profile['revision']
 project = api('/api/v1/projects', 'POST', {'name': ns + '-verification-billing', 'description': 'Dedicated verification inputs'}, 'billing-project')
 project_id = project['id']
 consumers = []
 for index in (1, 2):
     client_id = ns + '-verification-consumer-' + str(index)
-    accepted = api('/api/v1/admin/clients', 'POST', {'clientId': client_id, 'allowedTenants': [client_id, 'tenant-a', 'tenant-b'], 'allowedProfiles': ['python-data'], 'maxActiveSandboxes': 2, 'defaultClusterId': cluster_id, 'billingProjectId': project_id, 'canDelegateSubject': True, 'enabled': True}, 'consumer-' + str(index))
+    accepted = api('/api/v1/admin/clients', 'POST', {'clientId': client_id, 'allowedTenants': [client_id, 'tenant-a', 'tenant-b'], 'allowedProfiles': ['ubuntu-24.04'], 'maxActiveSandboxes': 2, 'defaultClusterId': cluster_id, 'billingProjectId': project_id, 'canDelegateSubject': True, 'enabled': True}, 'consumer-' + str(index))
     status_url = accepted['statusUrl']
     if not status_url.startswith('/api/v1/projects/operations/'):
         raise ValueError('unexpected client operation owner')
@@ -135,4 +126,4 @@ auth.update({'consumers': consumers, 'billingProjectId': project_id, 'defaultClu
 secret['data']['auth.json'] = base64.b64encode(json.dumps(auth).encode()).decode()
 secret['metadata'].pop('managedFields', None)
 kube('replace', '-f', '-', data=json.dumps(secret).encode())
-print(json.dumps({'stage': stage, 'clusterId': cluster_id, 'billingProjectId': project_id, 'consumerIds': [c['consumerId'] for c in consumers], 'profileRevision': profile_revision}))
+print(json.dumps({'stage': stage, 'clusterId': cluster_id, 'billingProjectId': project_id, 'consumerIds': [c['consumerId'] for c in consumers]}))

@@ -71,7 +71,7 @@ def poll(path, field, done, failed, seconds=180):
         time.sleep(2)
     raise TimeoutError('canary deadline exceeded')
 
-body = {'externalSessionId': 'verification:' + str(uuid.uuid4()), 'profile': auth.get('profile', 'python-data'), 'idleTimeoutSeconds': 300, 'maxLifetimeSeconds': 600}
+body = {'externalSessionId': 'verification:' + str(uuid.uuid4()), 'profile': auth.get('profile', 'ubuntu-24.04'), 'idleTimeoutSeconds': 300, 'maxLifetimeSeconds': 600}
 if auth.get('clusterId'):
     body['clusterId'] = auth['clusterId']
 sandbox = api('/api/v1/sandboxes', 'POST', body)

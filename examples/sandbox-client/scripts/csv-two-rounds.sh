@@ -10,7 +10,7 @@ cleanup() {
 trap cleanup EXIT
 project=()
 if [[ -n "${LABWEAVER_PROJECT_ID:-}" ]]; then project=(--project "$LABWEAVER_PROJECT_ID"); fi
-created=$(lw sandbox create --external-session "csv:$(date +%s)-$$" --profile python-data --wait "${project[@]}")
+created=$(lw sandbox create --external-session "csv:$(date +%s)-$$" --profile ubuntu-24.04 --wait "${project[@]}")
 sandbox=$(jq -er '.sandboxId' <<<"$created")
 jq -e '.status == "ready"' <<<"$created" >/dev/null
 printf 'date,category,value\n2026-01-01,A,2\n2026-01-02,A,\n2026-02-01,B,3\n2026-02-02,A,4\n' >"$work/input.csv"

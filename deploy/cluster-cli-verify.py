@@ -72,7 +72,7 @@ def await_terminal(sandbox, execution, expected):
 result = {'baseUrl': os.environ['LABWEAVER_BASE_URL'], 'scenario': 'two-round-csv-and-execution-lifecycle', 'artifacts': []}
 sandbox = None
 try:
-    created = cli('sandbox', 'create', '--external-session', 'manual-csv:' + str(uuid.uuid4()), '--profile', 'python-data', '--wait')
+    created = cli('sandbox', 'create', '--external-session', 'manual-csv:' + str(uuid.uuid4()), '--profile', 'ubuntu-24.04', '--wait')
     sandbox = created['sandboxId']
     result['sandbox'] = created
     if created['status'] != 'ready' and created.get('resourceId'):

@@ -16,7 +16,7 @@ All commands print JSON (download commands write bytes to a new `--output` file)
 
 ```sh
 lw login
-lw sandbox create --project PROJECT_UUID --external-session ui:UNIQUE_ID --profile python-data --wait
+lw sandbox create --project PROJECT_UUID --external-session ui:UNIQUE_ID --profile ubuntu-24.04 --wait
 lw sandbox list --limit 50
 lw sandbox get SANDBOX_UUID
 lw sandbox renew SANDBOX_UUID --idle 1800
@@ -42,7 +42,7 @@ Use `--idempotency-key KEY` to retain the same mutation key across process retri
 
 ## Sandbox service deployment contract
 
-`LABWEAVER_SANDBOX_CONFIG` points to YAML with `bindAddress,issuer,allowedClientIds,allowedServiceClientIds,resourceServiceClientIds,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,serviceClientId,serviceClientSecretRef,supervisorBase,resourceBase,publicBase,defaultClusterId,pythonDataImageDigest,migrationsRoot`. Secrets are protected file references; all three base URLs use HTTPS. The service requires its `sandbox` migration history to be ready. The digest-pinned `python-data` profile is seeded once; later deployment config never overwrites administrators' immutable revisions. `diskGiB=5` is PVC requested capacity, **not an NFS hard quota**. Shared NFS exhaustion remains a deployment risk.
+`LABWEAVER_SANDBOX_CONFIG` points to YAML with `bindAddress,issuer,allowedClientIds,allowedServiceClientIds,resourceServiceClientIds,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,serviceClientId,serviceClientSecretRef,supervisorBase,resourceBase,publicBase,defaultClusterId,migrationsRoot`. Secrets are protected file references; all three base URLs use HTTPS. The service requires its `sandbox` migration history to be ready. The builtin `ubuntu-24.04` and `ubuntu-24.04-docker` profiles reference builtin catalog images and are seeded once; later deployment config never overwrites administrators' immutable revisions. `diskGiB` is the requested workspace volume capacity.
 
 Public routes are in generated OpenAPI: profile list/create/get/patch, Sandbox list/create/get/delete/renew, executions/list/get/events/cancel, files, artifact publication/list, terminals and `/api/v1/sandboxes/operations/{id}`. Resource owns artifact metadata/download endpoints even when Sandbox is not deployed; Sandbox also exposes delegating reads. Gateway owns `/api/v1/terminals/{id}/connect` and `/connect/terminals/{id}` with a one-time cookie. Actual terminal stdin writes cause Resource's service-authenticated activity callback; attach/resize/ping do not.
 
@@ -54,6 +54,6 @@ GET, file reads and SSE do not refresh idle. Successful file writes, observed ex
 
 ## Transaction tests and cluster verification
 
-`services/sandbox-service/tests/sessions.rs` compiles locally with `cargo test -p sandbox-service --no-run`; behavior runs only in the stage test Job. It uses the existing per-case database helper with `LABWEAVER_TEST_DATABASE_URL` and `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`, never testcontainers or a business database. Signed identity prerequisites are `LABWEAVER_TEST_OIDC_ISSUER`, `LABWEAVER_TEST_ALLOWED_CLIENT_IDS`, `LABWEAVER_TEST_CA_FILE`, and protected `LABWEAVER_TEST_USER_A_TOKEN_FILE`. Consumer quota coverage additionally uses protected `LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE`, `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`, and HTTPS `LABWEAVER_TEST_SUPERVISOR_BASE`. The real verification consumer must permit delegation, allow `python-data`, have an allowed tenant, and set `maxActiveSandboxes=2`.
+`services/sandbox-service/tests/sessions.rs` compiles locally with `cargo test -p sandbox-service --no-run`; behavior runs only in the stage test Job. It uses the existing per-case database helper with `LABWEAVER_TEST_DATABASE_URL` and `LABWEAVER_TEST_DATABASE_TEMPLATE=lw_test_template`, never testcontainers or a business database. Signed identity prerequisites are `LABWEAVER_TEST_OIDC_ISSUER`, `LABWEAVER_TEST_ALLOWED_CLIENT_IDS`, `LABWEAVER_TEST_CA_FILE`, and protected `LABWEAVER_TEST_USER_A_TOKEN_FILE`. Consumer quota coverage additionally uses protected `LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE`, `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`, and HTTPS `LABWEAVER_TEST_SUPERVISOR_BASE`. The real verification consumer must permit delegation, allow `ubuntu-24.04`, have an allowed tenant, and set `maxActiveSandboxes=2`.
 
 These transaction tests cover concurrent single-generation acceptance, exact key replay, profile/deleting conflicts, recreation with previous ID/workspace reset, old-key replay, queued cancellation/operation status, deletion reason, immutable profiles, bounded renewal, read-only inactivity, ordinary-user delegation rejection, and cross-subject consumer limits. Their isolated database fixtures do not claim to verify Kubernetes cleanup. The integrated `cargo xtask cluster test --stage dev --suite sandbox` must separately exercise real Resource/runtime creation, dispatch, recovery, terminal input, TTL cleanup, artifact retention and both CSV rounds. Browser and native pi/model verification remain separate suites.
