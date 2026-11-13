@@ -1,10 +1,10 @@
-//! Per-cluster list/watch projection transport. Like capacity.rs, raw `Api::watch`
-//! exposes EOF instead of silently reconnecting: any loss marks cached objects
-//! unknown, preserving their last observation time, followed by a complete list.
-//! A bounded channel transfers observations to the DB worker; no trait or second
-//! desired-state store is involved. Only explicitly labelled stage objects match.
+//! Project-namespace list/watch projection transport using namespace-scoped RBAC.
+//! Raw watch EOF/failure marks cached observations unknown without losing their
+//! last observation time, then performs a complete list before watching again.
+//! A bounded channel carries observations; no desired spec is periodically applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
@@ -14,6 +14,7 @@ use kube::{Api, Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinSet};
 use uuid::Uuid;
 
 use super::container::{CoreError, ResourceRef, Stage};
@@ -50,9 +51,95 @@ pub struct ProjectionUpdate {
     pub disconnect_reason: Option<String>,
 }
 
+/// Namespace ownership is derived from live locations and immediate provisioning.
+#[derive(Clone)]
+pub struct NamespaceSet {
+    stage: Stage,
+    project_scope: Option<Uuid>,
+    namespaces: BTreeSet<String>,
+    revision: u64,
+}
+impl NamespaceSet {
+    #[must_use]
+    pub fn new(stage: Stage, project_scope: Option<Uuid>) -> Self {
+        Self {
+            stage,
+            project_scope,
+            namespaces: BTreeSet::new(),
+            revision: 0,
+        }
+    }
+    #[must_use]
+    pub fn namespaces(&self) -> &BTreeSet<String> {
+        &self.namespaces
+    }
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn provisioned(&mut self, project: Uuid) -> bool {
+        if self.project_scope.is_some_and(|scope| scope != project) {
+            return false;
+        }
+        let changed = self
+            .namespaces
+            .insert(super::network::namespace_name(self.stage, project));
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        changed
+    }
+    pub fn reconcile(&mut self, projects: impl IntoIterator<Item = Uuid>) -> bool {
+        let next = projects
+            .into_iter()
+            .filter(|project| self.project_scope.is_none_or(|scope| scope == *project))
+            .map(|project| super::network::namespace_name(self.stage, project))
+            .collect();
+        if self.namespaces == next {
+            return false;
+        }
+        self.namespaces = next;
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+    /// Ignore a DB snapshot that began before an immediate provisioning update.
+    pub fn reconcile_snapshot(
+        &mut self,
+        revision: u64,
+        projects: impl IntoIterator<Item = Uuid>,
+    ) -> bool {
+        if revision != self.revision {
+            return false;
+        }
+        self.reconcile(projects)
+    }
+}
+
+struct WatchBackoff {
+    next: Duration,
+}
+impl Default for WatchBackoff {
+    fn default() -> Self {
+        Self {
+            next: Duration::from_millis(100),
+        }
+    }
+}
+impl WatchBackoff {
+    fn reset(&mut self) {
+        self.next = Duration::from_millis(100);
+    }
+    fn failure_delay(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = self.next.saturating_mul(2).min(Duration::from_secs(30));
+        delay
+    }
+}
+
 #[derive(Default)]
 pub struct WatchState {
     pub resource_version: Option<String>,
+    backoff: WatchBackoff,
     pub needs_relist: bool,
     objects: BTreeMap<String, ProjectionUpdate>,
 }
@@ -75,6 +162,7 @@ impl WatchState {
         updates: Vec<ProjectionUpdate>,
         resource_version: String,
     ) -> Vec<ProjectionUpdate> {
+        self.backoff.reset();
         let names: BTreeSet<_> = updates
             .iter()
             .map(|update| update.resource.uid.clone())
@@ -197,15 +285,16 @@ fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
     }
 }
 
-/// One invocation per cluster worker leader. The supplied client belongs only
-/// to that cluster: failure never falls back to local administrator credentials.
+/// One namespace-scoped watcher group per live project, owned by the cluster leader.
+/// Dropping the manager on Lease loss aborts every child watch task.
 pub async fn run_cluster(
     client: Client,
     cluster_id: Uuid,
     stage: Stage,
     sender: mpsc::Sender<ProjectionUpdate>,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
     project_scope: Option<Uuid>,
+    mut namespaces: watch::Receiver<NamespaceSet>,
 ) {
     let mut selector = format!(
         "labweaver.io/stage={},labweaver.io/resource-id",
@@ -216,6 +305,74 @@ pub async fn run_cluster(
         let mut buffer = Uuid::encode_buffer();
         selector.push_str(project.as_hyphenated().encode_lower(&mut buffer));
     }
+    let selector: Arc<str> = selector.into();
+    let mut tasks = JoinSet::new();
+    let mut active: BTreeMap<String, AbortHandle> = BTreeMap::new();
+    loop {
+        if *stop.borrow() || sender.is_closed() {
+            return;
+        }
+        {
+            let desired = namespaces.borrow();
+            active.retain(|namespace, handle| {
+                if desired.namespaces().contains(namespace) {
+                    true
+                } else {
+                    handle.abort();
+                    false
+                }
+            });
+            for namespace in desired.namespaces() {
+                if active.contains_key(namespace) {
+                    continue;
+                }
+                let name = namespace.clone();
+                let selector = Arc::clone(&selector);
+                let client = client.clone();
+                let sender = sender.clone();
+                let stop = stop.clone();
+                let handle = tasks.spawn(async move {
+                    run_namespace(client, cluster_id, &name, &selector, sender, stop).await;
+                    name
+                });
+                active.insert(namespace.clone(), handle);
+            }
+        }
+        tokio::select! {
+            _=stop.changed()=>return,
+            changed=namespaces.changed()=>{if changed.is_err(){return;}},
+            ()=sender.closed()=>return,
+            result=tasks.join_next_with_id(),if !tasks.is_empty()=>{
+                match result {
+                    Some(Ok((id,namespace)))=>{
+                        if active.get(&namespace).is_some_and(|handle|handle.id()==id){active.remove(&namespace);}
+                    },
+                    Some(Err(error))=>{
+                        if let Some(namespace)=active.iter().find(|(_,handle)|handle.id()==error.id()).map(|(namespace,_)|namespace.clone()){
+                            active.remove(&namespace);
+                            tracing::warn!(kind="namespace",namespace,reason="namespace watch task ended unexpectedly");
+                        }
+                    },None=>{},
+                }
+            }
+        }
+    }
+}
+
+struct WatchTarget<'a> {
+    namespace: &'a str,
+    selector: &'a str,
+    version: &'static str,
+    kind: &'static str,
+}
+async fn run_namespace(
+    client: Client,
+    cluster_id: Uuid,
+    namespace: &str,
+    selector: &str,
+    sender: mpsc::Sender<ProjectionUpdate>,
+    stop: watch::Receiver<bool>,
+) {
     futures_util::future::join_all(
         [
             ("apps/v1", "StatefulSet"),
@@ -229,9 +386,12 @@ pub async fn run_cluster(
             run_kind(
                 client.clone(),
                 cluster_id,
-                &selector,
-                version,
-                kind,
+                WatchTarget {
+                    namespace,
+                    selector,
+                    version,
+                    kind,
+                },
                 sender.clone(),
                 stop.clone(),
             )
@@ -313,36 +473,36 @@ async fn watch_session(
 async fn run_kind(
     client: Client,
     cluster_id: Uuid,
-    selector: &str,
-    version: &str,
-    kind: &str,
+    target: WatchTarget<'_>,
     sender: mpsc::Sender<ProjectionUpdate>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let api = Api::all_with(client, &api_resource(version, kind));
+    let api = Api::namespaced_with(
+        client,
+        target.namespace,
+        &api_resource(target.version, target.kind),
+    );
     let mut cache = WatchState::default();
     loop {
         if *stop.borrow() || sender.is_closed() {
             return;
         }
         let result = tokio::select! {
-            _ = stop.changed() => {
-                let _ = publish(&sender,cache.disconnected("observer stopped")).await;
-                return;
+            _=stop.changed()=>{
+                let _=publish(&sender,cache.disconnected("observer stopped")).await;return;
             },
-            result = watch_session(&api,cluster_id,version,kind,selector,&mut cache,&sender) => result,
+            result=watch_session(&api,cluster_id,target.version,target.kind,target.selector,&mut cache,&sender)=>result,
         };
         let reason = match result {
             Ok(()) => "watch disconnected".into(),
             Err(error) => error.to_string(),
         };
+        tracing::warn!(kind=target.kind,namespace=target.namespace,reason=%reason,"Resource projection watch session failed");
         if publish(&sender, cache.disconnected(&reason)).await.is_err() {
             return;
         }
-        tokio::select! {
-            _ = stop.changed() => return,
-            () = tokio::time::sleep(Duration::from_millis(100)) => {},
-        }
+        let delay = cache.backoff.failure_delay();
+        tokio::select! {_=stop.changed()=>return,()=tokio::time::sleep(delay)=>{}}
     }
 }
 
