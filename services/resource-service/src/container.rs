@@ -432,8 +432,9 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                 "spec":{
                     "runtimeClassName":profile.runtime_class(),"nodeSelector":profile.node_selector(),
                     "hostUsers":false,"automountServiceAccountToken":false,"enableServiceLinks":false,
+                    // A Pod user namespace maps only 65536 ids; an unmapped upper gid is EINVAL in runc.
                     "securityContext":{"seccompProfile":{"type":"RuntimeDefault"},
-                        "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 2147483647"}]},
+                        "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 65535"}]},
                     "initContainers":[{"name":"toolbox","image":profile.toolbox_image,
                         "command":[RUNTIME_BINARY,"install-toolbox","/toolbox"],
                         "securityContext":init_security(&["CHOWN","DAC_OVERRIDE","FOWNER"]),
@@ -980,7 +981,7 @@ mod tests {
         assert_eq!(pod["runtimeClassName"], USER_RUNTIME_CLASS);
         assert_eq!(
             pod["securityContext"]["sysctls"][0],
-            json!({"name":"net.ipv4.ping_group_range","value":"0 2147483647"})
+            json!({"name":"net.ipv4.ping_group_range","value":"0 65535"})
         );
         assert_eq!(
             pod["nodeSelector"],
