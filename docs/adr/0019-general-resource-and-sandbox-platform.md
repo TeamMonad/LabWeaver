@@ -12,7 +12,7 @@ PostgreSQL 每环境一个业务库，schema `platform/resource/sandbox/workspac
 
 Agent 协作改用原生 pi `@earendil-works/pi-coding-agent@1.5.2`，平台只提供运行环境、MCP 与扩展；取代 ADR 0007/0017 的 Claude Code 唯一后端与候选审批链。
 
-Sandbox V0 先独立交付（REST、Streamable HTTP MCP、gVisor 容器、持久执行、文件、工件、终端）；其后交付 Workspace、Experiment、VM/镜像/Kueue、附属网络、GPU、Credits 和 Supervisor 运维。
+交付分两次提升到生产，范围与运行时以 [平台交付计划](../plans/labweaver-platform-delivery-plan.md) 为准，隔离方式见 [ADR 0020](0020-runtime-storage-isolation.md)。V0：Sandbox（REST、Streamable HTTP MCP、文件、执行、终端、工件，可选 sudo、rootless/特权 Docker）、命名出网策略与附属网络、KubeVirt VM 与控制台、GPU 三种模式、Kueue 队列任务、镜像目录、用量报表及对应管理和门户页面。V1：账号与组织、资源池与申请、Credits、通知与审计、Workspace 与模板、原生 pi、实验网络、Experiment 教学与评测、多集群目录、Supervisor 运维、监控告警、备份恢复与门户手册。
 
 开发以本地 Git 为真源，不依赖 GitHub Issue/PR/Actions；行为测试在现有三节点集群的 `lw-dev`/`lw-test`，`lw-prod` 只接受同一镜像 digest 提升。
 

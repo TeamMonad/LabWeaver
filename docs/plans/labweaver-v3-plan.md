@@ -1,5 +1,7 @@
 # LabWeaver 通用资源与 Sandbox 平台重构执行计划
 
+> V0/V1 范围与运行时以 [labweaver-platform-delivery-plan.md](labweaver-platform-delivery-plan.md) 为准。
+
 ## Context
 
 将本地基线 `274bdeacb378eba005d4e1f52997b7c4dd7fdf9f` 的 LabWeaver 直接替换为 Rust/Axum + Vue 的通用资源平台，先交付可独立运行的 Sandbox V0，再完成 Workspace、Experiment、原生 pi、VM、网络、GPU、Credits 和 Supervisor 的完整 V1 软件实现。产品接口、页面、配置、镜像说明和参考客户端均不绑定特定学校或上游模型平台；不开发另一个网页聊天产品。保留本地 Git，取消 GitHub Issue/PR/Actions/推送作为工作前提；本机编辑和编译，在现有三节点集群的独立开发、测试、生产 Namespace 运行和验证。首先修复控制面并不可逆清空获准的旧业务层，保留 Kubernetes/网络/存储底座和明确保留的宿主服务；硬件与多集群验收边界见末节。
