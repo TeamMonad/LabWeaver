@@ -120,8 +120,6 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "delivery_interrupted",
     "protocol_failed",
     "image_capability_missing",
-    "privileged_not_authorized",
-    "gpu_privileged_unsupported",
     "gpu_in_use",
     "gpu_mode_fixed",
     "node_admin_elsewhere",

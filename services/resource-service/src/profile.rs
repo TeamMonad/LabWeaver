@@ -3,7 +3,7 @@
 //! endpoint, passes the same checks before an `AuthorizedProfile` exists.
 use crate::{
     Error,
-    container::{AuthorizedProfile, PRIVILEGED_RUNTIME_CLASS, USER_RUNTIME_CLASS},
+    container::{AuthorizedProfile, USER_RUNTIME_CLASS},
     network::ProjectLimits,
     settings::Platform,
 };
@@ -108,13 +108,6 @@ pub fn valid_quantity(value: &str, memory: bool) -> bool {
     !digits.is_empty() && !digits.starts_with('0') && allowed.contains(&suffix)
 }
 #[must_use]
-pub const fn runtime_class(mode: DockerMode) -> &'static str {
-    match mode {
-        DockerMode::Privileged => PRIVILEGED_RUNTIME_CLASS,
-        DockerMode::None | DockerMode::Rootless => USER_RUNTIME_CLASS,
-    }
-}
-#[must_use]
 pub const fn gpu_resource(mode: GpuShareMode) -> &'static str {
     match mode {
         GpuShareMode::Exclusive => "nvidia.com/gpu",
@@ -123,7 +116,7 @@ pub const fn gpu_resource(mode: GpuShareMode) -> &'static str {
 }
 
 /// Pure checks independent of the cluster. `project` is absent for global
-/// (sandbox) profiles; privileged authorization is then enforced at create time.
+/// (sandbox) profiles.
 pub fn check_profile(
     profile: &ContainerProfile,
     project: Option<(Uuid, &ProjectLimits)>,
@@ -144,13 +137,14 @@ pub fn check_profile(
             "profile name, quantities, disk, timeout, policy or node group is invalid",
         ));
     }
+    // A privileged Pod in a user namespace gets no cgroup namespace (containerd 2.4),
+    // so nested `docker run` cannot create cgroups; no project authorization changes that.
+    if profile.docker_mode == DockerMode::Privileged {
+        return Err(Error::capability(
+            "Privileged Docker is unavailable on this platform: privileged Pods in a user namespace cannot create container cgroups. Use a VM for workloads that need privileges.",
+        ));
+    }
     if let Some(gpu) = profile.gpu {
-        if profile.docker_mode == DockerMode::Privileged {
-            return Err(Error::unprocessable(
-                "gpu_privileged_unsupported",
-                "GPU cannot be combined with privileged Docker",
-            ));
-        }
         let valid = match gpu.mode {
             GpuShareMode::Exclusive => (1..=8).contains(&gpu.count),
             GpuShareMode::TimeSlice => gpu.count == 1,
@@ -160,15 +154,6 @@ pub fn check_profile(
                 "GPU count must be 1..8 (exclusive) or exactly 1 (time slice)",
             ));
         }
-    }
-    if profile.docker_mode == DockerMode::Privileged
-        && project.is_some_and(|(_, limits)| !limits.privileged_containers)
-    {
-        return Err(Error::new(
-            StatusCode::FORBIDDEN,
-            "privileged_not_authorized",
-            "Project is not authorized for privileged containers",
-        ));
     }
     let image = image
         .filter(|i| {
@@ -334,7 +319,7 @@ pub async fn authorize(
         .ok_or_else(|| Error::unprocessable("invalid_argument", "Egress policy does not exist"))?;
     let classes: kube::Api<k8s_openapi::api::node::v1::RuntimeClass> = kube::Api::all(kube.clone());
     let selector = classes
-        .get_opt(runtime_class(profile.docker_mode))
+        .get_opt(USER_RUNTIME_CLASS)
         .await
         .map_err(crate::container::CoreError::from)?
         .ok_or_else(|| {
@@ -437,29 +422,35 @@ mod tests {
         let denied = limits(false);
         let allowed = limits(true);
         assert!(check_profile(&profile(), Some((project, &denied)), Some(&ok)).is_ok());
-        let mut privileged = profile();
-        privileged.docker_mode = DockerMode::Privileged;
+        for project_limits in [&denied, &allowed] {
+            let mut privileged = profile();
+            privileged.docker_mode = DockerMode::Privileged;
+            assert_eq!(
+                code(check_profile(
+                    &privileged,
+                    Some((project, project_limits)),
+                    Some(&ok)
+                )),
+                (409, "capability_unavailable".into())
+            );
+            privileged.gpu = Some(GpuRequest {
+                mode: GpuShareMode::Exclusive,
+                count: 1,
+            });
+            assert_eq!(
+                code(check_profile(
+                    &privileged,
+                    Some((project, project_limits)),
+                    Some(&ok)
+                )),
+                (409, "capability_unavailable".into())
+            );
+        }
+        let mut global_privileged = profile();
+        global_privileged.docker_mode = DockerMode::Privileged;
         assert_eq!(
-            code(check_profile(
-                &privileged,
-                Some((project, &denied)),
-                Some(&ok)
-            )),
-            (403, "privileged_not_authorized".into())
-        );
-        assert!(check_profile(&privileged, Some((project, &allowed)), Some(&ok)).is_ok());
-        let mut gpu_privileged = privileged.clone();
-        gpu_privileged.gpu = Some(GpuRequest {
-            mode: GpuShareMode::Exclusive,
-            count: 1,
-        });
-        assert_eq!(
-            code(check_profile(
-                &gpu_privileged,
-                Some((project, &allowed)),
-                Some(&ok)
-            )),
-            (422, "gpu_privileged_unsupported".into())
+            code(check_profile(&global_privileged, None, Some(&ok))),
+            (409, "capability_unavailable".into())
         );
         let no_sudo = image(CapabilityState::Unavailable, CapabilityState::Ok);
         let mut sudo = profile();

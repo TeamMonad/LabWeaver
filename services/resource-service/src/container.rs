@@ -24,7 +24,6 @@ pub const SPEC_MANAGER: &str = "labweaver-resource-spec";
 /// Toolbox entrypoint; user images need not ship `lw-runtime` on their PATH.
 pub const RUNTIME_BINARY: &str = "/opt/labweaver/bin/lw-runtime";
 pub const USER_RUNTIME_CLASS: &str = "labweaver-user";
-pub const PRIVILEGED_RUNTIME_CLASS: &str = "labweaver-privileged";
 const NESTED_SECCOMP: &str = "labweaver/user-nested.json";
 const NESTED_APPARMOR: &str = "labweaver-user-nested";
 const ENV_FILE_KEY: &str = "env.json";
@@ -112,10 +111,7 @@ pub struct AuthorizedProfile {
 impl AuthorizedProfile {
     #[must_use]
     pub const fn runtime_class(&self) -> &'static str {
-        match self.docker_mode {
-            DockerMode::Privileged => PRIVILEGED_RUNTIME_CLASS,
-            DockerMode::None | DockerMode::Rootless => USER_RUNTIME_CLASS,
-        }
+        USER_RUNTIME_CLASS
     }
     pub fn validate(&self) -> Result<(), CoreError> {
         if self.runtime_node_selector.is_empty() {
@@ -136,12 +132,11 @@ impl AuthorizedProfile {
                 "profile requires resources, storage, policy and digest-pinned images",
             ));
         }
+        // Privileged Pods in a user namespace get no cgroup namespace; never rendered.
+        if self.docker_mode == DockerMode::Privileged {
+            return Err(CoreError::Invalid("privileged Docker is unavailable"));
+        }
         if let Some(gpu) = self.gpu {
-            if self.docker_mode == DockerMode::Privileged {
-                return Err(CoreError::Invalid(
-                    "GPU with privileged Docker is unsupported",
-                ));
-            }
             if gpu.count == 0 || (gpu.mode == GpuShareMode::TimeSlice && gpu.count != 1) {
                 return Err(CoreError::Invalid("invalid GPU count for its sharing mode"));
             }
@@ -343,7 +338,8 @@ fn init_resources() -> Value {
 fn runtime_security(profile: &AuthorizedProfile) -> Value {
     let mut security = json!({"runAsUser":0,"runAsGroup":0,"runAsNonRoot":false});
     match profile.docker_mode {
-        DockerMode::None => {
+        // `validate` refuses privileged Docker before any rendering.
+        DockerMode::None | DockerMode::Privileged => {
             let (escalate, add): (bool, &[&str]) = if profile.sudo {
                 (true, &SUDO_CAPABILITIES)
             } else {
@@ -364,10 +360,6 @@ fn runtime_security(profile: &AuthorizedProfile) -> Value {
                 json!({"type":"Localhost","localhostProfile":NESTED_SECCOMP});
             security["appArmorProfile"] =
                 json!({"type":"Localhost","localhostProfile":NESTED_APPARMOR});
-        }
-        DockerMode::Privileged => {
-            security["privileged"] = json!(true);
-            security["allowPrivilegeEscalation"] = json!(true);
         }
     }
     security
@@ -1111,19 +1103,6 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn privileged_mode_uses_privileged_class_inside_userns() -> Result<(), CoreError> {
-        let plan = with(|p| p.docker_mode = DockerMode::Privileged);
-        let object = render_container(&plan)?;
-        let pod = &object.data["spec"]["template"]["spec"];
-        assert_eq!(pod["runtimeClassName"], PRIVILEGED_RUNTIME_CLASS);
-        assert_eq!(pod["hostUsers"], false);
-        let security = &pod["containers"][0]["securityContext"];
-        assert_eq!(security["privileged"], true);
-        assert_eq!(security["allowPrivilegeEscalation"], true);
-        assert!(security.get("procMount").is_none());
-        Ok(())
-    }
-    #[test]
     fn gpu_and_node_group_placement() -> Result<(), CoreError> {
         let exclusive = with(|p| {
             p.gpu = Some(GpuRequest {
@@ -1161,14 +1140,8 @@ mod tests {
                 .get("labweaver.io/egress-direct")
                 .is_none()
         );
-        let invalid = with(|p| {
-            p.docker_mode = DockerMode::Privileged;
-            p.gpu = Some(GpuRequest {
-                mode: GpuShareMode::Exclusive,
-                count: 1,
-            });
-        });
-        assert!(render_container(&invalid).is_err());
+        let privileged = with(|p| p.docker_mode = DockerMode::Privileged);
+        assert!(render_container(&privileged).is_err());
         let multi_slice = with(|p| {
             p.gpu = Some(GpuRequest {
                 mode: GpuShareMode::TimeSlice,
@@ -1201,7 +1174,7 @@ mod tests {
                 pod["containers"][0]["securityContext"]["procMount"] = json!("Unmasked");
             }),
             ("runtimeClass", |pod| {
-                pod["runtimeClassName"] = json!(PRIVILEGED_RUNTIME_CLASS);
+                pod["runtimeClassName"] = json!("labweaver-privileged");
             }),
             ("seccomp", |pod| {
                 pod["containers"][0]["securityContext"]["seccompProfile"] =
