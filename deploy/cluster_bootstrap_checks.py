@@ -156,7 +156,9 @@ def platform_probes(kubectl, get, apply, ns, image):
             apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {
                 'runtimeClassName': 'labweaver-user', 'hostUsers': False, 'automountServiceAccountToken': False, 'restartPolicy': 'Never', 'activeDeadlineSeconds': 180,
                 'nodeSelector': {'kubernetes.io/hostname': node},
-                'securityContext': {'seccompProfile': {'type': 'Localhost', 'localhostProfile': 'labweaver/user-nested.json'}, 'appArmorProfile': {'type': 'Localhost', 'localhostProfile': 'labweaver-user-nested'}},
+                # Nested unshare runs as uid 1000 like the sandbox user and rootless dockerd:
+                # mapping the parent's uid 0 needs CAP_SETFCAP (Linux >= 5.12), which is dropped.
+                'securityContext': {'runAsUser': 1000, 'runAsGroup': 1000, 'runAsNonRoot': True, 'seccompProfile': {'type': 'Localhost', 'localhostProfile': 'labweaver/user-nested.json'}, 'appArmorProfile': {'type': 'Localhost', 'localhostProfile': 'labweaver-user-nested'}},
                 'containers': [{'name': 'probe', 'image': image, 'command': ['sh', '-c', 'cat /proc/self/uid_map; cat /proc/self/attr/current; unshare -U -r id -u'], 'securityContext': restricted, 'resources': limits}]}})
             kubectl('-n', ns, 'wait', 'pod/' + name, '--for=jsonpath={.status.phase}=Succeeded', '--timeout=3m')
             lines = kubectl('-n', ns, 'logs', name).decode().splitlines()
