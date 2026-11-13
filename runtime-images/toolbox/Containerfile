@@ -1,0 +1,80 @@
+# Files-only LabWeaver toolbox: static musl lw-runtime, bash, tmux and terminfo under
+# /opt/labweaver. An init container copies it into an emptyDir with
+# `/opt/labweaver/bin/lw-runtime install-toolbox /toolbox`.
+# Build from the repository root; every ARG comes from deploy/versions.lock.yml via xtask.
+ARG TOOLBOX_BUILDER
+
+FROM ${TOOLBOX_BUILDER} AS native
+ARG BASH_URL
+ARG BASH_SHA256
+ARG NCURSES_URL
+ARG NCURSES_SHA256
+ARG LIBEVENT_URL
+ARG LIBEVENT_SHA256
+ARG TMUX_URL
+ARG TMUX_SHA256
+RUN apk add --no-cache curl make gcc musl-dev pkgconf bison file
+# Sources are verified by the locked SHA256 before extraction.
+RUN set -eu; \
+    for spec in "bash ${BASH_URL} ${BASH_SHA256}" "ncurses ${NCURSES_URL} ${NCURSES_SHA256}" \
+                "libevent ${LIBEVENT_URL} ${LIBEVENT_SHA256}" "tmux ${TMUX_URL} ${TMUX_SHA256}"; do \
+      set -- $spec; test -n "${2:-}" && test -n "${3:-}"; \
+      mkdir -p "/src/$1"; curl -fsSL --retry 3 -o "/src/$1.tar.gz" "$2"; \
+      echo "$3  /src/$1.tar.gz" | sha256sum -c -; \
+      tar -xzf "/src/$1.tar.gz" -C "/src/$1" --strip-components=1; \
+    done
+RUN cd /src/ncurses \
+    && ./configure --prefix=/deps --enable-overwrite --disable-widec --without-shared \
+       --without-cxx --without-cxx-binding --without-ada --without-manpages --without-tests \
+       --without-debug --disable-db-install --enable-pc-files --with-pkg-config-libdir=/deps/lib/pkgconfig \
+       --with-default-terminfo-dir=/opt/labweaver/share/terminfo \
+       --with-terminfo-dirs=/opt/labweaver/share/terminfo \
+    && make -j"$(nproc)" && make install \
+    && mkdir -p /out/opt/labweaver/share/terminfo \
+    && /deps/bin/tic -x -o /out/opt/labweaver/share/terminfo \
+       -e xterm-256color,screen,screen-256color,tmux,tmux-256color misc/terminfo.src \
+    && test -f /out/opt/labweaver/share/terminfo/x/xterm-256color
+RUN cd /src/libevent \
+    && ./configure --prefix=/deps --disable-shared --enable-static --disable-openssl \
+       --disable-samples --disable-libevent-regress --disable-debug-mode \
+    && make -j"$(nproc)" && make install
+RUN cd /src/tmux \
+    && PKG_CONFIG_PATH=/deps/lib/pkgconfig ./configure --prefix=/opt/labweaver --enable-static \
+       CPPFLAGS="-I/deps/include" LDFLAGS="-L/deps/lib" \
+    && make -j"$(nproc)" \
+    && install -D -m 0755 tmux /out/opt/labweaver/bin/tmux
+RUN cd /src/bash \
+    && ./configure --prefix=/opt/labweaver --enable-static-link --without-bash-malloc \
+       --with-curses --disable-nls CFLAGS="-O2 -std=gnu17" CPPFLAGS="-I/deps/include" LDFLAGS="-L/deps/lib" \
+    && make -j"$(nproc)" \
+    && install -D -m 0755 bash /out/opt/labweaver/bin/bash
+RUN for binary in bash tmux; do \
+      file "/out/opt/labweaver/bin/$binary" | grep -q 'statically linked' || { file "/out/opt/labweaver/bin/$binary"; exit 1; }; \
+    done \
+    && /out/opt/labweaver/bin/bash --version | head -1 && /out/opt/labweaver/bin/tmux -V
+
+FROM ${TOOLBOX_BUILDER} AS runtime
+# The installed fixed toolchain; do not download the workspace's host-only components.
+ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN apk add --no-cache musl-dev git file
+WORKDIR /build
+# The root workspace lock is the sole Rust dependency version source.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo ./.cargo
+COPY access-gateway ./access-gateway
+COPY crates ./crates
+COPY services ./services
+COPY vendor ./vendor
+COPY xtask ./xtask
+COPY runtime-images ./runtime-images
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked -p sandbox-runtime --target x86_64-unknown-linux-musl \
+    && install -D -m 0755 target/x86_64-unknown-linux-musl/release/lw-runtime /out/opt/labweaver/bin/lw-runtime \
+    && file /out/opt/labweaver/bin/lw-runtime | grep -q 'static' \
+    && ! readelf -l /out/opt/labweaver/bin/lw-runtime 2>/dev/null | grep -q INTERP
+
+FROM scratch
+COPY --from=native /out/ /
+COPY --from=runtime /out/ /

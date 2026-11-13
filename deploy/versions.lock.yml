@@ -18,6 +18,39 @@ platform_images:
     web_runtime: docker.io/nginxinc/nginx-unprivileged:1.29.5-alpine@sha256:42a7d7f2ee23e9f5a1dcdf3647ba5c585bbd18f79e79cd817e70e8cd61c55779
     gateway_builder: docker.io/library/rust:1.97.1-alpine3.21@sha256:7bae7c67364dad5ebbd4060923b34d734fbed66d7c1cf3af72aa2f062af93eb6
     gateway_runtime: docker.io/library/alpine:3.21@sha256:48b0309ca019d89d40f670aa1bc06e426dc0931948452e8491e3d65087abc07d
+# Static toolbox sources built by runtime-images/toolbox/Containerfile (SHA256 verified).
+runtime_toolbox:
+  builder: docker.io/library/rust:1.97.1-alpine3.21@sha256:7bae7c67364dad5ebbd4060923b34d734fbed66d7c1cf3af72aa2f062af93eb6
+  bash:
+    version: 5.2.37
+    url: https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz
+    sha256: 9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
+  ncurses:
+    version: "6.5"
+    url: https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz
+    sha256: 136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6
+  libevent:
+    version: 2.1.12-stable
+    url: https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz
+    sha256: 92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
+  tmux:
+    version: 3.5a
+    url: https://github.com/tmux/tmux/releases/download/3.5a/tmux-3.5a.tar.gz
+    sha256: 16216bd0877170dfcc64157085ba9013610b12b082548c7c9542cc0103198951
+# Workload base images (runtime-images/*). The Docker apt repository is not snapshotted,
+# so every package version is pinned explicitly and the signing key by SHA256.
+runtime_images:
+  ubuntu_base: docker.io/library/ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+  ubuntu_snapshot: 20261110T000000Z
+  cuda_devel: docker.io/nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
+  cuda_runtime: docker.io/nvidia/cuda:12.9.1-runtime-ubuntu24.04@sha256:1287141d283b8f06f45681b56a48a85791398c615888b1f96bfb9fc981392d98
+  docker_apt:
+    repository: https://download.docker.com/linux/ubuntu
+    key_sha256: 1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
+    docker_ce: 5:29.9.3-1~ubuntu.24.04~noble
+    containerd_io: 2.4.2-4~ubuntu.24.04~noble
+    compose_plugin: 5.7.1-1~ubuntu.24.04~noble
+    buildx_plugin: 0.39.0-1~ubuntu.24.04~noble
 oj_cpp17:
   toolchain_profile: cpp17-approved-v1
   base_runtime: cgr.dev/chainguard/gcc-glibc@sha256:8c43994421c12e300ea5d227c774822e5d7aa45feaeb8e5721f4b5023d7ebfc5
