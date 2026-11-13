@@ -1,0 +1,54 @@
+//! CLI SSH tunnels: Bearer-only WS relay authorized by a one-use Resource ticket.
+use crate::{Error, State as App, browser, relay, store};
+use axum::{
+    extract::{Path, State, WebSocketUpgrade},
+    http::{HeaderMap, Method, header},
+    response::Response,
+};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// `GET /connect/tunnels/{id}`: requires `Authorization: Bearer` (audience
+/// `labweaver-api`) and `X-Labweaver-Tunnel-Ticket`; browser sessions are refused.
+/// Resource consumes the ticket when the stream opens, so no prior authorize call.
+pub async fn connect(
+    State(app): State<Arc<App>>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    if headers.contains_key(header::COOKIE) || !headers.contains_key(header::AUTHORIZATION) {
+        return Err(Error::unauthenticated());
+    }
+    let mut tickets = headers.get_all(relay::TUNNEL_TICKET).iter();
+    let ticket = match (tickets.next(), tickets.next()) {
+        (Some(ticket), None) if !ticket.is_empty() => ticket.clone(),
+        _ => return Err(Error::unauthenticated()),
+    };
+    let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
+    let context = store::TicketCredentials::new(identity.token.clone(), &headers)?.headers()?;
+    let reauthenticate = browser::bearer(&identity.token)?;
+    let upstream = relay::open_upstream(
+        &app,
+        relay::Kind::Tunnel,
+        id,
+        &identity.caller,
+        &context,
+        Some(ticket),
+    )
+    .await?;
+    let binding = relay::Binding {
+        identity,
+        reauthenticate,
+        session_id: None,
+        context,
+    };
+    Ok(relay::upgrade(
+        app,
+        relay::Kind::Tunnel,
+        id,
+        ws,
+        binding,
+        upstream,
+    ))
+}

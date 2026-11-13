@@ -2,9 +2,12 @@
 #![allow(clippy::missing_errors_doc, missing_docs)]
 pub mod browser;
 pub mod config;
+pub mod console;
 pub mod proxy;
+pub mod relay;
 pub mod store;
 pub mod terminal;
+pub mod tunnel;
 
 use auth::{KeyRing, OidcProvider, ServiceTokenClient, caller::CallerTokenVerifier};
 use axum::{
@@ -70,6 +73,9 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/v1/auth/csrf", get(browser::csrf))
         .route("/api/v1/terminals/{id}/connect", post(terminal::handoff))
         .route("/connect/terminals/{id}", get(terminal::connect))
+        .route("/api/v1/consoles/{id}/connect", post(console::handoff))
+        .route("/connect/consoles/{id}", get(console::connect))
+        .route("/connect/tunnels/{id}", get(tunnel::connect))
         .fallback(proxy::forward)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

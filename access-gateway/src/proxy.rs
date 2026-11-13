@@ -37,6 +37,7 @@ pub fn strip_credentials(headers: &mut HeaderMap) {
     for name in [
         "authorization",
         "x-labweaver-caller-token",
+        crate::relay::TUNNEL_TICKET,
         "cookie",
         "x-csrf-token",
         "host",

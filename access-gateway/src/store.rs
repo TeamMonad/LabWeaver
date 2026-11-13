@@ -200,7 +200,7 @@ impl TicketCredentials {
 pub async fn issue_ticket(
     pool: &PgPool,
     keys: &KeyRing,
-    terminal: Uuid,
+    endpoint: Uuid,
     session: Option<Uuid>,
     issuer: &str,
     subject: &str,
@@ -211,7 +211,7 @@ pub async fn issue_ticket(
     let secret = random()?;
     let encrypted = encrypt(keys, id, credentials)?;
     sqlx::query("INSERT INTO access.endpoint_handoffs(id,session_id,endpoint_id,secret_sha256,expires_at,issuer,subject_id,client_id,encrypted_caller,encryption_key_id) VALUES($1,$2,$3,$4,now()+interval '30 seconds',$5,$6,$7,$8,$9)")
-        .bind(id).bind(session).bind(terminal).bind(digest(&secret)).bind(issuer).bind(subject).bind(client).bind(encrypted.payload).bind(encrypted.key_id).execute(pool).await?;
+        .bind(id).bind(session).bind(endpoint).bind(digest(&secret)).bind(issuer).bind(subject).bind(client).bind(encrypted.payload).bind(encrypted.key_id).execute(pool).await?;
     Ok(secret)
 }
 pub struct Ticket {
@@ -224,11 +224,11 @@ pub struct Ticket {
 pub async fn consume_ticket(
     pool: &PgPool,
     keys: &KeyRing,
-    terminal: Uuid,
+    endpoint: Uuid,
     secret: &str,
 ) -> Result<Ticket, Error> {
     let row=sqlx::query("UPDATE access.endpoint_handoffs SET consumed_at=now() WHERE endpoint_id=$1 AND secret_sha256=$2 AND expires_at>now() AND consumed_at IS NULL RETURNING id,encrypted_caller,encryption_key_id,session_id,issuer,subject_id,client_id")
-        .bind(terminal).bind(digest(secret)).fetch_optional(pool).await?.ok_or_else(Error::unauthenticated)?;
+        .bind(endpoint).bind(digest(secret)).fetch_optional(pool).await?.ok_or_else(Error::unauthenticated)?;
     Ok(Ticket {
         credentials: decrypt(
             keys,

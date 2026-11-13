@@ -22,11 +22,23 @@ fn token(name: &str) -> TestResult<String> {
         .to_owned())
 }
 async fn fixture(pool: sqlx::PgPool) -> TestResult<Arc<State>> {
-    let config: Config = serde_yaml::from_slice(&std::fs::read(std::env::var(
+    fixture_with(pool, &[], |_| Ok(())).await
+}
+/// `extra_ca` is trusted in addition to the stage CA, for an owning service replaced
+/// only at its HTTPS boundary; `configure` adjusts routes before validation.
+async fn fixture_with(
+    pool: sqlx::PgPool,
+    extra_ca: &[u8],
+    configure: impl FnOnce(&mut Config) -> TestResult,
+) -> TestResult<Arc<State>> {
+    let mut config: Config = serde_yaml::from_slice(&std::fs::read(std::env::var(
         "LABWEAVER_TEST_GATEWAY_CONFIG",
     )?)?)?;
+    configure(&mut config)?;
     config.validate().map_err(|e| e.to_string())?;
-    let ca = std::fs::read(&config.ca_secret_ref)?;
+    let mut ca = std::fs::read(&config.ca_secret_ref)?;
+    ca.push(b'\n');
+    ca.extend_from_slice(extra_ca);
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let callers = CallerTokenVerifier::discover(
         &ServiceAuthConfig::new(
@@ -307,3 +319,4 @@ async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() ->
 }
 
 mod oidc_navigation;
+mod relays;
