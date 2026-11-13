@@ -23,8 +23,81 @@ const COMPONENTS: &[&str] = &[
     "test-runner",
     "web-test-runner",
     "migration",
-    "python-data",
+    // Runtime images, in dependency order: ubuntu-24.04-docker builds FROM ubuntu-24.04.
+    "toolbox",
+    "ubuntu-24.04",
+    "ubuntu-24.04-docker",
+    "cuda-check",
+    "task-io",
 ];
+
+/// Containerfile path plus its locked `--build-arg` pairs.
+type RuntimeBuild = (String, Vec<(&'static str, String)>);
+
+/// Containerfile and locked build args for `runtime-images/*` components; `None` for
+/// components built from `containers/Containerfile.cluster`.
+fn runtime_image(
+    component: &str,
+    versions: &serde_yaml::Value,
+    images: &BTreeMap<String, String>,
+) -> Result<Option<RuntimeBuild>, AppError> {
+    let lock = |path: &[&str]| locked(versions, path).map(str::to_owned);
+    let toolbox = |name: &str, field: &str| lock(&["runtime_toolbox", name, field]);
+    let docker = |field: &str| lock(&["runtime_images", "docker_apt", field]);
+    let args = match component {
+        "toolbox" => vec![
+            ("TOOLBOX_BUILDER", lock(&["runtime_toolbox", "builder"])?),
+            ("BASH_URL", toolbox("bash", "url")?),
+            ("BASH_SHA256", toolbox("bash", "sha256")?),
+            ("NCURSES_URL", toolbox("ncurses", "url")?),
+            ("NCURSES_SHA256", toolbox("ncurses", "sha256")?),
+            ("LIBEVENT_URL", toolbox("libevent", "url")?),
+            ("LIBEVENT_SHA256", toolbox("libevent", "sha256")?),
+            ("TMUX_URL", toolbox("tmux", "url")?),
+            ("TMUX_SHA256", toolbox("tmux", "sha256")?),
+        ],
+        "ubuntu-24.04" => vec![
+            ("UBUNTU_BASE", lock(&["runtime_images", "ubuntu_base"])?),
+            (
+                "UBUNTU_SNAPSHOT",
+                lock(&["runtime_images", "ubuntu_snapshot"])?,
+            ),
+        ],
+        "ubuntu-24.04-docker" => vec![
+            (
+                "BASE",
+                images.get("ubuntu-24.04").cloned().ok_or_else(|| {
+                    invalid("ubuntu-24.04 must be built before ubuntu-24.04-docker")
+                })?,
+            ),
+            ("DOCKER_APT_REPOSITORY", docker("repository")?),
+            ("DOCKER_APT_KEY_SHA256", docker("key_sha256")?),
+            ("DOCKER_CE_VERSION", docker("docker_ce")?),
+            ("CONTAINERD_IO_VERSION", docker("containerd_io")?),
+            ("COMPOSE_PLUGIN_VERSION", docker("compose_plugin")?),
+            ("BUILDX_PLUGIN_VERSION", docker("buildx_plugin")?),
+        ],
+        "cuda-check" => vec![
+            ("CUDA_DEVEL", lock(&["runtime_images", "cuda_devel"])?),
+            ("CUDA_RUNTIME", lock(&["runtime_images", "cuda_runtime"])?),
+        ],
+        "task-io" => vec![
+            (
+                "TASK_IO_BUILDER",
+                lock(&["platform_images", "bases", "gateway_builder"])?,
+            ),
+            (
+                "TASK_IO_RUNTIME",
+                lock(&["platform_images", "bases", "gateway_runtime"])?,
+            ),
+        ],
+        _ => return Ok(None),
+    };
+    Ok(Some((
+        format!("runtime-images/{component}/Containerfile"),
+        args,
+    )))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -426,11 +499,12 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
             let metadata = state_dir(root, stage).join(format!("{component}-build.json"));
             let tag = format!("{REGISTRY}/labweaver/{component}:{commit}-{epoch}");
             let mut c = command(root, "docker");
-            let dockerfile = if *component == "python-data" {
-                "runtime-images/python-data/Containerfile"
-            } else {
-                "containers/Containerfile.cluster"
-            };
+            let runtime = runtime_image(component, &versions, &images)?;
+            let dockerfile = runtime
+                .as_ref()
+                .map_or("containers/Containerfile.cluster", |(file, _)| {
+                    file.as_str()
+                });
             c.args([
                 "buildx",
                 "build",
@@ -446,38 +520,42 @@ fn build(root: &Path, stage: Stage, features: Features, services_only: bool) -> 
                 "--metadata-file",
             ])
             .arg(&metadata);
-            if *component != "python-data" {
+            if let Some((_, args)) = &runtime {
+                for (name, value) in args {
+                    c.args(["--build-arg", &format!("{name}={value}")]);
+                }
+            } else {
                 c.args(["--target", target]);
-            }
-            for (name, value) in [
-                (
-                    "RUST_BUILDER",
-                    locked(&versions, &["platform_images", "bases", "rust_builder"])?,
-                ),
-                (
-                    "RUST_RUNTIME",
-                    locked(&versions, &["platform_images", "bases", "rust_runtime"])?,
-                ),
-                (
-                    "NODE_BUILDER",
-                    locked(&versions, &["platform_images", "bases", "node_builder"])?,
-                ),
-                (
-                    "WEB_RUNTIME",
-                    locked(&versions, &["platform_images", "bases", "web_runtime"])?,
-                ),
-                (
-                    "PLAYWRIGHT",
-                    locked(&versions, &["cluster_tooling", "playwright", "image"])?,
-                ),
-                (
-                    "PNPM_VERSION",
-                    locked(&versions, &["platform_images", "pnpm"])?,
-                ),
-                ("SERVICE", component),
-                ("SOURCE_COMMIT", &commit),
-            ] {
-                c.args(["--build-arg", &format!("{name}={value}")]);
+                for (name, value) in [
+                    (
+                        "RUST_BUILDER",
+                        locked(&versions, &["platform_images", "bases", "rust_builder"])?,
+                    ),
+                    (
+                        "RUST_RUNTIME",
+                        locked(&versions, &["platform_images", "bases", "rust_runtime"])?,
+                    ),
+                    (
+                        "NODE_BUILDER",
+                        locked(&versions, &["platform_images", "bases", "node_builder"])?,
+                    ),
+                    (
+                        "WEB_RUNTIME",
+                        locked(&versions, &["platform_images", "bases", "web_runtime"])?,
+                    ),
+                    (
+                        "PLAYWRIGHT",
+                        locked(&versions, &["cluster_tooling", "playwright", "image"])?,
+                    ),
+                    (
+                        "PNPM_VERSION",
+                        locked(&versions, &["platform_images", "pnpm"])?,
+                    ),
+                    ("SERVICE", component),
+                    ("SOURCE_COMMIT", &commit),
+                ] {
+                    c.args(["--build-arg", &format!("{name}={value}")]);
+                }
             }
             for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
                 if let Ok(value) = std::env::var(name) {
