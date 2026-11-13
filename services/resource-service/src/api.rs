@@ -1,7 +1,7 @@
 //! Axum Resource API. Mutations persist intent before native side effects.
 use crate::{
     Error,
-    container::{self, AuthorizedMount, AuthorizedProfile, ContainerPlan, ContainerSpec},
+    container::{self, AuthorizedMount, ContainerPlan, ContainerSpec},
     data,
     identity::{Actor, Identity},
     now,
@@ -20,7 +20,7 @@ use contracts::resource::{
     CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource, Execution,
     ExecutionState, ListQuery, OperationStatus, OutputPreview, OwnerService, Page, Resource,
     ResourceKind, ResourceListQuery, ResourceManifest, ResourceOperation, ResourceStatus,
-    UpdateResource, VolumeResourceSpec,
+    UpdateResource, VolumeBacking, VolumeResourceSpec,
 };
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
@@ -33,8 +33,7 @@ pub struct ApiState {
     pub store: Store,
     pub identity: Identity,
     pub worker: Worker,
-    pub default_profile: AuthorizedProfile,
-    pub volume_storage_class: String,
+    pub platform: crate::settings::Platform,
     pub prometheus: url::Url,
     pub artifact_prefix: String,
     pub gateway_clients: std::collections::BTreeSet<String>,
@@ -294,58 +293,16 @@ async fn create(
         ));
     }
     let id = Uuid::now_v7();
-    let (plan, expiry) = if body.kind == ResourceKind::Container {
+    let (plan, expiry, storage) = if body.kind == ResourceKind::Container {
         let spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
-        let mut profile = s.default_profile.clone();
-        if let Some(snapshot) = spec.profile {
-            if body.owner.owner_service == OwnerService::Project {
-                return Err(Error::forbidden());
-            }
-            profile.name = snapshot.name;
-            profile.image_digest = snapshot.image_digest;
-            profile.cpu = snapshot.cpu;
-            profile.memory = snapshot.memory;
-            profile.disk_gib = snapshot.disk_gib;
-            profile.runtime_class = snapshot.runtime_class;
-            profile.max_timeout_seconds = snapshot.max_timeout_seconds;
-            profile.egress_extra = snapshot
-                .egress_extra
-                .into_iter()
-                .map(|e| {
-                    Ok(crate::network::EgressEndpoint {
-                        address: e.cidr.parse().map_err(|_| {
-                            Error::invalid("Egress exception must be one IP address")
-                        })?,
-                        port: e.port,
-                    })
-                })
-                .collect::<Result<_, Error>>()?;
-        }
-        let classes: kube::Api<k8s_openapi::api::node::v1::RuntimeClass> =
-            kube::Api::all(s.worker.kube.clone());
-        let class = classes
-            .get_opt(&profile.runtime_class)
-            .await
-            .map_err(container::CoreError::from)?
-            .ok_or_else(|| {
-                Error::new(
-                    StatusCode::CONFLICT,
-                    "capability_unavailable",
-                    "Required RuntimeClass unavailable; no fallback permitted",
-                )
-            })?;
-        profile.runtime_node_selector =
-            class
-                .scheduling
-                .and_then(|s| s.node_selector)
-                .ok_or_else(|| {
-                    Error::new(
-                        StatusCode::CONFLICT,
-                        "capability_unavailable",
-                        "RuntimeClass has no verified worker selector",
-                    )
-                })?;
-        profile.validate()?;
+        let (profile, egress_revision) = crate::profile::authorize(
+            &s.store.pool,
+            &s.worker.kube,
+            &s.platform,
+            &spec.profile,
+            Some(body.project_id),
+        )
+        .await?;
         let expiry = match spec.max_expires_at {
             Some(expires) => expires,
             None if body.owner.owner_service == OwnerService::Sandbox => {
@@ -366,6 +323,7 @@ async fn create(
                 return Err(Error::not_found());
             }
             let volume_spec: VolumeResourceSpec = serde_json::from_value(volume.spec)?;
+            crate::profile::check_mount_backing(volume_spec.backing)?;
             if volume_spec.private
                 && (body.owner.owner_service != OwnerService::Workspace
                     || volume.owner.owner_service != OwnerService::Workspace
@@ -428,9 +386,14 @@ async fn create(
             },
             max_expires_at: expiry.get(),
             mounts,
+            env_revision: 0,
         };
         container::validate_user_spec(&plan.spec)?;
-        (serde_json::to_value(plan)?, Some(expiry))
+        (
+            serde_json::to_value(plan)?,
+            Some(expiry),
+            json!({"egressPolicyRevision":egress_revision}),
+        )
     } else {
         let spec: VolumeResourceSpec = serde_json::from_value(body.spec.clone())?;
         if spec.disk_gib == 0
@@ -438,9 +401,38 @@ async fn create(
         {
             return Err(Error::invalid("Invalid volume capacity/privacy"));
         }
-        (Value::Null, None)
+        let (class, mode) = match spec.backing {
+            VolumeBacking::Local => (&s.platform.workspace_storage_class, "ReadWriteOnce"),
+            VolumeBacking::Network => (&s.platform.network_volume_storage_class, "ReadWriteMany"),
+        };
+        (
+            Value::Null,
+            None,
+            json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
+        )
     };
-    let accepted=s.store.accept(&a,key(&h)?,"POST","/api/v1/resources",&json!({}),&raw,id,body.project_id,"create",&json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing,"storageClass":s.volume_storage_class}),202,Value::Null).await?;
+    let mut request =
+        json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
+    if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
+        target.extend(extra.clone());
+    }
+    let accepted = s
+        .store
+        .accept(
+            &a,
+            key(&h)?,
+            "POST",
+            "/api/v1/resources",
+            &json!({}),
+            &raw,
+            id,
+            body.project_id,
+            "create",
+            &request,
+            202,
+            Value::Null,
+        )
+        .await?;
     response(accepted)
 }
 async fn operation(

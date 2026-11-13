@@ -1,8 +1,8 @@
 //! Project isolation. CIDRs are deployment facts, never inferred from a request.
 //!
 //! The default policy has no ingress allowance (including same-namespace peers).
-//! Profile exceptions are separate, narrow egress rules; they do not relax the
-//! public-internet CIDR exclusions. Live Cilium enforcement needs cluster testing.
+//! Egress is compiled from named, administrator-owned policies; no policy relaxes
+//! the public-internet CIDR exclusions. Live Cilium enforcement needs cluster testing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -23,20 +23,25 @@ pub struct ClusterNetworkFacts {
     pub dns_service: String,
 }
 
+/// Trusted platform service reachable from every resource regardless of policy.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EgressEndpoint {
+pub struct PlatformEndpoint {
     pub address: IpAddr,
     pub port: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Effective per-project limits (deployment default or administrator override).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectLimits {
     pub cpu: String,
     pub memory: String,
-    pub storage: String,
-    pub pods: u32,
-    pub claims: u32,
+    #[serde(rename = "storageGiB")]
+    pub storage_gib: u32,
+    pub gpu: u32,
+    pub vm_count: u32,
+    pub privileged_containers: bool,
 }
 
 #[must_use]
@@ -126,13 +131,20 @@ pub fn project_objects(
 ) -> Result<Vec<DynamicObject>, CoreError> {
     let name = namespace_name(stage, project_id);
     let labels = project_labels(stage, project_id);
+    let enforce = if limits.privileged_containers {
+        "privileged"
+    } else {
+        "baseline"
+    };
+    let storage = format!("{}Gi", limits.storage_gib);
     Ok(vec![
         dynamic(
             "v1",
             "Namespace",
             json!({"metadata":{"name":name,"labels":{
                 "labweaver.io/stage":stage.as_str(),"labweaver.io/project-id":project_id,
-                "pod-security.kubernetes.io/enforce":"baseline",
+                "labweaver.io/privileged-containers":limits.privileged_containers.to_string(),
+                "pod-security.kubernetes.io/enforce":enforce,
                 "pod-security.kubernetes.io/audit":"baseline",
                 "pod-security.kubernetes.io/warn":"baseline"
             }}}),
@@ -149,15 +161,17 @@ pub fn project_objects(
             "ResourceQuota",
             json!({"metadata":{"name":"project","namespace":name,"labels":labels},
             "spec":{"hard":{"requests.cpu":limits.cpu,"limits.cpu":limits.cpu,
-            "requests.memory":limits.memory,"limits.memory":limits.memory,"requests.storage":limits.storage,
-            "pods":limits.pods.to_string(),"persistentvolumeclaims":limits.claims.to_string()}}}),
+            "requests.memory":limits.memory,"limits.memory":limits.memory,"requests.storage":storage,
+            "requests.ephemeral-storage":storage,
+            "requests.nvidia.com/gpu":limits.gpu.to_string(),"requests.nvidia.com/gpu.shared":limits.gpu.to_string(),
+            "count/virtualmachines.kubevirt.io":limits.vm_count.to_string()}}}),
         )?,
         dynamic(
             "v1",
             "LimitRange",
             json!({"metadata":{"name":"project","namespace":name,"labels":labels},
-            "spec":{"limits":[{"type":"Container","default":{"cpu":"1","memory":"2Gi"},
-            "defaultRequest":{"cpu":"1","memory":"2Gi"}}]}}),
+            "spec":{"limits":[{"type":"Container","default":{"cpu":"1","memory":"2Gi","ephemeral-storage":"10Gi"},
+            "defaultRequest":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"}}]}}),
         )?,
         dynamic(
             "networking.k8s.io/v1",
@@ -198,16 +212,15 @@ mod queue_tests {
     }
 }
 
-/// Per-resource selector prevents one profile's exceptions leaking to another
-/// session in the same project namespace. Endpoints must come from trusted
-/// platform/profile configuration, not the resource's user spec.
+/// Per-resource selector prevents one resource's egress leaking to another
+/// session in the same project namespace. Platform endpoints come from trusted
+/// deployment configuration, never from a resource's user spec.
 pub fn sandbox_policy(
     stage: Stage,
     project_id: Uuid,
     resource_id: Uuid,
     facts: &ClusterNetworkFacts,
-    platform_endpoints: &[EgressEndpoint],
-    profile_exceptions: &[EgressEndpoint],
+    platform_endpoints: &[PlatformEndpoint],
 ) -> Result<DynamicObject, CoreError> {
     let exclusions = excluded_cidrs(facts)?;
     let mut egress = vec![
@@ -216,7 +229,7 @@ pub fn sandbox_policy(
         json!({"toCIDRSet":[{"cidr":"0.0.0.0/0","except":exclusions}],
             "toPorts":[{"ports":[{"port":"80","protocol":"TCP"},{"port":"443","protocol":"TCP"}]}]}),
     ];
-    for endpoint in platform_endpoints.iter().chain(profile_exceptions) {
+    for endpoint in platform_endpoints {
         if endpoint.port == 0 || endpoint.address.is_loopback() || endpoint.address.is_unspecified()
         {
             return Err(CoreError::Invalid("invalid egress endpoint"));
@@ -262,50 +275,47 @@ mod tests {
         ] {
             assert!(excluded.iter().any(|value| value == cidr));
         }
-        let policy = sandbox_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts, &[], &[])?;
+        let policy = sandbox_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts, &[])?;
         assert_eq!(
             policy.data["spec"]["egress"].as_array().map(Vec::len),
             Some(2)
         );
         assert_eq!(policy.data["spec"]["ingress"], json!([]));
-        let exception = EgressEndpoint {
+        let endpoint = PlatformEndpoint {
             address: "49.52.27.63"
                 .parse()
                 .map_err(|_| CoreError::Invalid("test address"))?,
-            port: 11434,
+            port: 9000,
         };
-        let opted_in = sandbox_policy(
-            Stage::Dev,
-            Uuid::nil(),
-            Uuid::nil(),
-            &facts,
-            &[],
-            &[exception],
-        )?;
+        let with_platform =
+            sandbox_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts, &[endpoint])?;
         assert_eq!(
-            opted_in.data["spec"]["egress"].as_array().map(Vec::len),
+            with_platform.data["spec"]["egress"]
+                .as_array()
+                .map(Vec::len),
             Some(3)
         );
         assert_eq!(
-            opted_in.data["spec"]["egress"][2]["toCIDR"],
+            with_platform.data["spec"]["egress"][2]["toCIDR"],
             json!(["49.52.27.63/32"])
         );
         assert_eq!(
             policy.data["spec"]["endpointSelector"]["matchLabels"]["labweaver.io/resource-id"],
             Uuid::nil().to_string()
         );
-        let bootstrap = project_objects(
-            Stage::Test,
-            Uuid::nil(),
-            &ProjectLimits {
-                cpu: "4".into(),
-                memory: "8Gi".into(),
-                storage: "20Gi".into(),
-                pods: 4,
-                claims: 4,
-            },
-            "resource-worker",
-        )?;
+        Ok(())
+    }
+    #[test]
+    fn project_objects_carry_limits_and_psa_level() -> Result<(), CoreError> {
+        let mut limits = ProjectLimits {
+            cpu: "4".into(),
+            memory: "8Gi".into(),
+            storage_gib: 50,
+            gpu: 0,
+            vm_count: 1,
+            privileged_containers: false,
+        };
+        let bootstrap = project_objects(Stage::Test, Uuid::nil(), &limits, "resource-worker")?;
         assert_eq!(
             bootstrap[0].metadata.name.as_deref(),
             Some("lw-test-p-00000000000000000000000000000000")
@@ -319,8 +329,38 @@ mod tests {
                 .map(String::as_str),
             Some("baseline")
         );
-        assert_eq!(bootstrap[3].data["spec"]["podSelector"], json!({}));
-        assert_eq!(bootstrap[3].data["spec"]["egress"], json!([]));
+        let quota = &bootstrap[2].data["spec"]["hard"];
+        assert_eq!(quota["requests.nvidia.com/gpu"], "0");
+        assert_eq!(quota["requests.nvidia.com/gpu.shared"], "0");
+        assert_eq!(quota["requests.ephemeral-storage"], "50Gi");
+        assert_eq!(quota["count/virtualmachines.kubevirt.io"], "1");
+        assert_eq!(bootstrap[4].data["spec"]["podSelector"], json!({}));
+        assert_eq!(bootstrap[4].data["spec"]["egress"], json!([]));
+        let label = |objects: &[DynamicObject], key: &str| {
+            objects[0]
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(key).cloned())
+        };
+        assert_eq!(
+            label(&bootstrap, "labweaver.io/privileged-containers").as_deref(),
+            Some("false")
+        );
+        limits.privileged_containers = true;
+        let privileged = project_objects(Stage::Test, Uuid::nil(), &limits, "resource-worker")?;
+        assert_eq!(
+            label(&privileged, "pod-security.kubernetes.io/enforce").as_deref(),
+            Some("privileged")
+        );
+        assert_eq!(
+            label(&privileged, "pod-security.kubernetes.io/warn").as_deref(),
+            Some("baseline")
+        );
+        assert_eq!(
+            label(&privileged, "labweaver.io/privileged-containers").as_deref(),
+            Some("true")
+        );
         Ok(())
     }
 }

@@ -36,7 +36,6 @@ struct Config {
     resource_base: url::Url,
     public_base: url::Url,
     default_cluster_id: uuid::Uuid,
-    python_data_image_digest: String,
     migrations_root: PathBuf,
 }
 fn secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
@@ -104,7 +103,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("sandbox migrations absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
     let profiles = Profiles { pool: pool.clone() };
-    profiles.seed(config.python_data_image_digest).await?;
     let store = Store { pool: pool.clone() };
     let supervisor = Upstream {
         http: http.clone(),

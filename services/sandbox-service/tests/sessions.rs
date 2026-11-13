@@ -48,10 +48,22 @@ async fn project(pool: &PgPool) -> TestResult<Uuid> {
     Ok(id)
 }
 fn profile() -> SandboxProfile {
-    SandboxProfile::python_data(format!(
-        "registry.invalid/python-data@sha256:{}",
-        "a".repeat(64)
-    ))
+    SandboxProfile {
+        name: "python-data".into(),
+        revision: 1,
+        image_digest: format!("registry.invalid/python-data@sha256:{}", "a".repeat(64)),
+        cpu: "1".into(),
+        memory: "2Gi".into(),
+        disk_gi_b: 5,
+        runtime_class: "labweaver-sandbox".into(),
+        max_timeout_seconds: 3600,
+        idle_default_seconds: 1800,
+        idle_max_seconds: 7200,
+        lifetime_default_seconds: 14400,
+        lifetime_max_seconds: 86400,
+        max_active_per_subject: 2,
+        enabled: true,
+    }
 }
 async fn create(
     store: &Store,
@@ -163,7 +175,18 @@ async fn immutable_profiles_and_renew_never_extend_max_lifetime() -> TestResult 
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let profiles = Profiles { pool: pool.clone() };
         let profile = profile();
-        profiles.seed(profile.image_digest.clone()).await?;
+        profiles
+            .change(
+                &actor.scope,
+                &actor.subject,
+                &actor.issuer,
+                &actor.client_id,
+                "profile-create",
+                None,
+                None,
+                &serde_json::to_value(&profile)?,
+            )
+            .await?;
         let mut changed = profile.clone();
         changed.idle_default_seconds = 20;
         profiles

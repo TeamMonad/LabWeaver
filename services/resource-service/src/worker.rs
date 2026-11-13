@@ -37,8 +37,8 @@ pub struct Worker {
     pub worker_service_account: String,
     pub project_scope: Option<Uuid>,
     pub facts: network::ClusterNetworkFacts,
-    pub limits: network::ProjectLimits,
-    pub endpoints: Vec<network::EgressEndpoint>,
+    pub endpoints: Vec<network::PlatformEndpoint>,
+    pub platform: crate::settings::Platform,
     pub transport: ExecutionTransport,
     pub artifacts: Arc<artifact_store::S3ImmutableObjectStore>,
     pub staging: std::path::PathBuf,
@@ -339,10 +339,16 @@ impl Worker {
                 return Ok(());
             }
             let client = ContainerClient::new(self.kube.clone());
+            let (limits, _) = crate::limits::effective(
+                &self.store.pool,
+                &self.platform.project_defaults,
+                resource.project_id,
+            )
+            .await?;
             let objects = network::project_objects(
                 self.stage,
                 resource.project_id,
-                &self.limits,
+                &limits,
                 &self.worker_service_account,
             )?;
             client.provision_project(&objects[..1]).await?;
@@ -433,11 +439,11 @@ impl Worker {
             }
             object
         } else {
-            let labels = json!({"labweaver.io/stage":self.stage.as_str(),"labweaver.io/project-id":resource.project_id,"labweaver.io/resource-id":id,"labweaver.io/owner-id":resource.owner.owner_id,"labweaver.io/owner-service":crate::store::enum_text(&resource.owner.owner_service)?});
+            let labels = json!({"labweaver.io/stage":self.stage.as_str(),"labweaver.io/project-id":resource.project_id,"labweaver.io/resource-id":id,"labweaver.io/owner-id":resource.owner.owner_id,"labweaver.io/owner-service":crate::store::enum_text(&resource.owner.owner_service)?,"labweaver.io/volume-backing":crate::store::enum_text(&spec.backing)?});
             let object = network::dynamic(
                 "v1",
                 "PersistentVolumeClaim",
-                json!({"metadata":{"name":name,"namespace":ns,"labels":labels},"spec":{"accessModes":["ReadWriteMany"],"storageClassName":request["storageClass"],"resources":{"requests":{"storage":format!("{}Gi",spec.disk_gib)}}}}),
+                json!({"metadata":{"name":name,"namespace":ns,"labels":labels},"spec":{"accessModes":[request["accessMode"]],"storageClassName":request["storageClass"],"resources":{"requests":{"storage":format!("{}Gi",spec.disk_gib)}}}}),
             )?;
             api.create(&PostParams::default(), &object)
                 .await
@@ -461,7 +467,10 @@ impl Worker {
                 .ok_or_else(|| Error::conflict("Volume UID missing"))?,
         };
         self.save_refs(id, std::slice::from_ref(&target)).await?;
-        if object.data["status"]["phase"] != "Bound" {
+        // Rawfile claims bind on first consumer (WaitForFirstConsumer); NFS binds immediately.
+        if spec.backing == contracts::resource::VolumeBacking::Network
+            && object.data["status"]["phase"] != "Bound"
+        {
             return Ok(());
         }
         let mut tx = self.store.pool.begin().await?;
@@ -507,6 +516,7 @@ impl Worker {
             "Service",
             "StatefulSet",
             "Pod",
+            "Secret",
             "PersistentVolumeClaim",
             "CiliumNetworkPolicy",
         ] {
@@ -872,10 +882,17 @@ impl Worker {
         } else {
             let spec: contracts::resource::ContainerResourceSpec =
                 serde_json::from_value(request["spec"].clone())?;
+            let env_changed = plan.spec.env != spec.env;
             plan.spec = container::ContainerSpec {
                 env: spec.env,
                 ports: spec.ports,
             };
+            if env_changed {
+                // env.json is read at start; a new revision rolls the Pod.
+                plan.env_revision += 1;
+                let env = Self::container_env(plan);
+                client.apply_env_secret(plan, &env).await?;
+            }
             let mut rendered = container::render_container(plan)?;
             rendered.data["spec"]["replicas"] = actual.data["spec"]["replicas"].clone();
             rendered
@@ -931,7 +948,8 @@ impl Worker {
                 .await?;
         let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        for object in container::plan_create(&plan, &self.facts, &self.endpoints)? {
+        let env = Self::container_env(&plan);
+        for object in container::plan_create(&plan, &self.facts, &self.endpoints, &env)? {
             let recorded = refs.iter().find(|r| {
                 r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
                     && r.name == object.name_any()
@@ -962,6 +980,10 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
+    /// Merged `env.json` content written to the env Secret.
+    fn container_env(plan: &ContainerPlan) -> std::collections::BTreeMap<String, String> {
+        plan.spec.env.clone()
+    }
     async fn capture_cleanup_targets(
         &self,
         resource: &contracts::resource::Resource,
@@ -973,7 +995,12 @@ impl Worker {
             let plan: ContainerPlan = serde_json::from_value(
                 plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
             )?;
-            container::plan_create(&plan, &self.facts, &self.endpoints)?
+            container::plan_create(
+                &plan,
+                &self.facts,
+                &self.endpoints,
+                &std::collections::BTreeMap::new(),
+            )?
         } else {
             let mut labels = network::project_labels(self.stage, resource.project_id);
             labels.extend([

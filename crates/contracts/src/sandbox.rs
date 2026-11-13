@@ -14,7 +14,6 @@ pub struct SandboxProfile {
     pub memory: String,
     pub disk_gi_b: u32,
     pub runtime_class: String,
-    pub egress_extra: Vec<crate::resource::EgressEndpoint>,
     pub max_timeout_seconds: u32,
     pub idle_default_seconds: u32,
     pub idle_max_seconds: u32,
@@ -24,26 +23,6 @@ pub struct SandboxProfile {
     pub enabled: bool,
 }
 impl SandboxProfile {
-    #[must_use]
-    pub fn python_data(image_digest: String) -> Self {
-        Self {
-            name: "python-data".into(),
-            revision: 1,
-            image_digest,
-            cpu: "1".into(),
-            memory: "2Gi".into(),
-            disk_gi_b: 5,
-            runtime_class: "labweaver-sandbox".into(),
-            egress_extra: Vec::new(),
-            max_timeout_seconds: 3600,
-            idle_default_seconds: 1800,
-            idle_max_seconds: 7200,
-            lifetime_default_seconds: 14400,
-            lifetime_max_seconds: 86400,
-            max_active_per_subject: 2,
-            enabled: true,
-        }
-    }
     pub fn validate(&self) -> Result<(), &'static str> {
         let digest = self.image_digest.rsplit_once("@sha256:").map(|(_, d)| d);
         if self.name.is_empty()

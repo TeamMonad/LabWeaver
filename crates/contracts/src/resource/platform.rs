@@ -64,8 +64,7 @@ pub struct CreateResource {
     pub kind: ResourceKind,
     pub spec: Value,
 }
-/// Authorized container profile snapshot. Scenario service identity is required
-/// to submit a snapshot; direct project callers use server-configured defaults.
+/// Every profile is validated by Resource with the same rules regardless of owner.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerResourceSpec {
@@ -75,21 +74,27 @@ pub struct ContainerResourceSpec {
     pub ports: Vec<u16>,
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
-    pub profile: Option<ContainerProfile>,
+    pub profile: ContainerProfile,
     pub max_expires_at: Option<UtcTimestamp>,
 }
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerProfile {
     pub name: String,
-    pub image_digest: String,
+    pub image_id: Uuid,
     pub cpu: String,
     pub memory: String,
     #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
-    pub runtime_class: String,
     #[serde(default)]
-    pub egress_extra: Vec<EgressEndpoint>,
+    pub sudo: bool,
+    #[serde(default)]
+    pub docker_mode: DockerMode,
+    #[serde(default)]
+    pub gpu: Option<GpuRequest>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
     pub max_timeout_seconds: u64,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -117,12 +122,6 @@ pub struct VolumeMount {
     pub sub_path: Option<String>,
     #[serde(default)]
     pub read_only: bool,
-}
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EgressEndpoint {
-    pub cidr: String,
-    pub port: u16,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -17,24 +17,6 @@ pub struct Profiles {
     pub pool: PgPool,
 }
 impl Profiles {
-    /// Seed once; deployment changes never overwrite administrator settings.
-    pub async fn seed(&self, digest: String) -> Result<(), Error> {
-        let profile = SandboxProfile::python_data(digest);
-        profile.validate().map_err(Error::invalid)?;
-        let mut tx = self.pool.begin().await?;
-        let inserted = sqlx::query("INSERT INTO sandbox.profiles(name,current_revision,enabled,id) VALUES($1,1,true,$2) ON CONFLICT DO NOTHING").bind(&profile.name).bind(Uuid::now_v7()).execute(&mut *tx).await?.rows_affected();
-        if inserted == 1 {
-            sqlx::query(
-                "INSERT INTO sandbox.profile_versions(name,revision,snapshot) VALUES($1,1,$2)",
-            )
-            .bind(&profile.name)
-            .bind(serde_json::to_value(&profile)?)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
     pub async fn get(&self, name: &str) -> Result<SandboxProfile, Error> {
         let row = sqlx::query("SELECT v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.name=$1").bind(name).fetch_optional(&self.pool).await?.ok_or_else(Error::not_found)?;
         Ok(serde_json::from_value(row.try_get("snapshot")?)?)
