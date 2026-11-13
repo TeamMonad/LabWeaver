@@ -31,15 +31,25 @@ async function request(method: 'get' | 'post' | 'delete' | 'put', url: string, b
 // Commands that own stdout (tunnel bytes, ssh) return this instead of a JSON result.
 const streamed = Symbol('streamed');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Gateway close codes for /connect/tunnels (shared with terminals); 1006 is a failed upgrade or dropped connection.
-const CLOSE_CODES: Record<number, string> = { 4401: 'tunnel_unauthenticated', 4403: 'tunnel_forbidden', 4404: 'tunnel_gone', 1006: 'tunnel_connect_failed' };
+// Gateway close codes for /connect/tunnels; 1006 is a failed upgrade or dropped connection, 1008 a rejected control message.
+const CLOSE_CODES: Record<number, string> = { 4401: 'tunnel_unauthenticated', 4403: 'tunnel_forbidden', 4404: 'tunnel_gone', 1006: 'tunnel_connect_failed', 1008: 'tunnel_protocol_error' };
 const HIGH_WATER = 1 << 20;
-class TunnelClosed extends Error { constructor(readonly closeCode: number) { super(`Tunnel closed with WebSocket code ${closeCode}`); } }
+class TunnelError extends Error { constructor(readonly diagnosticCode: string, message: string, readonly closeCode?: number) { super(message); } }
+const closed = (code: number) => new TunnelError(CLOSE_CODES[code] ?? 'tunnel_closed', `Tunnel closed with WebSocket code ${code}`, code);
+// Milliseconds until 60% of the token's lifetime (exp - iat) has passed. The payload is decoded without verification, only for timing.
+function refreshDelay(token: string): number {
+  let claims: { iat?: unknown; exp?: unknown } | null;
+  try { claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as typeof claims; } catch { throw new Error('Access token is not a JWT; cannot schedule tunnel token refresh'); }
+  const iat = claims?.iat; const exp = claims?.exp;
+  if (typeof iat !== 'number' || typeof exp !== 'number' || exp <= iat) throw new Error('Access token lacks numeric iat/exp; cannot schedule tunnel token refresh');
+  return Math.min(Math.max((iat + 0.6 * (exp - iat)) * 1000 - Date.now(), 1000), 2 ** 31 - 1);
+}
 function resourceId(value: string | undefined): string { const result = required('resource ID', value); if (!UUID.test(result)) throw new Error('resource ID must be a UUID'); return result; }
 async function tunnel(target: URL, id: string): Promise<typeof streamed> {
   if (typeof WebSocket !== 'function') throw new Error('lw vm tunnel requires Node.js 22 or newer (global WebSocket)');
   // One token for both steps: Resource binds the ticket to the actor that requested it.
-  const authorization = `Bearer ${await accessToken()}`;
+  const token = await accessToken(); let wait = refreshDelay(token);
+  const authorization = `Bearer ${token}`;
   const grant = await request('post', `/api/v1/resources/${id}/tunnels`, { port: 22 }, undefined, { Authorization: authorization }) as Json;
   if (typeof grant.tunnelId !== 'string' || typeof grant.ticket !== 'string') throw new Error('Tunnel response lacks tunnelId or ticket');
   const url = new URL(`/connect/tunnels/${encodeURIComponent(grant.tunnelId)}`, target.origin); url.protocol = 'wss:';
@@ -47,26 +57,40 @@ async function tunnel(target: URL, id: string): Promise<typeof streamed> {
   const NodeWebSocket = WebSocket as unknown as new (url: URL, init: { headers: Record<string, string> }) => WebSocket;
   const socket = new NodeWebSocket(url, { headers: { Authorization: authorization, 'X-Labweaver-Tunnel-Ticket': grant.ticket } });
   socket.binaryType = 'arraybuffer';
-  const stdin = process.stdin;
+  const stdin = process.stdin; let refresh: NodeJS.Timeout | undefined;
   return new Promise<typeof streamed>((resolve, reject) => {
-    socket.addEventListener('open', () => stdin.on('data', (chunk: Buffer) => {
+    // Contract amendment 1: the Gateway reauthorizes with the newest token, sent as a text control frame.
+    const schedule = (ms: number) => {
+      refresh = setTimeout(() => void (async () => {
+        let next: string;
+        try { next = await accessToken(true); wait = refreshDelay(next); }
+        catch (error) {
+          // JSON.parse messages quote their input, which may be credential material.
+          reject(new TunnelError('tunnel_token_refresh_failed', `Token refresh failed: ${error instanceof SyntaxError ? 'malformed token or credential response' : (error as Error).message}`));
+          socket.close(1000); return;
+        }
+        if (socket.readyState !== WebSocket.OPEN) return;
+        socket.send(JSON.stringify({ type: 'token', token: next })); schedule(wait);
+      })(), ms);
+    };
+    socket.addEventListener('open', () => { schedule(wait); stdin.on('data', (chunk: Buffer) => {
       if (socket.readyState !== WebSocket.OPEN) return;
       socket.send(chunk);
       if (socket.bufferedAmount > HIGH_WATER) {
         stdin.pause();
         void (async () => { while (socket.readyState === WebSocket.OPEN && socket.bufferedAmount > HIGH_WATER / 2) await delay(5); stdin.resume(); })();
       }
-    }), { once: true });
+    }); }, { once: true });
     // WebSocket has no half-close: stdin EOF stops sending, and the tunnel ends when the server closes (sshd disconnect) or ssh kills this proxy.
     socket.addEventListener('message', (event) => {
-      if (typeof event.data === 'string') { reject(new TunnelClosed(1003)); socket.close(1003); return; }
+      if (typeof event.data === 'string') { reject(new TunnelError('tunnel_protocol_error', 'Unexpected text frame from server')); socket.close(1000); return; }
       process.stdout.write(Buffer.from(event.data as ArrayBuffer));
     });
-    socket.addEventListener('close', (event) => { if (event.code === 1000) resolve(streamed); else reject(new TunnelClosed(event.code)); });
+    socket.addEventListener('close', (event) => { if (event.code === 1000) resolve(streamed); else reject(closed(event.code)); });
     // A rejected upgrade (HTTP 401/403/404) fires only `error`, without `close`; the API exposes no HTTP status.
-    socket.addEventListener('error', () => reject(new TunnelClosed(1006)));
+    socket.addEventListener('error', () => reject(closed(1006)));
     process.stdout.on('error', (error) => { reject(error); socket.close(1000); });
-  }).finally(() => stdin.destroy());
+  }).finally(() => { clearTimeout(refresh); stdin.destroy(); });
 }
 async function ssh(id: string): Promise<typeof streamed> {
   // ssh runs ProxyCommand through the user's shell after %-token expansion.
@@ -154,7 +178,7 @@ async function main(): Promise<unknown> {
 }
 try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {
-  if (error instanceof TunnelClosed) { process.stderr.write(`${JSON.stringify({ error: { diagnosticCode: CLOSE_CODES[error.closeCode] ?? 'tunnel_closed', detail: error.message }, closeCode: error.closeCode })}\n`); process.exitCode = 1; }
+  if (error instanceof TunnelError) { process.stderr.write(`${JSON.stringify({ error: { diagnosticCode: error.diagnosticCode, detail: error.message }, closeCode: error.closeCode })}\n`); process.exitCode = 1; }
   else {
   // Never print Axios request/config objects, which contain credentials.
   const value = error as { response?: { status?: number; data?: unknown }; message?: string };
