@@ -244,8 +244,11 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
     project = uuid.uuid4()
     own = ns + '-p-' + project.hex
     foreign = 'lw-test-p-' + project.hex if stage != 'test' else 'lw-dev-p-' + project.hex
-    def project_ns(name, label):
-        return {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': {'labweaver.io/stage': label, 'labweaver.io/project-id': str(project), 'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/warn': 'baseline', 'pod-security.kubernetes.io/audit': 'baseline'}}}
+    def project_ns(name, label, privileged=False):
+        labels = {'labweaver.io/stage': label, 'labweaver.io/project-id': str(project), 'pod-security.kubernetes.io/enforce': 'privileged' if privileged else 'baseline', 'pod-security.kubernetes.io/warn': 'baseline', 'pod-security.kubernetes.io/audit': 'baseline'}
+        if privileged:
+            labels['labweaver.io/privileged-containers'] = 'true'
+        return {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}}
     def impersonate(verb, obj, denied=False, identity=None):
         cmd = ['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + (identity or actor), verb, '-f', '-']
         body = obj
@@ -269,7 +272,9 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
             raise ValueError('own-stage worker operation failed: ' + result.stderr.decode())
         return json.loads(result.stdout)
     other_stage = 'test' if stage != 'test' else 'dev'
-    own_obj = project_ns(own, stage)
+    # The own namespace is the privileged-containers form worker-boundary allows: PodSecurity
+    # enforces nothing there, so the project-pods VAP alone must reject the unsafe Pods below.
+    own_obj = project_ns(own, stage, privileged=True)
     foreign_obj = project_ns(foreign, other_stage)
     try:
         evidence['admission']['foreignCreate'] = impersonate('create', foreign_obj, True)
