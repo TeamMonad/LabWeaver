@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import os
 import uuid
 import io
 import json
@@ -21,6 +22,8 @@ for mode, expected in [('success',0),('failure',7),('outlives',0)]:
     name = 'lw-grade-test-' + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix='lw-grade-test-') as work:
         expiry = (datetime.now(timezone.utc) + timedelta(seconds=90)).isoformat().replace('+00:00','Z')
+        # Like a PVC subPath (not tempfile's 0700): the root grader holds no DAC capabilities.
+        os.chmod(work, 0o755)
         try:
             subprocess.run(['docker','run','--detach','--name',name,'--label','labweaver.io/test=sandbox-runtime',
                 '--cap-drop=ALL','--cap-add=SETUID','--cap-add=SETGID','--cap-add=KILL','--cap-add=CHOWN',
@@ -43,4 +46,7 @@ for mode, expected in [('success',0),('failure',7),('outlives',0)]:
         finally:
             subprocess.run(['docker','logs',name],check=True)
             subprocess.run(['docker','rm','--force',name],check=True)
+            # serve chowns /workspace to UID1000; give the bind mount back to the host user.
+            subprocess.run(['docker','run','--rm','--entrypoint','chown','--mount',f'type=bind,src={work},dst=/w',
+                image,'-R',f'{os.getuid()}:{os.getgid()}','/w'],check=True)
 print('Grade lifecycle Docker/runc checks passed; not gVisor/cluster acceptance')
