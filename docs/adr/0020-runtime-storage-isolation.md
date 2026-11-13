@@ -9,11 +9,13 @@
 | 场景 | RuntimeClass | 隔离 |
 | --- | --- | --- |
 | 普通用户容器（Sandbox 会话、Workspace 容器、课程容器） | `labweaver-user`（runc） | Pod 用户命名空间（`hostUsers:false`），非特权；sudo 与 rootless Docker 为 profile 选项，rootless 模式使用 Localhost seccomp `labweaver/user-nested.json` 与 AppArmor `labweaver-user-nested` |
-| 特权 Docker | `labweaver-privileged`（runc，`privileged_without_host_devices`） | 仍在 Pod 用户命名空间内；只授予管理员设置 `privilegedContainers=true` 的项目；不与 GPU 同用 |
+| 特权 Docker | `labweaver-privileged`（runc，`privileged_without_host_devices`） | 设计为 Pod 用户命名空间内的特权容器，只授予 `privilegedContainers=true` 的项目、不与 GPU 同用。**当前不可用**（2026-11-13 dev 实测 S3）：`privileged:true` 容器不获得 cgroup namespace（containerd 2.4 CRI），runc 因而不把 cgroup 委派给用户命名空间 root，嵌套 `docker run` 报 `mkdir /sys/fs/cgroup/docker: permission denied`。按计划预案，`dockerMode=privileged` 返回 409 `capability_unavailable`，需要特权的工作负载改用 VM |
 | 队列任务、镜像导入、评测 | `labweaver-task`（gVisor runsc） | gVisor 用户态内核；GPU 节点开启 nvproxy |
 | 需要内核或宿主特权的实验 | KubeVirt VM | 完整 guest 内核；GPU 通过 vfio 直通 |
 
 不提供宿主命名空间的特权容器。项目 Namespace 默认 PSA `baseline`；只有授权项目的 Namespace 为 `privileged`，由 stage VAP `lw-<stage>-project-pods` 约束 `hostUsers`、host 命名空间、hostPath、hostPort、RuntimeClass 和 Localhost 安全配置。配额或能力不足时明确失败，不降规格、不换运行时。
+
+Pod 用户命名空间只映射 65536 个 gid，`net.ipv4.ping_group_range` 上界必须在映射内（渲染为 `0 65535`）；`0 2147483647` 会让 runc 以 `invalid argument` 拒绝整个 Pod sandbox（dev 实测）。
 
 ### 存储
 
