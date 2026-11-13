@@ -50,7 +50,8 @@ export async function login(): Promise<void> {
   throw new Error('Device authorization expired');
 }
 export async function logout(): Promise<void> { await rm(tokenPath(), { force: true }); }
-export async function accessToken(): Promise<string> {
+/** Returns a usable API access token; `fresh` bypasses the cached device-login token (credential-file mode always mints a new one). */
+export async function accessToken(fresh = false): Promise<string> {
   const credentials = process.env.LABWEAVER_CREDENTIALS_FILE;
   if (credentials) {
     const metadata = await stat(credentials); if ((metadata.mode & 0o077) !== 0) throw new Error('Credential file must have mode 0600');
@@ -63,7 +64,7 @@ export async function accessToken(): Promise<string> {
   const path = tokenPath(); const metadata = await stat(path); if ((metadata.mode & 0o077) !== 0) throw new Error('Token file must have mode 0600');
   const tokens = JSON.parse(await readFile(path, 'utf8')) as Tokens;
   const issuer = await issuerConfig(); if (tokens.issuer !== issuer) throw new Error('Token issuer differs from OAuth config; log in again');
-  if (tokens.expires_at > Date.now() + 30000) return tokens.access_token;
+  if (!fresh && tokens.expires_at > Date.now() + 30000) return tokens.access_token;
   if (!tokens.refresh_token) throw new Error('Login expired; run lw login');
   const endpoints = await discovery(issuer);
   const refreshed = await save(issuer, await oauth(endpoints.token_endpoint, { grant_type: 'refresh_token', client_id: 'labweaver-cli', refresh_token: tokens.refresh_token }), tokens);
