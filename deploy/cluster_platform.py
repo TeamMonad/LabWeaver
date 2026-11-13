@@ -161,8 +161,11 @@ def images_namespace(apply, stage):
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}], 'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}], 'rules': {'dns': [{'matchPattern': '*'}]}}]},
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'lw-' + stage, 'app': 'minio'}}], 'toPorts': [{'ports': [{'port': '9000', 'protocol': 'TCP'}]}]},
             {'toFQDNs': [{'matchName': 'images.linuxcontainers.org'}], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}]}})
-    # The stage NetworkPolicy only admits lw-<stage> and lw-ingress; NetworkPolicies are
-    # additive, so admit the image namespace to the MinIO S3 port only.
+    # NetworkPolicies are additive and selecting MinIO isolates it, so this policy is
+    # self-contained (a stage may not yet have the chart's stage-services default-deny):
+    # the stage namespace and lw-ingress as before, plus the image namespace on S3 only.
     apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'metadata': {'name': 'image-imports-to-minio', 'namespace': 'lw-' + stage}, 'spec': {
         'podSelector': {'matchLabels': {'app': 'minio'}}, 'policyTypes': ['Ingress'],
-        'ingress': [{'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': ns}}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]}]}})
+        'ingress': [{'from': [{'podSelector': {}}]},
+                    {'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'lw-ingress'}}}]},
+                    {'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': ns}}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]}]}})
