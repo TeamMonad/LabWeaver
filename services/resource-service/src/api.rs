@@ -102,6 +102,20 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(data::terminal_authorize),
         )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
+        .route(
+            "/api/v1/egress-policies",
+            get(crate::egress::list_summaries),
+        )
+        .route(
+            "/api/v1/admin/egress-policies",
+            get(crate::egress::admin_list).post(crate::egress::admin_create),
+        )
+        .route(
+            "/api/v1/admin/egress-policies/{name}",
+            get(crate::egress::admin_get)
+                .patch(crate::egress::admin_update)
+                .delete(crate::egress::admin_delete),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -148,7 +162,7 @@ pub fn key(h: &HeaderMap) -> Result<&str, Error> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid("Idempotency-Key required"))
 }
-fn revision(h: &HeaderMap) -> Result<u64, Error> {
+pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
     h.get("If-Match")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim_matches('"').parse().ok())
@@ -409,11 +423,8 @@ async fn create(
             env_revision: 0,
         };
         container::validate_user_spec(&plan.spec)?;
-        (
-            serde_json::to_value(plan)?,
-            Some(expiry),
-            json!({"egressPolicyRevision":egress_revision}),
-        )
+        let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});
+        (serde_json::to_value(plan)?, Some(expiry), storage)
     } else {
         let spec: VolumeResourceSpec = serde_json::from_value(body.spec.clone())?;
         if spec.disk_gib == 0

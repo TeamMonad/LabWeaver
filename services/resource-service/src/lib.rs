@@ -7,6 +7,7 @@ pub mod clusters;
 pub mod container;
 pub mod controllers;
 pub mod data;
+pub mod egress;
 pub mod execution;
 pub mod gpu;
 pub mod identity;

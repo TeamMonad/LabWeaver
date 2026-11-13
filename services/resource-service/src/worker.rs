@@ -228,6 +228,7 @@ impl Worker {
         let operations = async {
             let mut timer = tokio::time::interval(Duration::from_millis(500));
             let mut next_housekeeping = tokio::time::Instant::now();
+            let mut next_egress = tokio::time::Instant::now();
             loop {
                 timer.tick().await;
                 if let Err(e) = self.operation_tick(&namespaces).await {
@@ -241,6 +242,15 @@ impl Worker {
                         event = "resource.execution.tick.failed",
                         diagnostic_code = e.code
                     );
+                }
+                if tokio::time::Instant::now() >= next_egress {
+                    next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
+                    if let Err(e) = self.recompile_egress().await {
+                        tracing::error!(
+                            event = "resource.egress.recompile.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -954,7 +964,17 @@ impl Worker {
         let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
         let env = self.container_env(&plan).await?;
-        for object in container::plan_create(&plan, &self.facts, &self.endpoints, &env)? {
+        let (egress, egress_revision) =
+            crate::egress::definition(&self.store.pool, &plan.profile.egress_policy).await?;
+        if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+            // This tick creates the CNP from exactly this revision; later edits recompile.
+            sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1")
+                .bind(id)
+                .bind(egress_revision)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        for object in container::plan_create(&plan, &self.facts, &self.endpoints, &egress, &env)? {
             let recorded = refs.iter().find(|r| {
                 r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
                     && r.name == object.name_any()
@@ -1007,6 +1027,41 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
+    /// Recompile CNPs of live containers whose policy changed since they were compiled.
+    /// Resources whose CNP is not created yet are left to `create_container`.
+    async fn recompile_egress(&self) -> Result<(), Error> {
+        let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='container' AND l.lifecycle IN ('creating','ready','stopped') AND l.egress_policy_revision<p.revision ORDER BY l.resource_id LIMIT 50")
+            .bind(self.cluster_id)
+            .bind(self.project_scope)
+            .fetch_all(&self.store.pool)
+            .await?;
+        let client = ContainerClient::new(self.kube.clone());
+        for row in rows {
+            let id: Uuid = row.try_get("resource_id")?;
+            let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+            if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+                continue;
+            }
+            let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+            let (definition, revision) = crate::egress::definition_row(&row)?;
+            let policy = network::sandbox_policy(
+                plan.stage,
+                plan.owner.project_id,
+                plan.resource_id,
+                &self.facts,
+                &self.endpoints,
+                &definition,
+                plan.profile.docker_mode != contracts::resource::DockerMode::None,
+            )?;
+            client.reapply_owned(&plan, policy).await?;
+            sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1 AND egress_policy_revision<$2")
+                .bind(id)
+                .bind(revision)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        Ok(())
+    }
     async fn capture_cleanup_targets(
         &self,
         resource: &contracts::resource::Resource,
@@ -1018,10 +1073,12 @@ impl Worker {
             let plan: ContainerPlan = serde_json::from_value(
                 plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
             )?;
+            // Names only: the CNP name does not depend on the policy content.
             container::plan_create(
                 &plan,
                 &self.facts,
                 &self.endpoints,
+                &network::EgressDefinition::none(),
                 &std::collections::BTreeMap::new(),
             )?
         } else {

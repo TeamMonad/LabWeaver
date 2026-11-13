@@ -1,10 +1,11 @@
 //! Resource REST operation catalog, shared with generated SDK consumers.
 use crate::platform_catalog::{PlatformRoute, register};
 use crate::resource::{
-    Artifact, CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource,
-    CreateTerminal, Execution, ExecutionEvent, FileList, FileText, FileWrite, Page,
-    PublishArtifacts, PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics,
-    ResourceOperation, Terminal, TerminalHandoff, UpdateResource,
+    Artifact, CancelExecution, Cluster, ContainerResourceSpec, CreateEgressPolicy, CreateExecution,
+    CreateResource, CreateTerminal, EgressPolicy, EgressPolicyList, EgressPolicySummaryList,
+    Execution, ExecutionEvent, FileList, FileText, FileWrite, Page, PublishArtifacts,
+    PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics, ResourceOperation, Terminal,
+    TerminalHandoff, UpdateEgressPolicy, UpdateResource,
 };
 use serde_json::{Value, json};
 macro_rules! route {
@@ -364,6 +365,72 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!(
+        "listEgressPolicySummaries",
+        "get",
+        "/api/v1/egress-policies",
+        None,
+        "EgressPolicySummaryList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listEgressPolicies",
+        "get",
+        "/api/v1/admin/egress-policies",
+        None,
+        "EgressPolicyList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createEgressPolicy",
+        "post",
+        "/api/v1/admin/egress-policies",
+        Some("CreateEgressPolicy"),
+        "EgressPolicy",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getEgressPolicy",
+        "get",
+        "/api/v1/admin/egress-policies/{name}",
+        None,
+        "EgressPolicy",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateEgressPolicy",
+        "patch",
+        "/api/v1/admin/egress-policies/{name}",
+        Some("UpdateEgressPolicy"),
+        "EgressPolicy",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "deleteEgressPolicy",
+        "delete",
+        "/api/v1/admin/egress-policies/{name}",
+        None,
+        "EgressPolicy",
+        204,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -396,11 +463,16 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("TerminalHandoff", TerminalHandoff);
     schema!("ResourceMetrics", ResourceMetrics);
     schema!("ContainerResourceSpec", ContainerResourceSpec);
+    schema!("EgressPolicy", EgressPolicy);
+    schema!("EgressPolicyList", EgressPolicyList);
+    schema!("EgressPolicySummaryList", EgressPolicySummaryList);
+    schema!("CreateEgressPolicy", CreateEgressPolicy);
+    schema!("UpdateEgressPolicy", UpdateEgressPolicy);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
             if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="op"{json!({"type":"string","enum":["piStart","piStatus","piStop","piWriterAcquire","piWriterRelease","piWriterRenew","piInput","piOutput"]})}else{json!({"type":"string","format":"uuid"})}}));
+                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="op"{json!({"type":"string","enum":["piStart","piStatus","piStop","piWriterAcquire","piWriterRelease","piWriterRenew","piInput","piOutput"]})}else if name=="name"{json!({"type":"string","pattern":"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"})}else{json!({"type":"string","format":"uuid"})}}));
             }
         }
         if route.list {
@@ -454,8 +526,13 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
             }
         }
-        // Credential handoffs create no business operation and are deliberately one-use.
-        if route.method != "get" && !route.internal && route.id != "connectTerminal" {
+        // Credential handoffs create no business operation and are deliberately one-use;
+        // egress policies are keyed by name and guarded by If-Match instead.
+        if route.method != "get"
+            && !route.internal
+            && route.id != "connectTerminal"
+            && !route.path.starts_with("/api/v1/admin/egress-policies")
+        {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
         if route.if_match {
@@ -474,13 +551,16 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response = json!({"description":"Fresh authenticated five-minute presign; followed object is binary","headers":{"Location":{"schema":{"type":"string","format":"uri"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
         if route.status == 204 || route.status == 101 {
-            response = json!({"description":"Authorized connection"});
+            response = json!({"description": if route.method == "delete" {"Deleted"} else {"Authorized connection"}});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
         if route.id == "downloadArtifact" {
             op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
-        for status in [400, 401, 403, 404, 409, 410, 413, 503] {
+        if route.id == "createEgressPolicy" {
+            op["responses"]["200"] = json!({"description":"Identical policy already existed","content":{"application/json":{"schema":{"$ref":"#/components/schemas/EgressPolicy"}}}});
+        }
+        for status in [400, 401, 403, 404, 409, 410, 413, 422, 503] {
             op["responses"][status.to_string()] = json!({"$ref":"#/components/responses/Problem"});
         }
         if let Some(body) = route.body {

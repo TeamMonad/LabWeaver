@@ -212,23 +212,85 @@ mod queue_tests {
     }
 }
 
+/// Administrator-owned egress policy content as compiled into a resource's CNP.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EgressDefinition {
+    pub mode: contracts::resource::EgressMode,
+    pub tcp_ports: Vec<u16>,
+    pub rules: Vec<contracts::resource::EgressRule>,
+}
+impl EgressDefinition {
+    /// Used only to enumerate object names for cleanup; never applied.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            mode: contracts::resource::EgressMode::None,
+            tcp_ports: Vec::new(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+fn tcp(ports: &[u16]) -> serde_json::Value {
+    json!([{"ports":ports.iter().map(|p| json!({"port":p.to_string(),"protocol":"TCP"})).collect::<Vec<_>>()}])
+}
+
 /// Per-resource selector prevents one resource's egress leaking to another
-/// session in the same project namespace. Platform endpoints come from trusted
-/// deployment configuration, never from a resource's user spec.
+/// session in the same project namespace. DNS and platform endpoints come from
+/// trusted deployment configuration; everything else from the named policy, which
+/// the API validated (public CIDRs only, outside every cluster exclusion).
 pub fn sandbox_policy(
     stage: Stage,
     project_id: Uuid,
     resource_id: Uuid,
     facts: &ClusterNetworkFacts,
     platform_endpoints: &[PlatformEndpoint],
+    egress_policy: &EgressDefinition,
+    docker_mirror: bool,
 ) -> Result<DynamicObject, CoreError> {
+    use contracts::resource::EgressMode;
     let exclusions = excluded_cidrs(facts)?;
-    let mut egress = vec![
-        json!({"toServices":[{"k8sService":{"namespace":facts.dns_namespace,"serviceName":facts.dns_service}}],
-            "toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}]}]}),
-        json!({"toCIDRSet":[{"cidr":"0.0.0.0/0","except":exclusions}],
-            "toPorts":[{"ports":[{"port":"80","protocol":"TCP"},{"port":"443","protocol":"TCP"}]}]}),
-    ];
+    let fqdn = egress_policy.mode == EgressMode::Allowlist
+        && egress_policy.rules.iter().any(|rule| rule.fqdn.is_some());
+    let mut dns = json!({"toServices":[{"k8sService":{"namespace":facts.dns_namespace,"serviceName":facts.dns_service}}],
+        "toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}]}]});
+    if fqdn {
+        // toFQDNs only matches names resolved through Cilium's DNS proxy.
+        dns["toPorts"][0]["rules"] = json!({"dns":[{"matchPattern":"*"}]});
+    }
+    let mut egress = vec![dns];
+    match egress_policy.mode {
+        EgressMode::Public => {
+            if !egress_policy.tcp_ports.is_empty() {
+                egress.push(
+                    json!({"toCIDRSet":[{"cidr":"0.0.0.0/0","except":exclusions}],
+                    "toPorts":tcp(&egress_policy.tcp_ports)}),
+                );
+            }
+        }
+        EgressMode::Allowlist => {
+            for rule in &egress_policy.rules {
+                let destination = match (&rule.fqdn, &rule.cidr) {
+                    (Some(name), None) if name.starts_with("*.") => {
+                        json!({"toFQDNs":[{"matchPattern":name}]})
+                    }
+                    (Some(name), None) => json!({"toFQDNs":[{"matchName":name}]}),
+                    (None, Some(cidr)) => {
+                        json!({"toCIDRSet":[{"cidr":cidr,"except":exclusions}]})
+                    }
+                    _ => return Err(CoreError::Invalid("egress rule needs one destination")),
+                };
+                let mut rule_json = destination;
+                rule_json["toPorts"] = tcp(&rule.ports);
+                egress.push(rule_json);
+            }
+        }
+        EgressMode::None => {}
+    }
+    if docker_mirror {
+        egress.push(json!({"toServices":[{"k8sService":{"namespace":"lw-registry","serviceName":"docker-mirror"}}],
+            "toPorts":tcp(&[5000])}));
+    }
     for endpoint in platform_endpoints {
         if endpoint.port == 0 || endpoint.address.is_loopback() || endpoint.address.is_unspecified()
         {
@@ -236,7 +298,7 @@ pub fn sandbox_policy(
         }
         let prefix = if endpoint.address.is_ipv4() { 32 } else { 128 };
         egress.push(json!({"toCIDR":[format!("{}/{prefix}",endpoint.address)],
-            "toPorts":[{"ports":[{"port":endpoint.port.to_string(),"protocol":"TCP"}]}]}));
+            "toPorts":tcp(&[endpoint.port])}));
     }
     dynamic(
         "cilium.io/v2",
@@ -253,15 +315,19 @@ pub fn sandbox_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn public_egress_excludes_all_cluster_facts() -> Result<(), CoreError> {
-        let facts = ClusterNetworkFacts {
+    use contracts::resource::{EgressMode, EgressRule};
+    fn facts() -> ClusterNetworkFacts {
+        ClusterNetworkFacts {
             pod_cidrs: vec!["10.244.0.0/16".into(), "10.0.0.0/8".into()],
             service_cidrs: vec!["10.96.0.0/12".into()],
             node_cidrs: vec!["49.52.27.0/24".into()],
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
-        };
+        }
+    }
+    #[test]
+    fn public_egress_excludes_all_cluster_facts() -> Result<(), CoreError> {
+        let facts = facts();
         let excluded = excluded_cidrs(&facts)?;
         for cidr in [
             "10.244.0.0/16",
@@ -275,33 +341,111 @@ mod tests {
         ] {
             assert!(excluded.iter().any(|value| value == cidr));
         }
-        let policy = sandbox_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts, &[])?;
-        assert_eq!(
-            policy.data["spec"]["egress"].as_array().map(Vec::len),
-            Some(2)
-        );
+        let public = EgressDefinition {
+            mode: EgressMode::Public,
+            tcp_ports: vec![80, 443],
+            rules: Vec::new(),
+        };
+        let policy = sandbox_policy(
+            Stage::Dev,
+            Uuid::nil(),
+            Uuid::nil(),
+            &facts,
+            &[],
+            &public,
+            false,
+        )?;
+        let egress = &policy.data["spec"]["egress"];
+        assert_eq!(egress.as_array().map(Vec::len), Some(2));
+        assert_eq!(egress[1]["toCIDRSet"][0]["except"], json!(excluded));
         assert_eq!(policy.data["spec"]["ingress"], json!([]));
+        assert!(
+            egress[0]["toPorts"][0].get("rules").is_none(),
+            "no DNS proxy without FQDN rules"
+        );
         let endpoint = PlatformEndpoint {
             address: "49.52.27.63"
                 .parse()
                 .map_err(|_| CoreError::Invalid("test address"))?,
             port: 9000,
         };
-        let with_platform =
-            sandbox_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts, &[endpoint])?;
+        let offline = sandbox_policy(
+            Stage::Dev,
+            Uuid::nil(),
+            Uuid::nil(),
+            &facts,
+            &[endpoint],
+            &EgressDefinition::none(),
+            true,
+        )?;
+        let egress = &offline.data["spec"]["egress"];
         assert_eq!(
-            with_platform.data["spec"]["egress"]
-                .as_array()
-                .map(Vec::len),
-            Some(3)
+            egress.as_array().map(Vec::len),
+            Some(3),
+            "DNS + mirror + platform"
         );
         assert_eq!(
-            with_platform.data["spec"]["egress"][2]["toCIDR"],
-            json!(["49.52.27.63/32"])
+            egress[1]["toServices"][0]["k8sService"]["serviceName"],
+            "docker-mirror"
         );
+        assert_eq!(egress[2]["toCIDR"], json!(["49.52.27.63/32"]));
         assert_eq!(
             policy.data["spec"]["endpointSelector"]["matchLabels"]["labweaver.io/resource-id"],
             Uuid::nil().to_string()
+        );
+        Ok(())
+    }
+    #[test]
+    fn allowlist_compiles_fqdn_and_cidr_rules_only() -> Result<(), CoreError> {
+        let facts = facts();
+        let allowlist = EgressDefinition {
+            mode: EgressMode::Allowlist,
+            tcp_ports: Vec::new(),
+            rules: vec![
+                EgressRule {
+                    fqdn: Some("pypi.org".into()),
+                    cidr: None,
+                    ports: vec![443],
+                },
+                EgressRule {
+                    fqdn: Some("*.example.org".into()),
+                    cidr: None,
+                    ports: vec![443],
+                },
+                EgressRule {
+                    fqdn: None,
+                    cidr: Some("8.8.8.0/24".into()),
+                    ports: vec![53, 853],
+                },
+            ],
+        };
+        let compiled = sandbox_policy(
+            Stage::Dev,
+            Uuid::nil(),
+            Uuid::nil(),
+            &facts,
+            &[],
+            &allowlist,
+            false,
+        )?;
+        let egress = &compiled.data["spec"]["egress"];
+        assert_eq!(
+            egress[0]["toPorts"][0]["rules"]["dns"],
+            json!([{"matchPattern":"*"}])
+        );
+        assert_eq!(egress[1]["toFQDNs"], json!([{"matchName":"pypi.org"}]));
+        assert_eq!(
+            egress[2]["toFQDNs"],
+            json!([{"matchPattern":"*.example.org"}])
+        );
+        assert_eq!(egress[3]["toCIDRSet"][0]["cidr"], "8.8.8.0/24");
+        assert_eq!(
+            egress[3]["toPorts"][0]["ports"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(
+            !compiled.data.to_string().contains("0.0.0.0/0"),
+            "allowlist never opens the public internet"
         );
         Ok(())
     }

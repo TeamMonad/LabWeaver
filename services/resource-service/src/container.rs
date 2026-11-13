@@ -278,11 +278,13 @@ impl ContainerPlan {
 
 /// Ordered create targets. Persist each returned UID before applying the next
 /// object. Repeated recovery verifies labels and UID, not just a name collision.
-/// `env` is the merged plain + decrypted secret environment written to `env.json`.
+/// `env` is the merged plain + decrypted secret environment written to `env.json`;
+/// `egress` is the named policy's current content, compiled into the CNP.
 pub fn plan_create(
     plan: &ContainerPlan,
     facts: &ClusterNetworkFacts,
     platform_endpoints: &[PlatformEndpoint],
+    egress: &network::EgressDefinition,
     env: &BTreeMap<String, String>,
 ) -> Result<Vec<DynamicObject>, CoreError> {
     plan.profile.validate()?;
@@ -294,6 +296,8 @@ pub fn plan_create(
             plan.resource_id,
             facts,
             platform_endpoints,
+            egress,
+            plan.profile.docker_mode != DockerMode::None,
         )?,
         super::storage::workspace_claim(plan)?,
         render_env_secret(plan, env)?,
@@ -720,7 +724,16 @@ impl ContainerClient {
         plan: &ContainerPlan,
         env: &BTreeMap<String, String>,
     ) -> Result<(), CoreError> {
-        let mut object = render_env_secret(plan, env)?;
+        self.reapply_owned(plan, render_env_secret(plan, env)?)
+            .await
+    }
+    /// Server-side apply over an existing object this resource created. Missing or
+    /// foreign objects fail closed instead of being recreated.
+    pub async fn reapply_owned(
+        &self,
+        plan: &ContainerPlan,
+        mut object: DynamicObject,
+    ) -> Result<(), CoreError> {
         object.metadata.labels = Some(plan.labels());
         let api = self.api(&object)?;
         let existing = api
@@ -1294,6 +1307,7 @@ mod tests {
                 dns_service: "kube-dns".into(),
             },
             &[],
+            &network::EgressDefinition::none(),
             &env,
         )?;
         let kinds: Vec<_> = objects
