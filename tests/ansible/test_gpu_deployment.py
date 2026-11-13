@@ -119,6 +119,9 @@ class GpuDeploymentTests(unittest.TestCase):
         self.assertEqual(volumes["driver-root"]["hostPath"]["path"], "/")
         self.assertEqual(volumes["available-configs"]["configMap"]["name"], "nvidia-device-plugin-configs")
         self.assertEqual(volumes["config"]["emptyDir"], {})
+        # config-manager links /config/config.yaml into /available-configs; the plugin must see both.
+        self.assertEqual(mounts["available-configs"]["mountPath"], "/available-configs")
+        self.assertEqual(mounts["config"]["mountPath"], "/config")
         self.assertEqual(mounts["termination-log"]["mountPath"], "/var/lib/nvidia-device-plugin")
         self.assertEqual(plugin["terminationMessagePath"], defaults["gpu_device_plugin_termination_message_path"])
         self.assertNotIn("gpu-mode", json.dumps(daemonset))

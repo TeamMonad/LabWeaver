@@ -94,6 +94,8 @@ spec:
             - {name: dev, mountPath: /dev, readOnly: true}
             - {name: sys-pci-devices, mountPath: /sys/bus/pci/devices, readOnly: true}
             - {name: termination-log, mountPath: /var/lib/nvidia-device-plugin}
+            # config-manager writes /config/config.yaml as a symlink into /available-configs.
+            - {name: available-configs, mountPath: /available-configs, readOnly: true}
             - {name: config, mountPath: /config, readOnly: true}
             - {name: cdi, mountPath: {{ gpu_device_plugin_cdi_path }}}
             - {name: driver-root, mountPath: /driver-root, readOnly: true}
