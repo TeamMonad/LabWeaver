@@ -119,6 +119,18 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "execution_interrupted",
     "delivery_interrupted",
     "protocol_failed",
+    "image_capability_missing",
+    "privileged_not_authorized",
+    "gpu_privileged_unsupported",
+    "gpu_in_use",
+    "gpu_mode_fixed",
+    "node_admin_elsewhere",
+    "policy_in_use",
+    "cidr_excluded",
+    "volume_requires_vm",
+    "placement_conflict",
+    "egress_unavailable",
+    "sudo_unavailable",
 ];
 
 macro_rules! diagnostic_codes {

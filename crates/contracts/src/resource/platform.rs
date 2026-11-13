@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+mod admin;
+pub use admin::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +106,8 @@ pub struct VolumeResourceSpec {
     #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
     pub delete_policy: VolumeDeletePolicy,
+    #[serde(default)]
+    pub backing: VolumeBacking,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
