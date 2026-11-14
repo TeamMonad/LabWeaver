@@ -44,6 +44,79 @@
         "description": "Strongly typed UUIDv7 identifier for `ActorId`.",
         "type": "string"
       },
+      "AdminNode": {
+        "additionalProperties": false,
+        "properties": {
+          "adminStage": {
+            "description": "Stage holding node/GPU administration.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cpu": {
+            "$ref": "#/components/schemas/QuantityUsage"
+          },
+          "egressDirect": {
+            "type": "boolean"
+          },
+          "gpu": {
+            "items": {
+              "$ref": "#/components/schemas/NodeGpu"
+            },
+            "type": "array"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/QuantityUsage"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rawfile": {
+            "$ref": "#/components/schemas/RawfileUsage"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "resourceVersion": {
+            "description": "Node `resourceVersion`, the `If-Match` value for PATCH.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "ready",
+          "cpu",
+          "memory",
+          "rawfile",
+          "egressDirect",
+          "gpu",
+          "resourceVersion"
+        ],
+        "type": "object"
+      },
+      "AdminNodeList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminNode"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AdminNodeList",
+        "type": "object"
+      },
       "Appeal": {
         "properties": {
           "actor": {
@@ -366,6 +439,33 @@
         "title": "BillingBindings",
         "type": "object"
       },
+      "BuiltinImageRef": {
+        "additionalProperties": false,
+        "description": "Internal lookup result for a ready builtin catalog image.",
+        "properties": {
+          "imageId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "imageId"
+        ],
+        "title": "BuiltinImageRef",
+        "type": "object"
+      },
+      "BuiltinImageSource": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CancelExecution": {
         "additionalProperties": false,
         "properties": {
@@ -387,6 +487,13 @@
         "enum": [
           "session_deleted",
           "max_lifetime"
+        ],
+        "type": "string"
+      },
+      "CapabilityState": {
+        "enum": [
+          "ok",
+          "unavailable"
         ],
         "type": "string"
       },
@@ -594,14 +701,24 @@
             "minimum": 0,
             "type": "integer"
           },
-          "egressExtra": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/EgressEndpoint"
-            },
-            "type": "array"
+          "dockerMode": {
+            "$ref": "#/components/schemas/DockerMode"
           },
-          "imageDigest": {
+          "egressPolicy": {
+            "type": "string"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GpuRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageId": {
+            "format": "uuid",
             "type": "string"
           },
           "maxTimeoutSeconds": {
@@ -615,24 +732,32 @@
           "name": {
             "type": "string"
           },
-          "runtimeClass": {
-            "type": "string"
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sudo": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
           "name",
-          "imageDigest",
+          "imageId",
           "cpu",
           "memory",
           "diskGiB",
-          "runtimeClass",
+          "egressPolicy",
           "maxTimeoutSeconds"
         ],
+        "title": "ContainerProfile",
         "type": "object"
       },
       "ContainerResourceSpec": {
         "additionalProperties": false,
-        "description": "Authorized container profile snapshot. Scenario service identity is required\nto submit a snapshot; direct project callers use server-configured defaults.",
+        "description": "Every profile is validated by Resource with the same rules regardless of owner.",
         "properties": {
           "env": {
             "additionalProperties": {
@@ -662,14 +787,23 @@
             "type": "array"
           },
           "profile": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContainerProfile"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/ContainerProfile"
+          },
+          "secretEnv": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Write-only: accepted on create, never returned. Values are encrypted by Resource.",
+            "type": "object",
+            "writeOnly": true
+          },
+          "secretEnvNames": {
+            "default": [],
+            "description": "Server-assigned names of the stored `secretEnv` values; rejected on create.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "volumes": {
             "default": [],
@@ -679,6 +813,9 @@
             "type": "array"
           }
         },
+        "required": [
+          "profile"
+        ],
         "title": "ContainerResourceSpec",
         "type": "object"
       },
@@ -798,6 +935,47 @@
         "title": "CreateConsumer",
         "type": "object"
       },
+      "CreateEgressPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/EgressMode"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rules": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EgressRule"
+            },
+            "type": "array"
+          },
+          "tcpPorts": {
+            "default": [
+              80,
+              443
+            ],
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "mode"
+        ],
+        "title": "CreateEgressPolicy",
+        "type": "object"
+      },
       "CreateExecution": {
         "additionalProperties": false,
         "properties": {
@@ -835,6 +1013,34 @@
           }
         },
         "title": "CreateExecution",
+        "type": "object"
+      },
+      "CreateImage": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ImageKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/ImageSource"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "source"
+        ],
+        "title": "CreateImage",
         "type": "object"
       },
       "CreatePlatformProject": {
@@ -947,6 +1153,29 @@
         "title": "CreateTerminal",
         "type": "object"
       },
+      "CreatedImage": {
+        "additionalProperties": false,
+        "properties": {
+          "image": {
+            "$ref": "#/components/schemas/Image"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "image"
+        ],
+        "title": "CreatedImage",
+        "type": "object"
+      },
       "CsrfTokenResponseSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1024,6 +1253,14 @@
         "title": "Array_of_DirectoryUser",
         "type": "array"
       },
+      "DockerMode": {
+        "enum": [
+          "none",
+          "rootless",
+          "privileged"
+        ],
+        "type": "string"
+      },
       "EffectiveProjectRole": {
         "description": "Caller-specific role; platform administration is not a stored membership.",
         "enum": [
@@ -1034,22 +1271,149 @@
         ],
         "type": "string"
       },
-      "EgressEndpoint": {
+      "EgressMode": {
+        "enum": [
+          "public",
+          "allowlist",
+          "none"
+        ],
+        "type": "string"
+      },
+      "EgressPolicy": {
         "additionalProperties": false,
         "properties": {
-          "cidr": {
-            "type": "string"
-          },
-          "port": {
-            "format": "uint16",
-            "maximum": 65535,
+          "affectedResources": {
+            "description": "Live resources compiled from this policy.",
+            "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/EgressMode"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/EgressRule"
+            },
+            "type": "array"
+          },
+          "tcpPorts": {
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
           }
         },
         "required": [
-          "cidr",
-          "port"
+          "name",
+          "revision",
+          "mode",
+          "tcpPorts",
+          "rules",
+          "description",
+          "updatedAt",
+          "affectedResources"
+        ],
+        "type": "object"
+      },
+      "EgressPolicyList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EgressPolicy"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EgressPolicyList",
+        "type": "object"
+      },
+      "EgressPolicySummary": {
+        "additionalProperties": false,
+        "description": "Member-visible policy facts only.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/EgressMode"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mode",
+          "description"
+        ],
+        "type": "object"
+      },
+      "EgressPolicySummaryList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EgressPolicySummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EgressPolicySummaryList",
+        "type": "object"
+      },
+      "EgressRule": {
+        "additionalProperties": false,
+        "description": "Exactly one of `fqdn` or `cidr` is set.",
+        "properties": {
+          "cidr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fqdn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ports": {
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ports"
         ],
         "type": "object"
       },
@@ -2765,6 +3129,62 @@
         ],
         "type": "object"
       },
+      "GpuHolder": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "pod": {
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "namespace",
+          "pod"
+        ],
+        "type": "object"
+      },
+      "GpuRequest": {
+        "additionalProperties": false,
+        "description": "Time-slice requests require `count == 1`.",
+        "properties": {
+          "count": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GpuShareMode"
+          }
+        },
+        "required": [
+          "mode",
+          "count"
+        ],
+        "type": "object"
+      },
+      "GpuShareMode": {
+        "enum": [
+          "exclusive",
+          "time_slice"
+        ],
+        "type": "string"
+      },
       "Grade": {
         "properties": {
           "adjustmentId": {
@@ -2897,6 +3317,248 @@
         ],
         "type": "object"
       },
+      "HarborImageSource": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "description": "Digest-pinned reference on the platform Harbor.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference"
+        ],
+        "type": "object"
+      },
+      "Image": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ImageKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Absent for global images.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "references": {
+            "description": "Live resources pinned to this image.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sizeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/ImageSource"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImageStatus"
+          }
+        },
+        "required": [
+          "imageId",
+          "name",
+          "kind",
+          "source",
+          "status",
+          "references",
+          "createdAt",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "ImageCapabilities": {
+        "additionalProperties": false,
+        "description": "`lw-runtime selftest` output for container images.",
+        "properties": {
+          "docker": {
+            "$ref": "#/components/schemas/CapabilityState"
+          },
+          "home": {
+            "type": "string"
+          },
+          "shell": {
+            "$ref": "#/components/schemas/ShellSource"
+          },
+          "sudo": {
+            "$ref": "#/components/schemas/CapabilityState"
+          },
+          "tmux": {
+            "$ref": "#/components/schemas/CapabilityState"
+          },
+          "uid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user",
+          "uid",
+          "home",
+          "shell",
+          "sudo",
+          "docker",
+          "tmux"
+        ],
+        "type": "object"
+      },
+      "ImageFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "ImageKind": {
+        "enum": [
+          "container",
+          "vm_disk"
+        ],
+        "type": "string"
+      },
+      "ImageList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ImageList",
+        "type": "object"
+      },
+      "ImageSource": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "harbor": {
+                "$ref": "#/components/schemas/HarborImageSource"
+              }
+            },
+            "required": [
+              "harbor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "upload": {
+                "$ref": "#/components/schemas/UploadImageSource"
+              }
+            },
+            "required": [
+              "upload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "lxc": {
+                "$ref": "#/components/schemas/LxcImageSource"
+              }
+            },
+            "required": [
+              "lxc"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Seeded by the worker from deployment settings; never accepted from the API.",
+            "properties": {
+              "builtin": {
+                "$ref": "#/components/schemas/BuiltinImageSource"
+              }
+            },
+            "required": [
+              "builtin"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ImageStatus": {
+        "enum": [
+          "importing",
+          "verifying",
+          "ready",
+          "failed",
+          "disabled"
+        ],
+        "type": "string"
+      },
       "LogoutBrowserSessionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2908,6 +3570,203 @@
           "logoutUrl"
         ],
         "title": "LogoutBrowserSessionResponse",
+        "type": "object"
+      },
+      "LxcCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LxcCatalogEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LxcCatalog",
+        "type": "object"
+      },
+      "LxcCatalogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "latestVersion": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "product": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "variant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "product",
+          "os",
+          "release",
+          "variant",
+          "latestVersion",
+          "size",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "LxcImageSource": {
+        "additionalProperties": false,
+        "properties": {
+          "product": {
+            "description": "Simplestreams product key, e.g. `ubuntu:noble:amd64:cloud`.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Absent selects the latest version at creation time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "product"
+        ],
+        "type": "object"
+      },
+      "NodeGpu": {
+        "additionalProperties": false,
+        "properties": {
+          "allocatable": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "allocated": {
+            "description": "Absent when this stage cannot list Pods cluster-wide.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "config": {
+            "description": "`nvidia.com/device-plugin.config` label; absent for VM passthrough.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/GpuHolder"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NodeGpuMode"
+          },
+          "model": {
+            "type": "string"
+          },
+          "resourceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "mode",
+          "resourceName",
+          "allocatable"
+        ],
+        "type": "object"
+      },
+      "NodeGpuMode": {
+        "enum": [
+          "exclusive",
+          "time_slice",
+          "vm_passthrough"
+        ],
+        "type": "string"
+      },
+      "NodeGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "gpu": {
+            "items": {
+              "$ref": "#/components/schemas/NodeGroupGpu"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "nodes",
+          "gpu"
+        ],
+        "type": "object"
+      },
+      "NodeGroupGpu": {
+        "additionalProperties": false,
+        "properties": {
+          "allocatable": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NodeGpuMode"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "mode",
+          "allocatable"
+        ],
+        "type": "object"
+      },
+      "NodeGroupList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeGroup"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "NodeGroupList",
         "type": "object"
       },
       "OperationId": {
@@ -3207,6 +4066,61 @@
         "description": "Strongly typed UUIDv7 identifier for `ProjectId`.",
         "type": "string"
       },
+      "ProjectLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "gpu": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "privilegedContainers": {
+            "type": "boolean"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Zero while the project uses deployment defaults.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "storageGiB": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vmCount": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "projectId",
+          "cpu",
+          "memory",
+          "storageGiB",
+          "gpu",
+          "vmCount",
+          "privilegedContainers",
+          "revision",
+          "isDefault"
+        ],
+        "title": "ProjectLimits",
+        "type": "object"
+      },
       "ProjectMember": {
         "additionalProperties": false,
         "properties": {
@@ -3378,6 +4292,79 @@
           "items"
         ],
         "title": "PublishedArtifacts",
+        "type": "object"
+      },
+      "PutProjectLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "gpu": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "privilegedContainers": {
+            "type": "boolean"
+          },
+          "storageGiB": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vmCount": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu",
+          "memory",
+          "storageGiB",
+          "gpu",
+          "vmCount",
+          "privilegedContainers"
+        ],
+        "title": "PutProjectLimits",
+        "type": "object"
+      },
+      "QuantityUsage": {
+        "additionalProperties": false,
+        "description": "`requested` is absent when this stage cannot list Pods cluster-wide.",
+        "properties": {
+          "allocatable": {
+            "type": "string"
+          },
+          "requested": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "allocatable"
+        ],
+        "type": "object"
+      },
+      "RawfileUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "remainingBytes": {
+            "description": "Absent when Prometheus has no sample.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "Release": {
@@ -4205,12 +5192,6 @@
             "minimum": 0,
             "type": "integer"
           },
-          "egressExtra": {
-            "items": {
-              "$ref": "#/components/schemas/EgressEndpoint"
-            },
-            "type": "array"
-          },
           "enabled": {
             "type": "boolean"
           },
@@ -4270,7 +5251,6 @@
           "memory",
           "diskGiB",
           "runtimeClass",
-          "egressExtra",
           "maxTimeoutSeconds",
           "idleDefaultSeconds",
           "idleMaxSeconds",
@@ -4365,6 +5345,13 @@
         ],
         "title": "SetProjectMember",
         "type": "object"
+      },
+      "ShellSource": {
+        "enum": [
+          "image",
+          "toolbox"
+        ],
+        "type": "string"
       },
       "Subject": {
         "additionalProperties": false,
@@ -4528,6 +5515,94 @@
         ],
         "type": "string"
       },
+      "UpdateEgressPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EgressMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/EgressRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tcpPorts": {
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "title": "UpdateEgressPolicy",
+        "type": "object"
+      },
+      "UpdateImage": {
+        "additionalProperties": false,
+        "description": "`status` may only toggle between `ready` and `disabled`.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "UpdateImage",
+        "type": "object"
+      },
+      "UpdateNode": {
+        "additionalProperties": false,
+        "properties": {
+          "gpuConfig": {
+            "description": "`exclusive` or `time-slice-{2,4,8,10,16}`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "UpdateNode",
+        "type": "object"
+      },
       "UpdatePlatformProject": {
         "additionalProperties": false,
         "properties": {
@@ -4566,6 +5641,62 @@
           "spec"
         ],
         "title": "UpdateResource",
+        "type": "object"
+      },
+      "UploadFormat": {
+        "enum": [
+          "docker_archive",
+          "oci_archive",
+          "qcow2",
+          "raw"
+        ],
+        "type": "string"
+      },
+      "UploadImageSource": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/UploadFormat"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA256 of the uploaded file; the import verifies it.",
+            "type": "string"
+          },
+          "sizeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "format",
+          "sha256",
+          "sizeBytes"
+        ],
+        "type": "object"
+      },
+      "UploadTarget": {
+        "additionalProperties": false,
+        "description": "Exact-length presigned PUT; the URL is a credential and is never persisted.",
+        "properties": {
+          "expiresAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "requiredHeaders": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "requiredHeaders",
+          "expiresAt"
+        ],
         "type": "object"
       },
       "UserOperationEvent": {
@@ -5148,6 +6279,1085 @@
         ]
       }
     },
+    "/api/v1/admin/egress-policies": {
+      "get": {
+        "operationId": "listEgressPolicies",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicyList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "post": {
+        "operationId": "createEgressPolicy",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEgressPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicy"
+                }
+              }
+            },
+            "description": "Identical policy already existed"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicy"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/egress-policies/{name}": {
+      "delete": {
+        "operationId": "deleteEgressPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "get": {
+        "operationId": "getEgressPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicy"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "patch": {
+        "operationId": "updateEgressPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEgressPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicy"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/images": {
+      "get": {
+        "operationId": "listAdminImages",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "container",
+                "vm_disk"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "post": {
+        "operationId": "createImage",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateImage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedImage"
+                }
+              }
+            },
+            "description": "Replay of the same Idempotency-Key and request"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedImage"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/images/lxc-catalog": {
+      "get": {
+        "operationId": "getLxcCatalog",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "container",
+                "vm_disk"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LxcCatalog"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/images/{id}": {
+      "delete": {
+        "operationId": "deleteImage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "get": {
+        "operationId": "getImage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "patch": {
+        "operationId": "updateImage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateImage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/images/{id}/complete": {
+      "post": {
+        "operationId": "completeImageUpload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes": {
+      "get": {
+        "operationId": "listAdminNodes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminNodeList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{nodeName}": {
+      "patch": {
+        "operationId": "updateAdminNode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeName",
+            "required": true,
+            "schema": {
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminNode"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/project-limits/{projectId}": {
+      "get": {
+        "operationId": "getAdminProjectLimits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLimits"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      },
+      "put": {
+        "operationId": "putAdminProjectLimits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProjectLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLimits"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
     "/api/v1/appeals/{id}/resolve": {
       "post": {
         "operationId": "experimentResolveAppeal",
@@ -5268,6 +7478,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -5346,6 +7559,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -5474,6 +7690,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -5532,6 +7751,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -6022,6 +8244,59 @@
         ],
         "tags": [
           "Supervisor"
+        ]
+      }
+    },
+    "/api/v1/egress-policies": {
+      "get": {
+        "operationId": "listEgressPolicySummaries",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressPolicySummaryList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
         ]
       }
     },
@@ -7317,6 +9592,197 @@
         ]
       }
     },
+    "/api/v1/images": {
+      "get": {
+        "operationId": "listImages",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "container",
+                "vm_disk"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/node-groups": {
+      "get": {
+        "operationId": "listNodeGroups",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeGroupList"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/api/v1/project-limits/{projectId}": {
+      "get": {
+        "operationId": "getProjectLimits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLimits"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
@@ -8308,6 +10774,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -8377,6 +10846,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -8435,6 +10907,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -8507,6 +10982,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -8575,6 +11053,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -8647,6 +11128,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -8703,6 +11187,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -8809,6 +11296,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -8886,6 +11376,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -8966,6 +11459,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9043,6 +11539,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -9134,6 +11633,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9201,6 +11703,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -9292,6 +11797,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9375,6 +11883,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -9491,6 +12002,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9587,6 +12101,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9645,6 +12162,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -9733,6 +12253,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9791,6 +12314,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -9863,6 +12389,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -9931,6 +12460,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -10011,6 +12543,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -10712,6 +13247,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -10788,6 +13326,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -10867,6 +13408,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -10958,6 +13502,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -11025,6 +13572,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -11116,6 +13666,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -11199,6 +13752,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -11315,6 +13871,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -11409,6 +13968,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -11566,6 +14128,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -11827,6 +14392,9 @@
           "413": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -11885,6 +14453,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {

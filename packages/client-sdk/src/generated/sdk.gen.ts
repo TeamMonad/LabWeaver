@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
 import { client } from './client.gen.js';
-import type { CancelResourceExecutionData, CancelResourceExecutionErrors, CancelResourceExecutionResponses, CancelResourceOperationData, CancelResourceOperationErrors, CancelResourceOperationResponses, CancelSandboxExecutionData, CancelSandboxExecutionErrors, CancelSandboxExecutionResponses, CompleteBrowserLoginData, CompleteBrowserLoginErrors, ConnectTerminalData, ConnectTerminalErrors, ConnectTerminalResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateResourceData, CreateResourceErrors, CreateResourceExecutionData, CreateResourceExecutionErrors, CreateResourceExecutionResponses, CreateResourceResponses, CreateResourceTerminalData, CreateResourceTerminalErrors, CreateResourceTerminalResponses, CreateSandboxData, CreateSandboxErrors, CreateSandboxProfileData, CreateSandboxProfileErrors, CreateSandboxProfileResponses, CreateSandboxResponses, CreateSandboxTerminalData, CreateSandboxTerminalErrors, CreateSandboxTerminalResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteResourceData, DeleteResourceErrors, DeleteResourceResponses, DeleteSandboxData, DeleteSandboxErrors, DeleteSandboxResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DownloadArtifactData, DownloadArtifactErrors, DownloadArtifactResponses, ExecuteSandboxData, ExecuteSandboxErrors, ExecuteSandboxResponses, ExperimentAdjustGradeData, ExperimentAdjustGradeErrors, ExperimentAdjustGradeResponses, ExperimentAppealData, ExperimentAppealErrors, ExperimentAppealResponses, ExperimentCancelEvaluationData, ExperimentCancelEvaluationErrors, ExperimentCancelEvaluationResponses, ExperimentCreateAssignmentData, ExperimentCreateAssignmentErrors, ExperimentCreateAssignmentResponses, ExperimentCreateCourseData, ExperimentCreateCourseErrors, ExperimentCreateCourseResponses, ExperimentCreateData, ExperimentCreateErrors, ExperimentCreateGroupData, ExperimentCreateGroupErrors, ExperimentCreateGroupResponses, ExperimentCreateResponses, ExperimentEvaluateData, ExperimentEvaluateErrors, ExperimentEvaluateResponses, ExperimentExportGradebookData, ExperimentExportGradebookErrors, ExperimentExportGradebookResponses, ExperimentGetData, ExperimentGetErrors, ExperimentGetEvaluationData, ExperimentGetEvaluationErrors, ExperimentGetEvaluationResponses, ExperimentGetOperationData, ExperimentGetOperationErrors, ExperimentGetOperationResponses, ExperimentGetResponses, ExperimentGetSubmissionData, ExperimentGetSubmissionErrors, ExperimentGetSubmissionResponses, ExperimentGradebookData, ExperimentGradebookErrors, ExperimentGradebookResponses, ExperimentListAppealsData, ExperimentListAppealsErrors, ExperimentListAppealsResponses, ExperimentListAssignmentsData, ExperimentListAssignmentsErrors, ExperimentListAssignmentsResponses, ExperimentListCoursesData, ExperimentListCoursesErrors, ExperimentListCoursesResponses, ExperimentListData, ExperimentListErrors, ExperimentListEvaluationsData, ExperimentListEvaluationsErrors, ExperimentListEvaluationsResponses, ExperimentListGroupsData, ExperimentListGroupsErrors, ExperimentListGroupsResponses, ExperimentListMembersData, ExperimentListMembersErrors, ExperimentListMembersResponses, ExperimentListReleasesData, ExperimentListReleasesErrors, ExperimentListReleasesResponses, ExperimentListResponses, ExperimentListSubmissionsData, ExperimentListSubmissionsErrors, ExperimentListSubmissionsResponses, ExperimentPreviewData, ExperimentPreviewErrors, ExperimentPreviewResponses, ExperimentPublishReleaseData, ExperimentPublishReleaseErrors, ExperimentPublishReleaseResponses, ExperimentRegradeData, ExperimentRegradeErrors, ExperimentRegradeResponses, ExperimentResolveAppealData, ExperimentResolveAppealErrors, ExperimentResolveAppealResponses, ExperimentSetMemberData, ExperimentSetMemberErrors, ExperimentSetMemberResponses, ExperimentSubmitData, ExperimentSubmitErrors, ExperimentSubmitResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetClusterData, GetClusterErrors, GetClusterResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCsrfTokenData, GetCsrfTokenErrors, GetCsrfTokenResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetResourceData, GetResourceErrors, GetResourceExecutionData, GetResourceExecutionErrors, GetResourceExecutionResponses, GetResourceFilesData, GetResourceFilesErrors, GetResourceFilesResponses, GetResourceManifestData, GetResourceManifestErrors, GetResourceManifestResponses, GetResourceMetricsData, GetResourceMetricsErrors, GetResourceMetricsResponses, GetResourceOperationData, GetResourceOperationErrors, GetResourceOperationResponses, GetResourceResponses, GetResourceTerminalData, GetResourceTerminalErrors, GetResourceTerminalResponses, GetSandboxData, GetSandboxErrors, GetSandboxExecutionData, GetSandboxExecutionErrors, GetSandboxExecutionResponses, GetSandboxFilesData, GetSandboxFilesErrors, GetSandboxFilesResponses, GetSandboxOperationData, GetSandboxOperationErrors, GetSandboxOperationResponses, GetSandboxProfileData, GetSandboxProfileErrors, GetSandboxProfileResponses, GetSandboxResponses, ListClustersData, ListClustersErrors, ListClustersResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListResourceArtifactsData, ListResourceArtifactsErrors, ListResourceArtifactsResponses, ListResourceExecutionsData, ListResourceExecutionsErrors, ListResourceExecutionsResponses, ListResourcesData, ListResourcesErrors, ListResourcesResponses, ListSandboxArtifactsData, ListSandboxArtifactsErrors, ListSandboxArtifactsResponses, ListSandboxesData, ListSandboxesErrors, ListSandboxesResponses, ListSandboxExecutionsData, ListSandboxExecutionsErrors, ListSandboxExecutionsResponses, ListSandboxProfilesData, ListSandboxProfilesErrors, ListSandboxProfilesResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LoginBrowserSessionData, LoginBrowserSessionErrors, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, PublishResourceArtifactsData, PublishResourceArtifactsErrors, PublishResourceArtifactsResponses, PublishSandboxArtifactsData, PublishSandboxArtifactsErrors, PublishSandboxArtifactsResponses, PutResourceFileData, PutResourceFileErrors, PutResourceFileResponses, PutResourceManifestData, PutResourceManifestErrors, PutResourceManifestResponses, PutSandboxFileData, PutSandboxFileErrors, PutSandboxFileResponses, RenewSandboxData, RenewSandboxErrors, RenewSandboxResponses, RetryResourceOperationData, RetryResourceOperationErrors, RetryResourceOperationResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SandboxExecutionEventsData, SandboxExecutionEventsErrors, SandboxExecutionEventsResponse, SandboxExecutionEventsResponses, SearchDirectoryUsersData, SearchDirectoryUsersErrors, SearchDirectoryUsersResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartResourceData, StartResourceErrors, StartResourceResponses, StopResourceData, StopResourceErrors, StopResourceResponses, StreamResourceExecutionEventsData, StreamResourceExecutionEventsErrors, StreamResourceExecutionEventsResponse, StreamResourceExecutionEventsResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpdateResourceData, UpdateResourceErrors, UpdateResourceResponses, UpdateSandboxProfileData, UpdateSandboxProfileErrors, UpdateSandboxProfileResponses } from './types.gen.js';
+import type { CancelResourceExecutionData, CancelResourceExecutionErrors, CancelResourceExecutionResponses, CancelResourceOperationData, CancelResourceOperationErrors, CancelResourceOperationResponses, CancelSandboxExecutionData, CancelSandboxExecutionErrors, CancelSandboxExecutionResponses, CompleteBrowserLoginData, CompleteBrowserLoginErrors, CompleteImageUploadData, CompleteImageUploadErrors, CompleteImageUploadResponses, ConnectTerminalData, ConnectTerminalErrors, ConnectTerminalResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreateEgressPolicyData, CreateEgressPolicyErrors, CreateEgressPolicyResponses, CreateImageData, CreateImageErrors, CreateImageResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateResourceData, CreateResourceErrors, CreateResourceExecutionData, CreateResourceExecutionErrors, CreateResourceExecutionResponses, CreateResourceResponses, CreateResourceTerminalData, CreateResourceTerminalErrors, CreateResourceTerminalResponses, CreateSandboxData, CreateSandboxErrors, CreateSandboxProfileData, CreateSandboxProfileErrors, CreateSandboxProfileResponses, CreateSandboxResponses, CreateSandboxTerminalData, CreateSandboxTerminalErrors, CreateSandboxTerminalResponses, DeleteEgressPolicyData, DeleteEgressPolicyErrors, DeleteEgressPolicyResponses, DeleteImageData, DeleteImageErrors, DeleteImageResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteResourceData, DeleteResourceErrors, DeleteResourceResponses, DeleteSandboxData, DeleteSandboxErrors, DeleteSandboxResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DownloadArtifactData, DownloadArtifactErrors, DownloadArtifactResponses, ExecuteSandboxData, ExecuteSandboxErrors, ExecuteSandboxResponses, ExperimentAdjustGradeData, ExperimentAdjustGradeErrors, ExperimentAdjustGradeResponses, ExperimentAppealData, ExperimentAppealErrors, ExperimentAppealResponses, ExperimentCancelEvaluationData, ExperimentCancelEvaluationErrors, ExperimentCancelEvaluationResponses, ExperimentCreateAssignmentData, ExperimentCreateAssignmentErrors, ExperimentCreateAssignmentResponses, ExperimentCreateCourseData, ExperimentCreateCourseErrors, ExperimentCreateCourseResponses, ExperimentCreateData, ExperimentCreateErrors, ExperimentCreateGroupData, ExperimentCreateGroupErrors, ExperimentCreateGroupResponses, ExperimentCreateResponses, ExperimentEvaluateData, ExperimentEvaluateErrors, ExperimentEvaluateResponses, ExperimentExportGradebookData, ExperimentExportGradebookErrors, ExperimentExportGradebookResponses, ExperimentGetData, ExperimentGetErrors, ExperimentGetEvaluationData, ExperimentGetEvaluationErrors, ExperimentGetEvaluationResponses, ExperimentGetOperationData, ExperimentGetOperationErrors, ExperimentGetOperationResponses, ExperimentGetResponses, ExperimentGetSubmissionData, ExperimentGetSubmissionErrors, ExperimentGetSubmissionResponses, ExperimentGradebookData, ExperimentGradebookErrors, ExperimentGradebookResponses, ExperimentListAppealsData, ExperimentListAppealsErrors, ExperimentListAppealsResponses, ExperimentListAssignmentsData, ExperimentListAssignmentsErrors, ExperimentListAssignmentsResponses, ExperimentListCoursesData, ExperimentListCoursesErrors, ExperimentListCoursesResponses, ExperimentListData, ExperimentListErrors, ExperimentListEvaluationsData, ExperimentListEvaluationsErrors, ExperimentListEvaluationsResponses, ExperimentListGroupsData, ExperimentListGroupsErrors, ExperimentListGroupsResponses, ExperimentListMembersData, ExperimentListMembersErrors, ExperimentListMembersResponses, ExperimentListReleasesData, ExperimentListReleasesErrors, ExperimentListReleasesResponses, ExperimentListResponses, ExperimentListSubmissionsData, ExperimentListSubmissionsErrors, ExperimentListSubmissionsResponses, ExperimentPreviewData, ExperimentPreviewErrors, ExperimentPreviewResponses, ExperimentPublishReleaseData, ExperimentPublishReleaseErrors, ExperimentPublishReleaseResponses, ExperimentRegradeData, ExperimentRegradeErrors, ExperimentRegradeResponses, ExperimentResolveAppealData, ExperimentResolveAppealErrors, ExperimentResolveAppealResponses, ExperimentSetMemberData, ExperimentSetMemberErrors, ExperimentSetMemberResponses, ExperimentSubmitData, ExperimentSubmitErrors, ExperimentSubmitResponses, GetAdminProjectLimitsData, GetAdminProjectLimitsErrors, GetAdminProjectLimitsResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetClusterData, GetClusterErrors, GetClusterResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCsrfTokenData, GetCsrfTokenErrors, GetCsrfTokenResponses, GetEgressPolicyData, GetEgressPolicyErrors, GetEgressPolicyResponses, GetImageData, GetImageErrors, GetImageResponses, GetLxcCatalogData, GetLxcCatalogErrors, GetLxcCatalogResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetProjectLimitsData, GetProjectLimitsErrors, GetProjectLimitsResponses, GetResourceData, GetResourceErrors, GetResourceExecutionData, GetResourceExecutionErrors, GetResourceExecutionResponses, GetResourceFilesData, GetResourceFilesErrors, GetResourceFilesResponses, GetResourceManifestData, GetResourceManifestErrors, GetResourceManifestResponses, GetResourceMetricsData, GetResourceMetricsErrors, GetResourceMetricsResponses, GetResourceOperationData, GetResourceOperationErrors, GetResourceOperationResponses, GetResourceResponses, GetResourceTerminalData, GetResourceTerminalErrors, GetResourceTerminalResponses, GetSandboxData, GetSandboxErrors, GetSandboxExecutionData, GetSandboxExecutionErrors, GetSandboxExecutionResponses, GetSandboxFilesData, GetSandboxFilesErrors, GetSandboxFilesResponses, GetSandboxOperationData, GetSandboxOperationErrors, GetSandboxOperationResponses, GetSandboxProfileData, GetSandboxProfileErrors, GetSandboxProfileResponses, GetSandboxResponses, ListAdminImagesData, ListAdminImagesErrors, ListAdminImagesResponses, ListAdminNodesData, ListAdminNodesErrors, ListAdminNodesResponses, ListClustersData, ListClustersErrors, ListClustersResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListEgressPoliciesData, ListEgressPoliciesErrors, ListEgressPoliciesResponses, ListEgressPolicySummariesData, ListEgressPolicySummariesErrors, ListEgressPolicySummariesResponses, ListImagesData, ListImagesErrors, ListImagesResponses, ListNodeGroupsData, ListNodeGroupsErrors, ListNodeGroupsResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListResourceArtifactsData, ListResourceArtifactsErrors, ListResourceArtifactsResponses, ListResourceExecutionsData, ListResourceExecutionsErrors, ListResourceExecutionsResponses, ListResourcesData, ListResourcesErrors, ListResourcesResponses, ListSandboxArtifactsData, ListSandboxArtifactsErrors, ListSandboxArtifactsResponses, ListSandboxesData, ListSandboxesErrors, ListSandboxesResponses, ListSandboxExecutionsData, ListSandboxExecutionsErrors, ListSandboxExecutionsResponses, ListSandboxProfilesData, ListSandboxProfilesErrors, ListSandboxProfilesResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LoginBrowserSessionData, LoginBrowserSessionErrors, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, PublishResourceArtifactsData, PublishResourceArtifactsErrors, PublishResourceArtifactsResponses, PublishSandboxArtifactsData, PublishSandboxArtifactsErrors, PublishSandboxArtifactsResponses, PutAdminProjectLimitsData, PutAdminProjectLimitsErrors, PutAdminProjectLimitsResponses, PutResourceFileData, PutResourceFileErrors, PutResourceFileResponses, PutResourceManifestData, PutResourceManifestErrors, PutResourceManifestResponses, PutSandboxFileData, PutSandboxFileErrors, PutSandboxFileResponses, RenewSandboxData, RenewSandboxErrors, RenewSandboxResponses, RetryResourceOperationData, RetryResourceOperationErrors, RetryResourceOperationResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SandboxExecutionEventsData, SandboxExecutionEventsErrors, SandboxExecutionEventsResponse, SandboxExecutionEventsResponses, SearchDirectoryUsersData, SearchDirectoryUsersErrors, SearchDirectoryUsersResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartResourceData, StartResourceErrors, StartResourceResponses, StopResourceData, StopResourceErrors, StopResourceResponses, StreamResourceExecutionEventsData, StreamResourceExecutionEventsErrors, StreamResourceExecutionEventsResponse, StreamResourceExecutionEventsResponses, UpdateAdminNodeData, UpdateAdminNodeErrors, UpdateAdminNodeResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdateEgressPolicyData, UpdateEgressPolicyErrors, UpdateEgressPolicyResponses, UpdateImageData, UpdateImageErrors, UpdateImageResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpdateResourceData, UpdateResourceErrors, UpdateResourceResponses, UpdateSandboxProfileData, UpdateSandboxProfileErrors, UpdateSandboxProfileResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -132,6 +132,204 @@ export const rotateConsumer = <ThrowOnError extends boolean = false>(options: Op
         }],
     url: '/api/v1/admin/clients/{id}/rotate',
     ...options
+});
+
+export const listEgressPolicies = <ThrowOnError extends boolean = false>(options?: Options<ListEgressPoliciesData, ThrowOnError>): RequestResult<ListEgressPoliciesResponses, ListEgressPoliciesErrors, ThrowOnError> => (options?.client ?? client).get<ListEgressPoliciesResponses, ListEgressPoliciesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/egress-policies',
+    ...options
+});
+
+export const createEgressPolicy = <ThrowOnError extends boolean = false>(options: Options<CreateEgressPolicyData, ThrowOnError>): RequestResult<CreateEgressPolicyResponses, CreateEgressPolicyErrors, ThrowOnError> => (options.client ?? client).post<CreateEgressPolicyResponses, CreateEgressPolicyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/egress-policies',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const deleteEgressPolicy = <ThrowOnError extends boolean = false>(options: Options<DeleteEgressPolicyData, ThrowOnError>): RequestResult<DeleteEgressPolicyResponses, DeleteEgressPolicyErrors, ThrowOnError> => (options.client ?? client).delete<DeleteEgressPolicyResponses, DeleteEgressPolicyErrors, ThrowOnError>({
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/egress-policies/{name}',
+    ...options
+});
+
+export const getEgressPolicy = <ThrowOnError extends boolean = false>(options: Options<GetEgressPolicyData, ThrowOnError>): RequestResult<GetEgressPolicyResponses, GetEgressPolicyErrors, ThrowOnError> => (options.client ?? client).get<GetEgressPolicyResponses, GetEgressPolicyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/egress-policies/{name}',
+    ...options
+});
+
+export const updateEgressPolicy = <ThrowOnError extends boolean = false>(options: Options<UpdateEgressPolicyData, ThrowOnError>): RequestResult<UpdateEgressPolicyResponses, UpdateEgressPolicyErrors, ThrowOnError> => (options.client ?? client).patch<UpdateEgressPolicyResponses, UpdateEgressPolicyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/egress-policies/{name}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const listAdminImages = <ThrowOnError extends boolean = false>(options?: Options<ListAdminImagesData, ThrowOnError>): RequestResult<ListAdminImagesResponses, ListAdminImagesErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminImagesResponses, ListAdminImagesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images',
+    ...options
+});
+
+export const createImage = <ThrowOnError extends boolean = false>(options: Options<CreateImageData, ThrowOnError>): RequestResult<CreateImageResponses, CreateImageErrors, ThrowOnError> => (options.client ?? client).post<CreateImageResponses, CreateImageErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getLxcCatalog = <ThrowOnError extends boolean = false>(options: Options<GetLxcCatalogData, ThrowOnError>): RequestResult<GetLxcCatalogResponses, GetLxcCatalogErrors, ThrowOnError> => (options.client ?? client).get<GetLxcCatalogResponses, GetLxcCatalogErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images/lxc-catalog',
+    ...options
+});
+
+export const deleteImage = <ThrowOnError extends boolean = false>(options: Options<DeleteImageData, ThrowOnError>): RequestResult<DeleteImageResponses, DeleteImageErrors, ThrowOnError> => (options.client ?? client).delete<DeleteImageResponses, DeleteImageErrors, ThrowOnError>({
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images/{id}',
+    ...options
+});
+
+export const getImage = <ThrowOnError extends boolean = false>(options: Options<GetImageData, ThrowOnError>): RequestResult<GetImageResponses, GetImageErrors, ThrowOnError> => (options.client ?? client).get<GetImageResponses, GetImageErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images/{id}',
+    ...options
+});
+
+export const updateImage = <ThrowOnError extends boolean = false>(options: Options<UpdateImageData, ThrowOnError>): RequestResult<UpdateImageResponses, UpdateImageErrors, ThrowOnError> => (options.client ?? client).patch<UpdateImageResponses, UpdateImageErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const completeImageUpload = <ThrowOnError extends boolean = false>(options: Options<CompleteImageUploadData, ThrowOnError>): RequestResult<CompleteImageUploadResponses, CompleteImageUploadErrors, ThrowOnError> => (options.client ?? client).post<CompleteImageUploadResponses, CompleteImageUploadErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/images/{id}/complete',
+    ...options
+});
+
+export const listAdminNodes = <ThrowOnError extends boolean = false>(options?: Options<ListAdminNodesData, ThrowOnError>): RequestResult<ListAdminNodesResponses, ListAdminNodesErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminNodesResponses, ListAdminNodesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/nodes',
+    ...options
+});
+
+export const updateAdminNode = <ThrowOnError extends boolean = false>(options: Options<UpdateAdminNodeData, ThrowOnError>): RequestResult<UpdateAdminNodeResponses, UpdateAdminNodeErrors, ThrowOnError> => (options.client ?? client).patch<UpdateAdminNodeResponses, UpdateAdminNodeErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/nodes/{nodeName}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getAdminProjectLimits = <ThrowOnError extends boolean = false>(options: Options<GetAdminProjectLimitsData, ThrowOnError>): RequestResult<GetAdminProjectLimitsResponses, GetAdminProjectLimitsErrors, ThrowOnError> => (options.client ?? client).get<GetAdminProjectLimitsResponses, GetAdminProjectLimitsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/project-limits/{projectId}',
+    ...options
+});
+
+export const putAdminProjectLimits = <ThrowOnError extends boolean = false>(options: Options<PutAdminProjectLimitsData, ThrowOnError>): RequestResult<PutAdminProjectLimitsResponses, PutAdminProjectLimitsErrors, ThrowOnError> => (options.client ?? client).put<PutAdminProjectLimitsResponses, PutAdminProjectLimitsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/project-limits/{projectId}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 export const experimentResolveAppeal = <ThrowOnError extends boolean = false>(options: Options<ExperimentResolveAppealData, ThrowOnError>): RequestResult<ExperimentResolveAppealResponses, ExperimentResolveAppealErrors, ThrowOnError> => (options.client ?? client).post<ExperimentResolveAppealResponses, ExperimentResolveAppealErrors, ThrowOnError>({
@@ -336,6 +534,17 @@ export const searchDirectoryUsers = <ThrowOnError extends boolean = false>(optio
             type: 'http'
         }],
     url: '/api/v1/directory/users',
+    ...options
+});
+
+export const listEgressPolicySummaries = <ThrowOnError extends boolean = false>(options?: Options<ListEgressPolicySummariesData, ThrowOnError>): RequestResult<ListEgressPolicySummariesResponses, ListEgressPolicySummariesErrors, ThrowOnError> => (options?.client ?? client).get<ListEgressPolicySummariesResponses, ListEgressPolicySummariesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/egress-policies',
     ...options
 });
 
@@ -654,6 +863,39 @@ export const experimentSubmit = <ThrowOnError extends boolean = false>(options: 
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+export const listImages = <ThrowOnError extends boolean = false>(options?: Options<ListImagesData, ThrowOnError>): RequestResult<ListImagesResponses, ListImagesErrors, ThrowOnError> => (options?.client ?? client).get<ListImagesResponses, ListImagesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/images',
+    ...options
+});
+
+export const listNodeGroups = <ThrowOnError extends boolean = false>(options?: Options<ListNodeGroupsData, ThrowOnError>): RequestResult<ListNodeGroupsResponses, ListNodeGroupsErrors, ThrowOnError> => (options?.client ?? client).get<ListNodeGroupsResponses, ListNodeGroupsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/node-groups',
+    ...options
+});
+
+export const getProjectLimits = <ThrowOnError extends boolean = false>(options: Options<GetProjectLimitsData, ThrowOnError>): RequestResult<GetProjectLimitsResponses, GetProjectLimitsErrors, ThrowOnError> => (options.client ?? client).get<GetProjectLimitsResponses, GetProjectLimitsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/project-limits/{projectId}',
+    ...options
 });
 
 /**

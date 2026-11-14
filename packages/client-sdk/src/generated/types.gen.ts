@@ -20,6 +20,32 @@ export type AcceptedStatus = 'accepted';
  */
 export type ActorId = string;
 
+export type AdminNode = {
+    /**
+     * Stage holding node/GPU administration.
+     */
+    adminStage?: string | null;
+    cpu: QuantityUsage;
+    egressDirect: boolean;
+    gpu: Array<NodeGpu>;
+    memory: QuantityUsage;
+    name: string;
+    nodeGroup?: string | null;
+    rawfile: RawfileUsage;
+    ready: boolean;
+    /**
+     * Node `resourceVersion`, the `If-Match` value for PATCH.
+     */
+    resourceVersion: string;
+};
+
+/**
+ * AdminNodeList
+ */
+export type AdminNodeList = {
+    items: Array<AdminNode>;
+};
+
 export type Appeal = {
     actor: string;
     actorIssuer: string;
@@ -111,6 +137,19 @@ export type BillingBindings = {
 };
 
 /**
+ * BuiltinImageRef
+ *
+ * Internal lookup result for a ready builtin catalog image.
+ */
+export type BuiltinImageRef = {
+    imageId: string;
+};
+
+export type BuiltinImageSource = {
+    name: string;
+};
+
+/**
  * CancelExecution
  */
 export type CancelExecution = {
@@ -118,6 +157,8 @@ export type CancelExecution = {
 };
 
 export type CancelReason = 'session_deleted' | 'max_lifetime';
+
+export type CapabilityState = 'ok' | 'unavailable';
 
 /**
  * Registered physical cluster identity; credential locators are never public.
@@ -177,22 +218,27 @@ export type ConsumerSettings = {
     maxActiveSandboxes?: number;
 };
 
+/**
+ * ContainerProfile
+ */
 export type ContainerProfile = {
     cpu: string;
     diskGiB: number;
-    egressExtra?: Array<EgressEndpoint>;
-    imageDigest: string;
+    dockerMode?: DockerMode;
+    egressPolicy: string;
+    gpu?: GpuRequest | null;
+    imageId: string;
     maxTimeoutSeconds: number;
     memory: string;
     name: string;
-    runtimeClass: string;
+    nodeGroup?: string | null;
+    sudo?: boolean;
 };
 
 /**
  * ContainerResourceSpec
  *
- * Authorized container profile snapshot. Scenario service identity is required
- * to submit a snapshot; direct project callers use server-configured defaults.
+ * Every profile is validated by Resource with the same rules regardless of owner.
  */
 export type ContainerResourceSpec = {
     env?: {
@@ -200,7 +246,11 @@ export type ContainerResourceSpec = {
     };
     maxExpiresAt?: UtcTimestamp | null;
     ports?: Array<number>;
-    profile?: ContainerProfile | null;
+    profile: ContainerProfile;
+    /**
+     * Server-assigned names of the stored `secretEnv` values; rejected on create.
+     */
+    secretEnvNames?: Array<string>;
     volumes?: Array<VolumeMount>;
 };
 
@@ -237,6 +287,17 @@ export type CreateConsumer = {
 };
 
 /**
+ * CreateEgressPolicy
+ */
+export type CreateEgressPolicy = {
+    description?: string;
+    mode: EgressMode;
+    name: string;
+    rules?: Array<EgressRule>;
+    tcpPorts?: Array<number>;
+};
+
+/**
  * CreateExecution
  */
 export type CreateExecution = {
@@ -245,6 +306,16 @@ export type CreateExecution = {
     executionId?: string | null;
     shell?: string | null;
     timeoutSeconds?: number;
+};
+
+/**
+ * CreateImage
+ */
+export type CreateImage = {
+    kind: ImageKind;
+    name: string;
+    projectId?: string | null;
+    source: ImageSource;
 };
 
 /**
@@ -288,6 +359,14 @@ export type CreateTerminal = {
 };
 
 /**
+ * CreatedImage
+ */
+export type CreatedImage = {
+    image: Image;
+    upload?: UploadTarget | null;
+};
+
+/**
  * CsrfTokenResponse
  */
 export type CsrfTokenResponseSchema = {
@@ -322,14 +401,59 @@ export type DirectoryUser = {
  */
 export type DirectoryUserList = Array<DirectoryUser>;
 
+export type DockerMode = 'none' | 'rootless' | 'privileged';
+
 /**
  * Caller-specific role; platform administration is not a stored membership.
  */
 export type EffectiveProjectRole = 'owner' | 'editor' | 'viewer' | 'platform_admin';
 
-export type EgressEndpoint = {
-    cidr: string;
-    port: number;
+export type EgressMode = 'public' | 'allowlist' | 'none';
+
+export type EgressPolicy = {
+    /**
+     * Live resources compiled from this policy.
+     */
+    affectedResources: number;
+    description: string;
+    mode: EgressMode;
+    name: string;
+    revision: number;
+    rules: Array<EgressRule>;
+    tcpPorts: Array<number>;
+    updatedAt: UtcTimestamp;
+};
+
+/**
+ * EgressPolicyList
+ */
+export type EgressPolicyList = {
+    items: Array<EgressPolicy>;
+};
+
+/**
+ * Member-visible policy facts only.
+ */
+export type EgressPolicySummary = {
+    description: string;
+    mode: EgressMode;
+    name: string;
+};
+
+/**
+ * EgressPolicySummaryList
+ */
+export type EgressPolicySummaryList = {
+    items: Array<EgressPolicySummary>;
+};
+
+/**
+ * Exactly one of `fqdn` or `cidr` is set.
+ */
+export type EgressRule = {
+    cidr?: string | null;
+    fqdn?: string | null;
+    ports: Array<number>;
 };
 
 export type Evaluation = {
@@ -845,6 +969,23 @@ export type FrozenFile = {
     size: number;
 };
 
+export type GpuHolder = {
+    namespace: string;
+    pod: string;
+    resourceId?: string | null;
+    stage?: string | null;
+};
+
+/**
+ * Time-slice requests require `count == 1`.
+ */
+export type GpuRequest = {
+    count: number;
+    mode: GpuShareMode;
+};
+
+export type GpuShareMode = 'exclusive' | 'time_slice';
+
 export type Grade = {
     adjustmentId?: string | null;
     assignmentId: string;
@@ -873,11 +1014,144 @@ export type Group = {
     projectId: string;
 };
 
+export type HarborImageSource = {
+    /**
+     * Digest-pinned reference on the platform Harbor.
+     */
+    reference: string;
+};
+
+export type Image = {
+    capabilities?: ImageCapabilities | null;
+    createdAt: UtcTimestamp;
+    digest?: string | null;
+    failure?: ImageFailure | null;
+    imageId: string;
+    kind: ImageKind;
+    name: string;
+    /**
+     * Absent for global images.
+     */
+    projectId?: string | null;
+    /**
+     * Live resources pinned to this image.
+     */
+    references: number;
+    revision: number;
+    sizeBytes?: number | null;
+    source: ImageSource;
+    status: ImageStatus;
+};
+
+/**
+ * `lw-runtime selftest` output for container images.
+ */
+export type ImageCapabilities = {
+    docker: CapabilityState;
+    home: string;
+    shell: ShellSource;
+    sudo: CapabilityState;
+    tmux: CapabilityState;
+    uid: number;
+    user: string;
+};
+
+export type ImageFailure = {
+    code: string;
+    detail: string;
+};
+
+export type ImageKind = 'container' | 'vm_disk';
+
+/**
+ * ImageList
+ */
+export type ImageList = {
+    items: Array<Image>;
+};
+
+export type ImageSource = {
+    harbor: HarborImageSource;
+} | {
+    upload: UploadImageSource;
+} | {
+    lxc: LxcImageSource;
+} | {
+    builtin: BuiltinImageSource;
+};
+
+export type ImageStatus = 'importing' | 'verifying' | 'ready' | 'failed' | 'disabled';
+
 /**
  * LogoutBrowserSessionResponse
  */
 export type LogoutBrowserSessionResponse = {
     logoutUrl: string;
+};
+
+/**
+ * LxcCatalog
+ */
+export type LxcCatalog = {
+    items: Array<LxcCatalogEntry>;
+};
+
+export type LxcCatalogEntry = {
+    latestVersion: string;
+    os: string;
+    product: string;
+    release: string;
+    sha256: string;
+    size: number;
+    variant: string;
+};
+
+export type LxcImageSource = {
+    /**
+     * Simplestreams product key, e.g. `ubuntu:noble:amd64:cloud`.
+     */
+    product: string;
+    /**
+     * Absent selects the latest version at creation time.
+     */
+    version?: string | null;
+};
+
+export type NodeGpu = {
+    allocatable: number;
+    /**
+     * Absent when this stage cannot list Pods cluster-wide.
+     */
+    allocated?: number | null;
+    /**
+     * `nvidia.com/device-plugin.config` label; absent for VM passthrough.
+     */
+    config?: string | null;
+    holders?: Array<GpuHolder> | null;
+    mode: NodeGpuMode;
+    model: string;
+    resourceName: string;
+};
+
+export type NodeGpuMode = 'exclusive' | 'time_slice' | 'vm_passthrough';
+
+export type NodeGroup = {
+    gpu: Array<NodeGroupGpu>;
+    name: string;
+    nodes: Array<string>;
+};
+
+export type NodeGroupGpu = {
+    allocatable: number;
+    mode: NodeGpuMode;
+    model: string;
+};
+
+/**
+ * NodeGroupList
+ */
+export type NodeGroupList = {
+    items: Array<NodeGroup>;
 };
 
 /**
@@ -1004,6 +1278,24 @@ export type ProblemDetails = {
  */
 export type ProjectId = string;
 
+/**
+ * ProjectLimits
+ */
+export type ProjectLimits = {
+    cpu: string;
+    gpu: number;
+    isDefault: boolean;
+    memory: string;
+    privilegedContainers: boolean;
+    projectId: string;
+    /**
+     * Zero while the project uses deployment defaults.
+     */
+    revision: number;
+    storageGiB: number;
+    vmCount: number;
+};
+
 export type ProjectMember = {
     createdAt: UtcTimestamp;
     id: string;
@@ -1054,6 +1346,33 @@ export type PublishRelease = {
  */
 export type PublishedArtifacts = {
     items: Array<Artifact>;
+};
+
+/**
+ * PutProjectLimits
+ */
+export type PutProjectLimits = {
+    cpu: string;
+    gpu: number;
+    memory: string;
+    privilegedContainers: boolean;
+    storageGiB: number;
+    vmCount: number;
+};
+
+/**
+ * `requested` is absent when this stage cannot list Pods cluster-wide.
+ */
+export type QuantityUsage = {
+    allocatable: string;
+    requested?: string | null;
+};
+
+export type RawfileUsage = {
+    /**
+     * Absent when Prometheus has no sample.
+     */
+    remainingBytes?: number | null;
 };
 
 export type Release = {
@@ -1272,7 +1591,6 @@ export type SandboxPage = {
 export type SandboxProfile = {
     cpu: string;
     diskGiB: number;
-    egressExtra: Array<EgressEndpoint>;
     enabled: boolean;
     idleDefaultSeconds: number;
     idleMaxSeconds: number;
@@ -1320,6 +1638,8 @@ export type SetProjectMember = {
     role: ProjectRole;
     subjectId: string;
 };
+
+export type ShellSource = 'image' | 'toolbox';
 
 export type Subject = {
     issuer: string;
@@ -1372,6 +1692,37 @@ export type TestResult = {
 export type TestStatus = 'passed' | 'failed' | 'skipped';
 
 /**
+ * UpdateEgressPolicy
+ */
+export type UpdateEgressPolicy = {
+    description?: string | null;
+    mode?: EgressMode | null;
+    rules?: Array<EgressRule> | null;
+    tcpPorts?: Array<number> | null;
+};
+
+/**
+ * UpdateImage
+ *
+ * `status` may only toggle between `ready` and `disabled`.
+ */
+export type UpdateImage = {
+    name?: string | null;
+    status?: ImageStatus | null;
+};
+
+/**
+ * UpdateNode
+ */
+export type UpdateNode = {
+    /**
+     * `exclusive` or `time-slice-{2,4,8,10,16}`.
+     */
+    gpuConfig?: string | null;
+    nodeGroup?: string | null;
+};
+
+/**
  * UpdatePlatformProject
  */
 export type UpdatePlatformProject = {
@@ -1386,6 +1737,28 @@ export type UpdateResource = {
     spec: Array<unknown> | boolean | number | null | number | {
         [key: string]: unknown;
     } | string;
+};
+
+export type UploadFormat = 'docker_archive' | 'oci_archive' | 'qcow2' | 'raw';
+
+export type UploadImageSource = {
+    format: UploadFormat;
+    /**
+     * Lowercase hex SHA256 of the uploaded file; the import verifies it.
+     */
+    sha256: string;
+    sizeBytes: number;
+};
+
+/**
+ * Exact-length presigned PUT; the URL is a credential and is never persisted.
+ */
+export type UploadTarget = {
+    expiresAt: UtcTimestamp;
+    requiredHeaders: {
+        [key: string]: string;
+    };
+    url: string;
 };
 
 /**
@@ -1442,6 +1815,31 @@ export type VolumeMount = {
     readOnly?: boolean;
     resourceId: string;
     subPath?: string | null;
+};
+
+/**
+ * ContainerResourceSpec
+ *
+ * Every profile is validated by Resource with the same rules regardless of owner.
+ */
+export type ContainerResourceSpecWritable = {
+    env?: {
+        [key: string]: string;
+    };
+    maxExpiresAt?: UtcTimestamp | null;
+    ports?: Array<number>;
+    profile: ContainerProfile;
+    /**
+     * Write-only: accepted on create, never returned. Values are encrypted by Resource.
+     */
+    secretEnv?: {
+        [key: string]: string;
+    };
+    /**
+     * Server-assigned names of the stored `secretEnv` values; rejected on create.
+     */
+    secretEnvNames?: Array<string>;
+    volumes?: Array<VolumeMount>;
 };
 
 export type ListConsumersData = {
@@ -1741,6 +2139,966 @@ export type RotateConsumerResponses = {
 
 export type RotateConsumerResponse = RotateConsumerResponses[keyof RotateConsumerResponses];
 
+export type ListEgressPoliciesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/egress-policies';
+};
+
+export type ListEgressPoliciesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListEgressPoliciesError = ListEgressPoliciesErrors[keyof ListEgressPoliciesErrors];
+
+export type ListEgressPoliciesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: EgressPolicyList;
+};
+
+export type ListEgressPoliciesResponse = ListEgressPoliciesResponses[keyof ListEgressPoliciesResponses];
+
+export type CreateEgressPolicyData = {
+    body: CreateEgressPolicy;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/egress-policies';
+};
+
+export type CreateEgressPolicyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateEgressPolicyError = CreateEgressPolicyErrors[keyof CreateEgressPolicyErrors];
+
+export type CreateEgressPolicyResponses = {
+    /**
+     * Identical policy already existed
+     */
+    200: EgressPolicy;
+    /**
+     * Authoritative Resource result
+     */
+    201: EgressPolicy;
+};
+
+export type CreateEgressPolicyResponse = CreateEgressPolicyResponses[keyof CreateEgressPolicyResponses];
+
+export type DeleteEgressPolicyData = {
+    body?: never;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/egress-policies/{name}';
+};
+
+export type DeleteEgressPolicyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteEgressPolicyError = DeleteEgressPolicyErrors[keyof DeleteEgressPolicyErrors];
+
+export type DeleteEgressPolicyResponses = {
+    /**
+     * Deleted
+     */
+    204: void;
+};
+
+export type DeleteEgressPolicyResponse = DeleteEgressPolicyResponses[keyof DeleteEgressPolicyResponses];
+
+export type GetEgressPolicyData = {
+    body?: never;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/egress-policies/{name}';
+};
+
+export type GetEgressPolicyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetEgressPolicyError = GetEgressPolicyErrors[keyof GetEgressPolicyErrors];
+
+export type GetEgressPolicyResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: EgressPolicy;
+};
+
+export type GetEgressPolicyResponse = GetEgressPolicyResponses[keyof GetEgressPolicyResponses];
+
+export type UpdateEgressPolicyData = {
+    body: UpdateEgressPolicy;
+    headers: {
+        'If-Match': string;
+    };
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/egress-policies/{name}';
+};
+
+export type UpdateEgressPolicyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateEgressPolicyError = UpdateEgressPolicyErrors[keyof UpdateEgressPolicyErrors];
+
+export type UpdateEgressPolicyResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: EgressPolicy;
+};
+
+export type UpdateEgressPolicyResponse = UpdateEgressPolicyResponses[keyof UpdateEgressPolicyResponses];
+
+export type ListAdminImagesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        projectId?: string;
+        kind?: 'container' | 'vm_disk';
+    };
+    url: '/api/v1/admin/images';
+};
+
+export type ListAdminImagesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAdminImagesError = ListAdminImagesErrors[keyof ListAdminImagesErrors];
+
+export type ListAdminImagesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ImageList;
+};
+
+export type ListAdminImagesResponse = ListAdminImagesResponses[keyof ListAdminImagesResponses];
+
+export type CreateImageData = {
+    body: CreateImage;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/images';
+};
+
+export type CreateImageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateImageError = CreateImageErrors[keyof CreateImageErrors];
+
+export type CreateImageResponses = {
+    /**
+     * Replay of the same Idempotency-Key and request
+     */
+    200: CreatedImage;
+    /**
+     * Authoritative Resource result
+     */
+    201: CreatedImage;
+};
+
+export type CreateImageResponse = CreateImageResponses[keyof CreateImageResponses];
+
+export type GetLxcCatalogData = {
+    body?: never;
+    path?: never;
+    query: {
+        kind: 'container' | 'vm_disk';
+    };
+    url: '/api/v1/admin/images/lxc-catalog';
+};
+
+export type GetLxcCatalogErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetLxcCatalogError = GetLxcCatalogErrors[keyof GetLxcCatalogErrors];
+
+export type GetLxcCatalogResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: LxcCatalog;
+};
+
+export type GetLxcCatalogResponse = GetLxcCatalogResponses[keyof GetLxcCatalogResponses];
+
+export type DeleteImageData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/images/{id}';
+};
+
+export type DeleteImageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteImageError = DeleteImageErrors[keyof DeleteImageErrors];
+
+export type DeleteImageResponses = {
+    /**
+     * Deleted
+     */
+    204: void;
+};
+
+export type DeleteImageResponse = DeleteImageResponses[keyof DeleteImageResponses];
+
+export type GetImageData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/images/{id}';
+};
+
+export type GetImageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetImageError = GetImageErrors[keyof GetImageErrors];
+
+export type GetImageResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Image;
+};
+
+export type GetImageResponse = GetImageResponses[keyof GetImageResponses];
+
+export type UpdateImageData = {
+    body: UpdateImage;
+    headers: {
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/images/{id}';
+};
+
+export type UpdateImageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateImageError = UpdateImageErrors[keyof UpdateImageErrors];
+
+export type UpdateImageResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Image;
+};
+
+export type UpdateImageResponse = UpdateImageResponses[keyof UpdateImageResponses];
+
+export type CompleteImageUploadData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/images/{id}/complete';
+};
+
+export type CompleteImageUploadErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CompleteImageUploadError = CompleteImageUploadErrors[keyof CompleteImageUploadErrors];
+
+export type CompleteImageUploadResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: Image;
+};
+
+export type CompleteImageUploadResponse = CompleteImageUploadResponses[keyof CompleteImageUploadResponses];
+
+export type ListAdminNodesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/nodes';
+};
+
+export type ListAdminNodesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAdminNodesError = ListAdminNodesErrors[keyof ListAdminNodesErrors];
+
+export type ListAdminNodesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: AdminNodeList;
+};
+
+export type ListAdminNodesResponse = ListAdminNodesResponses[keyof ListAdminNodesResponses];
+
+export type UpdateAdminNodeData = {
+    body: UpdateNode;
+    headers: {
+        'If-Match': string;
+    };
+    path: {
+        nodeName: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/nodes/{nodeName}';
+};
+
+export type UpdateAdminNodeErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateAdminNodeError = UpdateAdminNodeErrors[keyof UpdateAdminNodeErrors];
+
+export type UpdateAdminNodeResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: AdminNode;
+};
+
+export type UpdateAdminNodeResponse = UpdateAdminNodeResponses[keyof UpdateAdminNodeResponses];
+
+export type GetAdminProjectLimitsData = {
+    body?: never;
+    path: {
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/project-limits/{projectId}';
+};
+
+export type GetAdminProjectLimitsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetAdminProjectLimitsError = GetAdminProjectLimitsErrors[keyof GetAdminProjectLimitsErrors];
+
+export type GetAdminProjectLimitsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ProjectLimits;
+};
+
+export type GetAdminProjectLimitsResponse = GetAdminProjectLimitsResponses[keyof GetAdminProjectLimitsResponses];
+
+export type PutAdminProjectLimitsData = {
+    body: PutProjectLimits;
+    headers: {
+        'If-Match': string;
+    };
+    path: {
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/project-limits/{projectId}';
+};
+
+export type PutAdminProjectLimitsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PutAdminProjectLimitsError = PutAdminProjectLimitsErrors[keyof PutAdminProjectLimitsErrors];
+
+export type PutAdminProjectLimitsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ProjectLimits;
+};
+
+export type PutAdminProjectLimitsResponse = PutAdminProjectLimitsResponses[keyof PutAdminProjectLimitsResponses];
+
 export type ExperimentResolveAppealData = {
     body: ExperimentResolveAppeal;
     headers: {
@@ -1828,6 +3186,10 @@ export type GetArtifactErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -1880,6 +3242,10 @@ export type DownloadArtifactErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -1989,6 +3355,10 @@ export type ListClustersErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -2041,6 +3411,10 @@ export type GetClusterErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -2379,6 +3753,63 @@ export type SearchDirectoryUsersResponses = {
 };
 
 export type SearchDirectoryUsersResponse = SearchDirectoryUsersResponses[keyof SearchDirectoryUsersResponses];
+
+export type ListEgressPolicySummariesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/egress-policies';
+};
+
+export type ListEgressPolicySummariesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListEgressPolicySummariesError = ListEgressPolicySummariesErrors[keyof ListEgressPolicySummariesErrors];
+
+export type ListEgressPolicySummariesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: EgressPolicySummaryList;
+};
+
+export type ListEgressPolicySummariesResponse = ListEgressPolicySummariesResponses[keyof ListEgressPolicySummariesResponses];
 
 export type ExperimentListEvaluationsData = {
     body?: never;
@@ -3238,6 +4669,182 @@ export type ExperimentSubmitResponses = {
 
 export type ExperimentSubmitResponse = ExperimentSubmitResponses[keyof ExperimentSubmitResponses];
 
+export type ListImagesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        projectId?: string;
+        kind?: 'container' | 'vm_disk';
+    };
+    url: '/api/v1/images';
+};
+
+export type ListImagesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListImagesError = ListImagesErrors[keyof ListImagesErrors];
+
+export type ListImagesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ImageList;
+};
+
+export type ListImagesResponse = ListImagesResponses[keyof ListImagesResponses];
+
+export type ListNodeGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/node-groups';
+};
+
+export type ListNodeGroupsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListNodeGroupsError = ListNodeGroupsErrors[keyof ListNodeGroupsErrors];
+
+export type ListNodeGroupsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: NodeGroupList;
+};
+
+export type ListNodeGroupsResponse = ListNodeGroupsResponses[keyof ListNodeGroupsResponses];
+
+export type GetProjectLimitsData = {
+    body?: never;
+    path: {
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/project-limits/{projectId}';
+};
+
+export type GetProjectLimitsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetProjectLimitsError = GetProjectLimitsErrors[keyof GetProjectLimitsErrors];
+
+export type GetProjectLimitsResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: ProjectLimits;
+};
+
+export type GetProjectLimitsResponse = GetProjectLimitsResponses[keyof GetProjectLimitsResponses];
+
 export type ListPlatformProjectsData = {
     body?: never;
     path?: never;
@@ -3890,6 +5497,10 @@ export type ListResourcesErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -3946,6 +5557,10 @@ export type CreateResourceErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -3998,6 +5613,10 @@ export type GetResourceOperationErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4059,6 +5678,10 @@ export type CancelResourceOperationErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4114,6 +5737,10 @@ export type RetryResourceOperationErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4175,6 +5802,10 @@ export type DeleteResourceErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4227,6 +5858,10 @@ export type GetResourceErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4297,6 +5932,10 @@ export type UpdateResourceErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4352,6 +5991,10 @@ export type ListResourceArtifactsErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4413,6 +6056,10 @@ export type PublishResourceArtifactsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4468,6 +6115,10 @@ export type ListResourceExecutionsErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4531,6 +6182,10 @@ export type CreateResourceExecutionErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4584,6 +6239,10 @@ export type GetResourceExecutionErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4643,6 +6302,10 @@ export type CancelResourceExecutionErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4707,6 +6370,10 @@ export type StreamResourceExecutionEventsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4764,6 +6431,10 @@ export type GetResourceFilesErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4831,6 +6502,10 @@ export type PutResourceFileErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4883,6 +6558,10 @@ export type GetResourceManifestErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -4945,6 +6624,10 @@ export type PutResourceManifestErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -4997,6 +6680,10 @@ export type GetResourceMetricsErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5058,6 +6745,10 @@ export type StartResourceErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5116,6 +6807,10 @@ export type StopResourceErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5171,6 +6866,10 @@ export type CreateResourceTerminalErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5674,6 +7373,10 @@ export type ListSandboxArtifactsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5732,6 +7435,10 @@ export type PublishSandboxArtifactsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5787,6 +7494,10 @@ export type ListSandboxExecutionsErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5850,6 +7561,10 @@ export type ExecuteSandboxErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5903,6 +7618,10 @@ export type GetSandboxExecutionErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5962,6 +7681,10 @@ export type CancelSandboxExecutionErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -6026,6 +7749,10 @@ export type SandboxExecutionEventsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -6083,6 +7810,10 @@ export type GetSandboxFilesErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -6147,6 +7878,10 @@ export type PutSandboxFileErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -6255,6 +7990,10 @@ export type CreateSandboxTerminalErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -6448,6 +8187,10 @@ export type GetResourceTerminalErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -6500,6 +8243,10 @@ export type ConnectTerminalErrors = {
      * RFC 9457 problem detail
      */
     413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
