@@ -15,6 +15,11 @@ const REASONS: Record<string, string> = {
   capability_unavailable: '平台当前不提供这项能力。',
   conflict: '对象已被其他操作修改或仍被使用。',
   idempotency_conflict: '同一请求标识已用于不同的内容，请刷新后重新提交。',
+  image_capability_missing: '所选镜像的自检没有报告这项能力。',
+  egress_unavailable: '所选节点分组中没有可以直连出网的节点，不能使用这个出网策略。',
+  quota_exceeded: '超出项目配额。',
+  placement_conflict: '所选条件在同一个节点上无法同时满足。',
+  execution_unsupported: '这种资源不支持该操作。',
 }
 
 export interface AdminFailure {

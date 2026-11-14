@@ -144,7 +144,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
-import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure, referenceLabel, type AdminFailure } from '@/utils/adminDiagnostics'
 import {
   MODE_LABEL,
@@ -237,7 +237,7 @@ function review() {
 function showSaveFailure(error: unknown) {
   const failure = adminFailure(error, 'EGRESS_POLICY_SAVE_FAILED', '保存出网策略失败；表单内容已保留。')
   if (failure.diagnostic.code === 'cidr_excluded') {
-    const detail = (error as { detail?: string } | null)?.detail ?? ''
+    const detail = extractProblemDetails(error)?.detail ?? ''
     const key = excludedRowKey(form.value, detail)
     if (key !== null) {
       errors.value = { rows: { [key]: { value: `该网段与平台保留网段（集群、节点或内网）重叠，不能放行。` } } }

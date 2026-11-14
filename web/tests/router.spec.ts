@@ -62,14 +62,17 @@ describe('router', () => {
     }
     // Every other scenario route is a detail page nested under one item and gated like it.
     const details = scenarioRoutes.filter((route) => !items.some(({ item }) => item.path === route.path))
-    expect(details.map((route) => route.path)).toEqual(['/sandboxes/:sandboxId'])
+    expect(details.map((route) => route.path).sort()).toEqual(['/resources/vms/:resourceId', '/sandboxes/:sandboxId'])
     const detail = router.resolve('/sandboxes/0198f3a4-0000-7000-8000-000000000001')
     expect(detail.meta).toMatchObject({ scenario: 'sandbox', requiresAuth: true, projectScoped: true })
     expect(detail.meta.requiresPlatformAdmin).toBe(false)
+    const vm = router.resolve('/resources/vms/0198f3a4-0000-7000-8000-000000000002')
+    expect(vm.meta).toMatchObject({ scenario: 'resources', requiresAuth: true, projectScoped: true })
+    expect(vm.meta.requiresPlatformAdmin).toBe(false)
   })
 
   it('gates every Supervisor page behind platform_admin', () => {
-    for (const path of ['/supervisor/sandboxes', '/supervisor/sandbox-profiles', '/supervisor/projects', '/supervisor/clients']) {
+    for (const path of ['/supervisor/sandboxes', '/supervisor/sandbox-profiles', '/supervisor/projects', '/supervisor/clients', '/supervisor/nodes', '/supervisor/images', '/supervisor/network', '/supervisor/usage', '/supervisor/vms']) {
       expect(router.resolve(path).meta.requiresPlatformAdmin).toBe(true)
     }
   })

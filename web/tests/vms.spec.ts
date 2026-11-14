@@ -1,0 +1,285 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import NoVncConsole from '@/components/console/NoVncConsole.vue'
+import XtermConsole from '@/components/console/XtermConsole.vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { NodeGroup, Resource } from '@labweaver/client-sdk'
+import VmListView from '@/views/resources/VmListView.vue'
+import VmDetailView from '@/views/resources/VmDetailView.vue'
+import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
+import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, type VmForm } from '@/utils/vms'
+
+const sdk = vi.hoisted(() => ({
+  listResources: vi.fn(),
+  createResource: vi.fn(),
+  getResource: vi.fn(),
+  startResource: vi.fn(),
+  stopResource: vi.fn(),
+  deleteResource: vi.fn(),
+  getResourceOperation: vi.fn(),
+  createResourceConsole: vi.fn(),
+  connectConsole: vi.fn(),
+  listImages: vi.fn(),
+  listNodeGroups: vi.fn(),
+  listEgressPolicySummaries: vi.fn(),
+  listClusters: vi.fn(),
+}))
+const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
+const routeState = vi.hoisted(() => ({ params: { resourceId: '' } as Record<string, string>, query: {} as Record<string, string> }))
+const socketFactory = vi.hoisted(() => vi.fn())
+
+vi.mock('@labweaver/client-sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
+  return { ...actual, ...sdk }
+})
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return { ...actual, useRouter: () => ({ push: vi.fn() }), useRoute: () => routeState, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }
+})
+vi.mock('@/composables/useProjects', () => ({
+  useProjects: () => ({
+    selectedProjectId: PROJECT,
+    selectedProject: { id: PROJECT, effectiveRole: projectState.role },
+    projects: { kind: 'success', data: [{ id: PROJECT, name: '操作系统课题组' }] },
+  }),
+}))
+vi.mock('@/console/socket', () => ({ createWebSocketConsoleSocket: socketFactory }))
+
+const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
+const CLUSTER = '0198f3a4-0000-7000-8000-0000000000c9'
+const IMAGE = '0198f3a4-0000-7000-8000-0000000000e9'
+const VM_ID = '0198f3a4-0000-7000-8000-0000000000d7'
+const OP = '0198f3a4-0000-7000-8000-0000000000aa'
+
+const vm: Resource = {
+  resourceId: VM_ID,
+  projectId: PROJECT,
+  clusterId: CLUSTER,
+  billingProjectId: PROJECT,
+  kind: 'vm',
+  status: 'ready',
+  revision: 2,
+  createdAt: '2026-11-14T08:00:00.000Z',
+  owner: { projectId: PROJECT, ownerService: 'project', ownerId: PROJECT },
+  conditions: [],
+  references: [],
+  spec: { imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', gpu: { mode: 'vm_passthrough', count: 1 } },
+  observation: { phase: 'Running', nodeName: 'dase-97', ipAddresses: ['10.0.1.5'] },
+}
+const groups: NodeGroup[] = [
+  { name: 'general', nodes: ['dase-158'], gpu: [] },
+  { name: 'gpu-v100', nodes: ['dase-97'], gpu: [{ model: 'Tesla V100', mode: 'vm_passthrough', allocatable: 1 }] },
+]
+const problem = (status: number, diagnosticCode: string, detail: string, violations: { field: string; code: string; message: string }[] = []) =>
+  ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-v', retryable: false, diagnosticCode, detail, violations })
+
+const stubs = { NoVncConsole: true, XtermConsole: true }
+
+function mockOptions(nodeGroups: NodeGroup[] = groups) {
+  sdk.listImages.mockResolvedValue({ data: { items: [{ imageId: IMAGE, name: 'Ubuntu 24.04 cloud', kind: 'vm_disk', status: 'ready', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 3 << 30 }] }, error: undefined })
+  sdk.listNodeGroups.mockResolvedValue({ data: { items: nodeGroups }, error: undefined })
+  sdk.listEgressPolicySummaries.mockResolvedValue({ data: { items: [{ name: 'public-web', mode: 'public', description: '' }] }, error: undefined })
+  sdk.listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: 'primary' }], nextCursor: null }, error: undefined })
+  sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [vm] : [], nextCursor: null }, error: undefined }))
+}
+
+afterEach(() => {
+  for (const mock of [...Object.values(sdk), socketFactory]) mock.mockReset()
+  projectState.role = 'editor'
+  routeState.params = { resourceId: '' }
+  routeState.query = {}
+  document.body.innerHTML = ''
+})
+
+describe('vm helpers', () => {
+  const valid: VmForm = { ...emptyVmForm(), imageId: IMAGE, egressPolicy: 'public-web' }
+
+  it('applies the server shape rules', () => {
+    expect(validSshKey('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host')).toBe(true)
+    expect(validSshKey('ssh-dss AAAA')).toBe(false)
+    const result = validateVmForm({ ...valid, cpu: '0', memory: '4GB', systemDiskGiB: '5000', sshKeys: 'not a key' })
+    expect(Object.keys('errors' in result ? result.errors : {}).sort()).toEqual(['cpu', 'memory', 'sshKeys', 'systemDiskGiB'])
+  })
+
+  it('builds a VM spec with the Pod network first and passthrough only when asked', () => {
+    expect(validateVmForm({ ...valid, networks: ['n1'], gpuPassthrough: true, nodeGroup: 'gpu-v100' })).toEqual({
+      spec: {
+        imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', start: true, nodeGroup: 'gpu-v100', sshAuthorizedKeys: [],
+        interfaces: [{ name: 'default' }, { name: 'net1', networkId: 'n1' }],
+        gpu: { mode: 'vm_passthrough', count: 1 },
+      },
+    })
+    expect(passthroughGroups(groups, '')).toEqual(['gpu-v100'])
+    expect(passthroughGroups(groups, 'general')).toEqual([])
+  })
+})
+
+describe('VmListView', () => {
+  it('lists VMs with node, IP and GPU and only offers passthrough when a node group has it', async () => {
+    mockOptions()
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(sdk.listResources).toHaveBeenCalledWith({ query: { projectId: PROJECT, kind: 'vm', limit: 50 } })
+    expect(sdk.listImages).toHaveBeenCalledWith({ query: { kind: 'vm_disk', projectId: PROJECT } })
+    expect(wrapper.text()).toContain('dase-97')
+    expect(wrapper.text()).toContain('10.0.1.5')
+    expect(wrapper.text()).toContain('VM 直通 ×1')
+    expect(wrapper.find('[data-testid="vm-gpu-row"]').text()).toContain('gpu-v100')
+    wrapper.unmount()
+
+    mockOptions([groups[0]])
+    const withoutGpu = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(withoutGpu.find('[data-testid="vm-gpu-row"]').exists()).toBe(false)
+    withoutGpu.unmount()
+  })
+
+  it('shows validation errors on fields, then maps a 409 egress_unavailable to the policy field', async () => {
+    mockOptions()
+    sdk.createResource.mockResolvedValue({ data: undefined, error: problem(409, 'egress_unavailable', 'No direct-egress node in the node group for this egress policy') })
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="vm-cpu"]').setValue('100')
+    await wrapper.get('[data-testid="vm-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="vm-error-imageId"]').text()).toContain('VM 磁盘镜像')
+    expect(wrapper.get('[data-testid="vm-error-cpu"]').text()).toContain('1–64')
+    expect(sdk.createResource).not.toHaveBeenCalled()
+
+    const view = wrapper.vm as unknown as { form: VmForm }
+    view.form.imageId = IMAGE
+    view.form.egressPolicy = 'public-web'
+    await wrapper.get('[data-testid="vm-cpu"]').setValue('2')
+    await wrapper.get('[data-testid="vm-ssh-keys"]').setValue('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host')
+    await wrapper.get('[data-testid="vm-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(sdk.createResource).toHaveBeenCalledWith({
+      headers: { 'Idempotency-Key': expect.any(String) },
+      body: {
+        projectId: PROJECT,
+        clusterId: CLUSTER,
+        kind: 'vm',
+        owner: { projectId: PROJECT, ownerService: 'project', ownerId: PROJECT },
+        spec: expect.objectContaining({ imageId: IMAGE, cpu: 2, sshAuthorizedKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host'], gpu: null, interfaces: [] }),
+      },
+    })
+    expect(wrapper.get('[data-testid="vm-error-egressPolicy"]').text()).toContain('没有可以直连出网的节点')
+    wrapper.unmount()
+  })
+
+  it('is read-only for viewers', async () => {
+    projectState.role = 'viewer'
+    mockOptions()
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="vm-readonly"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vm-submit"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('VmDetailView', () => {
+  it('shows the lw vm ssh hint and opens VNC through a console and a Gateway handoff', async () => {
+    routeState.params = { resourceId: VM_ID }
+    sdk.getResource.mockResolvedValue({ data: vm, error: undefined })
+    sdk.createResourceConsole.mockResolvedValue({ data: { consoleId: 'c-1', connectUrl: '/connect/consoles/c-1' }, error: undefined })
+    sdk.connectConsole.mockResolvedValue({ data: { connectUrl: '/connect/consoles/c-1' }, error: undefined })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="vm-ssh-hint"]').text()).toContain(`lw vm ssh ${VM_ID}`)
+    await wrapper.get('[data-testid="vm-tab-vnc"]').trigger('click')
+    await wrapper.get('[data-testid="console-open-vnc"]').trigger('click')
+    await flushPromises()
+
+    expect(sdk.createResourceConsole).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) }, body: { kind: 'vnc' } })
+    expect(sdk.connectConsole).toHaveBeenCalledWith({ path: { consoleId: 'c-1' }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(wrapper.findComponent(NoVncConsole).props('target')).toEqual({ connectUrl: '/connect/consoles/c-1' })
+    wrapper.unmount()
+  })
+
+  it('opens the serial console without resize frames and rejects a foreign connect URL', async () => {
+    routeState.params = { resourceId: VM_ID }
+    sdk.getResource.mockResolvedValue({ data: vm, error: undefined })
+    sdk.createResourceConsole.mockResolvedValue({ data: { consoleId: 'c-2', connectUrl: '/connect/consoles/c-2' }, error: undefined })
+    sdk.connectConsole
+      .mockResolvedValueOnce({ data: { connectUrl: '/connect/consoles/c-2' }, error: undefined })
+      .mockResolvedValueOnce({ data: { connectUrl: 'https://evil.example/ws' }, error: undefined })
+    socketFactory.mockReturnValue({ send: vi.fn(), sendResize: vi.fn(), close: vi.fn() })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    await wrapper.get('[data-testid="vm-tab-serial"]').trigger('click')
+    await wrapper.get('[data-testid="console-open-serial"]').trigger('click')
+    await flushPromises()
+
+    expect(sdk.createResourceConsole).toHaveBeenCalledWith(expect.objectContaining({ body: { kind: 'serial' } }))
+    expect(socketFactory).toHaveBeenCalledWith('/connect/consoles/c-2', undefined, expect.any(Object))
+    const serial = wrapper.findComponent(XtermConsole)
+    expect(serial.exists()).toBe(true)
+    expect(serial.props('sendResize')).toBeUndefined()
+
+    await wrapper.get('[data-testid="console-reconnect-serial"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('平台返回的控制台连接地址无效')
+    expect(socketFactory).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('starts a stopped VM and blocks consoles until it runs', async () => {
+    routeState.params = { resourceId: VM_ID }
+    sdk.getResource.mockResolvedValue({ data: { ...vm, status: 'stopped', observation: null }, error: undefined })
+    sdk.startResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'running', result: null }, error: undefined })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="vm-stop"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.get('[data-testid="vm-tab-vnc"]').trigger('click')
+    expect((wrapper.get('[data-testid="console-open-vnc"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('VM 运行后才能打开控制台')
+    await wrapper.get('[data-testid="vm-start"]').trigger('click')
+    await flushPromises()
+    expect(sdk.startResource).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    wrapper.unmount()
+  })
+})
+
+describe('VmsAdminView', () => {
+  it('lists every VM with state, node, GPU and project and links the console', async () => {
+    sdk.listResources.mockResolvedValue({ data: { items: [vm], nextCursor: null }, error: undefined })
+    const wrapper = mount(VmsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    expect(sdk.listResources).toHaveBeenCalledWith({ query: { kind: 'vm', limit: 50 } })
+    expect(wrapper.text()).toContain('运行中')
+    expect(wrapper.text()).toContain('dase-97')
+    expect(wrapper.text()).toContain('VM 直通 ×1')
+    expect(wrapper.text()).toContain('操作系统课题组')
+    expect(JSON.parse(wrapper.get(`[data-testid="vm-console-${VM_ID}"]`).attributes('data-to') ?? '{}'))
+      .toEqual({ path: `/resources/vms/${VM_ID}`, query: { projectId: PROJECT, tab: 'vnc' } })
+    wrapper.unmount()
+  })
+
+  it('stops a VM and shows a refused delete', async () => {
+    sdk.listResources.mockResolvedValue({ data: { items: [vm], nextCursor: null }, error: undefined })
+    sdk.stopResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'running', result: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: undefined, error: problem(409, 'conflict', 'Resource is being deleted') })
+    const wrapper = mount(VmsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.findAll('button').find((button) => button.text() === '删除')?.trigger('click')
+    await flushPromises()
+    ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除').at(-1)?.click()
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(wrapper.text()).toContain('Resource is being deleted')
+
+    await wrapper.findAll('button').find((button) => button.text() === '停止')?.trigger('click')
+    await flushPromises()
+    expect(sdk.stopResource).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    wrapper.unmount()
+  })
+})

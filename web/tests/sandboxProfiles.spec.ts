@@ -1,0 +1,143 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
+import SandboxSettingsView from '@/views/supervisor/SandboxSettingsView.vue'
+import { gpuGroups, profileProblemField, validateProfileForm, emptyProfileForm, type ProfileForm } from '@/utils/sandboxProfile'
+
+const listSandboxProfiles = vi.hoisted(() => vi.fn())
+const createSandboxProfile = vi.hoisted(() => vi.fn())
+const updateSandboxProfile = vi.hoisted(() => vi.fn())
+const listImages = vi.hoisted(() => vi.fn())
+const listNodeGroups = vi.hoisted(() => vi.fn())
+const listEgressPolicySummaries = vi.hoisted(() => vi.fn())
+
+vi.mock('@labweaver/client-sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
+  return { ...actual, listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries }
+})
+
+const IMAGE_ID = '0198f3a4-0000-7000-8000-0000000000e1'
+const ubuntu: Image = {
+  imageId: IMAGE_ID,
+  name: 'ubuntu-24.04',
+  kind: 'container',
+  status: 'ready',
+  source: { builtin: { name: 'ubuntu-24.04' } },
+  capabilities: { sudo: 'ok', docker: 'unavailable', shell: 'image', tmux: 'ok', uid: 1000, user: 'ubuntu', home: '/home/ubuntu' },
+  references: 0,
+  revision: 1,
+  createdAt: '2026-11-13T08:00:00.000Z',
+}
+const importing: Image = { ...ubuntu, imageId: '0198f3a4-0000-7000-8000-0000000000e2', name: 'importing', status: 'importing' }
+const groups: NodeGroup[] = [
+  { name: 'general', nodes: ['dase-97'], gpu: [] },
+  { name: 'gpu-p40', nodes: ['dase-158'], gpu: [{ model: 'Tesla-P40', mode: 'time_slice', allocatable: 4 }] },
+]
+const profile: SandboxProfile = {
+  name: 'ubuntu-24.04', revision: 2, imageId: IMAGE_ID, cpu: '1', memory: '2Gi', diskGiB: 5, sudo: true, dockerMode: 'none', egressPolicy: 'public-web',
+  maxTimeoutSeconds: 3600, idleDefaultSeconds: 1800, idleMaxSeconds: 7200, lifetimeDefaultSeconds: 14400, lifetimeMaxSeconds: 86400, maxActivePerSubject: 2, enabled: true,
+}
+
+type ViewState = { form: ProfileForm }
+
+function mockOptions() {
+  listSandboxProfiles.mockResolvedValue({ data: { items: [profile], nextCursor: null }, error: undefined })
+  listImages.mockResolvedValue({ data: { items: [ubuntu, importing] }, error: undefined })
+  listNodeGroups.mockResolvedValue({ data: { items: groups }, error: undefined })
+  listEgressPolicySummaries.mockResolvedValue({ data: { items: [{ name: 'public-web', mode: 'public', description: '' }] }, error: undefined })
+}
+
+afterEach(() => {
+  for (const mock of [listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries]) mock.mockReset()
+  document.body.innerHTML = ''
+})
+
+describe('profile helpers', () => {
+  it('rejects privileged Docker and capabilities the image lacks', () => {
+    const base = { ...emptyProfileForm(), name: 'p', imageId: IMAGE_ID, egressPolicy: 'public-web' }
+    expect(validateProfileForm({ ...base, dockerMode: 'privileged' }, 1, ubuntu)).toMatchObject({ errors: { dockerMode: expect.stringContaining('不提供特权') } })
+    expect(validateProfileForm({ ...base, dockerMode: 'rootless' }, 1, ubuntu)).toMatchObject({ errors: { dockerMode: expect.stringContaining('Docker 可用') } })
+    expect(validateProfileForm({ ...base, gpuMode: 'time_slice', gpuCount: '3' }, 1, ubuntu))
+      .toMatchObject({ profile: { gpu: { mode: 'time_slice', count: 1 }, nodeGroup: null, dockerMode: 'none' } })
+  })
+
+  it('lists node groups by GPU mode and maps relayed problems to fields', () => {
+    expect(gpuGroups(groups, 'time_slice', '')).toEqual(['gpu-p40'])
+    expect(gpuGroups(groups, 'exclusive', '')).toEqual([])
+    expect(gpuGroups(groups, 'time_slice', 'general')).toEqual([])
+    expect(profileProblemField('image_capability_missing', 'Image selftest did not report sudo=ok')).toBe('sudo')
+    expect(profileProblemField('capability_unavailable', 'No node in the group provides the requested GPU mode')).toBe('gpuMode')
+    expect(profileProblemField('egress_unavailable', 'No direct-egress node')).toBe('egressPolicy')
+    expect(profileProblemField('conflict', 'stale')).toBeNull()
+  })
+})
+
+describe('SandboxSettingsView (运行规格)', () => {
+  it('offers only ready container images and disables privileged Docker and unavailable GPU modes', async () => {
+    mockOptions()
+    const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === '新建规格')?.trigger('click')
+    await flushPromises()
+
+    expect(listImages).toHaveBeenCalledWith({ query: { kind: 'container' } })
+    const imageOptions = [...document.body.querySelectorAll('option')].map((option) => option.textContent?.trim())
+    expect(imageOptions).toContain('ubuntu-24.04')
+    expect(imageOptions).not.toContain('importing')
+    const privileged = [...document.body.querySelectorAll('option')].find((option) => option.textContent?.includes('特权 Docker'))
+    expect(privileged?.disabled).toBe(true)
+    expect((wrapper.get('[data-testid="profile-gpu-exclusive"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('[data-testid="profile-gpu-time-slice"]').element as HTMLInputElement).disabled).toBe(false)
+    expect(wrapper.text()).toContain('gpu-p40')
+
+    ;(wrapper.vm as unknown as ViewState).form.imageId = IMAGE_ID
+    await flushPromises()
+    expect(wrapper.get('[data-testid="profile-image-capabilities"]').text()).toContain('Docker 不可用')
+    wrapper.unmount()
+  })
+
+  it('shows client validation errors on their fields', async () => {
+    mockOptions()
+    const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === '新建规格')?.trigger('click')
+    await wrapper.get('[data-testid="profile-name"]').setValue('Bad Name')
+    await wrapper.get('[data-testid="profile-cpu"]').setValue('1.5')
+    await wrapper.get('[data-testid="profile-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="error-name"]').text()).toContain('小写字母')
+    expect(wrapper.get('[data-testid="error-imageId"]').text()).toContain('选择一个可用的容器镜像')
+    expect(wrapper.get('[data-testid="error-cpu"]').text()).toContain('毫核')
+    expect(wrapper.get('[data-testid="error-egressPolicy"]').text()).toContain('出网策略')
+    expect(createSandboxProfile).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('puts a relayed 422 image_capability_missing on the sudo field and a 409 conflict in the banner', async () => {
+    mockOptions()
+    const problem = (status: number, diagnosticCode: string, detail: string) => ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-p', retryable: false, diagnosticCode, detail })
+    updateSandboxProfile
+      .mockResolvedValueOnce({ data: undefined, error: problem(422, 'image_capability_missing', 'Image selftest did not report sudo=ok') })
+      .mockResolvedValueOnce({ data: undefined, error: problem(409, 'conflict', 'If-Match revision is stale') })
+    const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text().startsWith('ubuntu-24.04'))?.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="profile-save"]').trigger('click')
+    await flushPromises()
+
+    expect(updateSandboxProfile).toHaveBeenCalledWith(expect.objectContaining({
+      path: { name: 'ubuntu-24.04' },
+      headers: expect.objectContaining({ 'If-Match': '"2"' }),
+      body: expect.objectContaining({ imageId: IMAGE_ID, sudo: true, dockerMode: 'none', egressPolicy: 'public-web', gpu: null }),
+    }))
+    expect(wrapper.get('[data-testid="error-sudo"]').text()).toContain('sudo')
+
+    await wrapper.get('[data-testid="profile-save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('If-Match revision is stale')
+    expect(wrapper.text()).toContain('数据已被其他操作更新')
+    wrapper.unmount()
+  })
+})

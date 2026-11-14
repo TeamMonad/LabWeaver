@@ -1,13 +1,20 @@
-import type { SandboxProfile } from '@labweaver/client-sdk'
+import type { DockerMode, GpuShareMode, Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
+import { validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
 
 /** Editable profile fields as typed in the form; numbers stay strings until validated. */
 export interface ProfileForm {
   name: string
-  imageDigest: string
+  imageId: string
   cpu: string
   memory: string
   diskGiB: string
-  runtimeClass: string
+  sudo: boolean
+  dockerMode: DockerMode
+  gpuMode: 'none' | GpuShareMode
+  gpuCount: string
+  /** '' places the profile on any node group. */
+  nodeGroup: string
+  egressPolicy: string
   maxTimeoutSeconds: string
   idleDefaultSeconds: string
   idleMaxSeconds: string
@@ -17,17 +24,27 @@ export interface ProfileForm {
   enabled: boolean
 }
 
-export const SANDBOX_RUNTIME_CLASS = 'labweaver-sandbox'
 export const MAX_EXECUTION_TIMEOUT_SECONDS = 3600
+
+export const DOCKER_MODE_LABEL: Record<DockerMode, string> = {
+  none: '不提供 Docker',
+  rootless: 'rootless Docker',
+  privileged: '特权 Docker（当前平台不可用）',
+}
 
 export function profileToForm(profile: SandboxProfile): ProfileForm {
   return {
     name: profile.name,
-    imageDigest: profile.imageDigest,
+    imageId: profile.imageId,
     cpu: profile.cpu,
     memory: profile.memory,
     diskGiB: String(profile.diskGiB),
-    runtimeClass: profile.runtimeClass,
+    sudo: profile.sudo ?? false,
+    dockerMode: profile.dockerMode ?? 'none',
+    gpuMode: profile.gpu?.mode ?? 'none',
+    gpuCount: String(profile.gpu?.count ?? 1),
+    nodeGroup: profile.nodeGroup ?? '',
+    egressPolicy: profile.egressPolicy,
     maxTimeoutSeconds: String(profile.maxTimeoutSeconds),
     idleDefaultSeconds: String(profile.idleDefaultSeconds),
     idleMaxSeconds: String(profile.idleMaxSeconds),
@@ -41,11 +58,16 @@ export function profileToForm(profile: SandboxProfile): ProfileForm {
 export function emptyProfileForm(): ProfileForm {
   return {
     name: '',
-    imageDigest: '',
+    imageId: '',
     cpu: '1',
     memory: '2Gi',
     diskGiB: '5',
-    runtimeClass: SANDBOX_RUNTIME_CLASS,
+    sudo: false,
+    dockerMode: 'none',
+    gpuMode: 'none',
+    gpuCount: '1',
+    nodeGroup: '',
+    egressPolicy: '',
     maxTimeoutSeconds: '3600',
     idleDefaultSeconds: '1800',
     idleMaxSeconds: '7200',
@@ -62,22 +84,33 @@ function positiveInteger(value: string): number | null {
   return /^\d+$/.test(value.trim()) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : null
 }
 
+/** Node groups offering `mode` with free capacity, restricted to `nodeGroup` when one is chosen. */
+export function gpuGroups(groups: readonly NodeGroup[], mode: GpuShareMode, nodeGroup: string): string[] {
+  return groups
+    .filter((group) => (!nodeGroup || group.name === nodeGroup) && group.gpu.some((gpu) => gpu.mode === mode && gpu.allocatable > 0))
+    .map((group) => group.name)
+}
+
 /**
- * The same limits sandbox-service enforces on a profile
- * (`SandboxProfile::validate`), checked before submitting so the form can
- * point at the field. The server still decides.
+ * The checks sandbox-service (`SandboxProfile::validate`) and Resource
+ * (`profile::check_profile`) apply, so the form can point at the field. The
+ * server still decides placement, policy existence and capability.
  */
-export function validateProfileForm(form: ProfileForm, revision: number): { profile: SandboxProfile } | { errors: ProfileErrors } {
+export function validateProfileForm(form: ProfileForm, revision: number, image: Image | null): { profile: SandboxProfile } | { errors: ProfileErrors } {
   const errors: ProfileErrors = {}
   const name = form.name.trim()
-  if (!/^[a-z0-9-]{1,63}$/.test(name)) errors.name = '名称只能包含小写字母、数字和连字符，最长 63 个字符。'
-  const digest = form.imageDigest.trim()
-  if (!/@sha256:[0-9a-fA-F]{64}$/.test(digest)) errors.imageDigest = '镜像必须以 @sha256:<64 位十六进制摘要> 固定版本。'
-  if (!form.cpu.trim()) errors.cpu = '请填写 CPU，例如 1 或 500m。'
-  if (!form.memory.trim()) errors.memory = '请填写内存，例如 2Gi。'
+  if (!/^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/.test(name)) errors.name = '名称为 1–63 个小写字母、数字、点或连字符，首尾为字母或数字。'
+  if (!form.imageId) errors.imageId = '请选择一个可用的容器镜像。'
+  if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 为正整数核或毫核，例如 1 或 500m。'
+  if (!validMemoryQuantity(form.memory)) errors.memory = '内存为正整数，可带 Ki/Mi/Gi/Ti，例如 2Gi。'
   const disk = positiveInteger(form.diskGiB)
-  if (disk === null) errors.diskGiB = '磁盘必须是正整数 GiB。'
-  if (form.runtimeClass.trim() !== SANDBOX_RUNTIME_CLASS) errors.runtimeClass = `运行时只能是 ${SANDBOX_RUNTIME_CLASS}（gVisor）。`
+  if (disk === null || disk > 1024) errors.diskGiB = '磁盘为 1–1024 的整数 GiB。'
+  if (form.sudo && image && image.capabilities?.sudo !== 'ok') errors.sudo = '所选镜像的自检没有报告 sudo 可用。'
+  if (form.dockerMode === 'privileged') errors.dockerMode = '本平台不提供特权 Docker；需要特权的工作负载请使用 VM。'
+  else if (form.dockerMode !== 'none' && image && image.capabilities?.docker !== 'ok') errors.dockerMode = '所选镜像的自检没有报告 Docker 可用。'
+  const gpuCount = form.gpuMode === 'time_slice' ? 1 : positiveInteger(form.gpuCount)
+  if (form.gpuMode === 'exclusive' && (gpuCount === null || gpuCount > 8)) errors.gpuCount = '独占 GPU 数量为 1–8。'
+  if (!form.egressPolicy) errors.egressPolicy = '请选择出网策略。'
   const maxTimeout = positiveInteger(form.maxTimeoutSeconds)
   if (maxTimeout === null || maxTimeout > MAX_EXECUTION_TIMEOUT_SECONDS) errors.maxTimeoutSeconds = `命令时限上限必须在 1 到 ${MAX_EXECUTION_TIMEOUT_SECONDS} 秒之间。`
   const idleDefault = positiveInteger(form.idleDefaultSeconds)
@@ -97,11 +130,15 @@ export function validateProfileForm(form: ProfileForm, revision: number): { prof
     profile: {
       name,
       revision,
-      imageDigest: digest,
-      cpu: form.cpu.trim(),
-      memory: form.memory.trim(),
+      imageId: form.imageId,
+      cpu: form.cpu,
+      memory: form.memory,
       diskGiB: disk as number,
-      runtimeClass: SANDBOX_RUNTIME_CLASS,
+      sudo: form.sudo,
+      dockerMode: form.dockerMode,
+      gpu: form.gpuMode === 'none' ? null : { mode: form.gpuMode, count: gpuCount as number },
+      nodeGroup: form.nodeGroup || null,
+      egressPolicy: form.egressPolicy,
       maxTimeoutSeconds: maxTimeout as number,
       idleDefaultSeconds: idleDefault as number,
       idleMaxSeconds: idleMax as number,
@@ -110,5 +147,27 @@ export function validateProfileForm(form: ProfileForm, revision: number): { prof
       maxActivePerSubject: maxActive as number,
       enabled: form.enabled,
     },
+  }
+}
+
+/**
+ * The form field a Resource profile rejection (relayed unchanged by Sandbox)
+ * is about, from its diagnostic code and the server's fixed detail texts.
+ */
+export function profileProblemField(code: string, detail: string): keyof ProfileForm | null {
+  switch (code) {
+    case 'image_capability_missing':
+      return /sudo/i.test(detail) ? 'sudo' : /docker/i.test(detail) ? 'dockerMode' : 'imageId'
+    case 'capability_unavailable':
+      if (/privileged/i.test(detail)) return 'dockerMode'
+      if (/GPU/.test(detail)) return 'gpuMode'
+      return /node/i.test(detail) ? 'nodeGroup' : null
+    case 'egress_unavailable':
+      return 'egressPolicy'
+    case 'invalid_argument':
+      if (/egress policy/i.test(detail)) return 'egressPolicy'
+      return /image/i.test(detail) ? 'imageId' : null
+    default:
+      return null
   }
 }

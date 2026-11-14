@@ -1,0 +1,373 @@
+<template>
+  <div class="vm-list-view">
+    <header class="page-header">
+      <h1>虚拟机</h1>
+      <p>需要内核、特权或完整操作系统的实验使用 VM。系统盘从镜像目录中的 VM 磁盘克隆；VM 可以通过 VNC、串口控制台或 <code>lw vm ssh</code> 访问。停止后不计算资源，系统盘保留，删除后系统盘一并删除且不可恢复。</p>
+    </header>
+
+    <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
+      <p class="hint" data-testid="vm-readonly">你在当前项目中是 viewer，只能查看 VM，不能创建、启停或打开控制台。</p>
+    </section>
+    <section v-else class="md-card form-card" aria-labelledby="vm-create-title">
+      <h2 id="vm-create-title">创建 VM</h2>
+      <DiagnosticBanner v-if="optionsDiagnostic" :diagnostic="optionsDiagnostic" @retry="loadOptions" />
+      <form class="vm-form" novalidate @submit.prevent="submit">
+        <label class="field">
+          <span class="field-label">镜像（VM 磁盘）</span>
+          <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" data-testid="vm-image">
+            <option value="" disabled>选择镜像</option>
+            <option v-for="image in images" :key="image.imageId" :value="image.imageId">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}</option>
+          </AppSelect>
+          <span v-if="images.length === 0 && !optionsDiagnostic" class="hint">还没有可用的 VM 磁盘镜像，请联系平台管理员导入。</span>
+          <span v-if="errors.imageId" class="field-error" data-testid="vm-error-imageId">{{ errors.imageId }}</span>
+        </label>
+        <div class="grid">
+          <label class="field">
+            <span class="field-label">vCPU</span>
+            <input v-model.trim="form.cpu" class="text-input" inputmode="numeric" data-testid="vm-cpu" />
+            <span v-if="errors.cpu" class="field-error" data-testid="vm-error-cpu">{{ errors.cpu }}</span>
+          </label>
+          <label class="field">
+            <span class="field-label">内存</span>
+            <input v-model.trim="form.memory" class="text-input mono" data-testid="vm-memory" />
+            <span v-if="errors.memory" class="field-error" data-testid="vm-error-memory">{{ errors.memory }}</span>
+          </label>
+          <label class="field">
+            <span class="field-label">系统盘（GiB）</span>
+            <input v-model.trim="form.systemDiskGiB" class="text-input" inputmode="numeric" data-testid="vm-disk" />
+            <span v-if="errors.systemDiskGiB" class="field-error" data-testid="vm-error-systemDiskGiB">{{ errors.systemDiskGiB }}</span>
+          </label>
+          <label class="field">
+            <span class="field-label">节点分组</span>
+            <AppSelect v-model="form.nodeGroup" aria-label="节点分组" data-testid="vm-node-group">
+              <option value="">不限分组</option>
+              <option v-for="group in nodeGroups" :key="group.name" :value="group.name">{{ group.name }}</option>
+            </AppSelect>
+            <span v-if="errors.nodeGroup" class="field-error" data-testid="vm-error-nodeGroup">{{ errors.nodeGroup }}</span>
+          </label>
+          <label class="field">
+            <span class="field-label">出网策略</span>
+            <AppSelect v-model="form.egressPolicy" aria-label="出网策略" data-testid="vm-egress">
+              <option value="" disabled>选择出网策略</option>
+              <option v-for="policy in egressPolicies" :key="policy.name" :value="policy.name">{{ policy.name }}（{{ MODE_LABEL[policy.mode] }}）</option>
+            </AppSelect>
+            <span v-if="errors.egressPolicy" class="field-error" data-testid="vm-error-egressPolicy">{{ errors.egressPolicy }}</span>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">SSH 公钥（每行一个，可选）</span>
+          <textarea v-model="form.sshKeys" class="text-input mono" rows="3" placeholder="ssh-ed25519 AAAA… user@host" data-testid="vm-ssh-keys" />
+          <span class="hint">公钥在创建时由 cloud-init 写入镜像的默认用户；之后修改需要重建 VM。</span>
+          <span v-if="errors.sshKeys" class="field-error" data-testid="vm-error-sshKeys">{{ errors.sshKeys }}</span>
+        </label>
+        <fieldset class="field">
+          <legend class="field-label">网卡</legend>
+          <span class="hint">第一块网卡始终接入 Pod 网络，出网按所选策略控制。可以再接入本项目的附属网络（桥接，无 NAT 和出网）。</span>
+          <label v-for="network in networks" :key="network.resourceId" class="checkbox">
+            <input v-model="form.networks" type="checkbox" :value="network.resourceId" :data-testid="`vm-network-${network.resourceId}`" />
+            <span>附属网络 <code>{{ shortId(network.resourceId) }}</code></span>
+          </label>
+          <span v-if="networks.length === 0" class="hint">本项目还没有附属网络。</span>
+        </fieldset>
+        <label v-if="passthroughAvailable.length > 0" class="checkbox" data-testid="vm-gpu-row">
+          <input v-model="form.gpuPassthrough" type="checkbox" data-testid="vm-gpu" />
+          <span>直通一块 GPU（{{ passthroughAvailable.join('、') }}）。需要在 VM 内安装 NVIDIA 驱动。</span>
+        </label>
+        <span v-if="errors.gpuPassthrough" class="field-error" data-testid="vm-error-gpuPassthrough">{{ errors.gpuPassthrough }}</span>
+        <label class="checkbox">
+          <input v-model="form.start" type="checkbox" />
+          <span>创建后立即启动</span>
+        </label>
+        <div class="actions">
+          <button type="submit" class="filled-button" :disabled="submitting || !clusterId" data-testid="vm-submit">创建 VM</button>
+        </div>
+        <DiagnosticBanner v-if="submitDiagnostic" :diagnostic="submitDiagnostic" />
+      </form>
+      <div v-if="creating" class="creating">
+        <OperationTracker :status-url="creating" label="创建 VM" @done="onCreated" />
+      </div>
+    </section>
+
+    <section aria-labelledby="vm-list-title">
+      <div class="list-header">
+        <h2 id="vm-list-title">VM 列表</h2>
+        <button type="button" class="text-button small" @click="load()">刷新</button>
+      </div>
+      <AsyncStateView :state="vms" empty-text="当前项目还没有 VM。" @retry="load()">
+        <template #success="{ data }">
+          <DataTable :columns="columns" :rows="data" aria-label="VM 列表" interactive @row-click="open">
+            <template #resourceId="{ row }">
+              <RouterLink :to="detailLink(row)" @click.stop><code>{{ shortId(row.resourceId) }}</code></RouterLink>
+            </template>
+            <template #status="{ row }">
+              <GcpStatusPill :state="row.status" :label="vmStateLabel(row)" size="sm" />
+            </template>
+            <template #spec="{ row }">{{ specLabel(row) }}</template>
+            <template #node="{ row }">{{ row.observation?.nodeName ?? '—' }}</template>
+            <template #ips="{ row }"><code>{{ row.observation?.ipAddresses?.join(', ') || '—' }}</code></template>
+            <template #gpu="{ row }">{{ vmGpuLabel(row) }}</template>
+            <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
+          </DataTable>
+          <div v-if="nextCursor" class="load-more">
+            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+          </div>
+        </template>
+      </AsyncStateView>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { createResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
+import type { EgressPolicySummary, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
+import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
+import OperationTracker from '@/components/common/OperationTracker.vue'
+import AppSelect from '@/components/form/AppSelect.vue'
+import { useProjects } from '@/composables/useProjects'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { adminFailure } from '@/utils/adminDiagnostics'
+import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
+import { MODE_LABEL } from '@/utils/egress'
+import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import type { StatusSnapshot } from '@/utils/statusUrl'
+import { canOperateVm, emptyVmForm, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, type VmErrors, type VmForm } from '@/utils/vms'
+
+const router = useRouter()
+const projects = useProjects()
+const projectId = computed(() => projects.selectedProjectId)
+const canWrite = computed(() => canOperateVm(projects.selectedProject?.effectiveRole))
+
+const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
+const nextCursor = ref<string | null>(null)
+const form = ref<VmForm>(emptyVmForm())
+const errors = ref<VmErrors>({})
+const submitting = ref(false)
+const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
+const creating = ref<string | null>(null)
+const images = ref<Image[]>([])
+const nodeGroups = ref<NodeGroup[]>([])
+const egressPolicies = ref<EgressPolicySummary[]>([])
+const networks = ref<Resource[]>([])
+const clusterId = ref<string | null>(null)
+const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
+let seen = new Set<string>()
+
+const passthroughAvailable = computed(() => passthroughGroups(nodeGroups.value, form.value.nodeGroup))
+watch(passthroughAvailable, (groups) => { if (groups.length === 0) form.value.gpuPassthrough = false })
+
+const columns: DataTableColumn[] = [
+  { key: 'resourceId', title: 'VM' },
+  { key: 'status', title: '状态' },
+  { key: 'spec', title: '规格' },
+  { key: 'node', title: '节点' },
+  { key: 'ips', title: 'IP' },
+  { key: 'gpu', title: 'GPU' },
+  { key: 'createdAt', title: '创建时间' },
+]
+
+/** Any VM still changing keeps the list fresh. */
+const transitional = computed(() => vms.value.kind === 'success' && vms.value.data.some((vm) => vm.status === 'creating' || vm.status === 'deleting'))
+useVisiblePolling(() => load(true), transitional)
+
+function specLabel(vm: Resource): string {
+  const spec = vmSpecOf(vm)
+  return spec ? `${spec.cpu} vCPU · ${spec.memory} · ${spec.systemDiskGiB} GiB` : '—'
+}
+
+function page(project: string, cursor: string | undefined) {
+  return listResources({ query: { projectId: project, kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } })
+}
+
+async function load(quiet = false) {
+  const project = projectId.value
+  if (!project) return
+  seen = new Set<string>()
+  if (!quiet) vms.value = { kind: 'loading', message: '加载 VM…' }
+  try {
+    const result = await readCursorPage((cursor) => page(project, cursor), undefined, seen)
+    if (project !== projectId.value) return
+    nextCursor.value = result.nextCursor
+    vms.value = result.items.length > 0 ? { kind: 'success', data: result.items } : { kind: 'empty' }
+  } catch (error) {
+    if (!quiet) vms.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'VM_LIST_FAILED', '加载 VM 失败。') }
+  }
+}
+
+async function loadMore() {
+  const project = projectId.value
+  const cursor = nextCursor.value
+  const loaded = vms.value
+  if (!project || !cursor || loaded.kind !== 'success') return
+  try {
+    const result = await readCursorPage((next) => page(project, next), cursor, seen)
+    nextCursor.value = result.nextCursor
+    vms.value = { kind: 'success', data: [...loaded.data, ...result.items] }
+  } catch (error) {
+    submitDiagnostic.value = diagnosticFromError(error, 'VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
+  }
+}
+
+/** Ready VM disks, node groups, policies, attached networks and the cluster to create in. */
+async function loadOptions() {
+  const project = projectId.value
+  if (!project) return
+  optionsDiagnostic.value = null
+  const [imageResult, groupResult, policyResult, clusterResult] = await Promise.all([
+    listImages({ query: { kind: 'vm_disk', projectId: project } }),
+    listNodeGroups(),
+    listEgressPolicySummaries(),
+    listClusters({ query: { limit: 50 } }),
+  ])
+  let failed: unknown = imageResult.error ?? groupResult.error ?? policyResult.error ?? clusterResult.error
+  if (!imageResult.error) images.value = imageResult.data.items.filter((image) => image.status === 'ready')
+  if (!groupResult.error) nodeGroups.value = groupResult.data.items
+  if (!policyResult.error) egressPolicies.value = policyResult.data.items
+  if (!clusterResult.error) clusterId.value = clusterResult.data.items[0]?.id ?? null
+  try {
+    const attached = await collectCursorPages((cursor) => listResources({ query: { projectId: project, kind: 'network', limit: 200, ...(cursor ? { cursor } : {}) } }))
+    networks.value = attached.items.filter((network) => network.status === 'ready')
+  } catch (error) {
+    failed ??= error
+  }
+  if (failed) optionsDiagnostic.value = diagnosticFromError(failed, 'VM_OPTIONS_FAILED', '加载镜像、节点分组、出网策略或网络失败，选项可能不完整。')
+  else if (!clusterId.value) optionsDiagnostic.value = diagnosticFromError(null, 'VM_CLUSTER_MISSING', '平台没有登记集群，暂时不能创建 VM。', false)
+}
+
+async function submit() {
+  submitDiagnostic.value = null
+  const project = projectId.value
+  const cluster = clusterId.value
+  const result = validateVmForm(form.value)
+  if ('errors' in result) {
+    errors.value = result.errors
+    return
+  }
+  errors.value = {}
+  if (!project || !cluster) return
+  submitting.value = true
+  try {
+    const created = await createResource({ headers: { 'Idempotency-Key': idempotencyKey() }, body: vmCreateBody(project, cluster, result.spec) })
+    if (created.error) {
+      const failure = adminFailure(created.error, 'VM_CREATE_FAILED', '创建 VM 失败；表单内容已保留。')
+      const problem = extractProblemDetails(created.error)
+      const field = problem ? vmProblemField(problem.diagnosticCode, problem.detail) : null
+      if (field) errors.value = { [field]: failure.diagnostic.message }
+      else submitDiagnostic.value = failure.diagnostic
+      return
+    }
+    creating.value = created.data.statusUrl
+    form.value = { ...emptyVmForm(), egressPolicy: form.value.egressPolicy }
+    void load()
+  } finally {
+    submitting.value = false
+  }
+}
+
+function onCreated(snapshot: StatusSnapshot) {
+  creating.value = null
+  if (!snapshot.succeeded) submitDiagnostic.value = diagnosticFromError(snapshot.result, 'VM_CREATE_INCOMPLETE', '创建 VM 未完成。', false)
+  void load()
+}
+
+function detailLink(vm: Pick<Resource, 'resourceId' | 'projectId'>) {
+  return { path: `/resources/vms/${vm.resourceId}`, query: { projectId: vm.projectId } }
+}
+
+function open(vm: Resource) {
+  void router.push(detailLink(vm))
+}
+
+watch(projectId, () => {
+  creating.value = null
+  void load()
+  if (canWrite.value) void loadOptions()
+}, { immediate: true })
+watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptions() })
+</script>
+
+<style scoped>
+.vm-list-view {
+  display: grid;
+  gap: var(--space-5);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+}
+
+.page-header h1 {
+  font: var(--md-sys-headline-small);
+}
+
+.page-header p,
+.hint {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-body-small);
+}
+
+.form-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}
+
+.form-card h2,
+.list-header h2 {
+  font: var(--md-sys-title-medium);
+}
+
+.vm-form {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 880px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+  border: none;
+}
+
+.field-label {
+  font: var(--md-sys-label-medium);
+}
+
+.field-error {
+  color: var(--md-sys-color-error);
+  font: var(--md-sys-body-small);
+}
+
+.checkbox,
+.actions,
+.list-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.list-header {
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-3);
+}
+
+.mono {
+  font-family: var(--md-sys-font-family-mono);
+}
+</style>

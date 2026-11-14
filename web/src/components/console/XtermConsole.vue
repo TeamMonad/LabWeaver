@@ -12,7 +12,8 @@ import '@xterm/xterm/css/xterm.css'
 
 interface Props {
   send: (data: string | ArrayBuffer) => void
-  sendResize: (cols: number, rows: number) => void
+  /** Absent for raw byte streams (VM serial): the Gateway closes those on any text frame. */
+  sendResize?: (cols: number, rows: number) => void
 }
 
 const props = defineProps<Props>()
@@ -42,11 +43,11 @@ function fitAndNotify() {
     emit('diagnostic', 'CONSOLE_LAYOUT_NOT_READY')
     return
   }
-  if (terminal.cols > 0 && terminal.rows > 0) {
-    props.sendResize(terminal.cols, terminal.rows)
-  } else {
+  if (terminal.cols <= 0 || terminal.rows <= 0) {
     emit('diagnostic', 'CONSOLE_RESIZE_INVALID')
+    return
   }
+  props.sendResize?.(terminal.cols, terminal.rows)
 }
 
 onMounted(() => {
