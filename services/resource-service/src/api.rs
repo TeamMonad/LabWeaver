@@ -341,7 +341,13 @@ async fn create(
     {
         return response(replay);
     }
-    if ![ResourceKind::Container, ResourceKind::Volume].contains(&body.kind) {
+    if ![
+        ResourceKind::Container,
+        ResourceKind::Volume,
+        ResourceKind::Vm,
+    ]
+    .contains(&body.kind)
+    {
         return Err(Error::new(
             StatusCode::CONFLICT,
             "capability_unavailable",
@@ -365,7 +371,10 @@ async fn create(
     }
     let id = Uuid::now_v7();
     let mut sealed = None;
-    let (plan, expiry, storage) = if body.kind == ResourceKind::Container {
+    let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
+        let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
+        (plan, None, storage)
+    } else if body.kind == ResourceKind::Container {
         let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
         if !spec.secret_env_names.is_empty() {
             return Err(Error::invalid("secretEnvNames is assigned by Resource"));
@@ -569,7 +578,12 @@ async fn change(
         &body,
         r.owner.owner_id,
     )?;
-    if r.kind != ResourceKind::Container && action != "delete" {
+    let allowed = match r.kind {
+        ResourceKind::Container => true,
+        ResourceKind::Vm => ["delete", "start", "stop"].contains(&action),
+        ResourceKind::Volume | ResourceKind::Task | ResourceKind::Network => action == "delete",
+    };
+    if !allowed {
         return Err(Error::new(
             StatusCode::CONFLICT,
             "capability_unavailable",
@@ -668,6 +682,11 @@ async fn update(
         .await?
     {
         return response(replay);
+    }
+    if r.kind != ResourceKind::Container {
+        return Err(Error::capability(
+            "Only container specs are updated in place",
+        ));
     }
     let before = expected_native_fingerprint(&s, &a, &h, id).await?;
     let mut body = body;
@@ -807,8 +826,8 @@ async fn execute(
     if resource.kind != ResourceKind::Container {
         return Err(Error::new(
             StatusCode::CONFLICT,
-            "capability_unavailable",
-            "Execution not supported for this kind",
+            "execution_unsupported",
+            "Executions run only in container resources",
         ));
     }
     if matches!(

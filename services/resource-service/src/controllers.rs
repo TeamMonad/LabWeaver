@@ -380,6 +380,9 @@ async fn run_namespace(
             ("v1", "Service"),
             ("v1", "PersistentVolumeClaim"),
             ("cilium.io/v2", "CiliumNetworkPolicy"),
+            ("kubevirt.io/v1", "VirtualMachine"),
+            ("kubevirt.io/v1", "VirtualMachineInstance"),
+            ("cdi.kubevirt.io/v1beta1", "DataVolume"),
         ]
         .into_iter()
         .map(|(version, kind)| {

@@ -130,6 +130,7 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "egress_unavailable",
     "sudo_unavailable",
     "image_in_use",
+    "execution_unsupported",
 ];
 
 macro_rules! diagnostic_codes {

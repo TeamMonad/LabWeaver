@@ -163,6 +163,158 @@ pub struct Resource {
     pub created_at: UtcTimestamp,
     pub revision: u64,
     pub diagnostic_code: Option<String>,
+    /// Live facts of the native objects: VMI phase/node/IPs, Task phase and queue reason.
+    #[serde(default)]
+    pub observation: Option<ResourceObservation>,
+}
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceObservation {
+    pub phase: Option<String>,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub node_name: Option<String>,
+    #[serde(default)]
+    pub ip_addresses: Vec<String>,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmFirmware {
+    #[default]
+    Bios,
+    Uefi,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmGpuMode {
+    VmPassthrough,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmGpuRequest {
+    pub mode: VmGpuMode,
+    pub count: u16,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmDataVolume {
+    pub resource_id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmSharedDirectory {
+    pub resource_id: Uuid,
+    pub mount_path: String,
+}
+/// `networkId` absent: the Pod network (masquerade, egress policy applies).
+/// Present: an attached `network` resource of the same project (bridge).
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmInterfaceRequest {
+    pub name: String,
+    #[serde(default)]
+    pub network_id: Option<Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkRoute {
+    pub destination: String,
+    pub gateway: String,
+}
+/// Project subnet (Kube-OVN, isolated VPC). No NAT or egress in V0.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubnetSpec {
+    pub cidr: String,
+    /// Defaults to the first usable address.
+    #[serde(default)]
+    pub gateway: Option<String>,
+    #[serde(default)]
+    pub dns: Vec<String>,
+    #[serde(default)]
+    pub routes: Vec<NetworkRoute>,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LinkEndpointRef {
+    pub resource_id: Uuid,
+    pub interface_name: String,
+}
+/// Point-to-point /29 between two existing containers/VMs of the project; the
+/// endpoints receive the new interface on their next (re)start.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LinkSpec {
+    pub endpoints: [LinkEndpointRef; 2],
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum NetworkResourceSpec {
+    Subnet(SubnetSpec),
+    Link(LinkSpec),
+}
+/// KubeVirt VM from a ready catalog `vm_disk` image. The system disk is cloned
+/// on the deployment VM-disk class; `local` volumes pin the VM to their node.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmResourceSpec {
+    pub image_id: Uuid,
+    pub cpu: u32,
+    pub memory: String,
+    #[serde(rename = "systemDiskGiB")]
+    pub system_disk_gib: u32,
+    #[serde(default)]
+    pub firmware: VmFirmware,
+    #[serde(default)]
+    pub data_volumes: Vec<VmDataVolume>,
+    #[serde(default)]
+    pub shared_directories: Vec<VmSharedDirectory>,
+    #[serde(default)]
+    pub interfaces: Vec<VmInterfaceRequest>,
+    #[serde(default)]
+    pub ssh_authorized_keys: Vec<String>,
+    #[serde(default)]
+    pub gpu: Option<VmGpuRequest>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
+    #[serde(default)]
+    pub start: bool,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsoleKind {
+    Vnc,
+    Serial,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateConsole {
+    pub kind: ConsoleKind,
+}
+/// `connectUrl` is a Gateway path; the browser first calls `POST /api/v1/consoles/{id}/connect`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Console {
+    pub console_id: Uuid,
+    pub connect_url: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTunnel {
+    pub port: u16,
+}
+/// `ticket` is shown once: valid 30 s, one use, bound to the requesting actor.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Tunnel {
+    pub tunnel_id: Uuid,
+    pub ticket: String,
+    pub connect_url: String,
+    pub expires_at: UtcTimestamp,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

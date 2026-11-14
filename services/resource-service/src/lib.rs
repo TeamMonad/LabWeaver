@@ -24,6 +24,7 @@ pub mod settings;
 pub mod storage;
 pub mod store;
 pub mod task;
+pub mod vm;
 pub mod worker;
 use axum::{
     Json,

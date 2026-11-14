@@ -84,10 +84,10 @@ pub struct VmInterface {
     pub network_id: Option<Uuid>,
     pub model: String,
 }
+/// Keys go to the image's default cloud-init user (e.g. `ubuntu`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Initialization {
-    pub user: String,
     pub ssh_authorized_keys: Vec<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,21 +99,19 @@ pub enum VmDeviceKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VmGpu {
-    pub capability_id: Uuid,
     pub count: u16,
 }
+/// One authorized Resource volume shared into the guest over virtiofs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedDirectory {
     pub resource_id: Uuid,
-    pub name: String,
     pub mount_path: String,
-    pub virtiofs: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VmSpec {
-    pub image_template_id: Uuid,
+    pub image_id: Uuid,
     pub cpu: u32,
     pub memory: String,
     pub firmware: Firmware,
@@ -124,7 +122,8 @@ pub struct VmSpec {
     pub interfaces: Vec<VmInterface>,
     pub initialization: Initialization,
     pub gpu: Option<VmGpu>,
-    pub shared_directory: Option<SharedDirectory>,
+    #[serde(default)]
+    pub shared_directories: Vec<SharedDirectory>,
 }
 /// Trusted catalog and same-project/same-cluster volume resolutions, never public input.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -133,16 +132,36 @@ pub struct VmBindings {
     pub data_source_namespace: String,
     pub storage_class: String,
     pub architecture: String,
-    pub guest_supports_virtiofs: bool,
     pub claims: BTreeMap<Uuid, String>,
     pub network_attachments: BTreeMap<Uuid, String>,
     pub device: Option<(VmDeviceKind, String)>,
+    /// Node group, direct egress and local-volume pins; never user-supplied.
+    #[serde(default)]
+    pub node_selector: BTreeMap<String, String>,
+    /// Attached-network (Kube-OVN) annotations of the virt-launcher Pod.
+    #[serde(default)]
+    pub template_annotations: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmPlan {
     pub context: ResourceContext,
     pub spec: VmSpec,
     pub bindings: VmBindings,
+}
+/// virtiofs share tag of the n-th shared directory.
+#[must_use]
+pub fn share_name(index: usize) -> String {
+    format!("share-{index}")
+}
+fn absolute_clean(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 256
+        && path != "/"
+        && !path.contains(['\0', '\n', ' ', ',', '\\'])
+        && path
+            .split('/')
+            .skip(1)
+            .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 pub(crate) fn dns_label(value: &str) -> bool {
@@ -161,41 +180,48 @@ impl VmPlan {
         if spec.cpu == 0
             || spec.memory.is_empty()
             || spec.system_disk.size_gi_b == 0
-            || !dns_label(&spec.initialization.user)
             || self.bindings.data_source_name.is_empty()
             || !["amd64", "arm64"].contains(&self.bindings.architecture.as_str())
         {
-            return Err(CoreError::Invalid(
-                "invalid VM sizing, image or initialization",
-            ));
+            return Err(CoreError::Invalid("invalid VM sizing or image"));
         }
         let mut names = BTreeSet::from(["system".to_owned(), "cloudinit".to_owned()]);
         for disk in &spec.data_volumes {
             if !dns_label(&disk.name)
+                || disk.name.starts_with("share-")
                 || !names.insert(disk.name.clone())
                 || !self.bindings.claims.contains_key(&disk.resource_id)
             {
                 return Err(CoreError::Invalid("unresolved or duplicate VM data volume"));
             }
         }
-        if let Some(shared) = &spec.shared_directory
-            && (!shared.virtiofs
-                || !self.bindings.guest_supports_virtiofs
-                || shared.name != "project-work"
-                || shared.mount_path != "/workspace"
-                || !names.insert(shared.name.clone())
-                || !self.bindings.claims.contains_key(&shared.resource_id))
-        {
-            return Err(CoreError::Invalid(
-                "capability_unavailable: authorized virtiofs volume required",
-            ));
+        let mut paths = BTreeSet::new();
+        for shared in &spec.shared_directories {
+            if !absolute_clean(&shared.mount_path)
+                || !paths.insert(&shared.mount_path)
+                || !self.bindings.claims.contains_key(&shared.resource_id)
+            {
+                return Err(CoreError::Invalid(
+                    "shared directory needs an authorized volume and a clean absolute path",
+                ));
+            }
         }
         let mut interfaces = BTreeSet::new();
-        if spec.interfaces.is_empty() {
-            return Err(CoreError::Invalid("VM interface required"));
+        if spec.interfaces.is_empty()
+            || spec
+                .interfaces
+                .iter()
+                .filter(|i| i.network_id.is_none())
+                .count()
+                > 1
+        {
+            return Err(CoreError::Invalid(
+                "VM needs interfaces and at most one Pod-network interface",
+            ));
         }
         for interface in &spec.interfaces {
             if !dns_label(&interface.name)
+                || interface.name.len() > 15
                 || !interfaces.insert(&interface.name)
                 || !["virtio", "e1000", "rtl8139"].contains(&interface.model.as_str())
                 || interface
@@ -219,24 +245,34 @@ impl VmPlan {
     /// The independent CDI clone precedes the VM. No `DataVolume` template owner
     /// garbage collection can delete project-shared claims when the VM is removed.
     pub fn render(&self) -> Result<Vec<DynamicObject>, CoreError> {
+        Ok(vec![self.render_system_disk()?, self.render_vm()?])
+    }
+    #[must_use]
+    pub fn system_disk_name(&self) -> String {
+        format!("{}-system", self.context.name())
+    }
+    pub fn render_system_disk(&self) -> Result<DynamicObject, CoreError> {
         self.validate()?;
-        let context = &self.context;
-        let name = context.name();
-        let root = format!("{name}-system");
-        let clone = network::dynamic(
+        network::dynamic(
             "cdi.kubevirt.io/v1beta1",
             "DataVolume",
             json!({
-            "metadata":context.metadata(&root),"spec":{
+            "metadata":self.context.metadata(&self.system_disk_name()),"spec":{
                 "sourceRef":{"kind":"DataSource","name":self.bindings.data_source_name,"namespace":self.bindings.data_source_namespace},
                 "storage":{"storageClassName":self.bindings.storage_class,"volumeMode":"Filesystem","accessModes":["ReadWriteOnce"],
                     "resources":{"requests":{"storage":format!("{}Gi", self.spec.system_disk.size_gi_b)}}}}}),
-        )?;
+        )
+    }
+    pub fn render_vm(&self) -> Result<DynamicObject, CoreError> {
+        self.validate()?;
+        let context = &self.context;
+        let name = context.name();
         let mut disks = vec![
             json!({"name":"system","disk":{"bus":self.spec.disk_bus},"bootOrder":1}),
             json!({"name":"cloudinit","disk":{"bus":self.spec.disk_bus}}),
         ];
-        let mut volumes = vec![json!({"name":"system","dataVolume":{"name":root}})];
+        let mut volumes =
+            vec![json!({"name":"system","dataVolume":{"name":self.system_disk_name()}})];
         for disk in &self.spec.data_volumes {
             disks.push(json!({"name":disk.name,"disk":{"bus":self.spec.disk_bus}}));
             volumes.push(json!({"name":disk.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&disk.resource_id],"readOnly":disk.read_only}}));
@@ -248,9 +284,13 @@ impl VmPlan {
         );
         let mut devices =
             json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
-        if let Some(shared) = &self.spec.shared_directory {
-            devices["filesystems"] = json!([{"name":shared.name,"virtiofs":{}}]);
-            volumes.push(json!({"name":shared.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&shared.resource_id]}}));
+        if !self.spec.shared_directories.is_empty() {
+            let mut filesystems = Vec::new();
+            for (index, shared) in self.spec.shared_directories.iter().enumerate() {
+                filesystems.push(json!({"name":share_name(index),"virtiofs":{}}));
+                volumes.push(json!({"name":share_name(index),"persistentVolumeClaim":{"claimName":self.bindings.claims[&shared.resource_id]}}));
+            }
+            devices["filesystems"] = json!(filesystems);
         }
         if let (Some(gpu), Some((kind, device))) = (&self.spec.gpu, &self.bindings.device) {
             let entries: Vec<_> = (0..gpu.count)
@@ -278,39 +318,56 @@ impl VmPlan {
             Firmware::Bios => json!({"bios":{}}),
             Firmware::Uefi => json!({"efi":{"secureBoot":false}}),
         };
-        let vm = network::dynamic(
+        let mut template_metadata = json!({"labels":context.labels()});
+        if !self.bindings.template_annotations.is_empty() {
+            template_metadata["annotations"] = json!(self.bindings.template_annotations);
+        }
+        let mut template_spec = json!({"architecture":self.bindings.architecture,"terminationGracePeriodSeconds":30,
+            "domain":{"cpu":{"cores":self.spec.cpu},"resources":{"requests":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory},"limits":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory}},
+                "firmware":{"uuid":context.resource_id,"bootloader":bootloader},"devices":devices},
+            "volumes":volumes,"networks":networks});
+        if !self.bindings.node_selector.is_empty() {
+            template_spec["nodeSelector"] = json!(self.bindings.node_selector);
+        }
+        network::dynamic(
             "kubevirt.io/v1",
             "VirtualMachine",
-            json!({
-            "metadata":context.metadata(&name),"spec":{"runStrategy":"Halted","template":{"metadata":{"labels":context.labels()},
-                "spec":{"architecture":self.bindings.architecture,"terminationGracePeriodSeconds":30,
-                    "domain":{"cpu":{"cores":self.spec.cpu},"resources":{"requests":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory},"limits":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory}},
-                        "firmware":{"uuid":context.resource_id,"bootloader":bootloader},"devices":devices},
-                    "volumes":volumes,"networks":networks}}}}),
-        )?;
-        Ok(vec![clone, vm])
+            json!({"metadata":context.metadata(&name),"spec":{"runStrategy":"Halted",
+                "template":{"metadata":template_metadata,"spec":template_spec}}}),
+        )
     }
 }
 
 fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
     // cloud-init regenerates host keys once per unique instance-id, including
     // image exports with old cloud-init state. machine-id is reset on first boot.
-    let mut config = json!({"users":[{"name":plan.spec.initialization.user,"lock_passwd":true,"shell":"/bin/bash",
-        "ssh_authorized_keys":plan.spec.initialization.ssh_authorized_keys}],"ssh_deletekeys":true,"ssh_genkeytypes":["ed25519","rsa"],
+    // Keys go to the image's default user; no extra account is created.
+    let mut config = json!({"ssh_authorized_keys":plan.spec.initialization.ssh_authorized_keys,
+        "ssh_deletekeys":true,"ssh_genkeytypes":["ed25519","rsa"],
         "bootcmd":[["cloud-init-per","instance","machine-id","sh","-c","rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup"]]});
-    if plan.spec.shared_directory.is_some() {
-        config["mounts"] = json!([[
-            "project-work",
-            "/workspace",
-            "virtiofs",
-            "defaults,nofail",
-            "0",
-            "0"
-        ]]);
-        config["runcmd"] = json!([
-            ["mkdir", "-p", "/workspace"],
-            ["mount", "-t", "virtiofs", "project-work", "/workspace"]
-        ]);
+    if !plan.spec.shared_directories.is_empty() {
+        let mut mounts = Vec::new();
+        let mut runcmd = Vec::new();
+        for (index, shared) in plan.spec.shared_directories.iter().enumerate() {
+            mounts.push(json!([
+                share_name(index),
+                shared.mount_path,
+                "virtiofs",
+                "defaults,nofail",
+                "0",
+                "0"
+            ]));
+            runcmd.push(json!(["mkdir", "-p", shared.mount_path]));
+            runcmd.push(json!([
+                "mount",
+                "-t",
+                "virtiofs",
+                share_name(index),
+                shared.mount_path
+            ]));
+        }
+        config["mounts"] = json!(mounts);
+        config["runcmd"] = json!(runcmd);
     }
     Ok(format!(
         "#cloud-config\n{}",
@@ -513,10 +570,10 @@ impl VmDeleteProgress {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::container::OwnerService;
-    pub(super) fn plan() -> VmPlan {
+    pub(crate) fn plan() -> VmPlan {
         let id = Uuid::now_v7();
         VmPlan {
             context: ResourceContext {
@@ -530,7 +587,7 @@ mod tests {
                 },
             },
             spec: VmSpec {
-                image_template_id: id,
+                image_id: id,
                 cpu: 2,
                 memory: "2Gi".into(),
                 firmware: Firmware::Uefi,
@@ -543,29 +600,27 @@ mod tests {
                     model: "virtio".into(),
                 }],
                 initialization: Initialization {
-                    user: "student".into(),
-                    ssh_authorized_keys: vec![],
+                    ssh_authorized_keys: vec!["ssh-ed25519 AAAA test".into()],
                 },
-                gpu: Some(VmGpu {
-                    capability_id: id,
-                    count: 1,
-                }),
-                shared_directory: Some(SharedDirectory {
+                gpu: Some(VmGpu { count: 1 }),
+                shared_directories: vec![SharedDirectory {
                     resource_id: id,
-                    name: "project-work".into(),
                     mount_path: "/workspace".into(),
-                    virtiofs: true,
-                }),
+                }],
             },
             bindings: VmBindings {
                 data_source_name: "base".into(),
                 data_source_namespace: "lw-test".into(),
                 storage_class: "local-path".into(),
                 architecture: "amd64".into(),
-                guest_supports_virtiofs: true,
                 claims: BTreeMap::from([(id, "shared-work".into())]),
                 network_attachments: BTreeMap::new(),
                 device: Some((VmDeviceKind::HostDevice, "nvidia.com/Tesla_V100".into())),
+                node_selector: BTreeMap::from([(
+                    "kubernetes.io/hostname".into(),
+                    "worker-97".into(),
+                )]),
+                template_annotations: BTreeMap::new(),
             },
         }
     }
@@ -585,13 +640,19 @@ mod tests {
         );
         assert_eq!(
             vm.pointer("/spec/template/spec/domain/devices/filesystems/0"),
-            Some(&json!({"name":"project-work","virtiofs":{}}))
+            Some(&json!({"name":"share-0","virtiofs":{}}))
         );
         assert_eq!(
             vm.pointer("/spec/template/spec/domain/devices/hostDevices/0/deviceName"),
             Some(&json!("nvidia.com/Tesla_V100"))
         );
-        assert!(cloud_init(&plan)?.contains("ssh_deletekeys"));
+        assert_eq!(
+            vm.pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname"),
+            Some(&json!("worker-97"))
+        );
+        let cloud = cloud_init(&plan)?;
+        assert!(cloud.contains("ssh_deletekeys") && cloud.contains("share-0"));
+        assert!(!cloud.contains("users:"));
         plan.spec.firmware = Firmware::Bios;
         plan.spec.disk_bus = DiskBus::Sata;
         assert!(
@@ -600,8 +661,11 @@ mod tests {
                 .pointer("/spec/template/spec/domain/firmware/bootloader/bios")
                 .is_some()
         );
-        plan.bindings.guest_supports_virtiofs = false;
+        plan.spec.shared_directories[0].mount_path = "/work/../etc".into();
         assert!(plan.render().is_err());
+        plan.spec.shared_directories.clear();
+        plan.bindings.device = None;
+        assert!(plan.render().is_err(), "GPU without a device binding");
         Ok(())
     }
 }
