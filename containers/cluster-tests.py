@@ -83,9 +83,16 @@ def gateway_environment(directory, case_url):
     return {'LABWEAVER_TEST_GATEWAY_CONFIG': str(Path(directory) / 'config.yaml')}
 if 'access-gateway' in packages and not any(target['package'] == 'access-gateway' for target in inventory.values()):
     raise SystemExit('access-gateway test binaries are missing from the runner inventory; refusing to skip them')
+# vm/gpu/network run only their dedicated integration target; every other suite
+# excludes those cluster-only targets so each suite exercises exactly its scope.
+dedicated = f'cluster_{suite}' if suite in ('vm', 'gpu', 'network') else None
+if dedicated and not any(target['target'] == dedicated for target in inventory.values()):
+    raise SystemExit(f'{dedicated} test binary is missing from the runner inventory; refusing to skip it')
 for binary, target in inventory.items():
     package = target['package']
     if package not in packages:
+        continue
+    if (target['target'] != dedicated) if dedicated else target['target'].startswith('cluster_'):
         continue
     for case in target['tests']:
         database = f'lw_{os.environ["LABWEAVER_STAGE"]}_test_{uuid.uuid4().hex}'
