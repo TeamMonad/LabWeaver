@@ -80,6 +80,9 @@ pub struct ContainerResourceSpec {
     pub ports: Vec<u16>,
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
+    /// Attached subnet interfaces (Multus); `networkId` must name a subnet network.
+    #[serde(default)]
+    pub interfaces: Vec<ContainerInterfaceRequest>,
     pub profile: ContainerProfile,
     pub max_expires_at: Option<UtcTimestamp>,
 }
@@ -283,6 +286,55 @@ pub struct VmResourceSpec {
     pub egress_policy: String,
     #[serde(default)]
     pub start: bool,
+}
+/// Additional container interface on an attached subnet `network` resource.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContainerInterfaceRequest {
+    pub name: String,
+    pub network_id: Uuid,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskClass {
+    #[default]
+    Batch,
+    /// Builds a Containerfile from the input artifacts into a project image.
+    Build,
+}
+/// A ready artifact of the same project, placed at `path` under `/workspace`.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskInputArtifact {
+    pub artifact_id: Uuid,
+    pub path: String,
+}
+/// Kueue-queued gVisor Job. GPU tasks are refused with `capability_unavailable`.
+/// `build` tasks ignore `argv`: they build `Containerfile` from the inputs and
+/// register the result as a project image named by the single output path.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskResourceSpec {
+    pub image_id: Uuid,
+    #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    pub cpu: String,
+    pub memory: String,
+    #[serde(default)]
+    pub gpu: Option<GpuRequest>,
+    /// 1..=86400.
+    pub timeout_seconds: u32,
+    #[serde(default)]
+    pub input_artifacts: Vec<TaskInputArtifact>,
+    #[serde(default)]
+    pub output_paths: Vec<String>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
+    #[serde(default)]
+    pub class: TaskClass,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

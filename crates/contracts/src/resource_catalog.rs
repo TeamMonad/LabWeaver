@@ -721,6 +721,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("Tunnel", crate::resource::Tunnel);
     schema!("ResourceMetrics", ResourceMetrics);
     schema!("ContainerResourceSpec", ContainerResourceSpec);
+    schema!("VmResourceSpec", crate::resource::VmResourceSpec);
+    schema!("TaskResourceSpec", crate::resource::TaskResourceSpec);
+    schema!("NetworkResourceSpec", crate::resource::NetworkResourceSpec);
     schema!("EgressPolicy", EgressPolicy);
     schema!("EgressPolicyList", EgressPolicyList);
     schema!("EgressPolicySummaryList", EgressPolicySummaryList);
