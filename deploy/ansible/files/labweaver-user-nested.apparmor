@@ -30,7 +30,13 @@ profile labweaver-user-nested flags=(attach_disconnected,mediate_deleted) {
   deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
   # deny write to files not in /proc/<number>/** or /proc/sys/**
   deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
-  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  # deny /proc/sys except /proc/sys/k* (kernel) and /proc/sys/n* (only `net` on the workers).
+  # Rootless dockerd configures sysctls in the netns it creates inside the Pod userns; audited
+  # denials without this: net/ipv4/ip_forward, net/ipv6/conf/all/forwarding,
+  # net/ipv6/conf/docker0/accept_ra, net/ipv6/conf/eth0/disable_ipv6. net sysctls are per
+  # network namespace and the kernel still requires CAP_NET_ADMIN in the userns owning the
+  # target netns: the Pod's own netns stays protected (checked by the S2 NEGATIVE write).
+  deny @{PROC}/sys/[^kn]** w,
   deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/kcore rwklx,
