@@ -2,7 +2,7 @@
   <div class="sandbox-list-view">
     <header class="page-header">
       <h1>Sandbox 会话</h1>
-      <p>在当前项目中创建一个隔离的 Python 数据处理环境，上传文件、运行命令并发布产物。</p>
+      <p>在当前项目中创建一个隔离的容器会话，上传文件、运行命令、使用终端并发布产物。会话能用的软件、sudo、Docker、GPU 和出网范围由所选规格决定。</p>
     </header>
 
     <section v-if="!canWrite" class="md-card create-card" aria-label="只读">
@@ -22,7 +22,11 @@
             <dl v-if="selectedProfile" class="profile-facts" data-testid="sandbox-profile-facts">
               <div><dt>CPU</dt><dd>{{ selectedProfile.cpu }}</dd></div>
               <div><dt>内存</dt><dd>{{ selectedProfile.memory }}</dd></div>
-              <div><dt>磁盘</dt><dd>{{ selectedProfile.diskGiB }} GiB（申请容量，非硬上限）</dd></div>
+              <div><dt>磁盘</dt><dd>{{ selectedProfile.diskGiB }} GiB（/workspace 写满时报“No space left on device”）</dd></div>
+              <div><dt>sudo</dt><dd>{{ selectedProfile.sudo ? '允许' : '不允许' }}</dd></div>
+              <div><dt>Docker</dt><dd>{{ DOCKER_MODE_LABEL[selectedProfile.dockerMode ?? 'none'] }}</dd></div>
+              <div><dt>GPU</dt><dd>{{ selectedProfile.gpu ? (selectedProfile.gpu.mode === 'exclusive' ? `独占 ×${selectedProfile.gpu.count}` : '时间片（无显存隔离）') : '无' }}</dd></div>
+              <div><dt>出网策略</dt><dd><code>{{ selectedProfile.egressPolicy }}</code></dd></div>
               <div><dt>空闲回收</dt><dd>默认 {{ formatSeconds(selectedProfile.idleDefaultSeconds) }}，最长 {{ formatSeconds(selectedProfile.idleMaxSeconds) }}</dd></div>
               <div><dt>最长存活</dt><dd>默认 {{ formatSeconds(selectedProfile.lifetimeDefaultSeconds) }}，最长 {{ formatSeconds(selectedProfile.lifetimeMaxSeconds) }}</dd></div>
               <div><dt>单条命令上限</dt><dd>{{ formatSeconds(selectedProfile.maxTimeoutSeconds) }}</dd></div>
@@ -122,6 +126,7 @@ import { actorIdFromProfile } from '@/utils/navigation'
 import { SANDBOX_STATUS_LABEL, formatSeconds, roleCanWrite } from '@/utils/sandbox'
 import { prepareSandboxCreate, readPendingCreate, settleSandboxCreate } from '@/utils/sandboxCommands'
 import { envRow, validateEnvRows, type EnvErrors, type EnvRow } from '@/utils/sandboxEnv'
+import { DOCKER_MODE_LABEL } from '@/utils/sandboxProfile'
 
 const router = useRouter()
 const auth = useAuth()
