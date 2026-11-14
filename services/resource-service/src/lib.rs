@@ -17,6 +17,7 @@ pub mod images;
 pub mod kubevirt;
 pub mod limits;
 pub mod network;
+pub mod nodes;
 pub mod profile;
 pub mod secret;
 pub mod settings;

@@ -140,6 +140,12 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/images/builtin/{builtinName}",
             get(crate::catalog::builtin),
         )
+        .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
+        .route(
+            "/api/v1/admin/nodes/{nodeName}",
+            axum::routing::patch(crate::nodes::admin_update),
+        )
+        .route("/api/v1/node-groups", get(crate::nodes::groups))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),

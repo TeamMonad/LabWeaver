@@ -531,6 +531,39 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!(
+        "listAdminNodes",
+        "get",
+        "/api/v1/admin/nodes",
+        None,
+        "AdminNodeList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateAdminNode",
+        "patch",
+        "/api/v1/admin/nodes/{nodeName}",
+        Some("UpdateNode"),
+        "AdminNode",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "listNodeGroups",
+        "get",
+        "/api/v1/node-groups",
+        None,
+        "NodeGroupList",
+        200,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -575,6 +608,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("UpdateImage", UpdateImage);
     schema!("LxcCatalog", LxcCatalog);
     schema!("BuiltinImageRef", BuiltinImageRef);
+    schema!("AdminNode", crate::resource::AdminNode);
+    schema!("AdminNodeList", crate::resource::AdminNodeList);
+    schema!("UpdateNode", crate::resource::UpdateNode);
+    schema!("NodeGroupList", crate::resource::NodeGroupList);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
