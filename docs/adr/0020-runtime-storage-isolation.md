@@ -19,6 +19,10 @@ Pod 用户命名空间只映射 65536 个 gid，`net.ipv4.ping_group_range` 上�
 
 rootless Docker 的 `newuidmap`/`newgidmap` 在 Pod 用户命名空间内必须用文件 capability（`cap_setuid`/`cap_setgid=ep`）：setuid-root 版本写 `uid_map` 返回 `EPERM`，相同二进制带文件 capability 则成功（dev 实测 S2）。镜像能力 `docker=ok` 据此判定；rootlesskit 还需要镜像内有 `ip`（iproute2）。
 
+嵌套容器还需要两处放宽，均只作用于 `user-nested` 配置（dev 实测 S2 通过：`hello-world`、compose 内 HTTP 200）：
+- seccomp `labweaver/user-nested.json` 无条件允许 `sethostname, setdomainname, fsopen, fsconfig, fsmount, fspick, move_mount, open_tree, mount_setattr, umount`（moby 默认只在 `CAP_SYS_ADMIN` 下放行，Pod 没有该能力）；
+- AppArmor `labweaver-user-nested` 允许写 `/proc/sys/net/**`（rootless dockerd 在自己创建的 netns 中设置转发、IPv6）和 `/sys/net/**`（runc 经脱离挂载的 procfs 设置 `ip_unprivileged_port_start`，在 `attach_disconnected` 下按 `/sys/net/…` 判定）。网络 sysctl 按 netns 隔离，内核仍要求目标 netns 所属用户命名空间中的 `CAP_NET_ADMIN`：同一 Pod 内写自身 netns 的 `ip_forward` 被拒绝（实测）。
+
 GPU 队列任务当前不可用（dev 实测 S5）：`labweaver-task`（gVisor `release-20260914.0`，nvproxy，驱动 580.178.04）中 P40 运行 `cuda-check` 报 `cudaMalloc … invalid argument`，同一镜像在 runc（`labweaver-user`，S4）输出 `4 6`。按计划预案，GPU 任务返回 409 `capability_unavailable`，不改用 runc；GPU 只能经容器或 VM 直通使用。
 
 ### 存储
