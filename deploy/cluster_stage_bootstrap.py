@@ -16,7 +16,8 @@ import yaml
 
 def check_shared(kubectl, get, run, save, private, lock, config, stage, compare=False):
     cilium = yaml.safe_load(run(['helm', 'get', 'values', 'cilium', '-n', 'kube-system', '-o', 'yaml'])) or {}
-    if cilium.get('policyCIDRMatchMode') != ['nodes'] or get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
+    config_data = get('configmap', 'cilium-config', 'kube-system')['data']
+    if cilium.get('policyCIDRMatchMode') != ['nodes'] or config_data.get('policy-cidr-match-mode') != 'nodes' or config_data.get('cni-exclusive') != 'false':
         raise ValueError('STOP: stage bootstrap would require a Cilium value change')
     runtime = get('runtimeclass', 'labweaver-sandbox')
     if runtime.get('handler') != 'labweaver-sandbox' or runtime.get('scheduling', {}).get('nodeSelector') != {'labweaver.io/runsc-verified': 'true'}:
