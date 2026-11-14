@@ -127,6 +127,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
             get(crate::console::tunnel_stream),
         )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
+        .route("/api/v1/resources/{id}/logs", get(crate::tasks::logs))
         .route(
             "/api/v1/egress-policies",
             get(crate::egress::list_summaries),
@@ -369,6 +370,7 @@ async fn create(
         ResourceKind::Container,
         ResourceKind::Volume,
         ResourceKind::Vm,
+        ResourceKind::Task,
     ]
     .contains(&body.kind)
     {
@@ -397,6 +399,9 @@ async fn create(
     let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
         let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
+        (plan, None, storage)
+    } else if body.kind == ResourceKind::Task {
+        let (plan, storage) = crate::tasks::authorize_create(&s, id, &body).await?;
         (plan, None, storage)
     } else if body.kind == ResourceKind::Container {
         let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
@@ -605,7 +610,8 @@ async fn change(
     let allowed = match r.kind {
         ResourceKind::Container => true,
         ResourceKind::Vm => ["delete", "start", "stop"].contains(&action),
-        ResourceKind::Volume | ResourceKind::Task | ResourceKind::Network => action == "delete",
+        ResourceKind::Task => ["delete", "stop"].contains(&action),
+        ResourceKind::Volume | ResourceKind::Network => action == "delete",
     };
     if !allowed {
         return Err(Error::new(

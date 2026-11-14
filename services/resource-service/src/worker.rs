@@ -63,6 +63,7 @@ impl Worker {
         let kind = match resource.kind {
             ResourceKind::Volume => "PersistentVolumeClaim",
             ResourceKind::Vm => "VirtualMachine",
+            ResourceKind::Task => "Job",
             _ => "StatefulSet",
         };
         let target = resource
@@ -292,6 +293,9 @@ impl Worker {
         if crate::vm::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
             return crate::vm::project(self, &update).await;
         }
+        if crate::tasks::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
+            return crate::tasks::project(self, &update).await;
+        }
         let expected = match update.resource.kind.as_str() {
             "StatefulSet" => "container",
             "PersistentVolumeClaim" => "volume",
@@ -340,6 +344,7 @@ impl Worker {
         }
         Ok(())
     }
+    #[allow(clippy::too_many_lines, reason = "one per-kind operation dispatcher")]
     async fn advance(
         &self,
         operation: Uuid,
@@ -373,6 +378,7 @@ impl Worker {
             match resource.kind {
                 ResourceKind::Volume => return self.create_volume(operation, id, request).await,
                 ResourceKind::Vm => return crate::vm::create(self, operation, id).await,
+                ResourceKind::Task => return crate::tasks::create(self, operation, id).await,
                 _ => return self.create_container(operation, id, &client).await,
             }
         }
@@ -386,6 +392,12 @@ impl Worker {
         }
         if ["fileWrite", "artifactPublish", "terminal", "pi"].contains(&action) {
             return crate::data::advance(self, operation, &resource, action, request).await;
+        }
+        if resource.kind == ResourceKind::Task {
+            return match action {
+                "stop" => crate::tasks::cancel(self, operation, id).await,
+                _ => Err(Error::invalid("Unsupported task operation action")),
+            };
         }
         if resource.kind == ResourceKind::Vm {
             return match action {
@@ -540,6 +552,12 @@ impl Worker {
                 .fetch_one(&self.store.pool)
                 .await?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        if resource.kind == ResourceKind::Task {
+            if !crate::tasks::delete(self, &resource, &mut refs).await? {
+                return Ok(());
+            }
+            return self.finish_delete(operation, id).await;
+        }
         if resource.kind == ResourceKind::Vm {
             if !crate::vm::delete(self, &resource, &mut refs).await? {
                 return Ok(());
@@ -1080,6 +1098,12 @@ impl Worker {
                 diagnostic_code = e.code
             );
         }
+        if let Err(e) = crate::tasks::tick(self).await {
+            tracing::error!(
+                event = "resource.task.tick.failed",
+                diagnostic_code = e.code
+            );
+        }
     }
     /// Recompile CNPs of live containers whose policy changed since they were compiled.
     /// Resources whose CNP is not created yet are left to `create_container`.
@@ -1109,6 +1133,11 @@ impl Worker {
                     plan.profile.docker_mode != contracts::resource::DockerMode::None,
                 )?;
                 client.reapply_owned(&plan, policy).await?;
+            } else if row.try_get::<String, _>("kind")? == "task" {
+                let record: crate::tasks::TaskRecord =
+                    serde_json::from_value(row.try_get("plan")?)?;
+                let policy = crate::tasks::policy(self, &record, &definition)?;
+                crate::vm::reapply_owned(self, &record.plan.context, policy).await?;
             } else {
                 let resource = self.scoped_resource(id).await?;
                 let context = crate::vm::context(self.stage, &resource);

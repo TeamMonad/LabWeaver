@@ -310,12 +310,18 @@ pub struct TaskInputArtifact {
     pub path: String,
 }
 /// Kueue-queued gVisor Job. GPU tasks are refused with `capability_unavailable`.
-/// `build` tasks ignore `argv`: they build `Containerfile` from the inputs and
-/// register the result as a project image named by the single output path.
+/// `batch` runs `argv` in the ready container image `imageId`; `outputPaths`
+/// are published as artifacts. `build` runs the deployment's rootless `BuildKit`
+/// on the `Containerfile` among the inputs (no `imageId`, `argv` or `outputPaths`)
+/// and registers the result as project image `imageName`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskResourceSpec {
-    pub image_id: Uuid,
+    #[serde(default)]
+    pub image_id: Option<Uuid>,
+    /// `build` only: name of the registered project image.
+    #[serde(default)]
+    pub image_name: Option<String>,
     #[serde(default)]
     pub argv: Vec<String>,
     #[serde(default)]

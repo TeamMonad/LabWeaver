@@ -207,9 +207,22 @@ fn projection(
     object: &DynamicObject,
     deleted: bool,
 ) -> Result<ProjectionUpdate, CoreError> {
-    let resource_id = object
-        .labels()
-        .get("labweaver.io/resource-id")
+    // Kueue does not copy Job labels to Workloads; derive the id from the owning
+    // Resource Job `r-<simple uuid>` in this (Resource-owned) project namespace.
+    let owner_job = || {
+        object
+            .metadata
+            .owner_references
+            .as_ref()?
+            .iter()
+            .find(|owner| owner.kind == "Job" && owner.api_version == "batch/v1")
+            .and_then(|owner| owner.name.strip_prefix("r-"))
+            .and_then(|simple| Uuid::try_parse(simple).ok())
+            .map(|id| id.to_string())
+    };
+    let label = object.labels().get("labweaver.io/resource-id").cloned();
+    let resource_id = label
+        .or_else(|| (kind == "Workload").then(owner_job).flatten())
         .ok_or(CoreError::Invalid("resource label missing"))?
         .parse()
         .map_err(|_| CoreError::Invalid("invalid resource label"))?;
@@ -383,6 +396,8 @@ async fn run_namespace(
             ("kubevirt.io/v1", "VirtualMachine"),
             ("kubevirt.io/v1", "VirtualMachineInstance"),
             ("cdi.kubevirt.io/v1beta1", "DataVolume"),
+            ("batch/v1", "Job"),
+            ("kueue.x-k8s.io/v1beta2", "Workload"),
         ]
         .into_iter()
         .map(|(version, kind)| {
@@ -391,7 +406,12 @@ async fn run_namespace(
                 cluster_id,
                 WatchTarget {
                     namespace,
-                    selector,
+                    // Kueue labels Workloads only with its own keys.
+                    selector: if kind == "Workload" {
+                        "kueue.x-k8s.io/job-uid"
+                    } else {
+                        selector
+                    },
                     version,
                     kind,
                 },

@@ -685,6 +685,17 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!(
+        "getResourceLogs",
+        "get",
+        "/api/v1/resources/{id}/logs",
+        None,
+        "Resource",
+        200,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -791,6 +802,12 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 parameters.push(json!({"name":name,"in":"header","required":false,"schema":{"type":"string"},"description":"Scenario service native preview precondition; both headers must be supplied together"}));
             }
         }
+        if route.id == "getResourceLogs" {
+            parameters.push(query(
+                "tailLines",
+                json!({"type":"integer","minimum":1,"maximum":5000,"default":200}),
+            ));
+        }
         if route.id == "createResourceExecution" {
             parameters.push(query(
                 "waitSeconds",
@@ -836,6 +853,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         let mut response = json!({"description":"Authoritative Resource result","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{}",route.response)}}}});
         if route.id == "getResourceFiles" {
             response["content"] = json!({"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/FileList"},{"$ref":"#/components/schemas/FileText"}]}},"application/octet-stream":{"schema":{"type":"string","format":"binary"}}});
+        }
+        if route.id == "getResourceLogs" {
+            response = json!({"description":"Task container log tail","content":{"text/plain":{"schema":{"type":"string"}}}});
         }
         if route.id == "streamResourceExecutionEvents" {
             response["content"] = json!({"text/event-stream":{"schema":{"$ref":"#/components/schemas/ExecutionEvent"}}});

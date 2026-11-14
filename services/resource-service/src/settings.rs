@@ -47,6 +47,9 @@ pub struct Config {
     pub vm_disk_storage_class: String,
     pub toolbox_image: String,
     pub task_io_image: String,
+    /// Digest-pinned rootless `BuildKit` image for `build` tasks; absent → 409.
+    #[serde(default)]
+    pub buildkit_image: Option<String>,
     /// `host:port` of the plain-HTTP Docker Hub pull-through cache.
     pub docker_mirror: String,
     pub builtin_images: Vec<BuiltinImage>,
@@ -96,6 +99,7 @@ pub struct Platform {
     pub vm_disk_storage_class: String,
     pub toolbox_image: String,
     pub task_io_image: String,
+    pub buildkit_image: Option<String>,
     pub docker_mirror: String,
     pub builtin_images: Vec<BuiltinImage>,
     pub project_defaults: ProjectLimits,
@@ -127,6 +131,10 @@ impl Config {
         if !crate::images::digest_image(&self.toolbox_image)
             || !crate::images::digest_image(&self.task_io_image)
             || self
+                .buildkit_image
+                .as_deref()
+                .is_some_and(|image| !crate::images::digest_image(image))
+            || self
                 .builtin_images
                 .iter()
                 .any(|image| !crate::images::digest_image(&image.reference))
@@ -153,6 +161,7 @@ impl Config {
             vm_disk_storage_class: self.vm_disk_storage_class.clone(),
             toolbox_image: self.toolbox_image.clone(),
             task_io_image: self.task_io_image.clone(),
+            buildkit_image: self.buildkit_image.clone(),
             docker_mirror: self.docker_mirror.clone(),
             builtin_images: self.builtin_images.clone(),
             project_defaults: self.project_defaults.clone(),
