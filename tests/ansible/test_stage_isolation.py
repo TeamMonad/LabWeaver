@@ -66,5 +66,14 @@ class StageIsolationTemplateTests(unittest.TestCase):
         fence = next(r for r in boundary if r["apiGroups"] == ["kubeovn.io"])
         self.assertEqual(set(fence["resources"]), {"vpcs", "subnets", "ips"})
 
+    def test_vm_console_tunnel_and_clone_grants(self):
+        rules = render("dev", True)[("ClusterRole", "lw-resource-project")]["rules"]
+        sub = next(r for r in rules if r["apiGroups"] == ["subresources.kubevirt.io"])
+        self.assertEqual(set(sub["resources"]), {"virtualmachineinstances/vnc", "virtualmachineinstances/console", "virtualmachineinstances/portforward"})
+        self.assertEqual(sub["verbs"], ["get"])
+        clone = next(r for r in rules if r.get("resources") == ["datavolumes/source"])
+        self.assertEqual((clone["apiGroups"], clone["verbs"]), (["cdi.kubevirt.io"], ["create"]))
+        self.assertFalse(any(res.startswith("virtualmachines/") for r in rules for res in r["resources"]))
+
 if __name__ == "__main__":
     unittest.main()

@@ -159,6 +159,17 @@ rules:
   - apiGroups: [networking.k8s.io, cilium.io, k8s.cni.cncf.io, kueue.x-k8s.io, kubevirt.io, cdi.kubevirt.io]
     resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes, datasources]
     verbs: [get, list, watch, create, update, patch, delete]
+  # VNC/serial consoles and SSH tunnels are websocket GETs on these VMI subresources
+  # (console.rs connect_vmi). VM start/stop patches spec.runStrategy, so the
+  # virtualmachines/start|stop|restart subresources are not granted.
+  - apiGroups: [subresources.kubevirt.io]
+    resources: [virtualmachineinstances/vnc, virtualmachineinstances/console, virtualmachineinstances/portforward]
+    verbs: [get]
+  # CDI clone authorization: cloning a system disk from the DataSource in lw-<stage>-images
+  # needs create on datavolumes/source in the source namespace (bound there too).
+  - apiGroups: [cdi.kubevirt.io]
+    resources: [datavolumes/source]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
