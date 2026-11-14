@@ -214,9 +214,11 @@ async fn run() -> Result<i32, Error> {
             }
         }
         ["upload", config, root, timeout] => {
-            let entries: Vec<Upload> = manifest(config).await?;
             let completion =
                 task_io::wait_for_completion(Path::new(root), timeout.parse()?).await?;
+            // Read after the task finishes: presigned PUTs live at most 2 h, so Resource
+            // rewrites this projected Secret with fresh URLs while a long task runs.
+            let entries: Vec<Upload> = manifest(config).await?;
             if completion.exit_code != 0 {
                 return Ok(completion.exit_code);
             }
