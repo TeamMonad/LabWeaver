@@ -227,25 +227,64 @@ def main():
                 command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=240s')
         verify(kube, ['v1-worker-158'], journal)
     else:
-        for obj in reversed(journal['created']):
-            try:
-                resource(kube, obj).delete(**kwargs(obj), body={'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}, 'propagationPolicy': 'Foreground'})
-            except dynamic.exceptions.NotFoundError:
-                pass
-        deadline = time.monotonic() + 120
-        remaining = list(journal['created'])
-        while remaining and time.monotonic() < deadline:
-            for obj in list(remaining):
-                try:
-                    resource(kube, obj).get(**kwargs(obj))
-                except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
-                    remaining.remove(obj)
-            if remaining:
+        rollback(kube, journal['created'])
+
+
+def rollback_plan(created):
+    """Teardown order: first every instance of a CRD this run created (the Kube-OVN
+    controller is still running and clears its finalizers on them), then the other
+    journaled objects newest first (controllers included), and the CRDs last."""
+    crds = [o for o in created if o['kind'] == 'CustomResourceDefinition']
+    return ([('instances', c) for c in crds] +
+            [('object', o) for o in reversed(created) if o['kind'] != 'CustomResourceDefinition'] +
+            [('object', c) for c in reversed(crds)])
+
+
+def gone(kube, obj):
+    try:
+        resource(kube, obj).get(**kwargs(obj))
+    except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
+        return True
+    return False
+
+
+def delete_uid(kube, obj, api=None):
+    body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}, 'propagationPolicy': 'Foreground'}
+    try:
+        (api or resource(kube, obj)).delete(**kwargs(obj), body=body)
+    except dynamic.exceptions.NotFoundError:
+        pass
+
+
+def rollback(kube, created):
+    for step, obj in rollback_plan(created):
+        if step == 'instances':
+            # The CRD was created by this run, so every instance of it belongs to this run.
+            if gone(kube, obj):
+                continue
+            spec = obj['spec']
+            version = next(v['name'] for v in spec['versions'] if v.get('storage'))
+            api = kube.resources.get(api_version=spec['group'] + '/' + version, kind=spec['names']['kind'])
+            items = api.get().to_dict()['items']
+            for item in items:
+                delete_uid(kube, item, api)
+            deadline = time.monotonic() + 180
+            while api.get().to_dict()['items'] and time.monotonic() < deadline:
                 time.sleep(2)
+            if api.get().to_dict()['items']:
+                raise RuntimeError(spec['names']['plural'] + '.' + spec['group'] + ' instances still terminating while their controller runs; nothing else deleted')
+        else:
+            delete_uid(kube, obj)
+    deadline = time.monotonic() + 180
+    remaining = list(created)
+    while remaining and time.monotonic() < deadline:
+        remaining = [o for o in remaining if not gone(kube, o)]
         if remaining:
-            raise RuntimeError('attached objects still terminating; no finalizer removal or primary-CNI cleanup authorized')
-        # Never remove finalizers, Cilium resources, storage roots, host services,
-        # or global CNI directories. Ansible removes only the two added config files.
+            time.sleep(2)
+    if remaining:
+        raise RuntimeError('attached objects still terminating; no finalizer removal or primary-CNI cleanup authorized')
+    # Never remove finalizers, Cilium resources, storage roots, host services,
+    # or global CNI directories. Ansible removes only the two added config files.
 
 
 if __name__ == '__main__':

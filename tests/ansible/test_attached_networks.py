@@ -59,5 +59,22 @@ class PlaybookShapeTests(unittest.TestCase):
         self.assertEqual(block["block"][0]["ansible.builtin.command"]["argv"][2], "{{ phase }}")
 
 
+class RollbackOrderTests(unittest.TestCase):
+    def test_crd_instances_first_then_objects_newest_first_then_crds(self):
+        def obj(kind, name):
+            return {"kind": kind, "metadata": {"name": name, "uid": name}}
+        created = [obj("CustomResourceDefinition", "nad"), obj("DaemonSet", "kube-multus-ds"),
+                   obj("CustomResourceDefinition", "subnets"), obj("CustomResourceDefinition", "vpcs"),
+                   obj("Deployment", "kube-ovn-controller"), obj("DaemonSet", "kube-ovn-cni")]
+        plan = [(step, o["metadata"]["name"]) for step, o in ATTACHED.rollback_plan(created)]
+        self.assertEqual(plan, [
+            ("instances", "nad"), ("instances", "subnets"), ("instances", "vpcs"),
+            ("object", "kube-ovn-cni"), ("object", "kube-ovn-controller"), ("object", "kube-multus-ds"),
+            ("object", "vpcs"), ("object", "subnets"), ("object", "nad")])
+        # The controller is deleted only after every CR instance it finalizes.
+        controller = plan.index(("object", "kube-ovn-controller"))
+        self.assertTrue(all(i < controller for i, (step, _) in enumerate(plan) if step == "instances"))
+
+
 if __name__ == "__main__":
     unittest.main()
