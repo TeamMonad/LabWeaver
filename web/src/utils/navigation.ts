@@ -83,7 +83,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
     requiresPlatformAdmin: true,
     items: [
       { id: 'supervisor-sandboxes', label: 'Sandbox 管理', description: '按用户、项目和状态查看全部会话，删除并跟踪清理', path: '/supervisor/sandboxes', icon: 'dns', keywords: ['sandbox', '管理', '清理', '用量'] },
-      { id: 'supervisor-sandbox-profiles', label: 'Sandbox 规格', description: '配置规格、并发与时限', path: '/supervisor/sandbox-profiles', icon: 'tune', keywords: ['profile', '规格', 'TTL', '并发'] },
+      { id: 'supervisor-sandbox-profiles', label: '运行规格', description: '配置镜像、资源、sudo/Docker/GPU 能力、节点分组、出网策略、时限与并发', path: '/supervisor/sandbox-profiles', icon: 'tune', keywords: ['profile', '规格', '运行规格', 'docker', 'gpu', 'TTL', '并发'] },
       { id: 'supervisor-projects', label: '项目与成员', description: '创建项目，管理 owner、editor、viewer 成员', path: '/supervisor/projects', icon: 'folder_shared', keywords: ['project', '项目', '成员', 'member'] },
       { id: 'supervisor-clients', label: '应用接入', description: '创建、轮换、停用外部调用方', path: '/supervisor/clients', icon: 'key', keywords: ['client', 'consumer', '接入', '密钥'] },
       { id: 'supervisor-nodes', label: '节点与 GPU', description: '查看节点容量，调整节点分组和 GPU 共享模式', path: '/supervisor/nodes', icon: 'memory', keywords: ['node', 'gpu', '节点', '分组', '时间片', '显卡'] },
