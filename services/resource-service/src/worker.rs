@@ -245,12 +245,7 @@ impl Worker {
                 }
                 if tokio::time::Instant::now() >= next_egress {
                     next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
-                    if let Err(e) = self.recompile_egress().await {
-                        tracing::error!(
-                            event = "resource.egress.recompile.failed",
-                            diagnostic_code = e.code
-                        );
-                    }
+                    self.governance_tick().await;
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1033,6 +1028,21 @@ impl Worker {
             None => std::collections::BTreeMap::new(),
         };
         crate::secret::merge(&plan.spec.env, secret)
+    }
+    /// Five-second governance convergence: egress recompilation and project limits.
+    async fn governance_tick(&self) {
+        if let Err(e) = self.recompile_egress().await {
+            tracing::error!(
+                event = "resource.egress.recompile.failed",
+                diagnostic_code = e.code
+            );
+        }
+        if let Err(e) = crate::limits::reprovision(self).await {
+            tracing::error!(
+                event = "resource.limits.reprovision.failed",
+                diagnostic_code = e.code
+            );
+        }
     }
     /// Recompile CNPs of live containers whose policy changed since they were compiled.
     /// Resources whose CNP is not created yet are left to `create_container`.

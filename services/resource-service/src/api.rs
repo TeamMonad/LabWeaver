@@ -146,6 +146,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
             axum::routing::patch(crate::nodes::admin_update),
         )
         .route("/api/v1/node-groups", get(crate::nodes::groups))
+        .route(
+            "/api/v1/admin/project-limits/{projectId}",
+            get(crate::limits::admin_get).put(crate::limits::admin_put),
+        )
+        .route(
+            "/api/v1/project-limits/{projectId}",
+            get(crate::limits::member_get),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),

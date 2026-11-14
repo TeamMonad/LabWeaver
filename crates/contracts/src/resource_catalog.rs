@@ -564,6 +564,39 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!(
+        "getAdminProjectLimits",
+        "get",
+        "/api/v1/admin/project-limits/{projectId}",
+        None,
+        "ProjectLimits",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "putAdminProjectLimits",
+        "put",
+        "/api/v1/admin/project-limits/{projectId}",
+        Some("PutProjectLimits"),
+        "ProjectLimits",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "getProjectLimits",
+        "get",
+        "/api/v1/project-limits/{projectId}",
+        None,
+        "ProjectLimits",
+        200,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -612,6 +645,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("AdminNodeList", crate::resource::AdminNodeList);
     schema!("UpdateNode", crate::resource::UpdateNode);
     schema!("NodeGroupList", crate::resource::NodeGroupList);
+    schema!("ProjectLimits", crate::resource::ProjectLimits);
+    schema!("PutProjectLimits", crate::resource::PutProjectLimits);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
