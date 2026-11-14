@@ -44,6 +44,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'supervisor-nodes': () => import('@/views/supervisor/NodesAdminView.vue'),
   'supervisor-images': () => import('@/views/supervisor/ImagesAdminView.vue'),
   'supervisor-network': () => import('@/views/supervisor/NetworkAdminView.vue'),
+  'supervisor-usage': () => import('@/views/supervisor/UsageAdminView.vue'),
 }
 
 /**

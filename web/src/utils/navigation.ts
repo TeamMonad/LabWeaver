@@ -25,6 +25,7 @@ export type NavigationItemId =
   | 'supervisor-nodes'
   | 'supervisor-images'
   | 'supervisor-network'
+  | 'supervisor-usage'
 
 export interface NavigationItem {
   id: NavigationItemId
@@ -89,6 +90,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'supervisor-nodes', label: '节点与 GPU', description: '查看节点容量，调整节点分组和 GPU 共享模式', path: '/supervisor/nodes', icon: 'memory', keywords: ['node', 'gpu', '节点', '分组', '时间片', '显卡'] },
       { id: 'supervisor-images', label: '镜像', description: '登记 Harbor 镜像、上传归档、导入 lxc-images 容器镜像与 VM 磁盘', path: '/supervisor/images', icon: 'layers', keywords: ['image', '镜像', 'harbor', 'lxc', 'qcow2', '磁盘'] },
       { id: 'supervisor-network', label: '网络', description: '维护命名出网策略', path: '/supervisor/network', icon: 'lan', keywords: ['egress', 'network', '出网', '策略', 'allowlist', '网络'] },
+      { id: 'supervisor-usage', label: '用量', description: '按应用、项目、用户或规格统计 Sandbox 用量并导出 CSV', path: '/supervisor/usage', icon: 'monitoring', keywords: ['usage', '用量', 'csv', '统计', '报表'] },
     ],
   },
 ]
