@@ -220,14 +220,23 @@ def main():
     elif args.action == 'expand':
         if not journal.get('evidence'):
             raise RuntimeError('canary evidence missing')
-        for obj in journal['created']:
-            if obj['kind'] == 'DaemonSet':
-                placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+        placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+        for step, obj in expand_plan(journal['created']):
+            if step == 'patch':
                 resource(kube, obj).patch(**kwargs(obj), body={'metadata': {'uid': obj['metadata']['uid']}, 'spec': {'template': {'spec': placement}}}, content_type='application/merge-patch+json')
-                command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=240s')
+            else:
+                command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=300s')
         verify(kube, ['v1-worker-158'], journal)
     else:
         rollback(kube, journal['created'])
+
+
+def expand_plan(created):
+    """Extend every DaemonSet first, then wait for each: kube-ovn-cni only becomes Ready
+    once ovs-ovn runs on the same node, so a serial patch-and-wait in creation order
+    (kube-ovn-cni before ovs-ovn) times out on the new node."""
+    daemonsets = [o for o in created if o['kind'] == 'DaemonSet']
+    return [('patch', o) for o in daemonsets] + [('wait', o) for o in daemonsets]
 
 
 def rollback_plan(created):

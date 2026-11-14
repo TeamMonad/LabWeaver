@@ -76,5 +76,15 @@ class RollbackOrderTests(unittest.TestCase):
         self.assertTrue(all(i < controller for i, (step, _) in enumerate(plan) if step == "instances"))
 
 
+class ExpandOrderTests(unittest.TestCase):
+    def test_all_daemonsets_patched_before_any_rollout_wait(self):
+        created = [{"kind": k, "metadata": {"name": n, "uid": n}} for k, n in (
+            ("DaemonSet", "kube-multus-ds"), ("Deployment", "ovn-central"), ("DaemonSet", "kube-ovn-cni"),
+            ("DaemonSet", "ovs-ovn"))]
+        plan = [(step, o["metadata"]["name"]) for step, o in ATTACHED.expand_plan(created)]
+        self.assertEqual(plan, [("patch", "kube-multus-ds"), ("patch", "kube-ovn-cni"), ("patch", "ovs-ovn"),
+                                ("wait", "kube-multus-ds"), ("wait", "kube-ovn-cni"), ("wait", "ovs-ovn")])
+
+
 if __name__ == "__main__":
     unittest.main()
