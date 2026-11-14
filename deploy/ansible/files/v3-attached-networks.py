@@ -47,7 +47,11 @@ def command(*args, stdin=None):
 def api():
     # Requiring an explicit config prevents accidentally targeting a developer's context.
     config.load_kube_config(config_file=os.environ['KUBECONFIG'])
-    return dynamic.DynamicClient(client.ApiClient())
+    configuration = client.Configuration.get_default_copy()
+    # The client reads HTTPS_PROXY from the environment but not NO_PROXY; without this the
+    # API server is dialled through the operator's HTTP proxy and the TLS handshake fails.
+    configuration.no_proxy = os.environ.get('NO_PROXY') or os.environ.get('no_proxy')
+    return dynamic.DynamicClient(client.ApiClient(configuration))
 
 
 def objects(chart_ranges):
