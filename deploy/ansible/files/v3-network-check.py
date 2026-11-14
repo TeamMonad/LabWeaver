@@ -132,7 +132,16 @@ def restart_agent(node):
     while time.monotonic() < deadline:
         new = [p for p in get('pods', '-n', 'kube-system', '-l', 'k8s-app=cilium')['items'] if p['spec']['nodeName'] == node and p['metadata']['uid'] != uid]
         if new and any(c['type'] == 'Ready' and c['status'] == 'True' for c in new[0]['status'].get('conditions', [])):
-            return {'node': node, 'oldUid': uid, 'newUid': new[0]['metadata']['uid'], 'agents': agents()}
+            # A just-Ready agent can briefly report a controller error (observed on .158:
+            # "sync-to-k8s-ciliumendpoint ... DoFunc is nil") before settling; require all
+            # agents OK within the same deadline instead of a single sample.
+            while True:
+                try:
+                    return {'node': node, 'oldUid': uid, 'newUid': new[0]['metadata']['uid'], 'agents': agents()}
+                except RuntimeError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(5)
         time.sleep(3)
     raise RuntimeError('replacement Cilium agent not Ready on ' + node)
 
