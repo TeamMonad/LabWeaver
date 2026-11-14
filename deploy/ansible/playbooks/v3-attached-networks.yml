@@ -7,8 +7,10 @@
 # rename the added CNI files. Any failure rolls back every object in the journal
 # and removes only the two added config files.
 - name: Attached CNIs (one phase) without replacing Cilium
+  # No play-level `connection: local`: it is inherited by tasks delegated to the
+  # workers, which then stat the controller's /etc/cni/net.d instead. The implicit
+  # localhost already runs locally; delegated tasks use the inventory's SSH connection.
   hosts: localhost
-  connection: local
   gather_facts: false
   vars:
     helper: "{{ playbook_dir }}/../files/v3-attached-networks.py"
