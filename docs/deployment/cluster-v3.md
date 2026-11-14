@@ -193,7 +193,10 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
    带 `TypeUrl/ConfigPath` 的 `labweaver-sandbox`；`/etc/containerd/runsc-labweaver.toml` 只在
    有宿主驱动 GPU 的节点写 `nvproxy = "true"`。配置有变化时才经两分钟 `cri-restart` 门重启。
    Localhost seccomp `labweaver/user-nested.json` 由锁定的 moby profile 生成（追加
-   unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 无条件允许），
+   unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 以及嵌套 runc
+   需要的 sethostname/setdomainname/fsopen/fsconfig/fsmount/fspick/move_mount/open_tree/
+   mount_setattr/umount 无条件允许；moby 只在 CAP_SYS_ADMIN 条件下放行后者，内核仍按 Pod
+   用户命名空间检查能力），
    AppArmor `labweaver-user-nested` 用 `apparmor_parser -r -W` 加载。之后按探测事实
    打标签：`labweaver.io/user-runtime=true`；`gpu-node=true` 只给 `.158`（检测结果与清单不符即
    STOP）；直连 `https://pypi.org/simple/pip/` 返回 200 才保留 `egress-direct=true`；

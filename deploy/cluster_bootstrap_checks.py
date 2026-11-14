@@ -15,7 +15,8 @@ import uuid
 WORKERS = {'v1-worker-97': '49.52.27.97', 'v1-worker-158': '49.52.27.158'}
 GPU_NODE = 'v1-worker-158'
 DATA_DISK_UUID = 'e89120dd-a32c-43b1-b6f0-457c30fa0b48'
-NESTED_SYSCALLS = ['unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'keyctl', 'add_key', 'request_key', 'clone', 'clone3']
+NESTED_SYSCALLS = ['unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'keyctl', 'add_key', 'request_key', 'clone', 'clone3',
+                   'sethostname', 'setdomainname', 'fsopen', 'fsconfig', 'fsmount', 'fspick', 'move_mount', 'open_tree', 'mount_setattr', 'umount']
 
 
 def save_evidence(private, name, evidence):
