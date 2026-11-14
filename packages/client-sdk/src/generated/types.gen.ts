@@ -344,6 +344,12 @@ export type CreateResource = {
  */
 export type CreateSandbox = {
     clusterId?: string | null;
+    /**
+     * Plain environment, returned by reads.
+     */
+    env?: {
+        [key: string]: string;
+    };
     externalSessionId: string;
     idleTimeoutSeconds?: number | null;
     maxLifetimeSeconds?: number | null;
@@ -1499,6 +1505,9 @@ export type Sandbox = {
     consumerId?: string | null;
     createdAt: UtcTimestamp;
     effectiveProfile: SandboxProfile;
+    env: {
+        [key: string]: string;
+    };
     externalSessionId: string;
     failure?: Array<unknown> | boolean | number | null | number | {
         [key: string]: unknown;
@@ -1516,6 +1525,10 @@ export type Sandbox = {
     resourceId?: string | null;
     resourceStatus: string;
     sandboxId: string;
+    /**
+     * Names of the write-only secret variables; values are never returned.
+     */
+    secretEnvNames: Array<string>;
     status: SandboxStatus;
     statusUrl: string;
     subjectId: string;
@@ -1588,21 +1601,33 @@ export type SandboxPage = {
     nextCursor?: string | null;
 };
 
+/**
+ * Admin-managed runtime profile. Resource validates the image, capabilities,
+ * egress policy and GPU placement (`POST /internal/v1/container-profiles/validate`)
+ * before every new revision; Sandbox checks only shape and lifetime limits.
+ */
 export type SandboxProfile = {
     cpu: string;
     diskGiB: number;
+    dockerMode?: DockerMode;
+    egressPolicy: string;
     enabled: boolean;
+    gpu?: GpuRequest | null;
     idleDefaultSeconds: number;
     idleMaxSeconds: number;
-    imageDigest: string;
+    /**
+     * Ready catalog container image.
+     */
+    imageId: string;
     lifetimeDefaultSeconds: number;
     lifetimeMaxSeconds: number;
     maxActivePerSubject: number;
     maxTimeoutSeconds: number;
     memory: string;
     name: string;
+    nodeGroup?: string | null;
     revision: number;
-    runtimeClass: string;
+    sudo?: boolean;
 };
 
 /**
@@ -1614,6 +1639,33 @@ export type SandboxProfilePage = {
 };
 
 export type SandboxStatus = 'creating' | 'ready' | 'deleting' | 'deleted' | 'failed';
+
+/**
+ * SandboxUsageGroup
+ *
+ * Usage grouping. Consumer-scoped `GET /api/v1/sandbox-usage` accepts only `subject` and `project`.
+ */
+export type SandboxUsageGroup = 'consumer' | 'project' | 'subject' | 'profile';
+
+/**
+ * SandboxUsageReport
+ */
+export type SandboxUsageReport = {
+    from: UtcTimestamp;
+    groupBy: SandboxUsageGroup;
+    items: Array<SandboxUsageRow>;
+    to: UtcTimestamp;
+};
+
+/**
+ * `sessionSeconds` counts only the overlap of each session's lifetime with the window.
+ */
+export type SandboxUsageRow = {
+    executions: number;
+    key: string;
+    sessionSeconds: number;
+    sessions: number;
+};
 
 /**
  * Exact decimal strings; the evaluator, never the platform or an LLM, determines scores.
@@ -1762,6 +1814,11 @@ export type UploadTarget = {
 };
 
 /**
+ * UsageFormat
+ */
+export type UsageFormat = 'json' | 'csv';
+
+/**
  * Durable source event, retried by its owning service until acknowledged.
  */
 export type UserOperationEvent = {
@@ -1840,6 +1897,30 @@ export type ContainerResourceSpecWritable = {
      */
     secretEnvNames?: Array<string>;
     volumes?: Array<VolumeMount>;
+};
+
+/**
+ * CreateSandbox
+ */
+export type CreateSandboxWritable = {
+    clusterId?: string | null;
+    /**
+     * Plain environment, returned by reads.
+     */
+    env?: {
+        [key: string]: string;
+    };
+    externalSessionId: string;
+    idleTimeoutSeconds?: number | null;
+    maxLifetimeSeconds?: number | null;
+    profile: string;
+    projectId?: string | null;
+    /**
+     * Write-only: values are never returned, logged or stored in clear; reads expose `secretEnvNames`.
+     */
+    secretEnv?: {
+        [key: string]: string;
+    };
 };
 
 export type ListConsumersData = {
@@ -3098,6 +3179,54 @@ export type PutAdminProjectLimitsResponses = {
 };
 
 export type PutAdminProjectLimitsResponse = PutAdminProjectLimitsResponses[keyof PutAdminProjectLimitsResponses];
+
+export type GetAdminSandboxUsageData = {
+    body?: never;
+    path?: never;
+    query: {
+        from: string;
+        /**
+         * Exclusive; window at most 366 days.
+         */
+        to: string;
+        /**
+         * consumer, project, subject or profile.
+         */
+        groupBy: SandboxUsageGroup;
+        format?: UsageFormat;
+    };
+    url: '/api/v1/admin/sandbox-usage';
+};
+
+export type GetAdminSandboxUsageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetAdminSandboxUsageError = GetAdminSandboxUsageErrors[keyof GetAdminSandboxUsageErrors];
+
+export type GetAdminSandboxUsageResponses = {
+    /**
+     * Sandbox usage
+     */
+    200: SandboxUsageReport;
+};
+
+export type GetAdminSandboxUsageResponse = GetAdminSandboxUsageResponses[keyof GetAdminSandboxUsageResponses];
 
 export type ExperimentResolveAppealData = {
     body: ExperimentResolveAppeal;
@@ -6921,6 +7050,10 @@ export type ListSandboxProfilesErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -6969,6 +7102,10 @@ export type CreateSandboxProfileErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -7013,6 +7150,10 @@ export type GetSandboxProfileErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -7067,6 +7208,10 @@ export type UpdateSandboxProfileErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -7080,6 +7225,53 @@ export type UpdateSandboxProfileResponses = {
 };
 
 export type UpdateSandboxProfileResponse = UpdateSandboxProfileResponses[keyof UpdateSandboxProfileResponses];
+
+export type GetSandboxUsageData = {
+    body?: never;
+    path?: never;
+    query: {
+        from: string;
+        /**
+         * Exclusive; window at most 366 days.
+         */
+        to: string;
+        /**
+         * subject or project; only the calling consumer's sessions are counted.
+         */
+        groupBy: SandboxUsageGroup;
+    };
+    url: '/api/v1/sandbox-usage';
+};
+
+export type GetSandboxUsageErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSandboxUsageError = GetSandboxUsageErrors[keyof GetSandboxUsageErrors];
+
+export type GetSandboxUsageResponses = {
+    /**
+     * Sandbox usage
+     */
+    200: SandboxUsageReport;
+};
+
+export type GetSandboxUsageResponse = GetSandboxUsageResponses[keyof GetSandboxUsageResponses];
 
 export type ListSandboxesData = {
     body?: never;
@@ -7121,6 +7313,10 @@ export type ListSandboxesErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -7136,7 +7332,7 @@ export type ListSandboxesResponses = {
 export type ListSandboxesResponse = ListSandboxesResponses[keyof ListSandboxesResponses];
 
 export type CreateSandboxData = {
-    body: CreateSandbox;
+    body: CreateSandboxWritable;
     headers: {
         'Idempotency-Key': string;
     };
@@ -7168,6 +7364,10 @@ export type CreateSandboxErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -7215,6 +7415,10 @@ export type GetSandboxOperationErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -7268,6 +7472,10 @@ export type DeleteSandboxErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -7312,6 +7520,10 @@ export type GetSandboxErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -7932,6 +8144,10 @@ export type RenewSandboxErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */

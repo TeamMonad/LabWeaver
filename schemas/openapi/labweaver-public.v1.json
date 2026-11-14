@@ -1111,6 +1111,14 @@
               "null"
             ]
           },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Plain environment, returned by reads.",
+            "type": "object"
+          },
           "externalSessionId": {
             "type": "string"
           },
@@ -1139,6 +1147,14 @@
               "string",
               "null"
             ]
+          },
+          "secretEnv": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Write-only: values are never returned, logged or stored in clear; reads expose `secretEnvNames`.",
+            "type": "object",
+            "writeOnly": true
           }
         },
         "required": [
@@ -4810,6 +4826,12 @@
           "effectiveProfile": {
             "$ref": "#/components/schemas/SandboxProfile"
           },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "externalSessionId": {
             "type": "string"
           },
@@ -4885,6 +4907,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "secretEnvNames": {
+            "description": "Names of the write-only secret variables; values are never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "status": {
             "$ref": "#/components/schemas/SandboxStatus"
           },
@@ -4922,7 +4951,9 @@
           "lastActivityAt",
           "idleExpiresAt",
           "maxExpiresAt",
-          "createdAt"
+          "createdAt",
+          "env",
+          "secretEnvNames"
         ],
         "type": "object"
       },
@@ -5183,6 +5214,7 @@
       },
       "SandboxProfile": {
         "additionalProperties": false,
+        "description": "Admin-managed runtime profile. Resource validates the image, capabilities,\negress policy and GPU placement (`POST /internal/v1/container-profiles/validate`)\nbefore every new revision; Sandbox checks only shape and lifetime limits.",
         "properties": {
           "cpu": {
             "type": "string"
@@ -5192,8 +5224,24 @@
             "minimum": 0,
             "type": "integer"
           },
+          "dockerMode": {
+            "$ref": "#/components/schemas/DockerMode"
+          },
+          "egressPolicy": {
+            "type": "string"
+          },
           "enabled": {
             "type": "boolean"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GpuRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "idleDefaultSeconds": {
             "format": "uint32",
@@ -5205,7 +5253,9 @@
             "minimum": 0,
             "type": "integer"
           },
-          "imageDigest": {
+          "imageId": {
+            "description": "Ready catalog container image.",
+            "format": "uuid",
             "type": "string"
           },
           "lifetimeDefaultSeconds": {
@@ -5234,23 +5284,30 @@
           "name": {
             "type": "string"
           },
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "revision": {
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
-          "runtimeClass": {
-            "type": "string"
+          "sudo": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
           "name",
           "revision",
-          "imageDigest",
+          "imageId",
           "cpu",
           "memory",
           "diskGiB",
-          "runtimeClass",
+          "egressPolicy",
           "maxTimeoutSeconds",
           "idleDefaultSeconds",
           "idleMaxSeconds",
@@ -5292,6 +5349,76 @@
           "failed"
         ],
         "type": "string"
+      },
+      "SandboxUsageGroup": {
+        "description": "Usage grouping. Consumer-scoped `GET /api/v1/sandbox-usage` accepts only `subject` and `project`.",
+        "enum": [
+          "consumer",
+          "project",
+          "subject",
+          "profile"
+        ],
+        "title": "SandboxUsageGroup",
+        "type": "string"
+      },
+      "SandboxUsageReport": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "groupBy": {
+            "$ref": "#/components/schemas/SandboxUsageGroup"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SandboxUsageRow"
+            },
+            "type": "array"
+          },
+          "to": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "groupBy",
+          "items"
+        ],
+        "title": "SandboxUsageReport",
+        "type": "object"
+      },
+      "SandboxUsageRow": {
+        "additionalProperties": false,
+        "description": "`sessionSeconds` counts only the overlap of each session's lifetime with the window.",
+        "properties": {
+          "executions": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "sessions",
+          "executions",
+          "sessionSeconds"
+        ],
+        "type": "object"
       },
       "Score": {
         "additionalProperties": false,
@@ -5698,6 +5825,14 @@
           "expiresAt"
         ],
         "type": "object"
+      },
+      "UsageFormat": {
+        "enum": [
+          "json",
+          "csv"
+        ],
+        "title": "UsageFormat",
+        "type": "string"
       },
       "UserOperationEvent": {
         "additionalProperties": false,
@@ -7355,6 +7490,90 @@
         ],
         "tags": [
           "Resource"
+        ]
+      }
+    },
+    "/api/v1/admin/sandbox-usage": {
+      "get": {
+        "description": "sessionSeconds counts only each session's overlap with [from, to); executions are those created in the window.",
+        "operationId": "getAdminSandboxUsage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive; window at most 366 days.",
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "consumer, project, subject or profile.",
+            "in": "query",
+            "name": "groupBy",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxUsageGroup"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UsageFormat"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxUsageReport"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Sandbox usage"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bffSession": []
+          },
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Sandbox"
         ]
       }
     },
@@ -12612,6 +12831,9 @@
           "409": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -12678,6 +12900,9 @@
           "409": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -12732,6 +12957,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -12814,6 +13042,80 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bffSession": []
+          },
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Sandbox"
+        ]
+      }
+    },
+    "/api/v1/sandbox-usage": {
+      "get": {
+        "description": "sessionSeconds counts only each session's overlap with [from, to); executions are those created in the window.",
+        "operationId": "getSandboxUsage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive; window at most 366 days.",
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "subject or project; only the calling consumer's sessions are counted.",
+            "in": "query",
+            "name": "groupBy",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxUsageGroup"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxUsageReport"
+                }
+              }
+            },
+            "description": "Sandbox usage"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -12909,6 +13211,9 @@
           "409": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -12986,6 +13291,9 @@
           "409": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -13041,6 +13349,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -13110,6 +13421,9 @@
           "409": {
             "$ref": "#/components/responses/Problem"
           },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
           "503": {
             "$ref": "#/components/responses/Problem"
           }
@@ -13163,6 +13477,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -14045,6 +14362,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
