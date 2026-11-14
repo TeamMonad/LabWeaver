@@ -1,4 +1,4 @@
-import type { EgressEndpoint, SandboxProfile } from '@labweaver/client-sdk'
+import type { SandboxProfile } from '@labweaver/client-sdk'
 
 /** Editable profile fields as typed in the form; numbers stay strings until validated. */
 export interface ProfileForm {
@@ -8,8 +8,6 @@ export interface ProfileForm {
   memory: string
   diskGiB: string
   runtimeClass: string
-  /** One `cidr port` per line. */
-  egressExtra: string
   maxTimeoutSeconds: string
   idleDefaultSeconds: string
   idleMaxSeconds: string
@@ -30,7 +28,6 @@ export function profileToForm(profile: SandboxProfile): ProfileForm {
     memory: profile.memory,
     diskGiB: String(profile.diskGiB),
     runtimeClass: profile.runtimeClass,
-    egressExtra: profile.egressExtra.map((endpoint) => `${endpoint.cidr} ${endpoint.port}`).join('\n'),
     maxTimeoutSeconds: String(profile.maxTimeoutSeconds),
     idleDefaultSeconds: String(profile.idleDefaultSeconds),
     idleMaxSeconds: String(profile.idleMaxSeconds),
@@ -49,7 +46,6 @@ export function emptyProfileForm(): ProfileForm {
     memory: '2Gi',
     diskGiB: '5',
     runtimeClass: SANDBOX_RUNTIME_CLASS,
-    egressExtra: '',
     maxTimeoutSeconds: '3600',
     idleDefaultSeconds: '1800',
     idleMaxSeconds: '7200',
@@ -64,25 +60,6 @@ export type ProfileErrors = Partial<Record<keyof ProfileForm, string>>
 
 function positiveInteger(value: string): number | null {
   return /^\d+$/.test(value.trim()) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : null
-}
-
-const IPV4_CIDR = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/
-
-function parseEgress(text: string): EgressEndpoint[] | string {
-  const endpoints: EgressEndpoint[] = []
-  for (const [index, raw] of text.split('\n').entries()) {
-    const line = raw.trim()
-    if (!line) continue
-    const [cidr, port, ...rest] = line.split(/\s+/)
-    const match = IPV4_CIDR.exec(cidr ?? '')
-    const octetsValid = match?.slice(1, 5).every((octet) => Number(octet) <= 255) && Number(match?.[5]) <= 32
-    const portNumber = Number(port)
-    if (!match || !octetsValid || rest.length > 0 || !Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
-      return `第 ${index + 1} 行格式应为“CIDR 端口”，例如 49.52.27.63/32 11434。`
-    }
-    endpoints.push({ cidr, port: portNumber })
-  }
-  return endpoints
 }
 
 /**
@@ -101,8 +78,6 @@ export function validateProfileForm(form: ProfileForm, revision: number): { prof
   const disk = positiveInteger(form.diskGiB)
   if (disk === null) errors.diskGiB = '磁盘必须是正整数 GiB。'
   if (form.runtimeClass.trim() !== SANDBOX_RUNTIME_CLASS) errors.runtimeClass = `运行时只能是 ${SANDBOX_RUNTIME_CLASS}（gVisor）。`
-  const egress = parseEgress(form.egressExtra)
-  if (typeof egress === 'string') errors.egressExtra = egress
   const maxTimeout = positiveInteger(form.maxTimeoutSeconds)
   if (maxTimeout === null || maxTimeout > MAX_EXECUTION_TIMEOUT_SECONDS) errors.maxTimeoutSeconds = `命令时限上限必须在 1 到 ${MAX_EXECUTION_TIMEOUT_SECONDS} 秒之间。`
   const idleDefault = positiveInteger(form.idleDefaultSeconds)
@@ -117,7 +92,7 @@ export function validateProfileForm(form: ProfileForm, revision: number): { prof
   else if (lifetimeMax !== null && lifetimeDefault > lifetimeMax) errors.lifetimeDefaultSeconds = '存活默认值不能超过存活上限。'
   const maxActive = positiveInteger(form.maxActivePerSubject)
   if (maxActive === null) errors.maxActivePerSubject = '每个用户的并发会话数必须是正整数。'
-  if (Object.keys(errors).length > 0 || typeof egress === 'string') return { errors }
+  if (Object.keys(errors).length > 0) return { errors }
   return {
     profile: {
       name,
@@ -127,7 +102,6 @@ export function validateProfileForm(form: ProfileForm, revision: number): { prof
       memory: form.memory.trim(),
       diskGiB: disk as number,
       runtimeClass: SANDBOX_RUNTIME_CLASS,
-      egressExtra: egress,
       maxTimeoutSeconds: maxTimeout as number,
       idleDefaultSeconds: idleDefault as number,
       idleMaxSeconds: idleMax as number,

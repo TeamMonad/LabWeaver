@@ -91,12 +91,6 @@
               <span v-if="errors.lifetimeMaxSeconds" class="field-error">{{ errors.lifetimeMaxSeconds }}</span>
             </label>
           </div>
-          <label class="field">
-            <span class="field-label">额外出站地址（每行“CIDR 端口”，可留空）</span>
-            <textarea v-model="form.egressExtra" class="text-input mono" rows="3" placeholder="49.52.27.63/32 11434" />
-            <span class="field-hint">默认只允许 DNS 与公网 80/443。这里的例外只对使用此规格的会话生效。</span>
-            <span v-if="errors.egressExtra" class="field-error">{{ errors.egressExtra }}</span>
-          </label>
           <label class="checkbox">
             <input v-model="form.enabled" type="checkbox" />
             <span>启用（停用后不能用此规格创建新会话，已有会话不受影响）</span>

@@ -41,6 +41,9 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
   'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
   'supervisor-clients': () => import('@/views/supervisor/ClientAdminView.vue'),
+  'supervisor-nodes': () => import('@/views/supervisor/NodesAdminView.vue'),
+  'supervisor-images': () => import('@/views/supervisor/ImagesAdminView.vue'),
+  'supervisor-network': () => import('@/views/supervisor/NetworkAdminView.vue'),
 }
 
 /**
