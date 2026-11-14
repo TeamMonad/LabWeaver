@@ -110,9 +110,9 @@
     <section class="list-section" aria-labelledby="images-title">
       <div class="list-header">
         <h2 id="images-title">{{ KIND_LABEL[tab] }}</h2>
-        <button type="button" class="text-button small" @click="load">刷新</button>
+        <button type="button" class="text-button small" @click="load()">刷新</button>
       </div>
-      <AsyncStateView :state="images" :empty-text="`还没有${KIND_LABEL[tab]}。`" @retry="load">
+      <AsyncStateView :state="images" :empty-text="`还没有${KIND_LABEL[tab]}。`" @retry="load()">
         <template #success="{ data }">
           <DataTable :columns="columns" :rows="data" :aria-label="KIND_LABEL[tab]">
             <template #name="{ row }">

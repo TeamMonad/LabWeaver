@@ -25,10 +25,6 @@ const allowlist: EgressPolicy = {
   updatedAt: '2026-11-13T08:00:00.000Z',
 }
 
-function testId(id: string) {
-  return document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-}
-
 function bodyButton(text: string) {
   return [...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === text).at(-1)
 }
