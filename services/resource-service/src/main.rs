@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     SchemaVerifier::require_ready(&pool, &expected).await?;
     let kube = selected_cluster(&config).await?;
     let artifact_prefix = config.s3.object_prefix.clone();
+    let (platform, secrets) = (config.platform()?, config.secret_keys()?);
     let artifacts = Arc::new(
         artifact_store::S3ImmutableObjectStore::new(
             config.s3,
@@ -75,14 +76,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_service_account: config.worker_service_account,
         project_scope: None,
         facts: config.network,
-        limits: config.project_limits,
         endpoints: config.platform_endpoints,
+        platform: platform.clone(),
         transport: ExecutionTransport::new(kube, Duration::from_mins(5)),
         artifacts,
         staging,
         outbound_http: http.clone(),
         outbound_tokens: tokens.clone(),
         supervisor_base: config.supervisor_base.clone(),
+        secrets,
     };
     if worker_mode {
         worker
@@ -113,8 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store,
         identity,
         worker,
-        default_profile: config.default_profile,
-        volume_storage_class: config.volume_storage_class,
+        platform,
         prometheus: config.prometheus_base,
         artifact_prefix,
         gateway_clients: config.gateway_client_ids,

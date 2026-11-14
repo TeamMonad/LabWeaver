@@ -1,7 +1,7 @@
 //! Axum Resource API. Mutations persist intent before native side effects.
 use crate::{
     Error,
-    container::{self, AuthorizedMount, AuthorizedProfile, ContainerPlan, ContainerSpec},
+    container::{self, AuthorizedMount, ContainerPlan, ContainerSpec},
     data,
     identity::{Actor, Identity},
     now,
@@ -20,7 +20,7 @@ use contracts::resource::{
     CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource, Execution,
     ExecutionState, ListQuery, OperationStatus, OutputPreview, OwnerService, Page, Resource,
     ResourceKind, ResourceListQuery, ResourceManifest, ResourceOperation, ResourceStatus,
-    UpdateResource, VolumeResourceSpec,
+    UpdateResource, VolumeBacking, VolumeResourceSpec,
 };
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
@@ -33,12 +33,12 @@ pub struct ApiState {
     pub store: Store,
     pub identity: Identity,
     pub worker: Worker,
-    pub default_profile: AuthorizedProfile,
-    pub volume_storage_class: String,
+    pub platform: crate::settings::Platform,
     pub prometheus: url::Url,
     pub artifact_prefix: String,
     pub gateway_clients: std::collections::BTreeSet<String>,
 }
+#[allow(clippy::too_many_lines, reason = "flat route table")]
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/api/v1/clusters", get(list_clusters))
@@ -103,6 +103,61 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(data::terminal_authorize),
         )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
+        .route(
+            "/api/v1/egress-policies",
+            get(crate::egress::list_summaries),
+        )
+        .route(
+            "/api/v1/admin/egress-policies",
+            get(crate::egress::admin_list).post(crate::egress::admin_create),
+        )
+        .route(
+            "/api/v1/admin/egress-policies/{name}",
+            get(crate::egress::admin_get)
+                .patch(crate::egress::admin_update)
+                .delete(crate::egress::admin_delete),
+        )
+        .route("/api/v1/images", get(crate::catalog::list))
+        .route(
+            "/api/v1/admin/images",
+            get(crate::catalog::admin_list).post(crate::catalog::admin_create),
+        )
+        .route(
+            "/api/v1/admin/images/lxc-catalog",
+            get(crate::catalog_import::lxc_catalog),
+        )
+        .route(
+            "/api/v1/admin/images/{id}",
+            get(crate::catalog::admin_get)
+                .patch(crate::catalog::admin_update)
+                .delete(crate::catalog::admin_delete),
+        )
+        .route(
+            "/api/v1/admin/images/{id}/complete",
+            post(crate::catalog_import::complete),
+        )
+        .route(
+            "/internal/v1/images/builtin/{builtinName}",
+            get(crate::catalog::builtin),
+        )
+        .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
+        .route(
+            "/api/v1/admin/nodes/{nodeName}",
+            axum::routing::patch(crate::nodes::admin_update),
+        )
+        .route("/api/v1/node-groups", get(crate::nodes::groups))
+        .route(
+            "/api/v1/admin/project-limits/{projectId}",
+            get(crate::limits::admin_get).put(crate::limits::admin_put),
+        )
+        .route(
+            "/api/v1/project-limits/{projectId}",
+            get(crate::limits::member_get),
+        )
+        .route(
+            "/internal/v1/container-profiles/validate",
+            post(crate::profile::validate_internal),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -114,16 +169,28 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .with_state(state)
 }
+const SERVICE_ONLY: [&str; 2] = [
+    "/internal/v1/images/builtin/",
+    "/internal/v1/container-profiles/validate",
+];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, Error> {
-    let actor = s.identity.authenticate(request.headers()).await?;
+    // Called by scenario services without an end user (e.g. Sandbox readiness).
+    let service_only = SERVICE_ONLY
+        .iter()
+        .any(|prefix| request.uri().path().starts_with(prefix));
+    let actor = if service_only {
+        s.identity.authenticate_service(request.headers()).await?
+    } else {
+        s.identity.authenticate(request.headers()).await?
+    };
     if request.uri().path().starts_with("/internal/") && actor.service.is_none() {
         return Err(Error::forbidden());
     }
-    if request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
+    if !service_only && request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
         return Err(Error::forbidden());
     }
     request.extensions_mut().insert(actor);
@@ -149,7 +216,7 @@ pub fn key(h: &HeaderMap) -> Result<&str, Error> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid("Idempotency-Key required"))
 }
-fn revision(h: &HeaderMap) -> Result<u64, Error> {
+pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
     h.get("If-Match")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim_matches('"').parse().ok())
@@ -256,6 +323,9 @@ async fn create(
     }) {
         return Err(Error::forbidden());
     }
+    // Idempotency digests and replays see secret values only as HMACs.
+    let digest_body = s.worker.secrets.redact(&raw);
+    let mut body = body;
     if let Some(replay) = s
         .store
         .replay(
@@ -264,7 +334,7 @@ async fn create(
             "POST",
             "/api/v1/resources",
             &json!({}),
-            &raw,
+            &digest_body,
             "create",
         )
         .await?
@@ -294,58 +364,33 @@ async fn create(
         ));
     }
     let id = Uuid::now_v7();
-    let (plan, expiry) = if body.kind == ResourceKind::Container {
-        let spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
-        let mut profile = s.default_profile.clone();
-        if let Some(snapshot) = spec.profile {
-            if body.owner.owner_service == OwnerService::Project {
-                return Err(Error::forbidden());
-            }
-            profile.name = snapshot.name;
-            profile.image_digest = snapshot.image_digest;
-            profile.cpu = snapshot.cpu;
-            profile.memory = snapshot.memory;
-            profile.disk_gib = snapshot.disk_gib;
-            profile.runtime_class = snapshot.runtime_class;
-            profile.max_timeout_seconds = snapshot.max_timeout_seconds;
-            profile.egress_extra = snapshot
-                .egress_extra
-                .into_iter()
-                .map(|e| {
-                    Ok(crate::network::EgressEndpoint {
-                        address: e.cidr.parse().map_err(|_| {
-                            Error::invalid("Egress exception must be one IP address")
-                        })?,
-                        port: e.port,
-                    })
-                })
-                .collect::<Result<_, Error>>()?;
+    let mut sealed = None;
+    let (plan, expiry, storage) = if body.kind == ResourceKind::Container {
+        let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
+        if !spec.secret_env_names.is_empty() {
+            return Err(Error::invalid("secretEnvNames is assigned by Resource"));
         }
-        let classes: kube::Api<k8s_openapi::api::node::v1::RuntimeClass> =
-            kube::Api::all(s.worker.kube.clone());
-        let class = classes
-            .get_opt(&profile.runtime_class)
-            .await
-            .map_err(container::CoreError::from)?
-            .ok_or_else(|| {
-                Error::new(
-                    StatusCode::CONFLICT,
-                    "capability_unavailable",
-                    "Required RuntimeClass unavailable; no fallback permitted",
-                )
-            })?;
-        profile.runtime_node_selector =
-            class
-                .scheduling
-                .and_then(|s| s.node_selector)
-                .ok_or_else(|| {
-                    Error::new(
-                        StatusCode::CONFLICT,
-                        "capability_unavailable",
-                        "RuntimeClass has no verified worker selector",
-                    )
-                })?;
-        profile.validate()?;
+        crate::secret::validate(&spec.env, &spec.secret_env)?;
+        let secret_values = std::mem::take(&mut spec.secret_env);
+        if !secret_values.is_empty() {
+            sealed = Some(s.worker.secrets.encrypt(id, &secret_values)?);
+        }
+        // The stored spec keeps names only; values exist solely as ciphertext.
+        if let Some(stored) = body.spec.as_object_mut() {
+            stored.remove("secretEnv");
+            stored.insert(
+                "secretEnvNames".into(),
+                serde_json::to_value(secret_values.keys().collect::<Vec<_>>())?,
+            );
+        }
+        let (profile, egress_revision) = crate::profile::authorize(
+            &s.store.pool,
+            &s.worker.kube,
+            &s.platform,
+            &spec.profile,
+            Some(body.project_id),
+        )
+        .await?;
         let expiry = match spec.max_expires_at {
             Some(expires) => expires,
             None if body.owner.owner_service == OwnerService::Sandbox => {
@@ -366,6 +411,7 @@ async fn create(
                 return Err(Error::not_found());
             }
             let volume_spec: VolumeResourceSpec = serde_json::from_value(volume.spec)?;
+            crate::profile::check_mount_backing(volume_spec.backing)?;
             if volume_spec.private
                 && (body.owner.owner_service != OwnerService::Workspace
                     || volume.owner.owner_service != OwnerService::Workspace
@@ -428,9 +474,11 @@ async fn create(
             },
             max_expires_at: expiry.get(),
             mounts,
+            env_revision: 0,
         };
         container::validate_user_spec(&plan.spec)?;
-        (serde_json::to_value(plan)?, Some(expiry))
+        let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});
+        (serde_json::to_value(plan)?, Some(expiry), storage)
     } else {
         let spec: VolumeResourceSpec = serde_json::from_value(body.spec.clone())?;
         if spec.disk_gib == 0
@@ -438,9 +486,39 @@ async fn create(
         {
             return Err(Error::invalid("Invalid volume capacity/privacy"));
         }
-        (Value::Null, None)
+        let (class, mode) = match spec.backing {
+            VolumeBacking::Local => (&s.platform.workspace_storage_class, "ReadWriteOnce"),
+            VolumeBacking::Network => (&s.platform.network_volume_storage_class, "ReadWriteMany"),
+        };
+        (
+            Value::Null,
+            None,
+            json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
+        )
     };
-    let accepted=s.store.accept(&a,key(&h)?,"POST","/api/v1/resources",&json!({}),&raw,id,body.project_id,"create",&json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing,"storageClass":s.volume_storage_class}),202,Value::Null).await?;
+    let mut request =
+        json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
+    if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
+        target.extend(extra.clone());
+    }
+    let accepted = s
+        .store
+        .accept_with_secret(
+            &a,
+            key(&h)?,
+            "POST",
+            "/api/v1/resources",
+            &json!({}),
+            &digest_body,
+            id,
+            body.project_id,
+            "create",
+            &request,
+            202,
+            Value::Null,
+            sealed.as_ref(),
+        )
+        .await?;
     response(accepted)
 }
 async fn operation(
@@ -592,6 +670,7 @@ async fn update(
         return response(replay);
     }
     let before = expected_native_fingerprint(&s, &a, &h, id).await?;
+    let mut body = body;
     let spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
     let old: ContainerResourceSpec = serde_json::from_value(r.spec)?;
     if serde_json::to_value(&spec.profile)? != serde_json::to_value(&old.profile)?
@@ -599,6 +678,30 @@ async fn update(
         || spec.max_expires_at != old.max_expires_at
     {
         return Err(Error::forbidden());
+    }
+    if !spec.secret_env.is_empty() {
+        return Err(Error::invalid(
+            "secretEnv is write-once; recreate the resource to change it",
+        ));
+    }
+    if !spec.secret_env_names.is_empty() && spec.secret_env_names != old.secret_env_names {
+        return Err(Error::invalid("secretEnvNames is assigned by Resource"));
+    }
+    if let Some(name) = old
+        .secret_env_names
+        .iter()
+        .find(|name| spec.env.contains_key(*name))
+    {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!("{name} appears in both env and secretEnv"),
+        ));
+    }
+    if let Some(stored) = body.spec.as_object_mut() {
+        stored.insert(
+            "secretEnvNames".into(),
+            serde_json::to_value(&old.secret_env_names)?,
+        );
     }
     change(
         &s,

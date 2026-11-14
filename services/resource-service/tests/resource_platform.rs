@@ -272,6 +272,8 @@ impl RuntimeFixture {
             tls,
         } = start_supervisor(&config, pool).await?;
         let services = fixture_resource_verifier(&mut config, http.clone()).await?;
+        let platform = config.platform()?;
+        let secrets = config.secret_keys()?;
         let tokens = test_tokens(
             &config.issuer,
             config.service_client_id,
@@ -299,8 +301,8 @@ impl RuntimeFixture {
             worker_service_account: "test-runner".into(),
             project_scope: Some(project),
             facts: config.network,
-            limits: config.project_limits,
             endpoints: config.platform_endpoints,
+            platform: platform.clone(),
             transport: resource_service::execution::ExecutionTransport::new(
                 kube,
                 std::time::Duration::from_mins(5),
@@ -310,6 +312,7 @@ impl RuntimeFixture {
             outbound_http: http.clone(),
             outbound_tokens: tokens.clone(),
             supervisor_base: supervisor_base.clone(),
+            secrets,
         };
         let identity = resource_service::identity::Identity {
             callers,
@@ -324,8 +327,7 @@ impl RuntimeFixture {
             store,
             identity,
             worker: worker.clone(),
-            default_profile: config.default_profile,
-            volume_storage_class: config.volume_storage_class,
+            platform,
             prometheus: config.prometheus_base,
             artifact_prefix: prefix,
             gateway_clients: config.gateway_client_ids,

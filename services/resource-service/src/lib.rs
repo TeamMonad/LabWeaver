@@ -3,16 +3,23 @@
 pub mod api;
 pub mod attached_network;
 pub mod billing;
+pub mod catalog;
+pub mod catalog_import;
 pub mod clusters;
 pub mod container;
 pub mod controllers;
 pub mod data;
+pub mod egress;
 pub mod execution;
 pub mod gpu;
 pub mod identity;
 pub mod images;
 pub mod kubevirt;
+pub mod limits;
 pub mod network;
+pub mod nodes;
+pub mod profile;
+pub mod secret;
 pub mod settings;
 pub mod storage;
 pub mod store;
@@ -23,13 +30,15 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use contracts::{DiagnosticCode, ProblemDetails, UtcTimestamp};
+use contracts::{DiagnosticCode, ProblemDetails, UtcTimestamp, Violation};
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {detail}")]
 pub struct Error {
     pub status: StatusCode,
     pub code: String,
     pub detail: String,
+    /// Structured details, e.g. the resources still referencing a policy.
+    pub violations: Vec<Violation>,
 }
 impl Error {
     pub fn new(status: StatusCode, code: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -37,10 +46,33 @@ impl Error {
             status,
             code: code.into(),
             detail: detail.into(),
+            violations: Vec::new(),
         }
     }
     pub fn invalid(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_argument", detail)
+    }
+    /// Semantically invalid request; `code` must be a registered diagnostic.
+    pub fn unprocessable(code: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, detail)
+    }
+    /// Attach `field -> message` references under this error's diagnostic code.
+    #[must_use]
+    pub fn with_references(
+        mut self,
+        references: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let code = DiagnosticCode::parse(self.code.clone())
+            .unwrap_or_else(|_| DiagnosticCode::registered("conflict"));
+        self.violations = references
+            .into_iter()
+            .map(|(field, message)| Violation {
+                field,
+                code: code.clone(),
+                message,
+            })
+            .collect();
+        self
     }
     #[must_use]
     pub fn forbidden() -> Self {
@@ -63,6 +95,9 @@ impl Error {
             "cluster_unavailable",
             detail,
         )
+    }
+    pub fn capability(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "capability_unavailable", detail)
     }
 }
 impl From<sqlx::Error> for Error {
@@ -144,7 +179,7 @@ impl IntoResponse for Error {
             request_id: id,
             trace_id: None,
             retryable: self.status.is_server_error(),
-            violations: Vec::new(),
+            violations: self.violations,
         };
         (
             self.status,

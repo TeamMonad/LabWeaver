@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+mod admin;
+pub use admin::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,32 +64,43 @@ pub struct CreateResource {
     pub kind: ResourceKind,
     pub spec: Value,
 }
-/// Authorized container profile snapshot. Scenario service identity is required
-/// to submit a snapshot; direct project callers use server-configured defaults.
+/// Every profile is validated by Resource with the same rules regardless of owner.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerResourceSpec {
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// Write-only: accepted on create, never returned. Values are encrypted by Resource.
+    #[serde(default, skip_serializing)]
+    pub secret_env: std::collections::BTreeMap<String, String>,
+    /// Server-assigned names of the stored `secretEnv` values; rejected on create.
+    #[serde(default)]
+    pub secret_env_names: Vec<String>,
     #[serde(default)]
     pub ports: Vec<u16>,
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
-    pub profile: Option<ContainerProfile>,
+    pub profile: ContainerProfile,
     pub max_expires_at: Option<UtcTimestamp>,
 }
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerProfile {
     pub name: String,
-    pub image_digest: String,
+    pub image_id: Uuid,
     pub cpu: String,
     pub memory: String,
     #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
-    pub runtime_class: String,
     #[serde(default)]
-    pub egress_extra: Vec<EgressEndpoint>,
+    pub sudo: bool,
+    #[serde(default)]
+    pub docker_mode: DockerMode,
+    #[serde(default)]
+    pub gpu: Option<GpuRequest>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
     pub max_timeout_seconds: u64,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -104,6 +117,8 @@ pub struct VolumeResourceSpec {
     #[serde(rename = "diskGiB")]
     pub disk_gib: u32,
     pub delete_policy: VolumeDeletePolicy,
+    #[serde(default)]
+    pub backing: VolumeBacking,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -113,12 +128,6 @@ pub struct VolumeMount {
     pub sub_path: Option<String>,
     #[serde(default)]
     pub read_only: bool,
-}
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EgressEndpoint {
-    pub cidr: String,
-    pub port: u16,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

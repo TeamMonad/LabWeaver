@@ -273,7 +273,7 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         let max = now + time::Duration::seconds(i64::from(lifetime));
-        let create = json!({"projectId":project,"clusterId":cluster,"owner":{"projectId":project,"ownerService":"sandbox","ownerId":id},"kind":"container","spec":{"env":{},"ports":[],"volumes":[],"profile":{"name":profile.name,"imageDigest":profile.image_digest,"cpu":profile.cpu,"memory":profile.memory,"diskGib":profile.disk_gi_b,"runtimeClass":profile.runtime_class,"egressExtra":profile.egress_extra,"maxTimeoutSeconds":profile.max_timeout_seconds},"maxExpiresAt":timestamp(max)?}});
+        let create = json!({"projectId":project,"clusterId":cluster,"owner":{"projectId":project,"ownerService":"sandbox","ownerId":id},"kind":"container","spec":{"env":{},"ports":[],"volumes":[],"profile":{"name":profile.name,"imageDigest":profile.image_digest,"cpu":profile.cpu,"memory":profile.memory,"diskGib":profile.disk_gi_b,"runtimeClass":profile.runtime_class,"maxTimeoutSeconds":profile.max_timeout_seconds},"maxExpiresAt":timestamp(max)?}});
         let intent = json!({"create":create,"resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},"body":create}]});
         insert_operation(
             &mut tx,

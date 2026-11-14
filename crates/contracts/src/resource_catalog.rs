@@ -1,10 +1,12 @@
 //! Resource REST operation catalog, shared with generated SDK consumers.
 use crate::platform_catalog::{PlatformRoute, register};
 use crate::resource::{
-    Artifact, CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource,
-    CreateTerminal, Execution, ExecutionEvent, FileList, FileText, FileWrite, Page,
-    PublishArtifacts, PublishedArtifacts, Resource, ResourceManifest, ResourceMetrics,
-    ResourceOperation, Terminal, TerminalHandoff, UpdateResource,
+    Artifact, BuiltinImageRef, CancelExecution, Cluster, ContainerResourceSpec, CreateEgressPolicy,
+    CreateExecution, CreateImage, CreateResource, CreateTerminal, CreatedImage, EgressPolicy,
+    EgressPolicyList, EgressPolicySummaryList, Execution, ExecutionEvent, FileList, FileText,
+    FileWrite, Image, ImageList, LxcCatalog, Page, PublishArtifacts, PublishedArtifacts, Resource,
+    ResourceManifest, ResourceMetrics, ResourceOperation, Terminal, TerminalHandoff,
+    UpdateEgressPolicy, UpdateImage, UpdateResource,
 };
 use serde_json::{Value, json};
 macro_rules! route {
@@ -364,6 +366,248 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!(
+        "listEgressPolicySummaries",
+        "get",
+        "/api/v1/egress-policies",
+        None,
+        "EgressPolicySummaryList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listEgressPolicies",
+        "get",
+        "/api/v1/admin/egress-policies",
+        None,
+        "EgressPolicyList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createEgressPolicy",
+        "post",
+        "/api/v1/admin/egress-policies",
+        Some("CreateEgressPolicy"),
+        "EgressPolicy",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getEgressPolicy",
+        "get",
+        "/api/v1/admin/egress-policies/{name}",
+        None,
+        "EgressPolicy",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateEgressPolicy",
+        "patch",
+        "/api/v1/admin/egress-policies/{name}",
+        Some("UpdateEgressPolicy"),
+        "EgressPolicy",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "deleteEgressPolicy",
+        "delete",
+        "/api/v1/admin/egress-policies/{name}",
+        None,
+        "EgressPolicy",
+        204,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listImages",
+        "get",
+        "/api/v1/images",
+        None,
+        "ImageList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listAdminImages",
+        "get",
+        "/api/v1/admin/images",
+        None,
+        "ImageList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createImage",
+        "post",
+        "/api/v1/admin/images",
+        Some("CreateImage"),
+        "CreatedImage",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getLxcCatalog",
+        "get",
+        "/api/v1/admin/images/lxc-catalog",
+        None,
+        "LxcCatalog",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getImage",
+        "get",
+        "/api/v1/admin/images/{id}",
+        None,
+        "Image",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateImage",
+        "patch",
+        "/api/v1/admin/images/{id}",
+        Some("UpdateImage"),
+        "Image",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "deleteImage",
+        "delete",
+        "/api/v1/admin/images/{id}",
+        None,
+        "Image",
+        204,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "completeImageUpload",
+        "post",
+        "/api/v1/admin/images/{id}/complete",
+        None,
+        "Image",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getBuiltinImage",
+        "get",
+        "/internal/v1/images/builtin/{builtinName}",
+        None,
+        "BuiltinImageRef",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "listAdminNodes",
+        "get",
+        "/api/v1/admin/nodes",
+        None,
+        "AdminNodeList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateAdminNode",
+        "patch",
+        "/api/v1/admin/nodes/{nodeName}",
+        Some("UpdateNode"),
+        "AdminNode",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "listNodeGroups",
+        "get",
+        "/api/v1/node-groups",
+        None,
+        "NodeGroupList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getAdminProjectLimits",
+        "get",
+        "/api/v1/admin/project-limits/{projectId}",
+        None,
+        "ProjectLimits",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "putAdminProjectLimits",
+        "put",
+        "/api/v1/admin/project-limits/{projectId}",
+        Some("PutProjectLimits"),
+        "ProjectLimits",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "getProjectLimits",
+        "get",
+        "/api/v1/project-limits/{projectId}",
+        None,
+        "ProjectLimits",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "validateContainerProfile",
+        "post",
+        "/internal/v1/container-profiles/validate",
+        Some("ContainerProfile"),
+        "ContainerProfile",
+        204,
+        false,
+        false,
+        true
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -396,11 +640,32 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("TerminalHandoff", TerminalHandoff);
     schema!("ResourceMetrics", ResourceMetrics);
     schema!("ContainerResourceSpec", ContainerResourceSpec);
+    schema!("EgressPolicy", EgressPolicy);
+    schema!("EgressPolicyList", EgressPolicyList);
+    schema!("EgressPolicySummaryList", EgressPolicySummaryList);
+    schema!("CreateEgressPolicy", CreateEgressPolicy);
+    schema!("UpdateEgressPolicy", UpdateEgressPolicy);
+    schema!("Image", Image);
+    schema!("ImageList", ImageList);
+    schema!("CreateImage", CreateImage);
+    schema!("CreatedImage", CreatedImage);
+    schema!("UpdateImage", UpdateImage);
+    schema!("LxcCatalog", LxcCatalog);
+    schema!("BuiltinImageRef", BuiltinImageRef);
+    schema!("AdminNode", crate::resource::AdminNode);
+    schema!("AdminNodeList", crate::resource::AdminNodeList);
+    schema!("UpdateNode", crate::resource::UpdateNode);
+    schema!("NodeGroupList", crate::resource::NodeGroupList);
+    schema!("ProjectLimits", crate::resource::ProjectLimits);
+    schema!("PutProjectLimits", crate::resource::PutProjectLimits);
+    schema!("ContainerProfile", crate::resource::ContainerProfile);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
             if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="op"{json!({"type":"string","enum":["piStart","piStatus","piStop","piWriterAcquire","piWriterRelease","piWriterRenew","piInput","piOutput"]})}else{json!({"type":"string","format":"uuid"})}}));
+                parameters.push(
+                    json!({"name":name,"in":"path","required":true,"schema":path_schema(name)}),
+                );
             }
         }
         if route.list {
@@ -409,6 +674,21 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 "limit",
                 json!({"type":"integer","minimum":1,"maximum":200,"default":50}),
             ));
+        }
+        if ["listImages", "listAdminImages"].contains(&route.id) {
+            parameters.push(query("projectId", json!({"type":"string","format":"uuid"})));
+            parameters.push(query(
+                "kind",
+                json!({"type":"string","enum":["container","vm_disk"]}),
+            ));
+        }
+        if route.id == "getLxcCatalog" {
+            let mut kind = query(
+                "kind",
+                json!({"type":"string","enum":["container","vm_disk"]}),
+            );
+            kind["required"] = json!(true);
+            parameters.push(kind);
         }
         if route.id == "listResources" {
             for name in ["projectId", "clusterId", "ownerId"] {
@@ -454,8 +734,14 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
                 parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},"description":"Optional lowercase content SHA256"}));
             }
         }
-        // Credential handoffs create no business operation and are deliberately one-use.
-        if route.method != "get" && !route.internal && route.id != "connectTerminal" {
+        // Credential handoffs create no business operation and are deliberately one-use;
+        // egress policies and admin governance objects are keyed by name/id and
+        // guarded by If-Match; image creation derives its id from Idempotency-Key.
+        if route.method != "get"
+            && !route.internal
+            && route.id != "connectTerminal"
+            && (!route.path.starts_with("/api/v1/admin/") || route.id == "createImage")
+        {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
         if route.if_match {
@@ -474,13 +760,24 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response = json!({"description":"Fresh authenticated five-minute presign; followed object is binary","headers":{"Location":{"schema":{"type":"string","format":"uri"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
         if route.status == 204 || route.status == 101 {
-            response = json!({"description":"Authorized connection"});
+            let description = match (route.method, route.id) {
+                ("delete", _) => "Deleted",
+                (_, "validateContainerProfile") => "Profile is valid",
+                _ => "Authorized connection",
+            };
+            response = json!({"description": description});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
         if route.id == "downloadArtifact" {
             op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
-        for status in [400, 401, 403, 404, 409, 410, 413, 503] {
+        if route.id == "createEgressPolicy" {
+            op["responses"]["200"] = json!({"description":"Identical policy already existed","content":{"application/json":{"schema":{"$ref":"#/components/schemas/EgressPolicy"}}}});
+        }
+        if route.id == "createImage" {
+            op["responses"]["200"] = json!({"description":"Replay of the same Idempotency-Key and request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreatedImage"}}}});
+        }
+        for status in [400, 401, 403, 404, 409, 410, 413, 422, 503] {
             op["responses"][status.to_string()] = json!({"$ref":"#/components/responses/Problem"});
         }
         if let Some(body) = route.body {
@@ -495,6 +792,21 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         document["paths"][route.path][route.method] = op;
     }
     Ok(())
+}
+fn path_schema(name: &str) -> Value {
+    match name {
+        "op" => {
+            json!({"type":"string","enum":["piStart","piStatus","piStop","piWriterAcquire","piWriterRelease","piWriterRenew","piInput","piOutput"]})
+        }
+        "name" => json!({"type":"string","pattern":"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}),
+        "nodeName" => {
+            json!({"type":"string","maxLength":253,"pattern":"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$"})
+        }
+        "builtinName" => {
+            json!({"type":"string","pattern":"^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$"})
+        }
+        _ => json!({"type":"string","format":"uuid"}),
+    }
 }
 fn query(name: &str, schema: Value) -> Value {
     let mut parameter = json!({"name":name,"in":"query","required":false});

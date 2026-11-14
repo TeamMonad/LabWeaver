@@ -1,6 +1,6 @@
-//! Dedicated workspace claims. Requested GiB is allocation, not an NFS hard quota.
-//! PVCs deliberately have no compute ownerReference: stop keeps data and deletion
-//! is driven explicitly after compute and its pods have disappeared.
+//! Dedicated workspace claims on node-local Rawfile storage. Requested GiB is a
+//! hard capacity. PVCs deliberately have no compute ownerReference: stop keeps
+//! data and deletion is driven explicitly after compute and its pods have disappeared.
 
 use kube::core::DynamicObject;
 use serde_json::json;

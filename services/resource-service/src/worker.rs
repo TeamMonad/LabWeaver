@@ -37,14 +37,15 @@ pub struct Worker {
     pub worker_service_account: String,
     pub project_scope: Option<Uuid>,
     pub facts: network::ClusterNetworkFacts,
-    pub limits: network::ProjectLimits,
-    pub endpoints: Vec<network::EgressEndpoint>,
+    pub endpoints: Vec<network::PlatformEndpoint>,
+    pub platform: crate::settings::Platform,
     pub transport: ExecutionTransport,
     pub artifacts: Arc<artifact_store::S3ImmutableObjectStore>,
     pub staging: std::path::PathBuf,
     pub outbound_http: reqwest::Client,
     pub outbound_tokens: auth::ServiceTokenClient,
     pub supervisor_base: url::Url,
+    pub secrets: crate::secret::SecretKeys,
 }
 impl Worker {
     async fn scoped_resource(&self, id: Uuid) -> Result<contracts::resource::Resource, Error> {
@@ -205,7 +206,7 @@ impl Worker {
             self.cluster_id,
             self.stage,
             sender,
-            stop,
+            stop.clone(),
             self.project_scope,
             namespace_updates,
         );
@@ -227,6 +228,7 @@ impl Worker {
         let operations = async {
             let mut timer = tokio::time::interval(Duration::from_millis(500));
             let mut next_housekeeping = tokio::time::Instant::now();
+            let mut next_egress = tokio::time::Instant::now();
             loop {
                 timer.tick().await;
                 if let Err(e) = self.operation_tick(&namespaces).await {
@@ -240,6 +242,10 @@ impl Worker {
                         event = "resource.execution.tick.failed",
                         diagnostic_code = e.code
                     );
+                }
+                if tokio::time::Instant::now() >= next_egress {
+                    next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
+                    self.governance_tick().await;
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -272,6 +278,13 @@ impl Worker {
             projections,
             operations,
             namespace_tracking,
+            async {
+                // The catalog is stage-global; project-scoped test workers never run it.
+                if self.project_scope.is_none() {
+                    crate::catalog::run(self, stop).await;
+                }
+                Ok::<(), Error>(())
+            },
         )?;
         Ok(())
     }
@@ -339,10 +352,16 @@ impl Worker {
                 return Ok(());
             }
             let client = ContainerClient::new(self.kube.clone());
+            let (limits, _) = crate::limits::effective(
+                &self.store.pool,
+                &self.platform.project_defaults,
+                resource.project_id,
+            )
+            .await?;
             let objects = network::project_objects(
                 self.stage,
                 resource.project_id,
-                &self.limits,
+                &limits,
                 &self.worker_service_account,
             )?;
             client.provision_project(&objects[..1]).await?;
@@ -433,11 +452,11 @@ impl Worker {
             }
             object
         } else {
-            let labels = json!({"labweaver.io/stage":self.stage.as_str(),"labweaver.io/project-id":resource.project_id,"labweaver.io/resource-id":id,"labweaver.io/owner-id":resource.owner.owner_id,"labweaver.io/owner-service":crate::store::enum_text(&resource.owner.owner_service)?});
+            let labels = json!({"labweaver.io/stage":self.stage.as_str(),"labweaver.io/project-id":resource.project_id,"labweaver.io/resource-id":id,"labweaver.io/owner-id":resource.owner.owner_id,"labweaver.io/owner-service":crate::store::enum_text(&resource.owner.owner_service)?,"labweaver.io/volume-backing":crate::store::enum_text(&spec.backing)?});
             let object = network::dynamic(
                 "v1",
                 "PersistentVolumeClaim",
-                json!({"metadata":{"name":name,"namespace":ns,"labels":labels},"spec":{"accessModes":["ReadWriteMany"],"storageClassName":request["storageClass"],"resources":{"requests":{"storage":format!("{}Gi",spec.disk_gib)}}}}),
+                json!({"metadata":{"name":name,"namespace":ns,"labels":labels},"spec":{"accessModes":[request["accessMode"]],"storageClassName":request["storageClass"],"resources":{"requests":{"storage":format!("{}Gi",spec.disk_gib)}}}}),
             )?;
             api.create(&PostParams::default(), &object)
                 .await
@@ -461,7 +480,10 @@ impl Worker {
                 .ok_or_else(|| Error::conflict("Volume UID missing"))?,
         };
         self.save_refs(id, std::slice::from_ref(&target)).await?;
-        if object.data["status"]["phase"] != "Bound" {
+        // Rawfile claims bind on first consumer (WaitForFirstConsumer); NFS binds immediately.
+        if spec.backing == contracts::resource::VolumeBacking::Network
+            && object.data["status"]["phase"] != "Bound"
+        {
             return Ok(());
         }
         let mut tx = self.store.pool.begin().await?;
@@ -507,6 +529,7 @@ impl Worker {
             "Service",
             "StatefulSet",
             "Pod",
+            "Secret",
             "PersistentVolumeClaim",
             "CiliumNetworkPolicy",
         ] {
@@ -560,6 +583,10 @@ impl Worker {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM resource.secret_env WHERE resource_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE resource.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
         finish(&mut tx, operation, &json!({"resourceId":id,"deleted":true})).await?;
         tx.commit().await?;
@@ -872,10 +899,17 @@ impl Worker {
         } else {
             let spec: contracts::resource::ContainerResourceSpec =
                 serde_json::from_value(request["spec"].clone())?;
+            let env_changed = plan.spec.env != spec.env;
             plan.spec = container::ContainerSpec {
                 env: spec.env,
                 ports: spec.ports,
             };
+            if env_changed {
+                // env.json is read at start; a new revision rolls the Pod.
+                plan.env_revision += 1;
+                let env = self.container_env(plan).await?;
+                client.apply_env_secret(plan, &env).await?;
+            }
             let mut rendered = container::render_container(plan)?;
             rendered.data["spec"]["replicas"] = actual.data["spec"]["replicas"].clone();
             rendered
@@ -931,7 +965,18 @@ impl Worker {
                 .await?;
         let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        for object in container::plan_create(&plan, &self.facts, &self.endpoints)? {
+        let env = self.container_env(&plan).await?;
+        let (egress, egress_revision) =
+            crate::egress::definition(&self.store.pool, &plan.profile.egress_policy).await?;
+        if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+            // This tick creates the CNP from exactly this revision; later edits recompile.
+            sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1")
+                .bind(id)
+                .bind(egress_revision)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        for object in container::plan_create(&plan, &self.facts, &self.endpoints, &egress, &env)? {
             let recorded = refs.iter().find(|r| {
                 r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
                     && r.name == object.name_any()
@@ -962,6 +1007,78 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
+    /// Merged `env.json` content: plain `env` plus decrypted `secretEnv`.
+    async fn container_env(
+        &self,
+        plan: &ContainerPlan,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let row =
+            sqlx::query("SELECT key_id,payload FROM resource.secret_env WHERE resource_id=$1")
+                .bind(plan.resource_id)
+                .fetch_optional(&self.store.pool)
+                .await?;
+        let secret = match row {
+            Some(row) => self.secrets.decrypt(
+                plan.resource_id,
+                &auth::EncryptedValue {
+                    key_id: row.try_get("key_id")?,
+                    payload: row.try_get("payload")?,
+                },
+            )?,
+            None => std::collections::BTreeMap::new(),
+        };
+        crate::secret::merge(&plan.spec.env, secret)
+    }
+    /// Five-second governance convergence: egress recompilation and project limits.
+    async fn governance_tick(&self) {
+        if let Err(e) = self.recompile_egress().await {
+            tracing::error!(
+                event = "resource.egress.recompile.failed",
+                diagnostic_code = e.code
+            );
+        }
+        if let Err(e) = crate::limits::reprovision(self).await {
+            tracing::error!(
+                event = "resource.limits.reprovision.failed",
+                diagnostic_code = e.code
+            );
+        }
+    }
+    /// Recompile CNPs of live containers whose policy changed since they were compiled.
+    /// Resources whose CNP is not created yet are left to `create_container`.
+    async fn recompile_egress(&self) -> Result<(), Error> {
+        let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='container' AND l.lifecycle IN ('creating','ready','stopped') AND l.egress_policy_revision<p.revision ORDER BY l.resource_id LIMIT 50")
+            .bind(self.cluster_id)
+            .bind(self.project_scope)
+            .fetch_all(&self.store.pool)
+            .await?;
+        let client = ContainerClient::new(self.kube.clone());
+        for row in rows {
+            let id: Uuid = row.try_get("resource_id")?;
+            let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+            if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+                continue;
+            }
+            let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+            let (definition, revision) = crate::egress::definition_row(&row)?;
+            let policy = network::sandbox_policy(
+                plan.stage,
+                plan.owner.project_id,
+                plan.resource_id,
+                &self.facts,
+                &self.endpoints,
+                &definition,
+                plan.profile.docker_mode != contracts::resource::DockerMode::None,
+            )?;
+            client.reapply_owned(&plan, policy).await?;
+            sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1 AND egress_policy_revision<$2")
+                .bind(id)
+                .bind(revision)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        Ok(())
+    }
     async fn capture_cleanup_targets(
         &self,
         resource: &contracts::resource::Resource,
@@ -973,7 +1090,14 @@ impl Worker {
             let plan: ContainerPlan = serde_json::from_value(
                 plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
             )?;
-            container::plan_create(&plan, &self.facts, &self.endpoints)?
+            // Names only: the CNP name does not depend on the policy content.
+            container::plan_create(
+                &plan,
+                &self.facts,
+                &self.endpoints,
+                &network::EgressDefinition::none(),
+                &std::collections::BTreeMap::new(),
+            )?
         } else {
             let mut labels = network::project_labels(self.stage, resource.project_id);
             labels.extend([

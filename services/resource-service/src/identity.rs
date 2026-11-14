@@ -192,6 +192,37 @@ impl Identity {
             continuation: Some(facts),
         })
     }
+    /// Service-JWT-only actor for internal endpoints called without an end user
+    /// (sandbox readiness and profile validation). Never an administrator.
+    pub async fn authenticate_service(&self, headers: &HeaderMap) -> Result<Actor, Error> {
+        let service = self
+            .services
+            .authenticate_with_permission(headers, "invoke")
+            .await
+            .map_err(|_| {
+                Error::new(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthenticated",
+                    "Service credentials must be valid",
+                )
+            })?;
+        Ok(Actor {
+            issuer: service.issuer.clone(),
+            subject: service.subject.clone(),
+            client_id: service.client_id.clone(),
+            admin: false,
+            scope: MutationScope::User {
+                issuer: service.issuer,
+                client_id: service.client_id.clone(),
+                subject: service.subject,
+            },
+            service: Some(service.client_id),
+            mapped_project: None,
+            caller: None,
+            delegation: HeaderMap::new(),
+            continuation: None,
+        })
+    }
     async fn resolve_consumer(&self, actor: &mut Actor, headers: &HeaderMap) -> Result<(), Error> {
         if self.interactive.contains(&actor.client_id) {
             auth::caller::delegation_headers(headers, false).map_err(|_| Error::forbidden())?;

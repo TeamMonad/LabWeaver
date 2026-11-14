@@ -1,9 +1,10 @@
 //! Explicit, secret-reference-only process settings shared with cluster tests.
 use crate::{
-    container::{AuthorizedProfile, Stage},
+    container::Stage,
     identity::ScenarioEndpoint,
-    network::{ClusterNetworkFacts, EgressEndpoint, ProjectLimits},
+    network::{ClusterNetworkFacts, PlatformEndpoint, ProjectLimits},
 };
+use contracts::resource::ImageKind;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,16 +38,139 @@ pub struct Config {
     pub kubeconfig_secret_ref: PathBuf,
     pub api_server: String,
     pub access_base_url: String,
-    pub default_profile: AuthorizedProfile,
     pub network: ClusterNetworkFacts,
-    pub project_limits: ProjectLimits,
-    pub platform_endpoints: Vec<EgressEndpoint>,
-    pub volume_storage_class: String,
+    pub platform_endpoints: Vec<PlatformEndpoint>,
+    /// Rawfile RWO class for container workspaces and `local` volumes.
+    pub workspace_storage_class: String,
+    /// NFS class for `network` volumes (VM-only).
+    pub network_volume_storage_class: String,
+    pub vm_disk_storage_class: String,
+    pub toolbox_image: String,
+    pub task_io_image: String,
+    /// `host:port` of the plain-HTTP Docker Hub pull-through cache.
+    pub docker_mirror: String,
+    pub builtin_images: Vec<BuiltinImage>,
+    pub project_defaults: ProjectLimits,
+    /// True only on the single stage holding node/GPU administration.
+    pub node_admin: bool,
+    /// Stage holding node administration, shown to the other stages.
+    #[serde(default)]
+    pub node_admin_stage: Option<Stage>,
+    /// `key-id:base64url-32-byte-key` lines, the same format as the gateway keyring.
+    pub secret_keyring_ref: PathBuf,
+    pub active_secret_key_id: String,
+    /// Stable 32-byte key for secret-value HMACs in intents and idempotency
+    /// digests; independent of keyring rotation so retries keep their digest.
+    pub idempotency_hmac_key_ref: PathBuf,
+    pub harbor: HarborSettings,
     pub staging_directory: PathBuf,
     pub prometheus_base: url::Url,
     pub s3: artifact_store::S3StoreConfig,
     pub s3_access_key_secret_ref: PathBuf,
     pub s3_secret_key_secret_ref: PathBuf,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuiltinImage {
+    pub name: String,
+    pub kind: ImageKind,
+    /// Digest-pinned Harbor reference recorded by `cargo xtask cluster build`.
+    pub reference: String,
+}
+/// Platform Harbor used to verify imports and publish catalog images. Robot
+/// credentials stay in the worker; they never enter Jobs or Pods.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarborSettings {
+    pub base: url::Url,
+    /// Repository prefix for published catalog images, e.g. `labweaver/catalog`.
+    pub catalog_repository: String,
+    pub username_secret_ref: PathBuf,
+    pub password_secret_ref: PathBuf,
+}
+/// Settings shared by API and worker after process start.
+#[derive(Clone, Debug)]
+pub struct Platform {
+    pub workspace_storage_class: String,
+    pub network_volume_storage_class: String,
+    pub vm_disk_storage_class: String,
+    pub toolbox_image: String,
+    pub task_io_image: String,
+    pub docker_mirror: String,
+    pub builtin_images: Vec<BuiltinImage>,
+    pub project_defaults: ProjectLimits,
+    pub node_admin: bool,
+    pub node_admin_stage: Option<Stage>,
+    pub harbor: HarborSettings,
+    pub prometheus_base: url::Url,
+    /// PEM trusted by Jobs and CDI importers for the internal S3 endpoint.
+    pub transfer_ca_file: Option<PathBuf>,
+}
+/// Reads a protected (owner-only) secret file without its trailing newline.
+pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).map_err(|_| "secret reference unreadable".to_owned())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("Secret reference must be a protected regular file".into());
+    }
+    Ok(std::fs::read_to_string(path)
+        .map_err(|_| "secret reference unreadable".to_owned())?
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
+}
+impl Config {
+    /// Fails closed on inconsistent node-admin facts or non-pinned images.
+    pub fn platform(&self) -> Result<Platform, String> {
+        if self.node_admin != (self.node_admin_stage == Some(self.stage)) {
+            return Err("nodeAdmin must be true exactly on nodeAdminStage".into());
+        }
+        if !crate::images::digest_image(&self.toolbox_image)
+            || !crate::images::digest_image(&self.task_io_image)
+            || self
+                .builtin_images
+                .iter()
+                .any(|image| !crate::images::digest_image(&image.reference))
+        {
+            return Err("toolbox, task-io and builtin images must be digest-pinned".into());
+        }
+        if self
+            .builtin_images
+            .iter()
+            .any(|image| image.kind != ImageKind::Container)
+        {
+            return Err("builtin images must be container images".into());
+        }
+        if self.docker_mirror.is_empty()
+            || self.workspace_storage_class.is_empty()
+            || self.network_volume_storage_class.is_empty()
+            || self.vm_disk_storage_class.is_empty()
+        {
+            return Err("storage classes and docker mirror are required".into());
+        }
+        Ok(Platform {
+            workspace_storage_class: self.workspace_storage_class.clone(),
+            network_volume_storage_class: self.network_volume_storage_class.clone(),
+            vm_disk_storage_class: self.vm_disk_storage_class.clone(),
+            toolbox_image: self.toolbox_image.clone(),
+            task_io_image: self.task_io_image.clone(),
+            docker_mirror: self.docker_mirror.clone(),
+            builtin_images: self.builtin_images.clone(),
+            project_defaults: self.project_defaults.clone(),
+            node_admin: self.node_admin,
+            node_admin_stage: self.node_admin_stage,
+            harbor: self.harbor.clone(),
+            prometheus_base: self.prometheus_base.clone(),
+            transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),
+        })
+    }
+    /// Loads the secretEnv keyring and idempotency HMAC key from their protected files.
+    pub fn secret_keys(&self) -> Result<crate::secret::SecretKeys, String> {
+        crate::secret::SecretKeys::load(
+            &self.secret_keyring_ref,
+            self.active_secret_key_id.clone(),
+            &self.idempotency_hmac_key_ref,
+        )
+    }
 }
 fn default_worker_service_account() -> String {
     "resource-worker".into()
