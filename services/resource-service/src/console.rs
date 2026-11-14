@@ -368,7 +368,10 @@ pub async fn tunnel_authorize(
         .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
-    if row.try_get::<Option<OffsetDateTime>, _>("consumed_at")?.is_none() {
+    if row
+        .try_get::<Option<OffsetDateTime>, _>("consumed_at")?
+        .is_none()
+    {
         return Err(unauthenticated());
     }
     let actor: TicketActor = serde_json::from_value(row.try_get("actor")?)?;
