@@ -536,15 +536,44 @@ scopeId 从本 realm 查询得到；不能只 PUT ClientRepresentation 的 defau
 
 附属网络安装入口是 `deploy/ansible/playbooks/v3-attached-networks.yml`，**不是主 CNI
 替换入口**。它只支持首次安装：拒绝已有同名 Multus/Kube-OVN 对象、CRD 或新增 CNI
-配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；执行
-前确认 Cilium 的委托配置确为 `/etc/cni/net.d/05-cilium.conflist`，且 Cilium 不会清理
-其他 CNI 的配置。命令示例（本包没有执行安装）：
+配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；Cilium
+委托配置必须确为 `/etc/cni/net.d/05-cilium.conflist`。
+
+**前提：Cilium `cni.exclusive=false`。** chart 默认 `true` 会在 agent 启动时把其他 CNI
+配置改名为 `*.cilium_bak`，使 Multus/Kube-OVN 静默失效。bootstrap 的 `cilium` action
+显式设置 `cni.exclusive=false`、`policyCIDRMatchMode=[nodes]` 和
+`updateStrategy.rollingUpdate.maxUnavailable=1`（agent 逐节点重启），失败回滚到原值；
+playbook 读取 `cilium-config` 的 `cni-exclusive`，不是 `false` 即停止。stage-only bootstrap
+发现它不是 `false` 也停止。
+
+**Kube-OVN 地址是受保护部署事实，不用 chart 默认值**（默认 `10.16.0.0/16` 落在 Cilium
+`10.0.0.0/8` 内，join `100.64.0.0/16` 落在 Headscale `100.64.0.0/10` 内）。受保护目录中的
+`kube-ovn-ranges.json` 为 `{"defaultCidr":"172.25.0.0/16","joinCidr":"172.26.0.0/16",
+"serviceCidr":"10.96.0.0/12"}`。prepare 在渲染时断言 default/join 不与 `10.0.0.0/8`、
+`100.64.0.0/10`、`172.16.0.0/16`（访问网络）、`172.17–172.24.0.0/16`（节点 Docker 网桥）
+重叠，三者互不重叠，且 serviceCidr 等于实时 kube-apiserver `--service-cluster-ip-range`。
+
+两阶段执行，每阶段后独立检查（`deploy/ansible/files/v3-network-check.py`）：
 
 ```sh
-KUBECONFIG=/protected/admin.conf ansible-playbook -i /protected/inventory.yml \
-  deploy/ansible/playbooks/v3-attached-networks.yml \
-  -e attached_network_journal=/protected/attached-network-install.json
+E=/protected/attached-networks            # 0700
+python3 -I deploy/ansible/files/v3-network-check.py baseline --evidence $E/baseline.json
+python3 -I deploy/ansible/files/v3-network-check.py connect  --evidence $E/before-connect.json
+for phase in canary expand; do            # canary=.97，expand=.158；检查通过才进行下一阶段
+  ANSIBLE_ROLES_PATH=deploy/ansible/roles ansible-playbook -i /protected/inventory.yml \
+    deploy/ansible/playbooks/v3-attached-networks.yml \
+    -e attached_network_phase=$phase -e attached_network_journal=$E/journal.json \
+    -e attached_network_baseline=$E/baseline.json -e attached_network_ranges=$E/kube-ovn-ranges.json
+done
 ```
+
+`baseline` 记录全部 Running Pod（Cilium 组件除外）的 UID、重启次数、IP 和三节点 agent
+状态；`compare` 发现任何原有 Pod 改 IP 或重启即 STOP；`connect` 在临时 Namespace
+跨两 worker 做 Pod→Pod、Pod→ClusterIP、DNS 检查，并要求探针 Pod IP 等于其
+CiliumEndpoint 且属于所在节点的 Cilium podCIDR（即普通 Pod 仍走 Cilium）；
+`restart-agent` 以 UID precondition 替换该节点的 Cilium agent。每个阶段的 playbook
+依次执行：安装 → 主 CNI checksum 不变 → compare → connect → 替换该节点 agent →
+`00-multus.conf`/`90-kube-ovn.conflist` 仍存在 → 再 compare。证据写在 journal 同目录。
 
 输入的单一版本真源是 `deploy/versions.lock.yml`。已下载的 Kube-OVN v1.17.0 chart
 SHA-256 为 `49eda23dd2e87c17c89505bf91c7f6dcae6da2b8f61b9b26175f0ed21921c4ff`；
@@ -553,11 +582,12 @@ chart 不含 `values.schema.json`，实际 values 和 CNI 模板使用的字段�
 manifest 自带 snapshot 镜像，helper 在使用时明确替换为锁内的 `v4.3.2-thick`，
 不直接安装 snapshot。OVN 生成的 CNI 文件使用 90 优先级且不覆盖基础插件。
 
-所有 Pod 型附属组件先限定 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
+canary 只把 Pod 型附属组件放在 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
 核对 Pod IP 与真实 CiliumEndpoint 的地址一致、三节点 Cilium agent Ready、原有
-Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变后，才扩 DaemonSet 到 `.158`。
-OVN central/controller 仍固定 `.97`。失败时只删除本次 journal 中观察到的 UID；
-等待删除完成后只移除本次新增的 `00-multus.conf`、`90-kube-ovn.conflist`。
+Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变；expand 要求 `.97` 已有、`.158` 尚无两个
+新增文件，才扩 DaemonSet 到 `.158`。OVN central/controller 仍固定 `.97`。任一阶段失败
+都删除 journal 中观察到的全部 UID（包括 canary 已建对象），等待删除完成后只移除两 worker
+上新增的 `00-multus.conf`、`90-kube-ovn.conflist`，然后从 canary 重新开始。
 不删 Cilium、不清存储根、不运行上游全局移除 finalizer 的卸载 hook；卡住会停止，
 需按实际 controller 原因处理，不将 Terminating 当回收成功。
 
