@@ -35,6 +35,30 @@
               <span class="field-label">最长存活时间（秒，可选）</span>
               <input v-model.trim="form.lifetime" class="text-input" inputmode="numeric" :placeholder="selectedProfile ? String(selectedProfile.lifetimeDefaultSeconds) : ''" data-testid="sandbox-lifetime" />
             </label>
+            <fieldset class="field env-editor" data-testid="sandbox-env">
+              <legend class="field-label">环境变量（可选）</legend>
+              <div v-for="(row, index) in envRows" :key="row.key" class="env-row" :data-testid="`env-row-${index}`">
+                <input v-model.trim="row.name" class="text-input mono" placeholder="NAME" :aria-label="`第 ${index + 1} 个变量名`" :data-testid="`env-name-${index}`" />
+                <input
+                  v-model="row.value"
+                  class="text-input mono"
+                  :type="row.secret ? 'password' : 'text'"
+                  autocomplete="off"
+                  :placeholder="row.secret ? '密钥值（只写，不会再显示）' : '值'"
+                  :aria-label="`第 ${index + 1} 个变量值`"
+                  :data-testid="`env-value-${index}`"
+                />
+                <label class="checkbox">
+                  <input v-model="row.secret" type="checkbox" :data-testid="`env-secret-${index}`" />
+                  <span>密钥</span>
+                </label>
+                <button type="button" class="text-button small error" @click="envRows = envRows.filter((item) => item.key !== row.key)">删除</button>
+                <span v-if="envErrors.rows[row.key]" class="form-error env-error" :data-testid="`env-error-${index}`">{{ envErrors.rows[row.key] }}</span>
+              </div>
+              <button type="button" class="outlined-button small add-env" data-testid="env-add" @click="envRows.push(envRow())">添加变量</button>
+              <span class="form-note">密钥变量加密保存，只注入会话进程；之后只显示变量名，值不会再返回或写入日志。</span>
+              <span v-if="envErrors.total" class="form-error">{{ envErrors.total }}</span>
+            </fieldset>
             <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
             <div class="form-actions">
               <button type="submit" class="filled-button" :disabled="creating || !form.profile" data-testid="sandbox-create">
@@ -97,6 +121,7 @@ import { formatTimestamp, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
 import { SANDBOX_STATUS_LABEL, formatSeconds, roleCanWrite } from '@/utils/sandbox'
 import { prepareSandboxCreate, readPendingCreate, settleSandboxCreate } from '@/utils/sandboxCommands'
+import { envRow, validateEnvRows, type EnvErrors, type EnvRow } from '@/utils/sandboxEnv'
 
 const router = useRouter()
 const auth = useAuth()
@@ -117,6 +142,8 @@ const formError = ref('')
 const creating = ref(false)
 const createDiagnostic = ref<DiagnosticViewModel | null>(null)
 const retrying = ref(false)
+const envRows = ref<EnvRow[]>([])
+const envErrors = ref<EnvErrors>({ rows: {} })
 
 const selectedProfile = computed(() => profiles.value.kind === 'success'
   ? profiles.value.data.find((profile) => profile.name === form.profile) ?? null
@@ -212,11 +239,19 @@ async function submitCreate() {
   if (idle === null) return
   const lifetime = parseSeconds(form.lifetime, '最长存活时间', selectedProfile.value?.lifetimeMaxSeconds)
   if (lifetime === null) return
+  const envResult = validateEnvRows(envRows.value)
+  if ('errors' in envResult) {
+    envErrors.value = envResult.errors
+    return
+  }
+  envErrors.value = { rows: {} }
   const command = prepareSandboxCreate(actor, {
     projectId: project,
     profile: form.profile,
     ...(idle === undefined ? {} : { idleTimeoutSeconds: idle }),
     ...(lifetime === undefined ? {} : { maxLifetimeSeconds: lifetime }),
+    ...(Object.keys(envResult.env).length > 0 ? { env: envResult.env } : {}),
+    ...(Object.keys(envResult.secretEnv).length > 0 ? { secretEnv: envResult.secretEnv } : {}),
   })
   creating.value = true
   try {
@@ -227,6 +262,8 @@ async function submitCreate() {
       createDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_CREATE_FAILED', '创建会话失败。')
       return
     }
+    // Secret values leave the page with the request; nothing keeps them after a definite answer.
+    if (!readPendingCreate(actor, project)) envRows.value = []
     await router.push(detailLink(result.data))
   } finally {
     creating.value = false
@@ -323,5 +360,36 @@ watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') 
 .load-more {
   justify-content: center;
   margin-top: var(--space-3);
+}
+
+.env-editor {
+  display: grid;
+  gap: var(--space-2);
+  border: none;
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.env-error {
+  grid-column: 1 / -1;
+}
+
+.add-env {
+  justify-self: start;
+}
+
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.mono {
+  font-family: var(--md-sys-font-family-mono);
 }
 </style>

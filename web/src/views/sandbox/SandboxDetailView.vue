@@ -46,6 +46,14 @@
             <div><dt>会话标识</dt><dd><code>{{ data.externalSessionId }}</code></dd></div>
             <div v-if="data.previousSandboxId"><dt>上一代</dt><dd><code>{{ data.previousSandboxId }}</code></dd></div>
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId ?? '尚未分配' }}</code></dd></div>
+            <div v-if="Object.keys(data.env).length > 0">
+              <dt>环境变量</dt>
+              <dd data-testid="sandbox-env-facts"><code v-for="(value, name) in data.env" :key="name" class="env-fact">{{ name }}={{ value }}</code></dd>
+            </div>
+            <div v-if="data.secretEnvNames.length > 0">
+              <dt>密钥变量</dt>
+              <dd data-testid="sandbox-secret-names"><code v-for="name in data.secretEnvNames" :key="name" class="env-fact">{{ name }}</code><span class="fact-note">（值只写，不会显示）</span></dd>
+            </div>
           </dl>
           <p v-if="data.workspaceReset" class="status-note">这是同一会话标识的新一代会话，/workspace 是全新的空目录；上一代的文件不会恢复，已发布的产物仍可下载。</p>
           <p v-if="data.resourceStatus === 'unknown'" class="status-note">平台暂时无法观察容器的实际状态。这不代表会话失败；页面显示的是最近一次观察结果。</p>
@@ -312,5 +320,11 @@ void load()
 
 .form-error {
   color: var(--md-sys-color-error);
+}
+
+.env-fact {
+  display: inline-block;
+  margin: 0 var(--space-2) var(--space-1) 0;
+  word-break: break-all;
 }
 </style>

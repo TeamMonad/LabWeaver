@@ -1,7 +1,8 @@
-import type { CreateExecution, CreateSandbox } from '@labweaver/client-sdk'
+import type { CreateExecution, CreateSandboxWritable } from '@labweaver/client-sdk'
 import { extractProblemDetails } from '@/types/async'
 import { idempotencyKey, newUuidV7 } from '@/utils/format'
 import { clearPendingCommand, readPendingCommand, writePendingCommand } from '@/utils/pendingCommands'
+import { secretFingerprint } from '@/utils/sandboxEnv'
 
 /**
  * Unconfirmed Sandbox writes keep their identity across retries and page
@@ -18,7 +19,7 @@ import { clearPendingCommand, readPendingCommand, writePendingCommand } from '@/
  *   client-generated executionId, so the server runs it at most once.
  */
 
-export type CreateDraft = Omit<CreateSandbox, 'externalSessionId'> & { projectId: string }
+export type CreateDraft = Omit<CreateSandboxWritable, 'externalSessionId'> & { projectId: string }
 
 interface CreateCommandData {
   externalSessionId: string
@@ -59,9 +60,13 @@ export function newExternalSessionId(): string {
   return `ui:${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : newUuidV7()}`
 }
 
-export function prepareSandboxCreate(actorId: string, draft: CreateDraft): PreparedCommand<CreateSandbox> {
+/**
+ * The pending fingerprint is stored in sessionStorage, so `secretEnv` values
+ * enter it only as SHA-256 digests; the plaintext stays in the request body.
+ */
+export function prepareSandboxCreate(actorId: string, draft: CreateDraft): PreparedCommand<CreateSandboxWritable> {
   const scope = createScope(draft.projectId)
-  const fingerprint = canonical(draft)
+  const fingerprint = canonical(draft.secretEnv ? { ...draft, secretEnv: secretFingerprint(draft.secretEnv) } : draft)
   const pending = readPendingCommand<CreateCommandData>(actorId, scope)
   if (pending && pending.fingerprint === fingerprint) {
     return { idempotencyKey: pending.idempotencyKey, body: { ...draft, externalSessionId: pending.data.externalSessionId }, retry: true }
