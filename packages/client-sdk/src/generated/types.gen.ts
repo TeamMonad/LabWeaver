@@ -44,6 +44,10 @@ export type AdminNode = {
  */
 export type AdminNodeList = {
     items: Array<AdminNode>;
+    /**
+     * True when this stage holds node/GPU administration (PATCH allowed).
+     */
+    nodeAdmin: boolean;
 };
 
 export type Appeal = {
@@ -183,6 +187,18 @@ export type ClusterPage = {
     nextCursor?: string | null;
 };
 
+/**
+ * Console
+ *
+ * `connectUrl` is a Gateway path; the browser first calls `POST /api/v1/consoles/{id}/connect`.
+ */
+export type Console = {
+    connectUrl: string;
+    consoleId: string;
+};
+
+export type ConsoleKind = 'vnc' | 'serial';
+
 export type Consumer = {
     allowedProfiles: Array<string>;
     allowedTenants: Array<string>;
@@ -271,6 +287,13 @@ export type CourseMember = {
 };
 
 export type CourseRole = 'teacher' | 'assistant' | 'student';
+
+/**
+ * CreateConsole
+ */
+export type CreateConsole = {
+    kind: ConsoleKind;
+};
 
 /**
  * CreateConsumer
@@ -362,6 +385,13 @@ export type CreateSandbox = {
  */
 export type CreateTerminal = {
     [key: string]: never;
+};
+
+/**
+ * CreateTunnel
+ */
+export type CreateTunnel = {
+    port: number;
 };
 
 /**
@@ -1407,6 +1437,10 @@ export type Resource = {
     nativeConfig?: Array<unknown> | boolean | number | null | number | {
         [key: string]: unknown;
     } | string;
+    /**
+     * Live facts of the native objects: VMI phase/node/IPs, Task phase and queue reason.
+     */
+    observation?: ResourceObservation | null;
     owner: ResourceOwner;
     projectId: string;
     references: Array<ResourceRef>;
@@ -1445,6 +1479,14 @@ export type ResourceMetrics = {
     cpuCores?: number | null;
     memoryBytes?: number | null;
     observedAt?: UtcTimestamp | null;
+};
+
+export type ResourceObservation = {
+    ipAddresses?: Array<string>;
+    message?: string | null;
+    nodeName?: string | null;
+    phase?: string | null;
+    reason?: string | null;
 };
 
 /**
@@ -1742,6 +1784,18 @@ export type TestResult = {
 };
 
 export type TestStatus = 'passed' | 'failed' | 'skipped';
+
+/**
+ * Tunnel
+ *
+ * `ticket` is shown once: valid 30 s, one use, bound to the requesting actor.
+ */
+export type Tunnel = {
+    connectUrl: string;
+    expiresAt: UtcTimestamp;
+    ticket: string;
+    tunnelId: string;
+};
 
 /**
  * UpdateEgressPolicy
@@ -3560,6 +3614,68 @@ export type GetClusterResponses = {
 };
 
 export type GetClusterResponse = GetClusterResponses[keyof GetClusterResponses];
+
+export type ConnectConsoleData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        consoleId: string;
+    };
+    query?: never;
+    url: '/api/v1/consoles/{consoleId}/connect';
+};
+
+export type ConnectConsoleErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ConnectConsoleError = ConnectConsoleErrors[keyof ConnectConsoleErrors];
+
+export type ConnectConsoleResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: TerminalHandoff;
+};
+
+export type ConnectConsoleResponse = ConnectConsoleResponses[keyof ConnectConsoleResponses];
 
 export type ExperimentListCoursesData = {
     body?: never;
@@ -6203,6 +6319,68 @@ export type PublishResourceArtifactsResponses = {
 
 export type PublishResourceArtifactsResponse = PublishResourceArtifactsResponses[keyof PublishResourceArtifactsResponses];
 
+export type CreateResourceConsoleData = {
+    body: CreateConsole;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/consoles';
+};
+
+export type CreateResourceConsoleErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateResourceConsoleError = CreateResourceConsoleErrors[keyof CreateResourceConsoleErrors];
+
+export type CreateResourceConsoleResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: Console;
+};
+
+export type CreateResourceConsoleResponse = CreateResourceConsoleResponses[keyof CreateResourceConsoleResponses];
+
 export type ListResourceExecutionsData = {
     body?: never;
     path: {
@@ -7015,6 +7193,68 @@ export type CreateResourceTerminalResponses = {
 };
 
 export type CreateResourceTerminalResponse = CreateResourceTerminalResponses[keyof CreateResourceTerminalResponses];
+
+export type CreateResourceTunnelData = {
+    body: CreateTunnel;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/resources/{id}/tunnels';
+};
+
+export type CreateResourceTunnelErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateResourceTunnelError = CreateResourceTunnelErrors[keyof CreateResourceTunnelErrors];
+
+export type CreateResourceTunnelResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    201: Tunnel;
+};
+
+export type CreateResourceTunnelResponse = CreateResourceTunnelResponses[keyof CreateResourceTunnelResponses];
 
 export type ListSandboxProfilesData = {
     body?: never;

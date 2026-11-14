@@ -105,10 +105,15 @@
               "$ref": "#/components/schemas/AdminNode"
             },
             "type": "array"
+          },
+          "nodeAdmin": {
+            "description": "True when this stage holds node/GPU administration (PATCH allowed).",
+            "type": "boolean"
           }
         },
         "required": [
-          "items"
+          "items",
+          "nodeAdmin"
         ],
         "title": "AdminNodeList",
         "type": "object"
@@ -360,6 +365,32 @@
         ],
         "title": "Page",
         "type": "object"
+      },
+      "Console": {
+        "additionalProperties": false,
+        "description": "`connectUrl` is a Gateway path; the browser first calls `POST /api/v1/consoles/{id}/connect`.",
+        "properties": {
+          "connectUrl": {
+            "type": "string"
+          },
+          "consoleId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "consoleId",
+          "connectUrl"
+        ],
+        "title": "Console",
+        "type": "object"
+      },
+      "ConsoleKind": {
+        "enum": [
+          "vnc",
+          "serial"
+        ],
+        "type": "string"
       },
       "Consumer": {
         "additionalProperties": false,
@@ -618,6 +649,19 @@
           "profile"
         ],
         "title": "ContainerResourceSpec",
+        "type": "object"
+      },
+      "CreateConsole": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ConsoleKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "CreateConsole",
         "type": "object"
       },
       "CreateConsumer": {
@@ -902,6 +946,22 @@
       "CreateTerminal": {
         "additionalProperties": false,
         "title": "CreateTerminal",
+        "type": "object"
+      },
+      "CreateTunnel": {
+        "additionalProperties": false,
+        "properties": {
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "title": "CreateTunnel",
         "type": "object"
       },
       "CreatedImage": {
@@ -2596,6 +2656,17 @@
               "string"
             ]
           },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceObservation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live facts of the native objects: VMI phase/node/IPs, Task phase and queue reason."
+          },
           "owner": {
             "$ref": "#/components/schemas/ResourceOwner"
           },
@@ -2747,6 +2818,43 @@
           "available"
         ],
         "title": "ResourceMetrics",
+        "type": "object"
+      },
+      "ResourceObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "ipAddresses": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodeName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ResourceOperation": {
@@ -3609,6 +3717,33 @@
         "title": "TerminalHandoff",
         "type": "object"
       },
+      "Tunnel": {
+        "additionalProperties": false,
+        "description": "`ticket` is shown once: valid 30 s, one use, bound to the requesting actor.",
+        "properties": {
+          "connectUrl": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "tunnelId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tunnelId",
+          "ticket",
+          "connectUrl",
+          "expiresAt"
+        ],
+        "title": "Tunnel",
+        "type": "object"
+      },
       "UpdateEgressPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -4036,6 +4171,118 @@
         ]
       }
     },
+    "/internal/v1/consoles/{consoleId}/authorize": {
+      "post": {
+        "operationId": "authorizeResourceConsole",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "consoleId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/internal/v1/consoles/{consoleId}/stream": {
+      "get": {
+        "operationId": "attachResourceConsole",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "consoleId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
     "/internal/v1/consumer": {
       "get": {
         "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
@@ -4336,6 +4583,118 @@
           {
             "in": "path",
             "name": "terminalId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/internal/v1/tunnels/{tunnelId}/authorize": {
+      "post": {
+        "operationId": "authorizeResourceTunnel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tunnelId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized connection"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
+    "/internal/v1/tunnels/{tunnelId}/stream": {
+      "get": {
+        "operationId": "attachResourceTunnel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tunnelId",
             "required": true,
             "schema": {
               "format": "uuid",
