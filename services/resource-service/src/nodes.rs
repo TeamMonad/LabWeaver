@@ -414,7 +414,10 @@ pub async fn admin_list(
             )
         })
         .collect();
-    Ok(Json(AdminNodeList { items }))
+    Ok(Json(AdminNodeList {
+        items,
+        node_admin: s.platform.node_admin,
+    }))
 }
 /// Group name -> (nodes, (model, mode) -> (mode, allocatable)).
 type Groups = BTreeMap<String, (Vec<String>, BTreeMap<(String, String), (NodeGpuMode, u64)>)>;

@@ -128,6 +128,38 @@ fn address(v4: bool, number: u128) -> Result<IpAddr, CoreError> {
 fn stable(stage: Stage, kind: &str, id: Uuid) -> String {
     format!("lw-{}-{kind}-{}", stage.as_str(), id.simple())
 }
+/// `NetworkAttachmentDefinition` (and Kube-OVN Subnet) name of a network resource.
+#[must_use]
+pub fn attachment_name(stage: Stage, network: Uuid) -> String {
+    stable(stage, "net", network)
+}
+/// A same-project, same-cluster, live subnet network a new container/VM may
+/// attach to. Links are attached by creating the link, never by reference.
+pub async fn subnet_attachment(
+    s: &crate::api::ApiState,
+    body: &contracts::resource::CreateResource,
+    network: Uuid,
+) -> Result<String, crate::Error> {
+    use contracts::resource::{NetworkResourceSpec, ResourceKind, ResourceStatus};
+    let resource = s.store.resource(network).await?;
+    if resource.project_id != body.project_id
+        || resource.cluster_id != body.cluster_id
+        || resource.kind != ResourceKind::Network
+        || matches!(
+            resource.status,
+            ResourceStatus::Deleting | ResourceStatus::Deleted | ResourceStatus::Failed
+        )
+    {
+        return Err(crate::Error::not_found());
+    }
+    match serde_json::from_value(resource.spec)? {
+        NetworkResourceSpec::Subnet(_) => Ok(attachment_name(s.worker.stage, network)),
+        NetworkResourceSpec::Link(_) => Err(crate::Error::unprocessable(
+            "invalid_argument",
+            "Interfaces reference subnets; a link attaches its endpoints itself",
+        )),
+    }
+}
 
 /// Protected CIDRs include actual Pod/Service pools, node networks, metadata and
 /// control-plane networks. The caller supplies these deployment facts.

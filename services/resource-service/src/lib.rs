@@ -6,6 +6,7 @@ pub mod billing;
 pub mod catalog;
 pub mod catalog_import;
 pub mod clusters;
+pub mod console;
 pub mod container;
 pub mod controllers;
 pub mod data;
@@ -24,6 +25,7 @@ pub mod settings;
 pub mod storage;
 pub mod store;
 pub mod task;
+pub mod vm;
 pub mod worker;
 use axum::{
     Json,

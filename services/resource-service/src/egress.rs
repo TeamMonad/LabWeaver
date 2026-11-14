@@ -107,7 +107,7 @@ pub fn validate(
                 .iter()
                 .filter_map(|cidr| parse_v4(cidr))
                 .collect();
-            for rule in rules {
+            for (index, rule) in rules.iter().enumerate() {
                 if rule.ports.is_empty() {
                     return Err(Error::invalid("every rule needs ports"));
                 }
@@ -127,7 +127,11 @@ pub fn validate(
                             return Err(Error::unprocessable(
                                 "cidr_excluded",
                                 format!("{cidr} overlaps a platform-excluded range"),
-                            ));
+                            )
+                            .with_references([(
+                                format!("rules/{index}/cidr"),
+                                format!("{cidr} overlaps a platform-excluded range"),
+                            )]));
                         }
                     }
                     _ => {
@@ -415,6 +419,20 @@ mod tests {
                 "{excluded}"
             );
         }
+        let error = validate(
+            Allowlist,
+            &[],
+            &[fqdn("pypi.org"), cidr("10.1.0.0/16")],
+            &facts,
+        );
+        let violation = error
+            .err()
+            .and_then(|e| e.violations.into_iter().next())
+            .map(|v| (v.field, v.code.as_str().to_owned()));
+        assert_eq!(
+            violation,
+            Some(("rules/1/cidr".into(), "cidr_excluded".into()))
+        );
         for malformed in ["8.8.8.1/24", "8.8.8.8", "2001:db8::/32", "8.8.8.0/33"] {
             assert_eq!(
                 code(validate(Allowlist, &[], &[cidr(malformed)], &facts)).map(|c| c.0),

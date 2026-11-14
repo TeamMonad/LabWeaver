@@ -377,6 +377,8 @@ pub struct AdminNode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminNodeList {
     pub items: Vec<AdminNode>,
+    /// True when this stage holds node/GPU administration (PATCH allowed).
+    pub node_admin: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

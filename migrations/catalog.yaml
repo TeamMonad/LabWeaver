@@ -42,6 +42,12 @@ domains:
       - id: 9
         file: resource/0009_project_limits.sql
         sha256: e82d0edbcfe66028b20e4124888a3f5dd0472337c30fad0b88c479652e0d1843
+      - id: 10
+        file: resource/0010_console_kind.sql
+        sha256: f4f98b1edeb95f41ecb865462a3a8cfe9d52dd65052fc76a141293c6c8e0387a
+      - id: 11
+        file: resource/0011_tunnels.sql
+        sha256: ac7f0b9bfc3c7b47f087d707c8cb6df31b4f1bb83dd593763223df7fdbb1698e
   - name: sandbox
     migrations:
       - id: 1

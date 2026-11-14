@@ -314,6 +314,7 @@ impl Identity {
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
     }
+    /// Viewers read; owners and editors also mutate and operate (terminals, consoles, tunnels).
     pub async fn authorize(
         &self,
         actor: &Actor,
@@ -348,9 +349,7 @@ impl Identity {
                 &format!("/api/v1/projects/{project}/members/{subject}?issuer={issuer}"),
             )
             .await?;
-        if write && member.role == ProjectRole::Viewer {
-            return Err(Error::forbidden());
-        }
+        member_permits(member.role, write)?;
         Ok((visible.billing_project_id.as_uuid(), None))
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
@@ -420,17 +419,39 @@ impl Identity {
         let requests = intent["resourceRequests"]
             .as_array()
             .ok_or_else(Error::forbidden)?;
-        let wanted = serde_json::json!({"method":method,"routeTemplate":route,"pathParameters":params,"body":body});
+        let wanted = secret_values_blanked(
+            serde_json::json!({"method":method,"routeTemplate":route,"pathParameters":params,"body":body}),
+        );
         let digest = persistence::Sha256Digest::of_canonical(&wanted)
             .map_err(|_| Error::invalid("Invalid continuation payload"))?;
-        if !requests
-            .iter()
-            .any(|r| persistence::Sha256Digest::of_canonical(r).is_ok_and(|d| d == digest))
-        {
+        if !requests.iter().any(|r| {
+            persistence::Sha256Digest::of_canonical(&secret_values_blanked(r.clone()))
+                .is_ok_and(|d| d == digest)
+        }) {
             return Err(Error::forbidden());
         }
         Ok(())
     }
+}
+/// Project-role gate shared by every authorization: viewers never get write/operate access.
+pub fn member_permits(role: ProjectRole, write: bool) -> Result<(), Error> {
+    if write && role == ProjectRole::Viewer {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+/// Scenario intents never hold clear secrets (they store their own HMACs), so
+/// continuation matching pins `spec.secretEnv` names and ignores the values.
+fn secret_values_blanked(mut request: Value) -> Value {
+    if let Some(secrets) = request
+        .pointer_mut("/body/spec/secretEnv")
+        .and_then(Value::as_object_mut)
+    {
+        for value in secrets.values_mut() {
+            *value = Value::String(String::new());
+        }
+    }
+    request
 }
 async fn decode<T: serde::de::DeserializeOwned>(r: reqwest::Response) -> Result<T, Error> {
     match r.status() {
@@ -438,5 +459,25 @@ async fn decode<T: serde::de::DeserializeOwned>(r: reqwest::Response) -> Result<
         StatusCode::FORBIDDEN => Err(Error::forbidden()),
         s if s.is_success() => Ok(r.json().await?),
         _ => Err(Error::unavailable("Supervisor authorization unavailable")),
+    }
+}
+#[cfg(test)]
+mod continuation_tests {
+    use super::secret_values_blanked;
+    use serde_json::json;
+    #[test]
+    fn secret_values_are_ignored_but_names_stay_pinned() {
+        let request = |secrets: serde_json::Value| {
+            json!({"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},
+                "body":{"kind":"container","spec":{"env":{"A":"1"},"secretEnv":secrets}}})
+        };
+        let clear = secret_values_blanked(request(json!({"TOKEN":"s3cr3t"})));
+        let hashed = secret_values_blanked(request(json!({"TOKEN":"hmac-sha256:ab12"})));
+        assert_eq!(clear, hashed);
+        assert!(!clear.to_string().contains("s3cr3t"));
+        let renamed = secret_values_blanked(request(json!({"OTHER":"s3cr3t"})));
+        assert_ne!(clear, renamed);
+        let plain = request(json!(null));
+        assert_eq!(secret_values_blanked(plain.clone()), plain);
     }
 }

@@ -407,13 +407,16 @@ pub async fn admin_delete(
         .fetch_all(&mut *tx)
         .await?;
     if !users.is_empty() {
-        return Err(
-            Error::conflict("Live resources use this image").with_references(
-                users
-                    .into_iter()
-                    .map(|id| ("resourceId".to_owned(), id.to_string())),
-            ),
-        );
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "image_in_use",
+            "Live resources use this image",
+        )
+        .with_references(
+            users
+                .into_iter()
+                .map(|id| ("resourceId".to_owned(), id.to_string())),
+        ));
     }
     cleanup(&s.worker, id, false).await?;
     sqlx::query("DELETE FROM resource.images WHERE id=$1")

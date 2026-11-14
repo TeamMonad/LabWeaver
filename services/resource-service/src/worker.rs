@@ -60,10 +60,10 @@ impl Worker {
     }
     pub async fn native(&self, id: Uuid) -> Result<kube::core::DynamicObject, Error> {
         let resource = self.scoped_resource(id).await?;
-        let kind = if resource.kind == ResourceKind::Volume {
-            "PersistentVolumeClaim"
-        } else {
-            "StatefulSet"
+        let kind = match resource.kind {
+            ResourceKind::Volume => "PersistentVolumeClaim",
+            ResourceKind::Vm => "VirtualMachine",
+            _ => "StatefulSet",
         };
         let target = resource
             .references
@@ -289,6 +289,9 @@ impl Worker {
         Ok(())
     }
     async fn project(&self, update: controllers::ProjectionUpdate) -> Result<(), Error> {
+        if crate::vm::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
+            return crate::vm::project(self, &update).await;
+        }
         let expected = match update.resource.kind.as_str() {
             "StatefulSet" => "container",
             "PersistentVolumeClaim" => "volume",
@@ -367,10 +370,11 @@ impl Worker {
             client.provision_project(&objects[..1]).await?;
             namespaces.send_if_modified(|owned| owned.provisioned(resource.project_id));
             client.provision_project(&objects[1..]).await?;
-            if resource.kind == ResourceKind::Volume {
-                return self.create_volume(operation, id, request).await;
+            match resource.kind {
+                ResourceKind::Volume => return self.create_volume(operation, id, request).await,
+                ResourceKind::Vm => return crate::vm::create(self, operation, id).await,
+                _ => return self.create_container(operation, id, &client).await,
             }
-            return self.create_container(operation, id, &client).await;
         }
         if action == "delete" {
             return self.delete(operation, id, request).await;
@@ -382,6 +386,14 @@ impl Worker {
         }
         if ["fileWrite", "artifactPublish", "terminal", "pi"].contains(&action) {
             return crate::data::advance(self, operation, &resource, action, request).await;
+        }
+        if resource.kind == ResourceKind::Vm {
+            return match action {
+                "start" | "stop" => {
+                    crate::vm::run_state(self, operation, id, action == "start").await
+                }
+                _ => Err(Error::invalid("Unsupported VM operation action")),
+            };
         }
         let row =
             sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1")
@@ -492,7 +504,7 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
-    async fn save_refs(&self, id: Uuid, refs: &[ResourceRef]) -> Result<(), Error> {
+    pub(crate) async fn save_refs(&self, id: Uuid, refs: &[ResourceRef]) -> Result<(), Error> {
         sqlx::query("UPDATE resource.resource_locations SET refs=$2 WHERE resource_id=$1")
             .bind(id)
             .bind(serde_json::to_value(refs)?)
@@ -503,11 +515,20 @@ impl Worker {
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
-            let refs=sqlx::query("SELECT resource_id,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind='container'").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+            let refs=sqlx::query("SELECT resource_id,kind,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind IN ('container','vm')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
             for row in refs {
-                let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
-                if plan.mounts.iter().any(|m| m.resource_id == id) {
-                    return Err(Error::conflict("Volume is still bound to a container"));
+                let plan: Value = row.try_get("plan")?;
+                let bound = if row.try_get::<String, _>("kind")? == "vm" {
+                    let record: crate::vm::VmRecord = serde_json::from_value(plan)?;
+                    record.plan.bindings.claims.contains_key(&id)
+                } else {
+                    let plan: ContainerPlan = serde_json::from_value(plan)?;
+                    plan.mounts.iter().any(|m| m.resource_id == id)
+                };
+                if bound {
+                    return Err(Error::conflict(
+                        "Volume is still bound to a container or VM",
+                    ));
                 }
             }
         }
@@ -519,6 +540,12 @@ impl Worker {
                 .fetch_one(&self.store.pool)
                 .await?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        if resource.kind == ResourceKind::Vm {
+            if !crate::vm::delete(self, &resource, &mut refs).await? {
+                return Ok(());
+            }
+            return self.finish_delete(operation, id).await;
+        }
         if self
             .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
             .await?
@@ -575,6 +602,9 @@ impl Worker {
                 return Ok(());
             }
         }
+        self.finish_delete(operation, id).await
+    }
+    async fn finish_delete(&self, operation: Uuid, id: Uuid) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE resource.executions SET status=CASE WHEN status IN ('queued','running') THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status IN ('queued','running') THEN now() ELSE finished_at END,output_available=false WHERE resource_id=$1").bind(id).execute(&mut *tx).await?;
         sqlx::query(
@@ -610,6 +640,13 @@ impl Worker {
     }
     pub async fn target(&self, id: Uuid) -> Result<ExecutionTarget, Error> {
         let r = self.scoped_resource(id).await?;
+        if r.kind != ResourceKind::Container {
+            return Err(Error::new(
+                http::StatusCode::CONFLICT,
+                "execution_unsupported",
+                "Files, terminals and executions are available only in containers",
+            ));
+        }
         let ns = network::namespace_name(self.stage, r.project_id);
         let api: Api<Pod> = Api::namespaced(self.kube.clone(), &ns);
         let pod = api
@@ -1047,7 +1084,7 @@ impl Worker {
     /// Recompile CNPs of live containers whose policy changed since they were compiled.
     /// Resources whose CNP is not created yet are left to `create_container`.
     async fn recompile_egress(&self) -> Result<(), Error> {
-        let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='container' AND l.lifecycle IN ('creating','ready','stopped') AND l.egress_policy_revision<p.revision ORDER BY l.resource_id LIMIT 50")
+        let rows = sqlx::query("SELECT l.resource_id,l.kind,l.plan,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind IN ('container','vm','task') AND l.lifecycle IN ('creating','ready','stopped') AND l.egress_policy_revision<p.revision ORDER BY l.resource_id LIMIT 50")
             .bind(self.cluster_id)
             .bind(self.project_scope)
             .fetch_all(&self.store.pool)
@@ -1059,18 +1096,25 @@ impl Worker {
             if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
                 continue;
             }
-            let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
             let (definition, revision) = crate::egress::definition_row(&row)?;
-            let policy = network::sandbox_policy(
-                plan.stage,
-                plan.owner.project_id,
-                plan.resource_id,
-                &self.facts,
-                &self.endpoints,
-                &definition,
-                plan.profile.docker_mode != contracts::resource::DockerMode::None,
-            )?;
-            client.reapply_owned(&plan, policy).await?;
+            if row.try_get::<String, _>("kind")? == "container" {
+                let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+                let policy = network::sandbox_policy(
+                    plan.stage,
+                    plan.owner.project_id,
+                    plan.resource_id,
+                    &self.facts,
+                    &self.endpoints,
+                    &definition,
+                    plan.profile.docker_mode != contracts::resource::DockerMode::None,
+                )?;
+                client.reapply_owned(&plan, policy).await?;
+            } else {
+                let resource = self.scoped_resource(id).await?;
+                let context = crate::vm::context(self.stage, &resource);
+                let policy = crate::vm::policy(self, &context, &definition)?;
+                crate::vm::reapply_owned(self, &context, policy).await?;
+            }
             sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1 AND egress_policy_revision<$2")
                 .bind(id)
                 .bind(revision)
