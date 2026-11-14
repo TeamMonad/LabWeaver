@@ -30,16 +30,21 @@ profile labweaver-user-nested flags=(attach_disconnected,mediate_deleted) {
   deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
   # deny write to files not in /proc/<number>/** or /proc/sys/**
   deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
-  # deny /proc/sys except /proc/sys/k* (kernel) and /proc/sys/n* (only `net` on the workers).
-  # net sysctls are per network namespace and the kernel still requires CAP_NET_ADMIN in the
-  # user namespace owning the target netns: the Pod's own netns stays protected; only netns
-  # created inside the Pod userns (nested containers, e.g. ip_unprivileged_port_start) are writable.
-  deny @{PROC}/sys/[^kn]** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
   deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/kcore rwklx,
 
-  deny /sys/[^f]*/** wklx,
+  # Nested runc writes sysctls through a detached procfs mount (fsopen/fsmount); with
+  # attach_disconnected AppArmor mediates that path from "/", e.g. the audited denial
+  # /sys/net/ipv4/ip_unprivileged_port_start. Real sysfs has no top-level net, so only
+  # /sys/net/** is opened. net sysctls are per network namespace and the kernel still
+  # requires CAP_NET_ADMIN in the userns owning the target netns: the Pod's own netns stays
+  # protected; only netns created inside the Pod userns (nested containers) are writable.
+  deny /sys/[^fn]*/** wklx,
+  deny /sys/n[^e]*/** wklx,
+  deny /sys/ne[^t]*/** wklx,
+  deny /sys/net?*/** wklx,
   deny /sys/f[^s]*/** wklx,
   deny /sys/fs/[^c]*/** wklx,
   deny /sys/fs/c[^g]*/** wklx,
