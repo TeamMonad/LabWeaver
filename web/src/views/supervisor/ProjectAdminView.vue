@@ -57,6 +57,12 @@
           </ul>
         </div>
 
+        <div class="tabs" role="tablist" aria-label="项目设置">
+          <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'members' }" :aria-selected="detailTab === 'members'" @click="detailTab = 'members'">成员</button>
+          <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'limits' }" :aria-selected="detailTab === 'limits'" data-testid="project-tab-limits" @click="detailTab = 'limits'">配额</button>
+        </div>
+        <ProjectLimitsPanel v-if="detailTab === 'limits'" :project-id="selected.id" />
+        <template v-else>
         <h3>成员</h3>
         <form class="member-search" role="search" @submit.prevent="directory.load(searchText)">
           <input v-model.trim="searchText" class="text-input" placeholder="按用户名、姓名或邮箱搜索组织账号" aria-label="搜索组织账号" data-testid="member-search" />
@@ -109,6 +115,7 @@
           :diagnostic="members.outcome.diagnostic"
           :severity="members.outcome.kind === 'success' ? 'info' : 'error'"
         />
+        </template>
       </section>
     </div>
 
@@ -132,6 +139,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import ProjectLimitsPanel from '@/components/supervisor/ProjectLimitsPanel.vue'
 import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { shortId } from '@/utils/format'
 
@@ -148,6 +156,7 @@ const directory = useDirectoryUsers()
 const searchText = ref('')
 const newMemberRole = ref<ProjectRole>('viewer')
 const confirmDelete = ref(false)
+const detailTab = ref<'members' | 'limits'>('members')
 
 const memberColumns: DataTableColumn[] = [
   { key: 'subjectId', title: '用户标识' },
@@ -340,5 +349,26 @@ async function addMember(user: DirectoryUser) {
 .references {
   padding-left: var(--space-5);
   font: var(--md-sys-body-small);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.tab {
+  padding: var(--space-2) var(--space-4);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-title-small);
+  cursor: pointer;
+}
+
+.tab.active {
+  border-bottom-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-primary);
 }
 </style>
