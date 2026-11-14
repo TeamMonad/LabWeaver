@@ -1,19 +1,34 @@
 //! Sandbox scenario contracts shared by REST, MCP and the reference client.
 use crate::UtcTimestamp;
+use crate::resource::{ContainerProfile, DockerMode, GpuRequest, GpuShareMode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+/// Admin-managed runtime profile. Resource validates the image, capabilities,
+/// egress policy and GPU placement (`POST /internal/v1/container-profiles/validate`)
+/// before every new revision; Sandbox checks only shape and lifetime limits.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxProfile {
     pub name: String,
     pub revision: u64,
-    pub image_digest: String,
+    /// Ready catalog container image.
+    pub image_id: Uuid,
     pub cpu: String,
     pub memory: String,
-    pub disk_gi_b: u32,
-    pub runtime_class: String,
+    #[serde(rename = "diskGiB")]
+    pub disk_gib: u32,
+    #[serde(default)]
+    pub sudo: bool,
+    #[serde(default)]
+    pub docker_mode: DockerMode,
+    #[serde(default)]
+    pub gpu: Option<GpuRequest>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
     pub max_timeout_seconds: u32,
     pub idle_default_seconds: u32,
     pub idle_max_seconds: u32,
@@ -22,27 +37,48 @@ pub struct SandboxProfile {
     pub max_active_per_subject: u32,
     pub enabled: bool,
 }
+fn dns_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+/// Profile names may contain dots (`ubuntu-24.04`); same alphabet bounds as a DNS label.
+fn profile_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && value.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && value.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
 impl SandboxProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
-        let digest = self.image_digest.rsplit_once("@sha256:").map(|(_, d)| d);
-        if self.name.is_empty()
-            || self.name.len() > 63
-            || !self
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            || self.revision == 0
-            || !digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if !profile_name(&self.name) || self.revision == 0 {
             return Err(
-                "profile requires a DNS label name, nonzero revision and pinned image digest",
+                "profile requires a lowercase name ([a-z0-9.-], at most 63) and nonzero revision",
             );
         }
         if self.cpu.is_empty()
             || self.memory.is_empty()
-            || self.disk_gi_b == 0
-            || self.runtime_class != "labweaver-sandbox"
-            || self.max_timeout_seconds == 0
+            || self.disk_gib == 0
+            || !dns_label(&self.egress_policy)
+            || self.node_group.as_deref().is_some_and(|g| !dns_label(g))
+        {
+            return Err(
+                "profile requires cpu, memory, diskGiB, egressPolicy and a DNS label nodeGroup",
+            );
+        }
+        if self.gpu.is_some_and(|gpu| {
+            gpu.count == 0 || (gpu.mode == GpuShareMode::TimeSlice && gpu.count != 1)
+        }) {
+            return Err("gpu count must be positive and exactly 1 for time_slice");
+        }
+        if self.max_timeout_seconds == 0
             || self.max_timeout_seconds > 3600
             || self.idle_default_seconds == 0
             || self.idle_default_seconds > self.idle_max_seconds
@@ -50,12 +86,29 @@ impl SandboxProfile {
             || self.lifetime_default_seconds > self.lifetime_max_seconds
             || self.max_active_per_subject == 0
         {
-            return Err("profile limits or sandbox runtime are invalid");
+            return Err("profile time limits or concurrency are invalid");
         }
         Ok(())
     }
+    /// The Resource container profile this Sandbox profile creates.
+    #[must_use]
+    pub fn container_profile(&self) -> ContainerProfile {
+        ContainerProfile {
+            name: self.name.clone(),
+            image_id: self.image_id,
+            cpu: self.cpu.clone(),
+            memory: self.memory.clone(),
+            disk_gib: self.disk_gib,
+            sudo: self.sudo,
+            docker_mode: self.docker_mode,
+            gpu: self.gpu,
+            node_group: self.node_group.clone(),
+            egress_policy: self.egress_policy.clone(),
+            max_timeout_seconds: u64::from(self.max_timeout_seconds),
+        }
+    }
 }
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSandbox {
     pub external_session_id: String,
@@ -64,6 +117,81 @@ pub struct CreateSandbox {
     pub profile: String,
     pub idle_timeout_seconds: Option<u32>,
     pub max_lifetime_seconds: Option<u32>,
+    /// Plain environment, returned by reads.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Write-only: values are never returned, logged or stored in clear; reads expose `secretEnvNames`.
+    #[serde(default, skip_serializing)]
+    pub secret_env: BTreeMap<String, String>,
+}
+impl std::fmt::Debug for CreateSandbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSandbox")
+            .field("external_session_id", &self.external_session_id)
+            .field("project_id", &self.project_id)
+            .field("profile", &self.profile)
+            .field("env", &self.env)
+            .field(
+                "secret_env_names",
+                &self.secret_env.keys().collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+/// Combined `env` + `secretEnv` value budget (M3.4).
+pub const ENV_VALUE_BUDGET: usize = 64 * 1024;
+/// M3.4 name rule; runtime-owned names are reserved.
+#[must_use]
+pub fn valid_env_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && !name.starts_with("LW_")
+        && !name.starts_with("LABWEAVER_")
+        && !name.starts_with("LD_")
+        && !["PATH", "HOME", "USER"].contains(&name)
+}
+/// Why `env`/`secretEnv` were rejected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnvError {
+    /// A reserved or malformed name, or values over 64 KiB (HTTP 400).
+    Invalid(&'static str),
+    /// A name present in both maps (HTTP 422).
+    Duplicate,
+}
+impl CreateSandbox {
+    pub fn validate_env(&self) -> Result<(), EnvError> {
+        if !self
+            .env
+            .keys()
+            .chain(self.secret_env.keys())
+            .all(|name| valid_env_name(name))
+        {
+            return Err(EnvError::Invalid("reserved or invalid env/secretEnv name"));
+        }
+        if self
+            .secret_env
+            .keys()
+            .any(|name| self.env.contains_key(name))
+        {
+            return Err(EnvError::Duplicate);
+        }
+        if self
+            .env
+            .values()
+            .chain(self.secret_env.values())
+            .map(String::len)
+            .sum::<usize>()
+            > ENV_VALUE_BUDGET
+        {
+            return Err(EnvError::Invalid("environment values exceed 64 KiB"));
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -101,6 +229,9 @@ pub struct Sandbox {
     pub max_expires_at: UtcTimestamp,
     pub created_at: UtcTimestamp,
     pub failure: Option<serde_json::Value>,
+    pub env: BTreeMap<String, String>,
+    /// Names of the write-only secret variables; values are never returned.
+    pub secret_env_names: Vec<String>,
 }
 /// Filters are intersected with current permissions on every keyset page.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
@@ -174,4 +305,48 @@ pub struct SandboxExecution {
     pub stdout: crate::resource::OutputPreview,
     pub stderr: crate::resource::OutputPreview,
     pub output_available: bool,
+}
+
+/// Usage grouping. Consumer-scoped `GET /api/v1/sandbox-usage` accepts only `subject` and `project`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxUsageGroup {
+    Consumer,
+    Project,
+    Subject,
+    Profile,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageFormat {
+    #[default]
+    Json,
+    Csv,
+}
+/// `[from, to)` window, at most 366 days. Only admin usage accepts `format=csv`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxUsageQuery {
+    pub from: UtcTimestamp,
+    pub to: UtcTimestamp,
+    pub group_by: SandboxUsageGroup,
+    #[serde(default)]
+    pub format: UsageFormat,
+}
+/// `sessionSeconds` counts only the overlap of each session's lifetime with the window.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxUsageRow {
+    pub key: String,
+    pub sessions: u64,
+    pub executions: u64,
+    pub session_seconds: u64,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxUsageReport {
+    pub from: UtcTimestamp,
+    pub to: UtcTimestamp,
+    pub group_by: SandboxUsageGroup,
+    pub items: Vec<SandboxUsageRow>,
 }

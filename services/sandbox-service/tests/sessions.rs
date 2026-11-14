@@ -4,7 +4,12 @@ mod support;
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
 use contracts::sandbox::{CreateSandbox, SandboxProfile};
 use http::{HeaderMap, HeaderValue};
-use sandbox_service::{profiles::Profiles, store::Store, upstream::Actor};
+use sandbox_service::{
+    profiles::{BuiltinProfile, Profiles},
+    secrets::SecretKeys,
+    store::Store,
+    upstream::Actor,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -47,15 +52,34 @@ async fn project(pool: &PgPool) -> TestResult<Uuid> {
     sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'sandbox-transaction-case',$1)").bind(id).execute(pool).await?;
     Ok(id)
 }
+fn keys() -> SecretKeys {
+    // Test-only keys: 32 bytes of 0x07 (AEAD) and 0x09 (HMAC), base64url.
+    SecretKeys::load(
+        "v1:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+        "v1".into(),
+        "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+    )
+    .unwrap_or_else(|_| unreachable!("valid test keys"))
+}
+fn store(pool: &PgPool) -> Store {
+    Store {
+        pool: pool.clone(),
+        secrets: keys(),
+    }
+}
 fn profile() -> SandboxProfile {
     SandboxProfile {
-        name: "python-data".into(),
+        name: "ubuntu-24.04".into(),
         revision: 1,
-        image_digest: format!("registry.invalid/python-data@sha256:{}", "a".repeat(64)),
+        image_id: Uuid::now_v7(),
         cpu: "1".into(),
         memory: "2Gi".into(),
-        disk_gi_b: 5,
-        runtime_class: "labweaver-sandbox".into(),
+        disk_gib: 5,
+        sudo: true,
+        docker_mode: contracts::resource::DockerMode::None,
+        gpu: None,
+        node_group: None,
+        egress_policy: "public-web".into(),
         max_timeout_seconds: 3600,
         idle_default_seconds: 1800,
         idle_max_seconds: 7200,
@@ -92,7 +116,7 @@ async fn create(
 async fn binding_reuse_mismatch_deleting_generation_and_old_key() -> TestResult {
     support::run(|pool|async move{
         let (caller,headers)=caller().await?;let actor=Actor::from_caller(&caller,None,&headers)?;
-        let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=Store{pool:pool.clone()};let profile=profile();
+        let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=store(&pool);let profile=profile();
         let first=create(&store,&actor,project,cluster,"first","same",&profile).await?;
         let again=create(&store,&actor,project,cluster,"first","same",&profile).await?;assert_eq!(first.body,again.body);
         let reused=create(&store,&actor,project,cluster,"reuse","same",&profile).await?;assert_eq!(first.body["sandboxId"],reused.body["sandboxId"]);
@@ -116,7 +140,7 @@ async fn ten_concurrent_creates_have_one_generation_and_resource_intent() -> Tes
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
         let cluster = Uuid::now_v7();
-        let store = Store { pool: pool.clone() };
+        let store = store(&pool);
         let profile = profile();
         let requests = (0..10).map(|_| {
             create(
@@ -156,7 +180,7 @@ async fn ten_concurrent_creates_have_one_generation_and_resource_intent() -> Tes
 #[tokio::test]
 async fn creating_execution_cancel_never_dispatches_and_delete_has_reason() -> TestResult {
     support::run(|pool|async move{
-        let (caller,headers)=caller().await?;let actor=Actor::from_caller(&caller,None,&headers)?;let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=Store{pool:pool.clone()};
+        let (caller,headers)=caller().await?;let actor=Actor::from_caller(&caller,None,&headers)?;let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=store(&pool);
         let created=create(&store,&actor,project,cluster,"create","queue",&profile()).await?;let id=serde_json::from_value(created.body["sandboxId"].clone())?;
         let command=json!({"argv":["bash","-lc","echo must-not-run"],"cwd":"/workspace","timeoutSeconds":120});
         let accepted=store.mutate(&actor,id,"execute","executeSandbox",&command).await?;assert_eq!(accepted.body["state"],"queued");
@@ -185,6 +209,7 @@ async fn immutable_profiles_and_renew_never_extend_max_lifetime() -> TestResult 
                 None,
                 None,
                 &serde_json::to_value(&profile)?,
+                async |_: &SandboxProfile| Ok(()),
             )
             .await?;
         let mut changed = profile.clone();
@@ -196,9 +221,10 @@ async fn immutable_profiles_and_renew_never_extend_max_lifetime() -> TestResult 
                 &actor.issuer,
                 &actor.client_id,
                 "profile-update",
-                Some("python-data"),
+                Some("ubuntu-24.04"),
                 Some(1),
                 &serde_json::to_value(&changed)?,
+                async |_: &SandboxProfile| Ok(()),
             )
             .await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sandbox.profile_versions")
@@ -211,7 +237,7 @@ async fn immutable_profiles_and_renew_never_extend_max_lifetime() -> TestResult 
                 .await;
         assert!(immutable.is_err());
         let project = project(&pool).await?;
-        let store = Store { pool: pool.clone() };
+        let store = store(&pool);
         let created = create(
             &store,
             &actor,
@@ -291,7 +317,7 @@ async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResu
             .first()
             .ok_or("consumer tenant missing")?;
         headers.insert(auth::caller::TENANT, HeaderValue::from_str(tenant)?);
-        let store = Store { pool: pool.clone() };
+        let store = store(&pool);
         let profile = profile();
         let cluster = consumer.settings.default_cluster_id;
         for subject in ["subject-a", "subject-b"] {
@@ -311,7 +337,7 @@ async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResu
         headers.insert(auth::caller::SUBJECT, HeaderValue::from_static("subject-c"));
         let actor = Actor::from_caller(&caller, Some(consumer.clone()), &headers)?;
         let project = project(&pool).await?;
-        let body = json!({"externalSessionId":"same-external","profile":"python-data"});
+        let body = json!({"externalSessionId":"same-external","profile":"ubuntu-24.04"});
         let error = store
             .create(
                 &actor,
@@ -348,7 +374,7 @@ async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
         let (admin, h) = caller_from("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
         let admin = Actor::from_caller(&admin, None, &h)?;
         assert!(admin.admin);
-        let store = Store { pool: pool.clone() };
+        let store = store(&pool);
         let pa = project(&pool).await?;
         let pb = project(&pool).await?;
         let cluster = Uuid::now_v7();
@@ -407,6 +433,75 @@ async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
         let page = store.list(&admin, &[pa, pb], &q).await?;
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].sandbox_id, id);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult {
+    support::run(|pool| async move {
+        let profiles = Profiles { pool: pool.clone() };
+        let builtin: BuiltinProfile = serde_json::from_value(json!({
+            "name":"ubuntu-24.04","builtinImage":"ubuntu-24.04","cpu":"1","memory":"2Gi","diskGiB":5,
+            "sudo":true,"dockerMode":"none","egressPolicy":"public-web","maxTimeoutSeconds":3600,
+            "idleDefaultSeconds":1800,"idleMaxSeconds":7200,"lifetimeDefaultSeconds":14400,
+            "lifetimeMaxSeconds":86400,"maxActivePerSubject":2
+        }))?;
+        let first = builtin.profile(Uuid::now_v7());
+        assert!(profiles.seed(&first).await?);
+        // A second replica or restart, even with a different resolved image, inserts nothing.
+        assert!(!profiles.seed(&builtin.profile(Uuid::now_v7())).await?);
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let mut changed = first.clone();
+        changed.idle_default_seconds = 60;
+        profiles
+            .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "admin-edit",
+                Some("ubuntu-24.04"), Some(1), &serde_json::to_value(&changed)?, async |_: &SandboxProfile| Ok(()))
+            .await?;
+        assert!(!profiles.seed(&first).await?);
+        let current = profiles.get("ubuntu-24.04").await?;
+        assert_eq!((current.revision, current.idle_default_seconds, current.image_id), (2, 60, first.image_id));
+        assert!(sandbox_service::profiles::pending(std::slice::from_ref(&builtin), &profiles.names().await?).is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let project = project(&pool).await?;
+        let cluster = Uuid::now_v7();
+        let store = store(&pool);
+        let profile = profile();
+        let body = json!({"externalSessionId":"secret","projectId":project,"clusterId":cluster,"profile":profile.name,"env":{"A":"1"},"secretEnv":{"TOKEN":"s3cr3t"}});
+        let request: CreateSandbox = serde_json::from_value(body.clone())?;
+        let created = store.create(&actor, "secret", &body, &request, project, project, cluster, &profile).await?;
+        let replay = store.create(&actor, "secret", &body, &request, project, project, cluster, &profile).await?;
+        assert_eq!(created.body, replay.body);
+        assert_eq!(created.body["env"], json!({"A":"1"}));
+        assert_eq!(created.body["secretEnvNames"], json!(["TOKEN"]));
+        let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
+        let operation = store.operation(serde_json::from_value(created.body["operationId"].clone())?).await?;
+        assert_eq!(operation["intent"]["create"]["spec"]["env"], json!({"A":"1"}));
+        let session: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sandbox.sessions s WHERE id=$1").bind(id).fetch_one(&pool).await?;
+        let receipts: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(r) FROM sandbox.mutation_receipts r WHERE object_id=$1").bind(id).fetch_all(&pool).await?;
+        for text in [created.body.to_string(), operation.to_string(), session.to_string(), serde_json::to_string(&receipts)?] {
+            assert!(!text.contains("s3cr3t"), "secret leaked: {text}");
+        }
+        let sealed: Vec<u8> = sqlx::query_scalar("SELECT payload FROM sandbox.secret_env WHERE sandbox_id=$1").bind(id).fetch_one(&pool).await?;
+        assert!(!String::from_utf8_lossy(&sealed).contains("s3cr3t"));
+        // Same key with a different secret value is a different request.
+        let changed = json!({"externalSessionId":"secret","projectId":project,"clusterId":cluster,"profile":profile.name,"env":{"A":"1"},"secretEnv":{"TOKEN":"other"}});
+        let error = store.create(&actor, "secret", &changed, &serde_json::from_value(changed.clone())?, project, project, cluster, &profile).await.err().ok_or("expected idempotency conflict")?;
+        assert_eq!(error.code, "idempotency_conflict");
+        // A new key reusing the binding with a different secret value conflicts with the live sandbox.
+        let error = store.create(&actor, "secret-2", &changed, &serde_json::from_value(changed.clone())?, project, project, cluster, &profile).await.err().ok_or("expected binding conflict")?;
+        assert_eq!(error.status, http::StatusCode::CONFLICT);
         Ok(())
     })
     .await

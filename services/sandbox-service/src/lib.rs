@@ -4,8 +4,10 @@ pub mod api;
 mod lifecycle;
 pub mod mcp;
 pub mod profiles;
+pub mod secrets;
 pub mod store;
 pub mod upstream;
+pub mod usage;
 pub mod worker;
 
 use axum::{
@@ -111,23 +113,16 @@ impl From<resource_client::Error> for Error {
         )
     }
 }
+/// Relays any registered platform diagnostic (e.g. Resource's `image_capability_missing`,
+/// `capability_unavailable`, `egress_unavailable`) unchanged; anything else is an upstream fault.
 pub(crate) fn known_code(code: Option<&str>) -> &'static str {
-    match code {
-        Some("unauthenticated") => "unauthenticated",
-        Some("forbidden") => "forbidden",
-        Some("not_found") => "not_found",
-        Some("conflict") => "conflict",
-        Some("idempotency_conflict") => "idempotency_conflict",
-        Some("invalid_argument") => "invalid_argument",
-        Some("quota_exceeded") => "quota_exceeded",
-        Some("insufficient_credits") => "insufficient_credits",
-        Some("rate_missing") => "rate_missing",
-        Some("capability_unavailable") => "capability_unavailable",
-        Some("path_outside_workspace") => "path_outside_workspace",
-        Some("output_limit_exceeded") => "output_limit_exceeded",
-        Some("resource_creation_failed") => "resource_creation_failed",
-        _ => "cluster_unavailable",
-    }
+    code.and_then(|code| {
+        contracts::diagnostic::PLATFORM_DIAGNOSTICS
+            .iter()
+            .copied()
+            .find(|known| *known == code)
+    })
+    .unwrap_or("cluster_unavailable")
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {

@@ -4,6 +4,7 @@ use crate::{
     platform_catalog::register,
     sandbox::{
         CreateSandbox, RenewSandbox, Sandbox, SandboxExecution, SandboxOperation, SandboxProfile,
+        SandboxUsageGroup, SandboxUsageReport, UsageFormat,
     },
 };
 use serde_json::{Value, json};
@@ -19,6 +20,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register::<AcceptedOperation>(document, "AcceptedOperation")?;
     register::<SandboxExecution>(document, "SandboxExecution")?;
     register::<Page<SandboxExecution>>(document, "SandboxExecutionPage")?;
+    register::<SandboxUsageReport>(document, "SandboxUsageReport")?;
+    register::<SandboxUsageGroup>(document, "SandboxUsageGroup")?;
+    register::<UsageFormat>(document, "UsageFormat")?;
     if internal {
         return Ok(());
     }
@@ -154,7 +158,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if id == "createSandbox" {
             parameters.push(json!({"name":"waitSeconds","in":"query","required":false,"schema":{"type":"integer","minimum":0,"maximum":60,"default":0}}));
         }
-        let mut operation = json!({"operationId":id,"tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":parameters,"responses":{status.to_string():{"description":"Authoritative Sandbox state","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{result}")}}}},"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
+        let mut operation = json!({"operationId":id,"tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":parameters,"responses":{status.to_string():{"description":"Authoritative Sandbox state","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{result}")}}}},"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"422":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
         if let Some(body) = body {
             operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{body}")}}}});
         }
@@ -162,6 +166,22 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             document["paths"][path] = json!({});
         }
         document["paths"][path][method] = operation;
+    }
+    for (id, path, admin) in [
+        ("getAdminSandboxUsage", "/api/v1/admin/sandbox-usage", true),
+        ("getSandboxUsage", "/api/v1/sandbox-usage", false),
+    ] {
+        let mut parameters = vec![
+            json!({"name":"from","in":"query","required":true,"schema":{"type":"string","format":"date-time"}}),
+            json!({"name":"to","in":"query","required":true,"schema":{"type":"string","format":"date-time"},"description":"Exclusive; window at most 366 days."}),
+            json!({"name":"groupBy","in":"query","required":true,"schema":{"$ref":"#/components/schemas/SandboxUsageGroup"},"description":if admin {"consumer, project, subject or profile."} else {"subject or project; only the calling consumer's sessions are counted."}}),
+        ];
+        let mut content = json!({"application/json":{"schema":{"$ref":"#/components/schemas/SandboxUsageReport"}}});
+        if admin {
+            parameters.push(json!({"name":"format","in":"query","required":false,"schema":{"$ref":"#/components/schemas/UsageFormat"}}));
+            content["text/csv"] = json!({"schema":{"type":"string"}});
+        }
+        document["paths"][path] = json!({"get":{"operationId":id,"tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":parameters,"description":"sessionSeconds counts only each session's overlap with [from, to); executions are those created in the window.","responses":{"200":{"description":"Sandbox usage","content":content},"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}}});
     }
     for (suffix, method, id) in [
         ("executions", "get", "listSandboxExecutions"),

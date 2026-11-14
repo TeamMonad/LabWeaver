@@ -4692,8 +4692,10 @@ version = "0.1.0"
 dependencies = [
  "auth",
  "axum 0.8.9",
+ "base64 0.22.1",
  "contracts",
  "futures-util",
+ "hmac 0.12.1",
  "http 1.4.2",
  "hyper-util",
  "persistence",
@@ -4706,6 +4708,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "sqlx",
  "telemetry",
  "thiserror 2.0.18",

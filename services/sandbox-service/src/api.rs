@@ -42,6 +42,8 @@ pub struct ApiState {
     pub resource_services: BTreeSet<String>,
     pub supervisor: Upstream,
     pub resource: ResourceClient,
+    /// Service-only calls to Resource internal routes (profile validation, builtin images).
+    pub resource_internal: Upstream,
     pub default_cluster_id: Uuid,
     pub issuer: String,
     pub public_base: url::Url,
@@ -98,6 +100,8 @@ fn rest_routes(state: Arc<ApiState>) -> Router<Arc<ApiState>> {
         .route("/api/v1/sandboxes/{id}/terminals", post(proxy))
         .route("/api/v1/artifacts/{artifactId}", get(proxy))
         .route("/api/v1/artifacts/{artifactId}/download", get(proxy))
+        .route("/api/v1/sandbox-usage", get(crate::usage::member))
+        .route("/api/v1/admin/sandbox-usage", get(crate::usage::admin))
         .route_layer(middleware::from_fn_with_state(state, authenticate))
 }
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -319,6 +323,9 @@ async fn create_profile(
                 None,
                 None,
                 &body,
+                async |profile| {
+                    crate::profiles::validate_with_resource(&s.resource_internal, profile).await
+                },
             )
             .await?,
     )
@@ -349,6 +356,9 @@ async fn update_profile(
                 Some(&name),
                 Some(revision),
                 &body,
+                async |profile| {
+                    crate::profiles::validate_with_resource(&s.resource_internal, profile).await
+                },
             )
             .await?,
     )
