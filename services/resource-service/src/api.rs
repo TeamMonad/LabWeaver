@@ -171,6 +171,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
             axum::routing::patch(crate::nodes::admin_update),
         )
         .route("/api/v1/node-groups", get(crate::nodes::groups))
+        .route("/api/v1/admin/queues", get(crate::queues::admin_list))
+        .route(
+            "/api/v1/admin/queues/{nodeGroup}",
+            axum::routing::put(crate::queues::admin_put),
+        )
         .route(
             "/api/v1/admin/project-limits/{projectId}",
             get(crate::limits::admin_get).put(crate::limits::admin_put),

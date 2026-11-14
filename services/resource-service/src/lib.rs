@@ -20,6 +20,7 @@ pub mod limits;
 pub mod network;
 pub mod nodes;
 pub mod profile;
+pub mod queues;
 pub mod secret;
 pub mod settings;
 pub mod storage;

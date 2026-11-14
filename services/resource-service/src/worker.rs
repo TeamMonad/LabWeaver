@@ -1098,6 +1098,12 @@ impl Worker {
                 diagnostic_code = e.code
             );
         }
+        if let Err(e) = crate::queues::converge(self).await {
+            tracing::error!(
+                event = "resource.queue.converge.failed",
+                diagnostic_code = e.code
+            );
+        }
         if let Err(e) = crate::tasks::tick(self).await {
             tracing::error!(
                 event = "resource.task.tick.failed",

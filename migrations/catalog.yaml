@@ -48,6 +48,9 @@ domains:
       - id: 11
         file: resource/0011_tunnels.sql
         sha256: ac7f0b9bfc3c7b47f087d707c8cb6df31b4f1bb83dd593763223df7fdbb1698e
+      - id: 12
+        file: resource/0012_queue_quotas.sql
+        sha256: 7985e83c8972a2b9a825c1b472d3032a4d50da2791052dcad6bc04da8fac9814
   - name: sandbox
     migrations:
       - id: 1

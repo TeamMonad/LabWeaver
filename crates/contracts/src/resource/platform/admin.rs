@@ -433,3 +433,53 @@ pub struct PutProjectLimits {
     pub vm_count: u32,
     pub privileged_containers: bool,
 }
+/// Nominal quota of one node group's flavor in the stage `ClusterQueue`.
+/// `ephemeralStorage` is covered because project `LimitRange` defaults give
+/// every container an ephemeral-storage request.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueQuota {
+    pub node_group: String,
+    pub cpu: String,
+    pub memory: String,
+    pub ephemeral_storage: String,
+    pub gpu: u32,
+    pub gpu_shared: u32,
+    pub revision: u64,
+    /// `true` once the worker applied this revision to the `ClusterQueue`.
+    pub applied: bool,
+}
+/// `If-Match: 0` adds a new node group; otherwise the current revision.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PutQueueQuota {
+    pub cpu: String,
+    pub memory: String,
+    pub ephemeral_storage: String,
+    pub gpu: u32,
+    pub gpu_shared: u32,
+}
+/// Admitted usage of one flavor (`resource name -> quantity`), from Kueue status.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueFlavorUsage {
+    pub node_group: String,
+    pub usage: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueWorkload {
+    pub resource_id: Uuid,
+    pub project_id: Uuid,
+    pub phase: Option<String>,
+    pub reason: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueOverview {
+    pub cluster_queue: String,
+    pub quotas: Vec<QueueQuota>,
+    /// `None` when the `ClusterQueue` status could not be read.
+    pub usage: Option<Vec<QueueFlavorUsage>>,
+    pub workloads: Vec<QueueWorkload>,
+}
