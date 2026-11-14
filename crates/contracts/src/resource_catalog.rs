@@ -597,6 +597,17 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!(
+        "validateContainerProfile",
+        "post",
+        "/internal/v1/container-profiles/validate",
+        Some("ContainerProfile"),
+        "ContainerProfile",
+        204,
+        false,
+        false,
+        true
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -647,6 +658,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("NodeGroupList", crate::resource::NodeGroupList);
     schema!("ProjectLimits", crate::resource::ProjectLimits);
     schema!("PutProjectLimits", crate::resource::PutProjectLimits);
+    schema!("ContainerProfile", crate::resource::ContainerProfile);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
@@ -748,7 +760,12 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response = json!({"description":"Fresh authenticated five-minute presign; followed object is binary","headers":{"Location":{"schema":{"type":"string","format":"uri"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
         if route.status == 204 || route.status == 101 {
-            response = json!({"description": if route.method == "delete" {"Deleted"} else {"Authorized connection"}});
+            let description = match (route.method, route.id) {
+                ("delete", _) => "Deleted",
+                (_, "validateContainerProfile") => "Profile is valid",
+                _ => "Authorized connection",
+            };
+            response = json!({"description": description});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
         if route.id == "downloadArtifact" {

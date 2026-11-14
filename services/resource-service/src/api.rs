@@ -154,6 +154,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/api/v1/project-limits/{projectId}",
             get(crate::limits::member_get),
         )
+        .route(
+            "/internal/v1/container-profiles/validate",
+            post(crate::profile::validate_internal),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),

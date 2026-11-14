@@ -366,6 +366,24 @@ pub async fn authorize(
     ))
 }
 
+/// Internal: scenario services validate a global profile (no project) with the
+/// same catalog, policy, `RuntimeClass` and placement checks as resource creation.
+pub async fn validate_internal(
+    axum::extract::State(s): axum::extract::State<std::sync::Arc<crate::api::ApiState>>,
+    axum::Extension(a): axum::Extension<crate::identity::Actor>,
+    crate::api::MutationJson { typed: profile, .. }: crate::api::MutationJson<ContainerProfile>,
+) -> Result<StatusCode, Error> {
+    let scenario = a
+        .service
+        .as_ref()
+        .is_some_and(|client| s.identity.scenarios.contains_key(client));
+    if !scenario {
+        return Err(Error::forbidden());
+    }
+    authorize(&s.store.pool, &s.worker.kube, &s.platform, &profile, None).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
