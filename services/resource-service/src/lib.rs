@@ -6,6 +6,7 @@ pub mod billing;
 pub mod catalog;
 pub mod catalog_import;
 pub mod clusters;
+pub mod console;
 pub mod container;
 pub mod controllers;
 pub mod data;

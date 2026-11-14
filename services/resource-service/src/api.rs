@@ -102,6 +102,30 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/terminals/{terminalId}/authorize",
             post(data::terminal_authorize),
         )
+        .route(
+            "/api/v1/resources/{id}/consoles",
+            post(crate::console::create_console),
+        )
+        .route(
+            "/internal/v1/consoles/{consoleId}/authorize",
+            post(crate::console::console_authorize),
+        )
+        .route(
+            "/internal/v1/consoles/{consoleId}/stream",
+            get(crate::console::console_stream),
+        )
+        .route(
+            "/api/v1/resources/{id}/tunnels",
+            post(crate::console::create_tunnel),
+        )
+        .route(
+            "/internal/v1/tunnels/{tunnelId}/authorize",
+            post(crate::console::tunnel_authorize),
+        )
+        .route(
+            "/internal/v1/tunnels/{tunnelId}/stream",
+            get(crate::console::tunnel_stream),
+        )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
         .route(
             "/api/v1/egress-policies",

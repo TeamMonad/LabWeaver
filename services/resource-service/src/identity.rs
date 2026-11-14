@@ -314,6 +314,7 @@ impl Identity {
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
     }
+    /// Viewers read; owners and editors also mutate and operate (terminals, consoles, tunnels).
     pub async fn authorize(
         &self,
         actor: &Actor,
@@ -348,9 +349,7 @@ impl Identity {
                 &format!("/api/v1/projects/{project}/members/{subject}?issuer={issuer}"),
             )
             .await?;
-        if write && member.role == ProjectRole::Viewer {
-            return Err(Error::forbidden());
-        }
+        member_permits(member.role, write)?;
         Ok((visible.billing_project_id.as_uuid(), None))
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
@@ -433,6 +432,13 @@ impl Identity {
         }
         Ok(())
     }
+}
+/// Project-role gate shared by every authorization: viewers never get write/operate access.
+pub fn member_permits(role: ProjectRole, write: bool) -> Result<(), Error> {
+    if write && role == ProjectRole::Viewer {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 /// Scenario intents never hold clear secrets (they store their own HMACs), so
 /// continuation matching pins `spec.secretEnv` names and ignores the values.

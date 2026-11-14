@@ -16,11 +16,13 @@ contracts = { path = "../../crates/contracts" }
 futures-util.workspace = true
 http.workspace = true
 hmac = "0.12.1"
+hyper.workspace = true
 hyper-util.workspace = true
 k8s-openapi = { version = "=0.24.0", features = ["v1_31"] }
 kube = { version = "=0.99.0", default-features = false, features = ["client", "rustls-tls", "runtime", "ws", "config"] }
 persistence = { path = "../../crates/persistence" }
 reqwest.workspace = true
+rand.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
@@ -35,6 +37,7 @@ thiserror.workspace = true
 time = { workspace = true, features = ["serde-well-known"] }
 tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
+tokio-tungstenite = { version = "=0.26.2", default-features = false, features = ["handshake"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -51,7 +54,6 @@ workspace = true
 tower.workspace = true
 supervisor-service = { path = "../supervisor-service" }
 rcgen.workspace = true
-rand.workspace = true
 
 [[test]]
 name = "billing_postgres"

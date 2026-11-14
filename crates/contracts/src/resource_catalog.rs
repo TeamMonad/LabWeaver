@@ -367,6 +367,83 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false
     ),
     route!(
+        "createResourceConsole",
+        "post",
+        "/api/v1/resources/{id}/consoles",
+        Some("CreateConsole"),
+        "Console",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "authorizeResourceConsole",
+        "post",
+        "/internal/v1/consoles/{consoleId}/authorize",
+        None,
+        "Console",
+        204,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "attachResourceConsole",
+        "get",
+        "/internal/v1/consoles/{consoleId}/stream",
+        None,
+        "Console",
+        101,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "connectConsole",
+        "post",
+        "/api/v1/consoles/{consoleId}/connect",
+        None,
+        "TerminalHandoff",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createResourceTunnel",
+        "post",
+        "/api/v1/resources/{id}/tunnels",
+        Some("CreateTunnel"),
+        "Tunnel",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "authorizeResourceTunnel",
+        "post",
+        "/internal/v1/tunnels/{tunnelId}/authorize",
+        None,
+        "Tunnel",
+        204,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "attachResourceTunnel",
+        "get",
+        "/internal/v1/tunnels/{tunnelId}/stream",
+        None,
+        "Tunnel",
+        101,
+        false,
+        false,
+        true
+    ),
+    route!(
         "listEgressPolicySummaries",
         "get",
         "/api/v1/egress-policies",
@@ -638,6 +715,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("CreateTerminal", CreateTerminal);
     schema!("Terminal", Terminal);
     schema!("TerminalHandoff", TerminalHandoff);
+    schema!("CreateConsole", crate::resource::CreateConsole);
+    schema!("Console", crate::resource::Console);
+    schema!("CreateTunnel", crate::resource::CreateTunnel);
+    schema!("Tunnel", crate::resource::Tunnel);
     schema!("ResourceMetrics", ResourceMetrics);
     schema!("ContainerResourceSpec", ContainerResourceSpec);
     schema!("EgressPolicy", EgressPolicy);
