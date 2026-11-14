@@ -13,15 +13,33 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { login, logout, accessToken } from './oauth.js';
 
 type Json = Record<string, unknown>;
-const input = process.argv.slice(2); const words: string[] = []; const flags = new Map<string, string>(); let argv: string[] = [];
+// Flags that may repeat; every other flag takes exactly one value.
+const REPEATABLE: Record<string, true> = { env: true, 'secret-env': true, input: true, 'output-path': true, interface: true, 'ssh-key-file': true };
+const input = process.argv.slice(2); const words: string[] = []; const flags = new Map<string, string>(); const lists = new Map<string, string[]>(); let argv: string[] = [];
 for (let n = 0; n < input.length; n++) {
   const value = input[n];
   if (value === '--') { argv = input.slice(n + 1); break; }
-  if (value.startsWith('--')) { const key = value.slice(2); if (key === 'wait') flags.set(key, 'true'); else { const next = input[++n]; if (next === undefined || next.startsWith('--')) throw new Error(`--${key} requires a value`); flags.set(key, next); } }
+  if (value.startsWith('--')) {
+    const key = value.slice(2);
+    if (key === 'wait' || key === 'start' || key === 'gpu-passthrough') { flags.set(key, 'true'); continue; }
+    const next = input[++n]; if (next === undefined || next.startsWith('--')) throw new Error(`--${key} requires a value`);
+    if (REPEATABLE[key]) lists.set(key, [...(lists.get(key) ?? []), next]); else flags.set(key, next);
+  }
   else words.push(value);
 }
 function required(name: string, value: string | undefined): string { if (!value) throw new Error(`${name} is required`); return value; }
 function duration(name: string): number | undefined { const value = flags.get(name); if (value === undefined) return undefined; const result = Number(value); if (!Number.isInteger(result) || result < 1) throw new Error(`--${name} must be a positive integer`); return result; }
+function pair(flag: string, value: string): [string, string] { const at = value.indexOf('='); if (at < 1) throw new Error(`--${flag} expects NAME=VALUE`); return [value.slice(0, at), value.slice(at + 1)]; }
+// --secret-env NAME=@FILE only: secret values never appear in argv, shell history or process listings.
+async function secretEnv(): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  for (const value of lists.get('secret-env') ?? []) {
+    const [name, source] = pair('secret-env', value);
+    if (!source.startsWith('@') || source.length < 2) throw new Error('--secret-env expects NAME=@FILE; literal secret values are refused');
+    result[name] = (await readFile(source.slice(1), 'utf8')).replace(/\r?\n$/, '');
+  }
+  return result;
+}
 const base = process.env.LABWEAVER_BASE_URL;
 async function request(method: 'get' | 'post' | 'delete' | 'put', url: string, body?: unknown, query?: Json, headers?: Record<string, string>): Promise<unknown> {
   const authorization = headers?.Authorization ?? `Bearer ${await accessToken()}`;
@@ -111,6 +129,27 @@ async function waitSandbox(value: Json): Promise<Json> {
   while (value.status === 'creating' && Date.now() < end) { await delay(1000); value = await request('get', String(value.statusUrl)) as Json; }
   return value;
 }
+// Polls an accepted operation's statusUrl until it is terminal or --wait-timeout elapses.
+async function waitOperation(operation: Json): Promise<Json> {
+  if (!flags.has('wait')) return operation;
+  const end = Date.now() + (duration('wait-timeout') || 600) * 1000; let status: Json = operation;
+  while (Date.now() < end) { status = await request('get', String(operation.statusUrl)) as Json; if (['succeeded', 'failed', 'cancelled'].includes(String(status.status))) return status; await delay(1000); }
+  return status;
+}
+// --cluster, or the only cluster the caller can see.
+async function cluster(): Promise<string> {
+  const explicit = flags.get('cluster'); if (explicit) return explicit;
+  const page = await request('get', '/api/v1/clusters') as { items?: { id?: string }[] };
+  if (page.items?.length !== 1 || !page.items[0].id) throw new Error('--cluster is required when more than one cluster is visible');
+  return page.items[0].id;
+}
+// Project-owned Resource creation (VM, Task); --spec FILE supplies the full native spec instead of flags.
+async function createResource(kind: 'vm' | 'task', spec: () => Json): Promise<Json> {
+  const project = required('--project', flags.get('project'));
+  const specFile = flags.get('spec');
+  const body = { projectId: project, clusterId: await cluster(), owner: { projectId: project, ownerService: 'project', ownerId: project }, kind, spec: specFile ? JSON.parse(await readFile(specFile, 'utf8')) as Json : spec() };
+  return waitOperation(await request('post', '/api/v1/resources', body) as Json);
+}
 async function executionWait(sandbox: string, value: Json): Promise<Json> {
   if (!flags.has('wait')) return value;
   const end = Date.now() + (duration('wait-timeout') || 3700) * 1000;
@@ -124,18 +163,12 @@ async function main(): Promise<unknown> {
   client.setConfig({ baseURL: target.origin });
   const [group, action, id, path] = words;
   if (group === 'sandbox') {
-    if (action === 'create') return waitSandbox(await request('post', '/api/v1/sandboxes', { externalSessionId: flags.get('external-session') || `cli:${randomUUID()}`, projectId: flags.get('project'), clusterId: flags.get('cluster'), profile: flags.get('profile') || 'ubuntu-24.04', idleTimeoutSeconds: duration('idle'), maxLifetimeSeconds: duration('max-lifetime') }, { waitSeconds: flags.has('wait') ? 60 : 0 }) as Json);
+    if (action === 'create') return waitSandbox(await request('post', '/api/v1/sandboxes', { externalSessionId: flags.get('external-session') || `cli:${randomUUID()}`, projectId: flags.get('project'), clusterId: flags.get('cluster'), profile: flags.get('profile') || 'ubuntu-24.04', idleTimeoutSeconds: duration('idle'), maxLifetimeSeconds: duration('max-lifetime'), env: Object.fromEntries((lists.get('env') ?? []).map((value) => pair('env', value))), secretEnv: await secretEnv() }, { waitSeconds: flags.has('wait') ? 60 : 0 }) as Json);
     if (action === 'list') return request('get', '/api/v1/sandboxes', undefined, { cursor: flags.get('cursor'), limit: duration('limit') });
     const endpoint = `/api/v1/sandboxes/${required('sandbox ID', id)}`;
     if (action === 'get') return request('get', endpoint);
     if (action === 'renew') return request('post', `${endpoint}/renew`, { idleTimeoutSeconds: duration('idle') });
-    if (action === 'delete') {
-      const operation = await request('delete', endpoint) as Json;
-      if (!flags.has('wait')) return operation;
-      const end = Date.now() + (duration('wait-timeout') || 600) * 1000; let status: Json = operation;
-      while (Date.now() < end) { status = await request('get', String(operation.statusUrl)) as Json; if (['succeeded', 'failed', 'cancelled'].includes(String(status.status))) return status; await delay(1000); }
-      return status;
-    }
+    if (action === 'delete') return waitOperation(await request('delete', endpoint) as Json);
   }
   if (group === 'exec') {
     const sandbox = required('--sandbox', flags.get('sandbox')); const endpoint = `/api/v1/sandboxes/${sandbox}/executions`;
@@ -172,9 +205,45 @@ async function main(): Promise<unknown> {
   if (group === 'vm') {
     if (action === 'tunnel') return tunnel(target, resourceId(id));
     if (action === 'ssh') return ssh(resourceId(id));
-    throw new Error('Use lw vm tunnel RESOURCE_ID | lw vm ssh RESOURCE_ID [-- SSH ARGS...]');
+    if (action === 'list') return request('get', '/api/v1/resources', undefined, { kind: 'vm', projectId: flags.get('project'), cursor: flags.get('cursor'), limit: duration('limit') });
+    if (action === 'create') {
+      const keys = await Promise.all((lists.get('ssh-key-file') ?? []).map(async (file) => (await readFile(file, 'utf8')).trim()));
+      return createResource('vm', () => ({
+        imageId: required('--image', flags.get('image')), cpu: duration('cpu') || 2, memory: flags.get('memory') || '4Gi', systemDiskGiB: duration('disk') || 20,
+        firmware: flags.get('firmware') || 'bios', interfaces: (lists.get('interface') ?? []).map((value) => { const [name, networkId] = pair('interface', value); return { name, networkId }; }),
+        sshAuthorizedKeys: keys, gpu: flags.has('gpu-passthrough') ? { mode: 'vm_passthrough', count: 1 } : undefined,
+        nodeGroup: flags.get('node-group'), egressPolicy: flags.get('egress') || 'public-web', start: flags.has('start'),
+      }));
+    }
+    const endpoint = `/api/v1/resources/${resourceId(id)}`;
+    if (action === 'get') return request('get', endpoint);
+    if (action === 'start' || action === 'stop') return waitOperation(await request('post', `${endpoint}/${action}`) as Json);
+    if (action === 'delete') return waitOperation(await request('delete', endpoint) as Json);
+    throw new Error('Use lw vm list|create|get|start|stop|delete|tunnel|ssh. See README.md for arguments.');
   }
-  throw new Error('Commands: login/logout; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm tunnel/ssh. See README.md for arguments.');
+  if (group === 'task') {
+    if (action === 'create') {
+      if (!flags.has('spec') && argv.length === 0) throw new Error('Provide -- ARGV (or --spec FILE)');
+      const gpu = flags.get('gpu');
+      return createResource('task', () => ({
+        imageId: required('--image', flags.get('image')), argv, env: Object.fromEntries((lists.get('env') ?? []).map((value) => pair('env', value))),
+        cpu: flags.get('cpu') || '1', memory: flags.get('memory') || '2Gi', gpu: gpu ? { mode: gpu, count: duration('gpu-count') || 1 } : undefined,
+        timeoutSeconds: duration('timeout') || 3600, inputArtifacts: (lists.get('input') ?? []).map((value) => { const [artifactId, path] = pair('input', value); return { artifactId, path }; }),
+        outputPaths: lists.get('output-path') ?? [], nodeGroup: flags.get('node-group'), egressPolicy: flags.get('egress') || 'offline', class: flags.get('class') || 'batch',
+      }));
+    }
+    const endpoint = `/api/v1/resources/${resourceId(id)}`;
+    if (action === 'get') return request('get', endpoint);
+    if (action === 'cancel') return waitOperation(await request('post', `${endpoint}/stop`) as Json);
+    if (action === 'logs') {
+      // text/plain; written verbatim, not wrapped in JSON.
+      const response = await client.get<string, unknown, true>({ url: `${endpoint}/logs`, query: { tailLines: duration('tail') }, responseType: 'text', throwOnError: true, headers: { Authorization: `Bearer ${await accessToken()}` } });
+      process.stdout.write(response.data); return streamed;
+    }
+    throw new Error('Use lw task create|get|logs|cancel. See README.md for arguments.');
+  }
+  if (group === 'images' && action === 'list') return request('get', '/api/v1/images', undefined, { kind: flags.get('kind'), projectId: flags.get('project') });
+  throw new Error('Commands: login/logout; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; images list. See README.md for arguments.');
 }
 try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {

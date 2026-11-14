@@ -17,6 +17,7 @@ All commands print JSON (download commands write bytes to a new `--output` file)
 ```sh
 lw login
 lw sandbox create --project PROJECT_UUID --external-session ui:UNIQUE_ID --profile ubuntu-24.04 --wait
+lw sandbox create --project PROJECT_UUID --profile ubuntu-24.04 --env MODE=train --env SEED=1 --secret-env API_TOKEN=@./token.txt
 lw sandbox list --limit 50
 lw sandbox get SANDBOX_UUID
 lw sandbox renew SANDBOX_UUID --idle 1800
@@ -33,16 +34,27 @@ lw artifacts publish SANDBOX_UUID summary.csv chart.png report.md
 lw artifacts get ARTIFACT_UUID
 lw artifacts download ARTIFACT_UUID --output ./chart.png
 lw sandbox delete SANDBOX_UUID --wait
+lw vm list --project PROJECT_UUID
+lw vm create --project PROJECT_UUID --image VM_IMAGE_UUID --cpu 2 --memory 4Gi --disk 20 --ssh-key-file ~/.ssh/id_ed25519.pub --start --wait
+lw vm start|stop|get|delete RESOURCE_UUID [--wait]
+lw vm ssh RESOURCE_UUID -- uname -a
+lw task create --project PROJECT_UUID --image IMAGE_UUID --cpu 1 --memory 2Gi --timeout 600 --output-path /workspace/out -- python3 train.py
+lw task get RESOURCE_UUID
+lw task logs RESOURCE_UUID --tail 200
+lw task cancel RESOURCE_UUID --wait
+lw images list --kind container --project PROJECT_UUID
 lw logout
 ```
 
 Use `--idempotency-key KEY` to retain the same mutation key across process retries. Create generates an external session ID if omitted; explicitly retain `--external-session` when wanting reuse across commands. `--wait` observes the persisted operation; it does not cancel on client disconnect. `--wait-timeout SECONDS` bounds CLI observation (default create/delete600, execution3700). The HTTP create/execute observation is at most60 seconds per request; create retains its 202 acceptance semantics. Non-success execution states remain JSON facts, not fabricated shell success; scripts must inspect `state` and `exitCode`.
 
+`--env NAME=VALUE` and `--secret-env NAME=@FILE` repeat. Plain `env` values are returned by reads; secret values are read only from files (a single trailing newline is stripped), never accepted on the command line, and never returned — reads show `secretEnvNames`. `vm create`/`task create` need `--project`; `--cluster` defaults to the only visible cluster. `--spec FILE` sends a full native `VmResourceSpec`/`TaskResourceSpec` instead of the flag-built one. VM flags: `--image --cpu --memory --disk --firmware bios|uefi --ssh-key-file F (repeat) --interface NAME=NETWORK_UUID (repeat) --gpu-passthrough --node-group --egress --start`. Task flags: `--image --cpu --memory --gpu exclusive|time_slice [--gpu-count N] --timeout --env --input ARTIFACT_UUID=PATH (repeat) --output-path P (repeat) --node-group --egress (default offline) --class batch|build`, then `-- ARGV`. `task logs` prints text/plain verbatim; `task cancel` is Resource stop. GPU tasks currently return 409 `capability_unavailable` (gVisor, no runc fallback).
+
 `./scripts/csv-two-rounds.sh` is the executable CSV scenario (requires installed `lw`, jq and sha256sum). Set `LABWEAVER_PROJECT_ID` for an interactive user; consumer callers use Supervisor's mapped project. It uploads the four specified CSV rows, computes A=6/B=3, publishes a real PNG/CSV/Markdown, then reads the same CSV without reuploading and computes Jan=2/Feb=7 plus an archive. It checks execution state and downloaded artifact SHA-256. The EXIT trap explicitly deletes and waits for cleanup. This script is not a substitute for the native pi/real-model MCP test.
 
 ## Sandbox service deployment contract
 
-`LABWEAVER_SANDBOX_CONFIG` points to YAML with `bindAddress,issuer,allowedClientIds,allowedServiceClientIds,resourceServiceClientIds,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,serviceClientId,serviceClientSecretRef,supervisorBase,resourceBase,publicBase,defaultClusterId,migrationsRoot`. Secrets are protected file references; all three base URLs use HTTPS. The service requires its `sandbox` migration history to be ready. The builtin `ubuntu-24.04` and `ubuntu-24.04-docker` profiles reference builtin catalog images and are seeded once; later deployment config never overwrites administrators' immutable revisions. `diskGiB` is the requested workspace volume capacity.
+`LABWEAVER_SANDBOX_CONFIG` points to YAML with `bindAddress,issuer,allowedClientIds,allowedServiceClientIds,resourceServiceClientIds,jwtAlgorithms,caSecretRef,certificateSecretRef,privateKeySecretRef,databaseUrlSecretRef,serviceClientId,serviceClientSecretRef,supervisorBase,resourceBase,publicBase,defaultClusterId,migrationsRoot,builtinProfiles,idempotencyHmacKeyRef,secretKeyringRef,activeSecretKeyId`. Secrets are protected file references; all three base URLs use HTTPS. The service requires its `sandbox` migration history to be ready. `builtinProfiles` (`ubuntu-24.04`, `ubuntu-24.04-docker`) name Resource builtin catalog images, resolved through `GET /internal/v1/images/builtin/{name}` and validated by `POST /internal/v1/container-profiles/validate`; they are seeded once and `/readyz` fails until every builtin exists. Later deployment config never overwrites administrators' immutable revisions. Profile create/patch relays Resource's validation 422/409 unchanged. `diskGiB` is the requested workspace volume capacity. `secretEnv` values enter idempotency digests, intents and sessions only as `HMAC-SHA256(idempotencyHmacKeyRef, value)`; clear values are sealed with `secretKeyringRef` (associated data = sandbox ID) only until Resource accepts the create. Usage: `GET /api/v1/admin/sandbox-usage?from&to&groupBy=consumer|project|subject|profile&format=json|csv` (admin) and `GET /api/v1/sandbox-usage?from&to&groupBy=subject|project` (calling consumer only); `sessionSeconds` counts only overlap with `[from, to)`.
 
 Public routes are in generated OpenAPI: profile list/create/get/patch, Sandbox list/create/get/delete/renew, executions/list/get/events/cancel, files, artifact publication/list, terminals and `/api/v1/sandboxes/operations/{id}`. Resource owns artifact metadata/download endpoints even when Sandbox is not deployed; Sandbox also exposes delegating reads. Gateway owns `/api/v1/terminals/{id}/connect` and `/connect/terminals/{id}` with a one-time cookie. Actual terminal stdin writes cause Resource's service-authenticated activity callback; attach/resize/ping do not.
 
