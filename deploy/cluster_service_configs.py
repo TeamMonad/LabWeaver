@@ -33,13 +33,20 @@ def render(root, stage, private, config, get, kubectl, save):
     issuer = profile['issuer']
     portal = 'https://' + profile['portalHostname']
     service_url = lambda name: 'https://' + name + '.' + ns + '.svc:8443/'
-    for field in ['credentialKey', 'resourceSecretKey']:
+    for field in ['credentialKey', 'resourceSecretKey', 'sandboxSecretKey']:
         if field not in identity:
             identity[field] = 'v1:' + secrets.token_urlsafe(32)
             save(identity_path, identity)
-    if 'resourceIdempotencyKey' not in identity:
-        identity['resourceIdempotencyKey'] = secrets.token_urlsafe(32)
-        save(identity_path, identity)
+    for field in ['resourceIdempotencyKey', 'sandboxIdempotencyKey']:
+        if field not in identity:
+            identity[field] = secrets.token_urlsafe(32)
+            save(identity_path, identity)
+    # Builtin Sandbox profiles reference Resource builtin catalog images; seeded once, never overwritten.
+    sandbox_limits = {'maxTimeoutSeconds': 3600, 'idleDefaultSeconds': 1800, 'idleMaxSeconds': 7200, 'lifetimeDefaultSeconds': 14400, 'lifetimeMaxSeconds': 86400, 'maxActivePerSubject': 2}
+    builtin_profiles = [
+        {'name': 'ubuntu-24.04', 'builtinImage': 'ubuntu-24.04', 'cpu': '1', 'memory': '2Gi', 'diskGiB': 5, 'sudo': True, 'dockerMode': 'none', 'egressPolicy': 'public-web', **sandbox_limits},
+        {'name': 'ubuntu-24.04-docker', 'builtinImage': 'ubuntu-24.04-docker', 'cpu': '2', 'memory': '4Gi', 'diskGiB': 20, 'sudo': True, 'dockerMode': 'rootless', 'egressPolicy': 'public-web', **sandbox_limits},
+    ]
     interactive = ['labweaver-web', 'labweaver-cli', 'labweaver-pi']
     if stage != 'prod':
         interactive.append('labweaver-verification')
@@ -72,7 +79,8 @@ def render(root, stage, private, config, get, kubectl, save):
             settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
             settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
         elif domain == 'sandbox':
-            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'defaultClusterId': identity['clusterId']})
+            files.update({'sandbox-keyring': identity['sandboxSecretKey'], 'idempotency-hmac-key': identity['sandboxIdempotencyKey']})
+            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'defaultClusterId': identity['clusterId'], 'builtinProfiles': builtin_profiles, 'secretKeyringRef': base + 'sandbox-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key'})
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
             settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'keycloakAdminBase': 'https://keycloak.labweaver.2018wzh.top/admin/realms/' + ns + '/', 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
@@ -82,7 +90,9 @@ def render(root, stage, private, config, get, kubectl, save):
             settings.update({'directoryClientId': directory['clientId'], 'directorySecretRef': base + 'directory-client-secret', 'credentialKeyringSecretRef': base + 'credential-keyring', 'activeCredentialKeyId': 'v1'})
         else:
             files.update({'browser-client-secret': clients['labweaver-web'], 'session-keyring': identity['sessionKey']})
-            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', ['/api/v1/projects', '/api/v1/admin/clients']), ('resource-service', 'labweaver-resource', ['/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts']), ('sandbox-service', 'labweaver-sandbox', ['/api/v1/sandboxes', '/api/v1/sandbox-profiles', '/mcp/sandbox', '/.well-known/oauth-protected-resource'])]]})
+            resource_prefixes = ['/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts', '/api/v1/egress-policies', '/api/v1/admin/egress-policies', '/api/v1/images', '/api/v1/admin/images', '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues', '/api/v1/project-limits', '/api/v1/admin/project-limits', '/api/v1/consoles', '/api/v1/tunnels']
+            sandbox_prefixes = ['/api/v1/sandboxes', '/api/v1/sandbox-profiles', '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage', '/mcp/sandbox', '/.well-known/oauth-protected-resource']
+            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', ['/api/v1/projects', '/api/v1/admin/clients']), ('resource-service', 'labweaver-resource', resource_prefixes), ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes)]]})
             settings['web'] = {'upstream': 'https://web.' + ns + '.svc:8080/', 'caFile': base + 'ca.pem'}
             settings['routes'][0]['prefixes'].append('/api/v1/directory')
         files['config.yaml'] = yaml.safe_dump(settings, sort_keys=False)
