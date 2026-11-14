@@ -9,7 +9,7 @@ import type { DeployedFeatures } from '@/config/runtime'
  * is the only platform-wide role. A scenario is shown only when the
  * deployment runs it (`features`) and it has at least one routed page.
  */
-export type ScenarioId = 'sandbox' | 'workspace' | 'experiment' | 'supervisor'
+export type ScenarioId = 'sandbox' | 'resources' | 'workspace' | 'experiment' | 'supervisor'
 
 /**
  * Menu entries, each bound to an existing view in the router. An entry is
@@ -18,6 +18,7 @@ export type ScenarioId = 'sandbox' | 'workspace' | 'experiment' | 'supervisor'
  */
 export type NavigationItemId =
   | 'sandbox-sessions'
+  | 'resources-vms'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -26,6 +27,7 @@ export type NavigationItemId =
   | 'supervisor-images'
   | 'supervisor-network'
   | 'supervisor-usage'
+  | 'supervisor-vms'
 
 export interface NavigationItem {
   id: NavigationItemId
@@ -74,6 +76,16 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'sandbox-sessions', label: 'Sandbox 会话', description: '创建会话、上传文件、运行命令和发布产物', path: '/sandboxes', icon: 'terminal', keywords: ['sandbox', '沙箱', '会话', '执行'], projectScoped: true },
     ],
   },
+  {
+    id: 'resources',
+    label: '资源',
+    basePath: '/resources',
+    deployedIn: ['sandbox', 'full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'resources-vms', label: '虚拟机', description: '创建和管理项目 VM，打开 VNC、串口控制台，用 lw vm ssh 登录', path: '/resources/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'vnc', '串口', 'ssh', 'kubevirt'], projectScoped: true },
+    ],
+  },
   { id: 'workspace', label: 'Workspace', basePath: '/workspaces', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
   { id: 'experiment', label: 'Experiment', basePath: '/experiments', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
   {
@@ -91,6 +103,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'supervisor-images', label: '镜像', description: '登记 Harbor 镜像、上传归档、导入 lxc-images 容器镜像与 VM 磁盘', path: '/supervisor/images', icon: 'layers', keywords: ['image', '镜像', 'harbor', 'lxc', 'qcow2', '磁盘'] },
       { id: 'supervisor-network', label: '网络', description: '维护命名出网策略', path: '/supervisor/network', icon: 'lan', keywords: ['egress', 'network', '出网', '策略', 'allowlist', '网络'] },
       { id: 'supervisor-usage', label: '用量', description: '按应用、项目、用户或规格统计 Sandbox 用量并导出 CSV', path: '/supervisor/usage', icon: 'monitoring', keywords: ['usage', '用量', 'csv', '统计', '报表'] },
+      { id: 'supervisor-vms', label: '虚拟机', description: '全平台 VM：状态、节点、GPU、项目；停止、删除、打开控制台', path: '/supervisor/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'kubevirt', '控制台'] },
     ],
   },
 ]

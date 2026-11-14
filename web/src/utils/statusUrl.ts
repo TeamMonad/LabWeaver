@@ -1,4 +1,4 @@
-import { getPlatformOperation, getSandbox, getSandboxOperation } from '@labweaver/client-sdk'
+import { getPlatformOperation, getResourceOperation, getSandbox, getSandboxOperation } from '@labweaver/client-sdk'
 import type { OperationStatus, SandboxStatus } from '@labweaver/client-sdk'
 
 /**
@@ -11,12 +11,14 @@ export type StatusTarget =
   | { kind: 'sandbox-operation'; id: string }
   | { kind: 'platform-operation'; id: string }
   | { kind: 'sandbox'; id: string }
+  | { kind: 'resource-operation'; id: string }
 
 const UUID = '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'
 const LOCATIONS: Array<[RegExp, StatusTarget['kind']]> = [
   [new RegExp(`^/api/v1/sandboxes/operations/${UUID}$`), 'sandbox-operation'],
   [new RegExp(`^/api/v1/projects/operations/${UUID}$`), 'platform-operation'],
   [new RegExp(`^/api/v1/sandboxes/${UUID}$`), 'sandbox'],
+  [new RegExp(`^/api/v1/resources/operations/${UUID}$`), 'resource-operation'],
 ]
 
 export function parseStatusUrl(statusUrl: string, origin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin): StatusTarget | null {
@@ -57,7 +59,9 @@ export async function readStatus(target: StatusTarget): Promise<StatusSnapshot> 
   }
   const result = target.kind === 'sandbox-operation'
     ? await getSandboxOperation({ path: { id: target.id } })
-    : await getPlatformOperation({ path: { id: target.id } })
+    : target.kind === 'resource-operation'
+      ? await getResourceOperation({ path: { id: target.id } })
+      : await getPlatformOperation({ path: { id: target.id } })
   if (result.error) throw result.error
   const status = result.data.status
   return { status, terminal: Boolean(OPERATION_TERMINAL[status]), succeeded: status === 'succeeded', result: result.data.result }
