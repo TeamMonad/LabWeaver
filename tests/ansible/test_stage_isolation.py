@@ -51,5 +51,20 @@ class StageIsolationTemplateTests(unittest.TestCase):
         self.assertEqual(set(runtime["resourceNames"]), {"labweaver-sandbox", "labweaver-user", "labweaver-privileged", "labweaver-task"})
 
 
+    def test_attached_network_grants(self):
+        objects = render("dev", True)
+        verbs = ["get", "list", "watch", "create", "update", "patch", "delete"]
+        worker = objects[("ClusterRole", "lw-dev-worker-bootstrap")]["rules"]
+        ovn = next(r for r in worker if r["apiGroups"] == ["kubeovn.io"])
+        self.assertEqual(set(ovn["resources"]), {"vpcs", "subnets", "ips"})
+        self.assertEqual(ovn["verbs"], verbs)
+        project = objects[("ClusterRole", "lw-resource-project")]["rules"]
+        nad = next(r for r in project if "k8s.cni.cncf.io" in r["apiGroups"])
+        self.assertIn("network-attachment-definitions", nad["resources"])
+        self.assertEqual(nad["verbs"], verbs)
+        boundary = objects[("ValidatingAdmissionPolicy", "lw-dev-worker-boundary")]["spec"]["matchConstraints"]["resourceRules"]
+        fence = next(r for r in boundary if r["apiGroups"] == ["kubeovn.io"])
+        self.assertEqual(set(fence["resources"]), {"vpcs", "subnets", "ips"})
+
 if __name__ == "__main__":
     unittest.main()

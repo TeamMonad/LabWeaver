@@ -12,7 +12,7 @@ spec:
       - apiGroups: [kubeovn.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [vpcs, subnets]
+        resources: [vpcs, subnets, ips]
       - apiGroups: [kueue.x-k8s.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
@@ -118,8 +118,10 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Kube-OVN objects are cluster-scoped (vpcs, subnets, ips); NADs are namespaced and live
+  # in lw-resource-project. worker-boundary limits writes to lw-<stage>- names with the stage label.
   - apiGroups: [kubeovn.io]
-    resources: [vpcs, subnets]
+    resources: [vpcs, subnets, ips]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [kueue.x-k8s.io]
     resources: [clusterqueues, resourceflavors]

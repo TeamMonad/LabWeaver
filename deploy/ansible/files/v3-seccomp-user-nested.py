@@ -19,8 +19,14 @@ import sys
 CAPABILITIES = {'CAP_' + name for name in (
     'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'SETGID',
     'SETUID', 'SETPCAP', 'SETFCAP', 'SYS_CHROOT', 'NET_BIND_SERVICE')}
+# Nested runc (rootless Docker) inside the Pod user namespace needs these. moby only
+# allows the second line under a CAP_SYS_ADMIN `includes` clause, which a Pod without
+# SYS_ADMIN never satisfies; the kernel still checks the capabilities against the Pod
+# user namespace, so this does not grant anything over host-owned resources.
 NESTED = ('unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'keyctl',
-          'add_key', 'request_key', 'clone', 'clone3')
+          'add_key', 'request_key', 'clone', 'clone3',
+          'sethostname', 'setdomainname', 'fsopen', 'fsconfig', 'fsmount', 'fspick',
+          'move_mount', 'open_tree', 'mount_setattr', 'umount')
 ARCH = 'amd64'
 ARCHITECTURES = ['SCMP_ARCH_X86_64', 'SCMP_ARCH_X86', 'SCMP_ARCH_X32']
 OCI_RULE_KEYS = ('names', 'action', 'errnoRet', 'args')

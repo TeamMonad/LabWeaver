@@ -193,7 +193,10 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
    带 `TypeUrl/ConfigPath` 的 `labweaver-sandbox`；`/etc/containerd/runsc-labweaver.toml` 只在
    有宿主驱动 GPU 的节点写 `nvproxy = "true"`。配置有变化时才经两分钟 `cri-restart` 门重启。
    Localhost seccomp `labweaver/user-nested.json` 由锁定的 moby profile 生成（追加
-   unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 无条件允许），
+   unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 以及嵌套 runc
+   需要的 sethostname/setdomainname/fsopen/fsconfig/fsmount/fspick/move_mount/open_tree/
+   mount_setattr/umount 无条件允许；moby 只在 CAP_SYS_ADMIN 条件下放行后者，内核仍按 Pod
+   用户命名空间检查能力），
    AppArmor `labweaver-user-nested` 用 `apparmor_parser -r -W` 加载。之后按探测事实
    打标签：`labweaver.io/user-runtime=true`；`gpu-node=true` 只给 `.158`（检测结果与清单不符即
    STOP）；直连 `https://pypi.org/simple/pip/` 返回 200 才保留 `egress-direct=true`；
@@ -533,15 +536,44 @@ scopeId 从本 realm 查询得到；不能只 PUT ClientRepresentation 的 defau
 
 附属网络安装入口是 `deploy/ansible/playbooks/v3-attached-networks.yml`，**不是主 CNI
 替换入口**。它只支持首次安装：拒绝已有同名 Multus/Kube-OVN 对象、CRD 或新增 CNI
-配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；执行
-前确认 Cilium 的委托配置确为 `/etc/cni/net.d/05-cilium.conflist`，且 Cilium 不会清理
-其他 CNI 的配置。命令示例（本包没有执行安装）：
+配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；Cilium
+委托配置必须确为 `/etc/cni/net.d/05-cilium.conflist`。
+
+**前提：Cilium `cni.exclusive=false`。** chart 默认 `true` 会在 agent 启动时把其他 CNI
+配置改名为 `*.cilium_bak`，使 Multus/Kube-OVN 静默失效。bootstrap 的 `cilium` action
+显式设置 `cni.exclusive=false`、`policyCIDRMatchMode=[nodes]` 和
+`updateStrategy.rollingUpdate.maxUnavailable=1`（agent 逐节点重启），失败回滚到原值；
+playbook 读取 `cilium-config` 的 `cni-exclusive`，不是 `false` 即停止。stage-only bootstrap
+发现它不是 `false` 也停止。
+
+**Kube-OVN 地址是受保护部署事实，不用 chart 默认值**（默认 `10.16.0.0/16` 落在 Cilium
+`10.0.0.0/8` 内，join `100.64.0.0/16` 落在 Headscale `100.64.0.0/10` 内）。受保护目录中的
+`kube-ovn-ranges.json` 为 `{"defaultCidr":"172.25.0.0/16","joinCidr":"172.26.0.0/16",
+"serviceCidr":"10.96.0.0/12"}`。prepare 在渲染时断言 default/join 不与 `10.0.0.0/8`、
+`100.64.0.0/10`、`172.16.0.0/16`（访问网络）、`172.17–172.24.0.0/16`（节点 Docker 网桥）
+重叠，三者互不重叠，且 serviceCidr 等于实时 kube-apiserver `--service-cluster-ip-range`。
+
+两阶段执行，每阶段后独立检查（`deploy/ansible/files/v3-network-check.py`）：
 
 ```sh
-KUBECONFIG=/protected/admin.conf ansible-playbook -i /protected/inventory.yml \
-  deploy/ansible/playbooks/v3-attached-networks.yml \
-  -e attached_network_journal=/protected/attached-network-install.json
+E=/protected/attached-networks            # 0700
+python3 -I deploy/ansible/files/v3-network-check.py baseline --evidence $E/baseline.json
+python3 -I deploy/ansible/files/v3-network-check.py connect  --evidence $E/before-connect.json
+for phase in canary expand; do            # canary=.97，expand=.158；检查通过才进行下一阶段
+  ANSIBLE_ROLES_PATH=deploy/ansible/roles ansible-playbook -i /protected/inventory.yml \
+    deploy/ansible/playbooks/v3-attached-networks.yml \
+    -e attached_network_phase=$phase -e attached_network_journal=$E/journal.json \
+    -e attached_network_baseline=$E/baseline.json -e attached_network_ranges=$E/kube-ovn-ranges.json
+done
 ```
+
+`baseline` 记录全部 Running Pod（Cilium 组件除外）的 UID、重启次数、IP 和三节点 agent
+状态；`compare` 发现任何原有 Pod 改 IP 或重启即 STOP；`connect` 在临时 Namespace
+跨两 worker 做 Pod→Pod、Pod→ClusterIP、DNS 检查，并要求探针 Pod IP 等于其
+CiliumEndpoint 且属于所在节点的 Cilium podCIDR（即普通 Pod 仍走 Cilium）；
+`restart-agent` 以 UID precondition 替换该节点的 Cilium agent。每个阶段的 playbook
+依次执行：安装 → 主 CNI checksum 不变 → compare → connect → 替换该节点 agent →
+`00-multus.conf`/`90-kube-ovn.conflist` 仍存在 → 再 compare。证据写在 journal 同目录。
 
 输入的单一版本真源是 `deploy/versions.lock.yml`。已下载的 Kube-OVN v1.17.0 chart
 SHA-256 为 `49eda23dd2e87c17c89505bf91c7f6dcae6da2b8f61b9b26175f0ed21921c4ff`；
@@ -550,13 +582,36 @@ chart 不含 `values.schema.json`，实际 values 和 CNI 模板使用的字段�
 manifest 自带 snapshot 镜像，helper 在使用时明确替换为锁内的 `v4.3.2-thick`，
 不直接安装 snapshot。OVN 生成的 CNI 文件使用 90 优先级且不覆盖基础插件。
 
-所有 Pod 型附属组件先限定 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
+canary 只把 Pod 型附属组件放在 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
 核对 Pod IP 与真实 CiliumEndpoint 的地址一致、三节点 Cilium agent Ready、原有
-Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变后，才扩 DaemonSet 到 `.158`。
-OVN central/controller 仍固定 `.97`。失败时只删除本次 journal 中观察到的 UID；
-等待删除完成后只移除本次新增的 `00-multus.conf`、`90-kube-ovn.conflist`。
-不删 Cilium、不清存储根、不运行上游全局移除 finalizer 的卸载 hook；卡住会停止，
-需按实际 controller 原因处理，不将 Terminating 当回收成功。
+Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变；expand 要求 `.97` 已有、`.158` 尚无两个
+新增文件，才扩 DaemonSet 到 `.158`。OVN central/controller 仍固定 `.97`。
+play 不设 `connection: local`：play 级 local 会被 `delegate_to: <worker>` 的任务继承，
+使 worker 上的 stat/checksum/删文件实际在控制机执行（2026-11-14 canary 即因此误报"两文件
+缺失"，且 rescue 删的是 `.63` 的空路径）。`tests/ansible/test_delegated_connection.py`
+扫描全部 playbook 拒绝此组合。
+
+**回滚（rescue）实际做什么**：任一阶段失败都按顺序删除 (1) 本次创建的每个 CRD 的全部实例
+（Vpc/Subnet/IP/NAD 等，由仍在运行的 kube-ovn-controller 清理其 finalizer），(2) journal 中
+其余对象按创建逆序（含 controller/central/DaemonSet），(3) 最后删 CRD；全部以 UID
+precondition 删除并等待消失，然后只删除两 worker 上新增的 `00-multus.conf`、
+`90-kube-ovn.conflist`，再从 canary 重新开始。不删 Cilium、不清存储根、不运行上游全局移除
+finalizer 的卸载 hook；卡住会停止，需按实际 controller 原因处理，不将 Terminating 当回收成功。
+
+**回滚不会清理的节点残留**（ovs-ovn/kube-ovn-cni 写在宿主上，Pod 删除后仍在）：
+`ovn0`（join 地址）及其路由 `<defaultCidr> via <join 网关> dev ovn0`、OVS datapath 设备
+`ovs-system`/`br-int`/`mirror0`、已加载的 `openvswitch` 内核模块、`/opt/cni/bin/{kube-ovn,
+multus-shim}`、`/etc/origin/{ovn,openvswitch,ovs_ipsec_keys}`、`/run/ovn`、
+`/var/run/openvswitch`、`/var/log/{ovn,openvswitch}`。它们不影响主网络（新 Pod 仍取第一个
+配置 `05-cilium.conflist`），但重试前文件/目录须按"创建时间不早于本次运行开始"逐项核对后
+删除。OVS datapath 设备是 openvswitch 端口，`ip link del` 返回 `Operation not supported`，
+宿主又没有 `ovs-vsctl`/`ovs-dpctl`；模块 refcount 不为 0 时不能卸载。这些设备与模块
+保留到重新安装（ovs-ovn 会接管同名 datapath）或经批准的节点维护处理。
+
+2026-11-14 首次 canary 的旧回滚先删了 kube-ovn-controller，留下 6 个带
+`kubeovn.io/kube-ovn-controller` finalizer 的 Vpc/Subnet/IP 卡住 3 个 CRD；经集成方批准，
+按"UID 与记录一致、创建时间不早于运行开始、managedFields 为 kube-ovn-controller"三重核对，
+以带 `metadata.uid` test 的 JSON patch 只移除该 finalizer。新回滚顺序避免再出现此情况。
 
 Resource 网络编译产物是 stage 前缀、稳定 ID 命名的每项目 VPC、每网络 Subnet/NAD；
 Link 使用独立的 /29（IPv6 /125）以容纳 OVN gateway 和两个端点。Pod/Service/节点

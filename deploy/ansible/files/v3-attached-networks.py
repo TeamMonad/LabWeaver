@@ -4,12 +4,14 @@ Invoked by v3-attached-networks.yml, not by normal application workers.
 """
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import subprocess
 import tarfile
 import time
+import uuid
 
 import yaml
 from kubernetes import client, config, dynamic
@@ -17,6 +19,25 @@ from kubernetes import client, config, dynamic
 ROOT = Path(__file__).resolve().parent
 LOCK = yaml.safe_load((ROOT / '../../versions.lock.yml').resolve().read_text())['attached_networks']
 WORKLOADS = {'Deployment', 'DaemonSet', 'StatefulSet', 'Job'}
+WORKERS = ('v1-worker-97', 'v1-worker-158')
+# Ranges the Kube-OVN default/join subnets must never claim: Cilium cluster-pool,
+# Headscale CGNAT clients, the planned access-network block and node Docker bridges.
+RESERVED = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/16')] + \
+    [ipaddress.ip_network('172.%d.0.0/16' % n) for n in range(17, 25)]
+
+
+def ranges(facts, live_service_cidr):
+    """Validate the protected Kube-OVN range facts and return the chart --set values."""
+    default, join, service = (ipaddress.ip_network(facts[k]) for k in ('defaultCidr', 'joinCidr', 'serviceCidr'))
+    for name, net in (('defaultCidr', default), ('joinCidr', join)):
+        clash = [str(r) for r in RESERVED if net.overlaps(r)]
+        if clash or net.version != 4:
+            raise RuntimeError(name + ' ' + str(net) + ' overlaps reserved ranges ' + ', '.join(clash))
+    if default.overlaps(join) or default.overlaps(service) or join.overlaps(service):
+        raise RuntimeError('Kube-OVN default, join and service ranges must be disjoint')
+    if str(service) != live_service_cidr:
+        raise RuntimeError('serviceCidr ' + str(service) + ' differs from kube-apiserver ' + live_service_cidr)
+    return {'ipv4.POD_CIDR': str(default), 'ipv4.POD_GATEWAY': str(next(default.hosts())), 'ipv4.JOIN_CIDR': str(join), 'ipv4.SVC_CIDR': str(service)}
 
 
 def command(*args, stdin=None):
@@ -26,10 +47,14 @@ def command(*args, stdin=None):
 def api():
     # Requiring an explicit config prevents accidentally targeting a developer's context.
     config.load_kube_config(config_file=os.environ['KUBECONFIG'])
-    return dynamic.DynamicClient(client.ApiClient())
+    configuration = client.Configuration.get_default_copy()
+    # The client reads HTTPS_PROXY from the environment but not NO_PROXY; without this the
+    # API server is dialled through the operator's HTTP proxy and the TLS handshake fails.
+    configuration.no_proxy = os.environ.get('NO_PROXY') or os.environ.get('no_proxy')
+    return dynamic.DynamicClient(client.ApiClient(configuration))
 
 
-def objects():
+def objects(chart_ranges):
     chart = ROOT / 'kube-ovn-v1.17.0.tgz'
     multus = ROOT / 'multus-v4.3.2.yml'
     for path, checksum in [(chart, LOCK['kube_ovn']['chart_sha256']), (multus, LOCK['multus']['manifest_sha256'])]:
@@ -47,7 +72,8 @@ def objects():
                        '--set', 'cni_conf.INSTALL_CNI_PLUGINS=false',
                        '--set-string', 'cni_conf.CNI_CONFIG_PRIORITY=90',
                        '--set', 'func.ENABLE_NP=false', '--set', 'func.ENABLE_LB=false',
-                       '--set', 'func.ENABLE_NAT_GW=false')
+                       '--set', 'func.ENABLE_NAT_GW=false',
+                       *[arg for key, value in sorted(chart_ranges.items()) for arg in ('--set-string', key + '=' + value)])
     docs = list(yaml.safe_load_all(multus.read_text())) + list(yaml.safe_load_all(rendered))
     result = []
     for obj in docs:
@@ -113,7 +139,9 @@ def verify(kube, nodes, journal):
             if pod['status'].get('phase') == 'Running':
                 try:
                     cep = cep_api.get(**kwargs(probe)).to_dict()
-                    ips = [ip['ipv4'] for ip in cep.get('status', {}).get('networking', {}).get('addressing', []) if ip.get('ipv4')]
+                    # to_dict() returns None (not a missing key) for unset status fields.
+                    addressing = ((cep.get('status') or {}).get('networking') or {}).get('addressing') or []
+                    ips = [ip['ipv4'] for ip in addressing if ip.get('ipv4')]
                     if pod['status'].get('podIP') in ips:
                         break
                 except dynamic.exceptions.NotFoundError:
@@ -144,11 +172,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['prepare', 'canary', 'expand', 'rollback'])
     parser.add_argument('--journal', required=True, type=Path)
+    parser.add_argument('--ranges', type=Path, help='protected JSON {defaultCidr, joinCidr, serviceCidr} (prepare)')
     args = parser.parse_args()
     kube = api()
     if args.action == 'prepare':
         ready_cilium(kube)
-        docs = objects()
+        if args.ranges is None:
+            raise RuntimeError('prepare requires the protected Kube-OVN range facts (--ranges)')
+        apiservers = kube.resources.get(api_version='v1', kind='Pod').get(namespace='kube-system', label_selector='component=kube-apiserver').to_dict()['items']
+        flags = [a.split('=', 1)[1] for p in apiservers for a in p['spec']['containers'][0]['command'] if a.startswith('--service-cluster-ip-range=')]
+        if len(set(flags)) != 1:
+            raise RuntimeError('cannot read the single live kube-apiserver service range')
+        chart_ranges = ranges(json.loads(args.ranges.read_text()), flags[0])
+        docs = objects(chart_ranges)
         # Reject existing owned-name collisions before any mutation, including CRDs.
         for obj in docs:
             try:
@@ -171,7 +207,7 @@ def main():
                 deadline = time.monotonic() + 90
                 while time.monotonic() < deadline:
                     crd = resource(kube, obj).get(**kwargs(obj)).to_dict()
-                    if any(c['type'] == 'Established' and c['status'] == 'True' for c in crd.get('status', {}).get('conditions', [])):
+                    if any(c['type'] == 'Established' and c['status'] == 'True' for c in (crd.get('status') or {}).get('conditions') or []):
                         break
                     time.sleep(1)
                 else:
@@ -184,32 +220,80 @@ def main():
     elif args.action == 'expand':
         if not journal.get('evidence'):
             raise RuntimeError('canary evidence missing')
-        for obj in journal['created']:
-            if obj['kind'] == 'DaemonSet':
-                placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+        placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+        for step, obj in expand_plan(journal['created']):
+            if step == 'patch':
                 resource(kube, obj).patch(**kwargs(obj), body={'metadata': {'uid': obj['metadata']['uid']}, 'spec': {'template': {'spec': placement}}}, content_type='application/merge-patch+json')
-                command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=240s')
+            else:
+                command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=300s')
         verify(kube, ['v1-worker-158'], journal)
     else:
-        for obj in reversed(journal['created']):
-            try:
-                resource(kube, obj).delete(**kwargs(obj), body={'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}, 'propagationPolicy': 'Foreground'})
-            except dynamic.exceptions.NotFoundError:
-                pass
-        deadline = time.monotonic() + 120
-        remaining = list(journal['created'])
-        while remaining and time.monotonic() < deadline:
-            for obj in list(remaining):
-                try:
-                    resource(kube, obj).get(**kwargs(obj))
-                except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
-                    remaining.remove(obj)
-            if remaining:
+        rollback(kube, journal['created'])
+
+
+def expand_plan(created):
+    """Extend every DaemonSet first, then wait for each: kube-ovn-cni only becomes Ready
+    once ovs-ovn runs on the same node, so a serial patch-and-wait in creation order
+    (kube-ovn-cni before ovs-ovn) times out on the new node."""
+    daemonsets = [o for o in created if o['kind'] == 'DaemonSet']
+    return [('patch', o) for o in daemonsets] + [('wait', o) for o in daemonsets]
+
+
+def rollback_plan(created):
+    """Teardown order: first every instance of a CRD this run created (the Kube-OVN
+    controller is still running and clears its finalizers on them), then the other
+    journaled objects newest first (controllers included), and the CRDs last."""
+    crds = [o for o in created if o['kind'] == 'CustomResourceDefinition']
+    return ([('instances', c) for c in crds] +
+            [('object', o) for o in reversed(created) if o['kind'] != 'CustomResourceDefinition'] +
+            [('object', c) for c in reversed(crds)])
+
+
+def gone(kube, obj):
+    try:
+        resource(kube, obj).get(**kwargs(obj))
+    except (dynamic.exceptions.NotFoundError, dynamic.exceptions.ResourceNotFoundError):
+        return True
+    return False
+
+
+def delete_uid(kube, obj, api=None):
+    body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}, 'propagationPolicy': 'Foreground'}
+    try:
+        (api or resource(kube, obj)).delete(**kwargs(obj), body=body)
+    except dynamic.exceptions.NotFoundError:
+        pass
+
+
+def rollback(kube, created):
+    for step, obj in rollback_plan(created):
+        if step == 'instances':
+            # The CRD was created by this run, so every instance of it belongs to this run.
+            if gone(kube, obj):
+                continue
+            spec = obj['spec']
+            version = next(v['name'] for v in spec['versions'] if v.get('storage'))
+            api = kube.resources.get(api_version=spec['group'] + '/' + version, kind=spec['names']['kind'])
+            items = api.get().to_dict()['items']
+            for item in items:
+                delete_uid(kube, item, api)
+            deadline = time.monotonic() + 180
+            while api.get().to_dict()['items'] and time.monotonic() < deadline:
                 time.sleep(2)
+            if api.get().to_dict()['items']:
+                raise RuntimeError(spec['names']['plural'] + '.' + spec['group'] + ' instances still terminating while their controller runs; nothing else deleted')
+        else:
+            delete_uid(kube, obj)
+    deadline = time.monotonic() + 180
+    remaining = list(created)
+    while remaining and time.monotonic() < deadline:
+        remaining = [o for o in remaining if not gone(kube, o)]
         if remaining:
-            raise RuntimeError('attached objects still terminating; no finalizer removal or primary-CNI cleanup authorized')
-        # Never remove finalizers, Cilium resources, storage roots, host services,
-        # or global CNI directories. Ansible removes only the two added config files.
+            time.sleep(2)
+    if remaining:
+        raise RuntimeError('attached objects still terminating; no finalizer removal or primary-CNI cleanup authorized')
+    # Never remove finalizers, Cilium resources, storage roots, host services,
+    # or global CNI directories. Ansible removes only the two added config files.
 
 
 if __name__ == '__main__':

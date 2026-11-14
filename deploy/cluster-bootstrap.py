@@ -473,15 +473,28 @@ elif args.action == 'cilium':
     if not any(r['name'] == 'cilium' and r['chart'] == 'cilium-' + cilium['chart'] for r in releases):
         raise ValueError('only the existing locked Cilium release may be changed')
     values = yaml.safe_load(run(['helm', 'get', 'values', 'cilium', '-n', 'kube-system', '-o', 'yaml'])) or {}
-    previous = values.get('policyCIDRMatchMode', [])
+    # Explicit values on top of the retained release: node CIDR matching; never rename
+    # other CNI configs (Multus/Kube-OVN are secondary); restart agents one node at a time.
+    desired = {'policyCIDRMatchMode': ['nodes'], 'cni.exclusive': False, 'updateStrategy.rollingUpdate.maxUnavailable': 1}
+    def current(key):
+        node = values
+        for part in key.split('.'):
+            if not isinstance(node, dict) or part not in node:
+                return None
+            node = node[part]
+        return node
+    previous = {key: current(key) for key in desired}
     chart = download(cilium['chart_url'], cilium['chart_sha256'], 'cilium.tgz')
-    def upgrade(mode):
-        run(['helm', 'upgrade', 'cilium', str(chart), '-n', 'kube-system', '--reuse-values', '--set-json', 'policyCIDRMatchMode=' + json.dumps(mode), '--wait', '--timeout', '10m'])
+    def upgrade(overrides):
+        argv = ['helm', 'upgrade', 'cilium', str(chart), '-n', 'kube-system', '--reuse-values', '--wait', '--timeout', '10m']
+        for key, value in overrides.items():
+            argv += ['--set-json', key + '=' + json.dumps(value)]
+        run(argv)
         kubectl('-n', 'kube-system', 'rollout', 'restart', 'daemonset/cilium')
-        kubectl('-n', 'kube-system', 'rollout', 'status', 'daemonset/cilium', '--timeout=10m')
+        kubectl('-n', 'kube-system', 'rollout', 'status', 'daemonset/cilium', '--timeout=15m')
     try:
-        if previous != ['nodes']:
-            upgrade(['nodes'])
+        if previous != desired:
+            upgrade(desired)
         agents = json.loads(kubectl('-n', 'kube-system', 'get', 'pods', '-l', 'k8s-app=cilium', '-o', 'json'))['items']
         if len(agents) != 3:
             raise ValueError('all three Cilium agents are required')
@@ -498,10 +511,11 @@ elif args.action == 'cilium':
                         raise
                     time.sleep(3)
             save(private / ('cilium-connectivity-' + agent['spec']['nodeName'] + '.json'), {'podUid': agent['metadata']['uid'], 'status': status})
-        if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
-            raise ValueError('Cilium node CIDR matching did not activate')
+        config = get('configmap', 'cilium-config', 'kube-system')['data']
+        if config.get('policy-cidr-match-mode') != 'nodes' or config.get('cni-exclusive') != 'false':
+            raise ValueError('Cilium node CIDR matching or non-exclusive CNI did not activate')
     except Exception:
-        if previous != ['nodes']:
+        if previous != desired:
             upgrade(previous)
         raise
 
