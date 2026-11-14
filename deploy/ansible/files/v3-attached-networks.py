@@ -4,12 +4,14 @@ Invoked by v3-attached-networks.yml, not by normal application workers.
 """
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import subprocess
 import tarfile
 import time
+import uuid
 
 import yaml
 from kubernetes import client, config, dynamic
@@ -17,6 +19,25 @@ from kubernetes import client, config, dynamic
 ROOT = Path(__file__).resolve().parent
 LOCK = yaml.safe_load((ROOT / '../../versions.lock.yml').resolve().read_text())['attached_networks']
 WORKLOADS = {'Deployment', 'DaemonSet', 'StatefulSet', 'Job'}
+WORKERS = ('v1-worker-97', 'v1-worker-158')
+# Ranges the Kube-OVN default/join subnets must never claim: Cilium cluster-pool,
+# Headscale CGNAT clients, the planned access-network block and node Docker bridges.
+RESERVED = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/16')] + \
+    [ipaddress.ip_network('172.%d.0.0/16' % n) for n in range(17, 25)]
+
+
+def ranges(facts, live_service_cidr):
+    """Validate the protected Kube-OVN range facts and return the chart --set values."""
+    default, join, service = (ipaddress.ip_network(facts[k]) for k in ('defaultCidr', 'joinCidr', 'serviceCidr'))
+    for name, net in (('defaultCidr', default), ('joinCidr', join)):
+        clash = [str(r) for r in RESERVED if net.overlaps(r)]
+        if clash or net.version != 4:
+            raise RuntimeError(name + ' ' + str(net) + ' overlaps reserved ranges ' + ', '.join(clash))
+    if default.overlaps(join) or default.overlaps(service) or join.overlaps(service):
+        raise RuntimeError('Kube-OVN default, join and service ranges must be disjoint')
+    if str(service) != live_service_cidr:
+        raise RuntimeError('serviceCidr ' + str(service) + ' differs from kube-apiserver ' + live_service_cidr)
+    return {'ipv4.POD_CIDR': str(default), 'ipv4.POD_GATEWAY': str(next(default.hosts())), 'ipv4.JOIN_CIDR': str(join), 'ipv4.SVC_CIDR': str(service)}
 
 
 def command(*args, stdin=None):
@@ -29,7 +50,7 @@ def api():
     return dynamic.DynamicClient(client.ApiClient())
 
 
-def objects():
+def objects(chart_ranges):
     chart = ROOT / 'kube-ovn-v1.17.0.tgz'
     multus = ROOT / 'multus-v4.3.2.yml'
     for path, checksum in [(chart, LOCK['kube_ovn']['chart_sha256']), (multus, LOCK['multus']['manifest_sha256'])]:
@@ -47,7 +68,8 @@ def objects():
                        '--set', 'cni_conf.INSTALL_CNI_PLUGINS=false',
                        '--set-string', 'cni_conf.CNI_CONFIG_PRIORITY=90',
                        '--set', 'func.ENABLE_NP=false', '--set', 'func.ENABLE_LB=false',
-                       '--set', 'func.ENABLE_NAT_GW=false')
+                       '--set', 'func.ENABLE_NAT_GW=false',
+                       *[arg for key, value in sorted(chart_ranges.items()) for arg in ('--set-string', key + '=' + value)])
     docs = list(yaml.safe_load_all(multus.read_text())) + list(yaml.safe_load_all(rendered))
     result = []
     for obj in docs:
@@ -144,11 +166,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['prepare', 'canary', 'expand', 'rollback'])
     parser.add_argument('--journal', required=True, type=Path)
+    parser.add_argument('--ranges', type=Path, help='protected JSON {defaultCidr, joinCidr, serviceCidr} (prepare)')
     args = parser.parse_args()
     kube = api()
     if args.action == 'prepare':
         ready_cilium(kube)
-        docs = objects()
+        if args.ranges is None:
+            raise RuntimeError('prepare requires the protected Kube-OVN range facts (--ranges)')
+        apiservers = kube.resources.get(api_version='v1', kind='Pod').get(namespace='kube-system', label_selector='component=kube-apiserver').to_dict()['items']
+        flags = [a.split('=', 1)[1] for p in apiservers for a in p['spec']['containers'][0]['command'] if a.startswith('--service-cluster-ip-range=')]
+        if len(set(flags)) != 1:
+            raise RuntimeError('cannot read the single live kube-apiserver service range')
+        chart_ranges = ranges(json.loads(args.ranges.read_text()), flags[0])
+        docs = objects(chart_ranges)
         # Reject existing owned-name collisions before any mutation, including CRDs.
         for obj in docs:
             try:
