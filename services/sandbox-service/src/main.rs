@@ -7,12 +7,20 @@ use auth::{
 use persistence::{Domain, MigrationCatalog, SchemaVerifier};
 use sandbox_service::{
     api::{ApiState, router},
-    profiles::Profiles,
+    profiles::{BuiltinProfile, Profiles},
+    secrets::SecretKeys,
     store::Store,
     upstream::Upstream,
     worker::Worker,
 };
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 #[path = "../../http_transport.rs"]
 mod http_transport;
 #[path = "../../service_runtime.rs"]
@@ -37,6 +45,10 @@ struct Config {
     public_base: url::Url,
     default_cluster_id: uuid::Uuid,
     migrations_root: PathBuf,
+    builtin_profiles: Vec<BuiltinProfile>,
+    idempotency_hmac_key_ref: PathBuf,
+    secret_keyring_ref: PathBuf,
+    active_secret_key_id: String,
 }
 fn secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
@@ -48,14 +60,10 @@ fn secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> 
         .trim_end_matches(['\n', '\r'])
         .to_owned())
 }
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    telemetry::init("sandbox-service")?;
-    let config: Config =
-        serde_yaml::from_slice(&std::fs::read(std::env::var("LABWEAVER_SANDBOX_CONFIG")?)?)?;
-    config.validate_urls()?;
-    let ca = std::fs::read(&config.ca_secret_ref)?;
-    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+async fn verifiers(
+    config: &Config,
+    http: &reqwest::Client,
+) -> Result<(CallerTokenVerifier, ServiceTokenVerifier), Box<dyn std::error::Error>> {
     let caller_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-api".into(),
@@ -69,15 +77,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let internal_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-sandbox".into(),
-        config.allowed_service_client_ids,
+        config.allowed_service_client_ids.clone(),
         BTreeSet::from(["invoke".into()]),
-        config.jwt_algorithms,
+        config.jwt_algorithms.clone(),
         600,
         5,
         TransportSecurityMode::Strict,
     )?;
-    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
-    let services = ServiceTokenVerifier::discover(internal_config, http.clone()).await?;
+    Ok((
+        CallerTokenVerifier::discover(&caller_config, http.clone()).await?,
+        ServiceTokenVerifier::discover(internal_config, http.clone()).await?,
+    ))
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    telemetry::init("sandbox-service")?;
+    let config: Config =
+        serde_yaml::from_slice(&std::fs::read(std::env::var("LABWEAVER_SANDBOX_CONFIG")?)?)?;
+    config.validate_urls()?;
+    let ca = std::fs::read(&config.ca_secret_ref)?;
+    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+    let (callers, services) = verifiers(&config, &http).await?;
     let tokens = ServiceTokenClient::discover(
         ServiceTokenClientConfig::new(
             &config.issuer,
@@ -102,19 +122,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|d| d.name == Domain::Sandbox)
         .ok_or("sandbox migrations absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
+    let secrets = SecretKeys::load(
+        &secret(&config.secret_keyring_ref)?,
+        config.active_secret_key_id,
+        &secret(&config.idempotency_hmac_key_ref)?,
+    )?;
     let profiles = Profiles { pool: pool.clone() };
-    let store = Store { pool: pool.clone() };
+    let store = Store {
+        pool: pool.clone(),
+        secrets,
+    };
     let supervisor = Upstream {
         http: http.clone(),
         tokens: tokens.clone(),
         base: config.supervisor_base,
         audience: "labweaver-supervisor".into(),
     };
+    let resource_internal = Upstream {
+        http: http.clone(),
+        tokens: tokens.clone(),
+        base: config.resource_base.clone(),
+        audience: "labweaver-resource".into(),
+    };
     let resource = resource_client::ResourceClient::new(http, config.resource_base, tokens)?;
     let worker = Worker {
         store: store.clone(),
         resource: resource.clone(),
         supervisor: supervisor.clone(),
+    };
+    let readiness = Readiness {
+        profiles: profiles.clone(),
+        resource: resource_internal.clone(),
+        builtins: config.builtin_profiles,
+        seeded: Arc::new(AtomicBool::new(false)),
+        pool,
+        expected,
     };
     let state = Arc::new(ApiState {
         store,
@@ -125,20 +167,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         resource_services: config.resource_service_client_ids,
         supervisor,
         resource,
+        resource_internal,
         default_cluster_id: config.default_cluster_id,
         issuer: config.issuer,
         public_base: config.public_base,
     });
-    start(
+    Box::pin(start(
         &config.bind_address,
         config.certificate_secret_ref,
         config.private_key_secret_ref,
         state,
         worker,
-        pool,
-        expected,
-    )
+        readiness,
+    ))
     .await
+}
+/// Readiness requires a ready schema and every configured builtin profile. Builtins are
+/// seeded once Resource has imported their builtin images.
+#[derive(Clone)]
+struct Readiness {
+    profiles: Profiles,
+    resource: Upstream,
+    builtins: Vec<BuiltinProfile>,
+    seeded: Arc<AtomicBool>,
+    pool: sqlx::PgPool,
+    expected: persistence::CatalogDomain,
 }
 async fn start(
     bind: &str,
@@ -146,17 +199,17 @@ async fn start(
     key: PathBuf,
     state: Arc<ApiState>,
     worker: Worker,
-    pool: sqlx::PgPool,
-    expected: persistence::CatalogDomain,
+    readiness: Readiness,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let probe = readiness.clone();
     let application = router(state).route(
         "/readyz",
         axum::routing::get(move || {
-            let pool = pool.clone();
-            let expected = expected.clone();
+            let probe = probe.clone();
             async move {
-                if SchemaVerifier::classify(&pool, &expected).await
-                    == persistence::SchemaStatus::Ready
+                if probe.seeded.load(Ordering::Acquire)
+                    && SchemaVerifier::classify(&probe.pool, &probe.expected).await
+                        == persistence::SchemaStatus::Ready
                 {
                     http::StatusCode::OK
                 } else {
@@ -167,8 +220,11 @@ async fn start(
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let tls = http_transport::load_server_config(certificate, key)?;
-    service_runtime::supervise("sandbox-service", serve(listener, application, tls, worker))
-        .await?;
+    service_runtime::supervise(
+        "sandbox-service",
+        serve(listener, application, tls, worker, readiness),
+    )
+    .await?;
     Ok(())
 }
 async fn serve(
@@ -176,11 +232,28 @@ async fn serve(
     application: axum::Router,
     tls: Arc<rustls::ServerConfig>,
     worker: Worker,
+    seeder: Readiness,
 ) -> Result<(), http_transport::HttpTransportError> {
     let server = http_transport::serve_tls(listener, application, tls);
     let work = Box::pin(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        let mut next_seed = tokio::time::Instant::now();
         while service_runtime::worker_tick(&mut interval).await {
+            if !seeder.seeded.load(Ordering::Acquire) && tokio::time::Instant::now() >= next_seed {
+                next_seed = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                match seeder
+                    .profiles
+                    .seed_builtins(&seeder.resource, &seeder.builtins)
+                    .await
+                {
+                    Ok(done) => seeder.seeded.store(done, Ordering::Release),
+                    Err(error) => tracing::warn!(
+                        event = "sandbox.profile.seed_pending",
+                        diagnostic_code = error.code,
+                        detail = %error.detail
+                    ),
+                }
+            }
             if let Err(error) = worker.tick().await {
                 tracing::error!(
                     event = "sandbox.continuation.failed",

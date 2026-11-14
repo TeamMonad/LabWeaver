@@ -146,7 +146,23 @@ impl Worker {
         if sandbox.resource_id.is_some() {
             return Ok(true);
         }
-        let body: CreateResource = serde_json::from_value(intent["create"].clone())?;
+        let body = match self
+            .continuation_body(sandbox.sandbox_id, &intent["create"])
+            .await
+        {
+            Ok(body) => body,
+            Err(error) if error.status.is_client_error() => {
+                if sandbox.status == SandboxStatus::Deleting {
+                    self.complete_deletion(sandbox).await?;
+                } else {
+                    self.creation_failed(sandbox.sandbox_id, create_id, &error)
+                        .await?;
+                }
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        let body: CreateResource = serde_json::from_value(body)?;
         let accepted = match self
             .resource
             .create(
@@ -186,15 +202,52 @@ impl Worker {
                 Authorization::Continuation(create_id),
             )
             .await?;
+        // Resource now owns the encrypted values; drop Sandbox's copy with the binding.
+        let mut tx = self.store.pool.begin().await?;
         sqlx::query(
             "UPDATE sandbox.sessions SET resource_id=$2 WHERE id=$1 AND resource_id IS NULL",
         )
         .bind(sandbox.sandbox_id)
         .bind(operation.resource_id)
-        .execute(&self.store.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM sandbox.secret_env WHERE sandbox_id=$1")
+            .bind(sandbox.sandbox_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         sandbox.resource_id = Some(operation.resource_id);
         Ok(true)
+    }
+    /// The intent's create with sealed `secretEnv` values substituted for their HMACs.
+    /// Missing or mismatched sealed values fail closed (never create without secrets).
+    async fn continuation_body(&self, sandbox: Uuid, create: &Value) -> Result<Value, Error> {
+        if create
+            .pointer("/spec/secretEnv")
+            .and_then(Value::as_object)
+            .is_none_or(serde_json::Map::is_empty)
+        {
+            return Ok(create.clone());
+        }
+        let row = sqlx::query("SELECT key_id,payload FROM sandbox.secret_env WHERE sandbox_id=$1")
+            .bind(sandbox)
+            .fetch_optional(&self.store.pool)
+            .await?
+            .ok_or_else(|| {
+                Error::new(
+                    http::StatusCode::CONFLICT,
+                    "resource_creation_failed",
+                    "Sealed secretEnv is no longer available",
+                )
+            })?;
+        let clear = self.store.secrets.open(
+            sandbox,
+            &auth::EncryptedValue {
+                key_id: row.try_get("key_id")?,
+                payload: row.try_get("payload")?,
+            },
+        )?;
+        crate::secrets::restore(create, &clear, &self.store.secrets)
     }
     async fn cancel_all(&self, resource: Uuid, operation: Uuid, reason: &str) -> Result<(), Error> {
         let mut cursor = None;
@@ -251,6 +304,10 @@ impl Worker {
         let result = json!({"diagnosticCode":"resource_creation_failed","detail":error.detail});
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE sandbox.sessions SET status='failed',failure=$2 WHERE id=$1 AND status='creating'").bind(id).bind(&result).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM sandbox.secret_env WHERE sandbox_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE sandbox.execution_bindings SET status='failed',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','failed','diagnosticCode','resource_creation_failed','outputAvailable',false) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.operations SET status='failed',result=$2,sync_pending=true WHERE operation_id=$1 OR operation_id IN (SELECT operation_id FROM sandbox.execution_bindings WHERE sandbox_id=$3 AND status='failed')").bind(operation).bind(result).bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
@@ -470,6 +527,10 @@ impl Worker {
     async fn complete_deletion(&self, sandbox: &contracts::sandbox::Sandbox) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) WHERE id=$1 AND status='deleting'").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM sandbox.secret_env WHERE sandbox_id=$1")
+            .bind(sandbox.sandbox_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||'{\"outputAvailable\":false}'::jsonb WHERE sandbox_id=$1").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.operations SET status=CASE WHEN action='executeSandbox' THEN 'cancelled' ELSE 'succeeded' END,result=e.result,sync_pending=true FROM sandbox.execution_bindings e WHERE sandbox.operations.operation_id=e.operation_id AND e.sandbox_id=$1 AND sandbox.operations.status IN ('accepted','running')").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.mutation_receipts SET object_deleted_at=clock_timestamp() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(sandbox.sandbox_id).execute(&mut *tx).await?;

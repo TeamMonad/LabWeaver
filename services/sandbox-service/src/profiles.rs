@@ -1,7 +1,9 @@
-//! Immutable profile revisions and atomic mutation replay.
-use crate::Error;
+//! Immutable profile revisions, Resource-side validation, builtin seeding and atomic
+//! mutation replay.
+use crate::{Error, upstream::Upstream};
 use contracts::{
     platform::{ListQuery, Page},
+    resource::{BuiltinImageRef, DockerMode, GpuRequest},
     sandbox::SandboxProfile,
 };
 use persistence::{
@@ -10,13 +12,157 @@ use persistence::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Profiles {
     pub pool: PgPool,
 }
+/// Asks Resource to apply its catalog, capability, egress-policy and GPU-placement rules.
+/// Resource's 422/409 problem is relayed with its status, diagnostic code and detail.
+pub async fn validate_with_resource(
+    resource: &Upstream,
+    profile: &SandboxProfile,
+) -> Result<(), Error> {
+    profile.validate().map_err(Error::invalid)?;
+    let body = serde_json::to_value(profile.container_profile())?;
+    resource
+        .json(
+            http::Method::POST,
+            "/internal/v1/container-profiles/validate",
+            resource.service_headers().await?,
+            Some(&body),
+        )
+        .await?;
+    Ok(())
+}
+/// Deployment-config builtin (`settings.builtinProfiles`); `builtinImage` is a Resource
+/// builtin catalog name resolved to an image ID at seeding time.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuiltinProfile {
+    pub name: String,
+    pub builtin_image: String,
+    pub cpu: String,
+    pub memory: String,
+    #[serde(rename = "diskGiB")]
+    pub disk_gib: u32,
+    pub sudo: bool,
+    pub docker_mode: DockerMode,
+    #[serde(default)]
+    pub gpu: Option<GpuRequest>,
+    #[serde(default)]
+    pub node_group: Option<String>,
+    pub egress_policy: String,
+    pub max_timeout_seconds: u32,
+    pub idle_default_seconds: u32,
+    pub idle_max_seconds: u32,
+    pub lifetime_default_seconds: u32,
+    pub lifetime_max_seconds: u32,
+    pub max_active_per_subject: u32,
+}
+impl BuiltinProfile {
+    /// Revision 1 for a resolved builtin image.
+    #[must_use]
+    pub fn profile(&self, image_id: Uuid) -> SandboxProfile {
+        SandboxProfile {
+            name: self.name.clone(),
+            revision: 1,
+            image_id,
+            cpu: self.cpu.clone(),
+            memory: self.memory.clone(),
+            disk_gib: self.disk_gib,
+            sudo: self.sudo,
+            docker_mode: self.docker_mode,
+            gpu: self.gpu,
+            node_group: self.node_group.clone(),
+            egress_policy: self.egress_policy.clone(),
+            max_timeout_seconds: self.max_timeout_seconds,
+            idle_default_seconds: self.idle_default_seconds,
+            idle_max_seconds: self.idle_max_seconds,
+            lifetime_default_seconds: self.lifetime_default_seconds,
+            lifetime_max_seconds: self.lifetime_max_seconds,
+            max_active_per_subject: self.max_active_per_subject,
+            enabled: true,
+        }
+    }
+}
+/// Builtins whose name is absent. Existing profiles, including administrator revisions of a
+/// builtin, are never overwritten, so seeding is idempotent across restarts and replicas.
+#[must_use]
+pub fn pending<'a>(
+    builtins: &'a [BuiltinProfile],
+    existing: &BTreeSet<String>,
+) -> Vec<&'a BuiltinProfile> {
+    builtins
+        .iter()
+        .filter(|builtin| !existing.contains(&builtin.name))
+        .collect()
+}
 impl Profiles {
+    pub async fn names(&self) -> Result<BTreeSet<String>, Error> {
+        Ok(sqlx::query_scalar("SELECT name FROM sandbox.profiles")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect())
+    }
+    /// Inserts revision 1 unless the name exists (concurrent replicas race safely).
+    pub async fn seed(&self, profile: &SandboxProfile) -> Result<bool, Error> {
+        profile.validate().map_err(Error::invalid)?;
+        let mut tx = self.pool.begin().await?;
+        let inserted = sqlx::query("INSERT INTO sandbox.profiles(name,current_revision,enabled,id) VALUES($1,1,$2,$3) ON CONFLICT (name) DO NOTHING")
+            .bind(&profile.name)
+            .bind(profile.enabled)
+            .bind(Uuid::now_v7())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+        if inserted {
+            sqlx::query(
+                "INSERT INTO sandbox.profile_versions(name,revision,snapshot) VALUES($1,1,$2)",
+            )
+            .bind(&profile.name)
+            .bind(serde_json::to_value(profile)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(inserted)
+    }
+    /// Seeds missing builtins; `Ok(true)` once every configured builtin exists.
+    pub async fn seed_builtins(
+        &self,
+        resource: &Upstream,
+        builtins: &[BuiltinProfile],
+    ) -> Result<bool, Error> {
+        let existing = self.names().await?;
+        for builtin in pending(builtins, &existing) {
+            let mut path = url::Url::parse("https://resource.invalid/internal/v1/images/builtin/")
+                .map_err(|_| Error::invalid("Invalid builtin path"))?;
+            path.path_segments_mut()
+                .map_err(|()| Error::invalid("Invalid builtin path"))?
+                .push(&builtin.builtin_image);
+            let image: BuiltinImageRef = serde_json::from_value(
+                resource
+                    .json(
+                        http::Method::GET,
+                        path.path(),
+                        resource.service_headers().await?,
+                        None,
+                    )
+                    .await?,
+            )?;
+            let profile = builtin.profile(image.image_id);
+            validate_with_resource(resource, &profile).await?;
+            if self.seed(&profile).await? {
+                tracing::info!(event = "sandbox.profile.seeded", profile = %profile.name);
+            }
+        }
+        Ok(pending(builtins, &self.names().await?).is_empty())
+    }
     pub async fn get(&self, name: &str) -> Result<SandboxProfile, Error> {
         let row = sqlx::query("SELECT v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.name=$1").bind(name).fetch_optional(&self.pool).await?.ok_or_else(Error::not_found)?;
         Ok(serde_json::from_value(row.try_get("snapshot")?)?)
@@ -50,6 +196,8 @@ impl Profiles {
         };
         Ok(Page { items, next_cursor })
     }
+    /// `validate` (Resource's profile rules) runs only for a newly reserved key, so a replay
+    /// returns the stored response; its 422/409 aborts the transaction and is relayed.
     #[allow(clippy::too_many_arguments)]
     pub async fn change(
         &self,
@@ -61,6 +209,7 @@ impl Profiles {
         name: Option<&str>,
         expected: Option<u64>,
         body: &Value,
+        validate: impl AsyncFnOnce(&SandboxProfile) -> Result<(), Error>,
     ) -> Result<MutationResponse, Error> {
         let mut profile: SandboxProfile = serde_json::from_value(body.clone())?;
         profile.validate().map_err(Error::invalid)?;
@@ -104,6 +253,7 @@ impl Profiles {
             }
             MutationDecision::Reserved => {}
         }
+        validate(&profile).await?;
         write_revision(&mut tx, &mut profile, name.is_some(), expected).await?;
         let object_id: Uuid = sqlx::query_scalar("SELECT id FROM sandbox.profiles WHERE name=$1")
             .bind(&profile.name)
@@ -185,4 +335,75 @@ async fn write_revision(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builtin(name: &str, docker: &str, disk: u32) -> BuiltinProfile {
+        serde_json::from_value(json!({
+            "name":name,"builtinImage":name,"cpu":"1","memory":"2Gi","diskGiB":disk,"sudo":true,
+            "dockerMode":docker,"egressPolicy":"public-web","maxTimeoutSeconds":3600,
+            "idleDefaultSeconds":1800,"idleMaxSeconds":7200,"lifetimeDefaultSeconds":14400,
+            "lifetimeMaxSeconds":86400,"maxActivePerSubject":2
+        }))
+        .unwrap_or_else(|e| unreachable!("valid builtin: {e}"))
+    }
+
+    #[test]
+    fn seeding_is_idempotent_and_never_overwrites_existing_names() {
+        let builtins = [
+            builtin("ubuntu-24.04", "none", 5),
+            builtin("ubuntu-24.04-docker", "rootless", 20),
+        ];
+        let mut existing = BTreeSet::new();
+        let first: Vec<_> = pending(&builtins, &existing)
+            .iter()
+            .map(|b| b.name.clone())
+            .collect();
+        assert_eq!(first, ["ubuntu-24.04", "ubuntu-24.04-docker"]);
+        existing.extend(first);
+        assert!(
+            pending(&builtins, &existing).is_empty(),
+            "second run seeds nothing"
+        );
+        // An administrator-revised builtin keeps its name, so it stays untouched.
+        let only_admin = BTreeSet::from(["ubuntu-24.04".to_owned()]);
+        let rest: Vec<_> = pending(&builtins, &only_admin)
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
+        assert_eq!(rest, ["ubuntu-24.04-docker"]);
+    }
+
+    #[test]
+    fn builtin_profile_is_valid_revision_one_for_the_resolved_image() {
+        let image = Uuid::now_v7();
+        let profile = builtin("ubuntu-24.04-docker", "rootless", 20).profile(image);
+        assert_eq!(
+            (profile.revision, profile.image_id, profile.docker_mode),
+            (1, image, DockerMode::Rootless)
+        );
+        assert!(profile.enabled);
+        assert_eq!(profile.validate(), Ok(()));
+        let container = serde_json::to_value(profile.container_profile()).unwrap_or_default();
+        assert_eq!(container["diskGiB"], 20);
+        assert_eq!(container["imageId"], json!(image));
+        assert_eq!(container["dockerMode"], "rootless");
+        assert!(container.get("runtimeClass").is_none() && container.get("imageDigest").is_none());
+    }
+
+    #[test]
+    fn local_validation_rejects_shape_errors_before_resource() {
+        let mut profile = builtin("ubuntu-24.04", "none", 5).profile(Uuid::now_v7());
+        profile.gpu = Some(GpuRequest {
+            mode: contracts::resource::GpuShareMode::TimeSlice,
+            count: 2,
+        });
+        assert!(profile.validate().is_err());
+        profile.gpu = None;
+        profile.egress_policy = "Public Web".into();
+        assert!(profile.validate().is_err());
+    }
 }

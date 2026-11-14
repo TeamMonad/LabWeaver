@@ -370,3 +370,26 @@ impl ServerHandler for SandboxMcp {
         .into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::schema;
+
+    #[test]
+    fn sandbox_create_accepts_env_and_write_only_secret_env() {
+        let schema = schema("sandbox_create");
+        for name in [
+            "env",
+            "secretEnv",
+            "profile",
+            "externalSessionId",
+            "idempotencyKey",
+        ] {
+            assert!(
+                schema["properties"].get(name).is_some(),
+                "{name} missing: {schema}"
+            );
+        }
+        assert_eq!(schema["additionalProperties"], false);
+    }
+}

@@ -41,7 +41,9 @@ impl Upstream {
         .map_err(|_| Error::forbidden())?;
         Ok(headers)
     }
-    pub async fn worker_headers(&self, operation: Uuid) -> Result<HeaderMap, Error> {
+    /// Service-only credentials (no caller, no continuation), e.g. profile validation and
+    /// builtin image lookup on Resource's service-only internal routes.
+    pub async fn service_headers(&self) -> Result<HeaderMap, Error> {
         let mut headers = HeaderMap::new();
         self.tokens
             .bearer_auth_for(
@@ -51,6 +53,10 @@ impl Upstream {
             )
             .await
             .map_err(|_| Error::forbidden())?;
+        Ok(headers)
+    }
+    pub async fn worker_headers(&self, operation: Uuid) -> Result<HeaderMap, Error> {
+        let mut headers = self.service_headers().await?;
         headers.insert(
             "x-labweaver-on-behalf-of-operation",
             http::HeaderValue::from_str(&operation.to_string())
@@ -79,21 +85,57 @@ impl Upstream {
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
-            let detail: Value = response.json().await?;
-            let code = crate::known_code(detail["diagnosticCode"].as_str());
-            return Err(Error::new(
-                status,
-                code,
-                detail["detail"]
-                    .as_str()
-                    .unwrap_or("Upstream rejected request"),
-            ));
+            return Err(problem(status, &response.json().await?));
         }
         if status == http::StatusCode::NO_CONTENT {
             Ok(Value::Null)
         } else {
             Ok(response.json().await?)
         }
+    }
+}
+/// Upstream problem relayed with its HTTP status, registered diagnostic code and detail.
+#[must_use]
+pub fn problem(status: http::StatusCode, body: &Value) -> Error {
+    Error::new(
+        status,
+        crate::known_code(body["diagnosticCode"].as_str()),
+        body["detail"]
+            .as_str()
+            .unwrap_or("Upstream rejected request"),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resource_profile_rejections_are_relayed_unchanged() {
+        for (status, code) in [
+            (
+                http::StatusCode::UNPROCESSABLE_ENTITY,
+                "image_capability_missing",
+            ),
+            (http::StatusCode::CONFLICT, "capability_unavailable"),
+            (http::StatusCode::CONFLICT, "egress_unavailable"),
+            (http::StatusCode::UNPROCESSABLE_ENTITY, "volume_requires_vm"),
+        ] {
+            let error = problem(
+                status,
+                &json!({"diagnosticCode":code,"detail":"image lacks docker=ok","status":status.as_u16()}),
+            );
+            assert_eq!(
+                (error.status, error.code, error.detail.as_str()),
+                (status, code, "image lacks docker=ok")
+            );
+        }
+        let unknown = problem(
+            http::StatusCode::BAD_GATEWAY,
+            &json!({"diagnosticCode":"LW_SOMETHING"}),
+        );
+        assert_eq!(unknown.code, "cluster_unavailable");
+        assert_eq!(unknown.status, http::StatusCode::BAD_GATEWAY);
     }
 }
 #[derive(Clone, Serialize, Deserialize)]

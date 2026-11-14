@@ -50,6 +50,12 @@ domains:
       - id: 2
         file: sandbox/0002_scenario.sql
         sha256: 8c58146abc5f0c25336058ce9c023fe097a5982d43556e38671c16af962074ed
+      - id: 3
+        file: sandbox/0003_profiles_v2.sql
+        sha256: 62597bb57ba6ac381ff257c5851be26ae0c7ef6987ccf18f79a5d6ad06951e90
+      - id: 4
+        file: sandbox/0004_session_env.sql
+        sha256: 82d4a12b97fb2c08a98aa0b71292b68e75554fbfbad31a65ac82845cef3ea5b2
   - name: workspace
     migrations:
       - id: 1
