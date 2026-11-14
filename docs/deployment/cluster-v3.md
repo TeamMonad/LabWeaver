@@ -585,11 +585,33 @@ manifest 自带 snapshot 镜像，helper 在使用时明确替换为锁内的 `v
 canary 只把 Pod 型附属组件放在 `.97`，等 daemon/controller Ready，并创建新探针 Pod，
 核对 Pod IP 与真实 CiliumEndpoint 的地址一致、三节点 Cilium agent Ready、原有
 Pod UID 的主 IP 未变及主 CNI 配置 checksum 未变；expand 要求 `.97` 已有、`.158` 尚无两个
-新增文件，才扩 DaemonSet 到 `.158`。OVN central/controller 仍固定 `.97`。任一阶段失败
-都删除 journal 中观察到的全部 UID（包括 canary 已建对象），等待删除完成后只移除两 worker
-上新增的 `00-multus.conf`、`90-kube-ovn.conflist`，然后从 canary 重新开始。
-不删 Cilium、不清存储根、不运行上游全局移除 finalizer 的卸载 hook；卡住会停止，
-需按实际 controller 原因处理，不将 Terminating 当回收成功。
+新增文件，才扩 DaemonSet 到 `.158`。OVN central/controller 仍固定 `.97`。
+play 不设 `connection: local`：play 级 local 会被 `delegate_to: <worker>` 的任务继承，
+使 worker 上的 stat/checksum/删文件实际在控制机执行（2026-11-14 canary 即因此误报"两文件
+缺失"，且 rescue 删的是 `.63` 的空路径）。`tests/ansible/test_delegated_connection.py`
+扫描全部 playbook 拒绝此组合。
+
+**回滚（rescue）实际做什么**：任一阶段失败都按顺序删除 (1) 本次创建的每个 CRD 的全部实例
+（Vpc/Subnet/IP/NAD 等，由仍在运行的 kube-ovn-controller 清理其 finalizer），(2) journal 中
+其余对象按创建逆序（含 controller/central/DaemonSet），(3) 最后删 CRD；全部以 UID
+precondition 删除并等待消失，然后只删除两 worker 上新增的 `00-multus.conf`、
+`90-kube-ovn.conflist`，再从 canary 重新开始。不删 Cilium、不清存储根、不运行上游全局移除
+finalizer 的卸载 hook；卡住会停止，需按实际 controller 原因处理，不将 Terminating 当回收成功。
+
+**回滚不会清理的节点残留**（ovs-ovn/kube-ovn-cni 写在宿主上，Pod 删除后仍在）：
+`ovn0`（join 地址）及其路由 `<defaultCidr> via <join 网关> dev ovn0`、OVS datapath 设备
+`ovs-system`/`br-int`/`mirror0`、已加载的 `openvswitch` 内核模块、`/opt/cni/bin/{kube-ovn,
+multus-shim}`、`/etc/origin/{ovn,openvswitch,ovs_ipsec_keys}`、`/run/ovn`、
+`/var/run/openvswitch`、`/var/log/{ovn,openvswitch}`。它们不影响主网络（新 Pod 仍取第一个
+配置 `05-cilium.conflist`），但重试前文件/目录须按"创建时间不早于本次运行开始"逐项核对后
+删除。OVS datapath 设备是 openvswitch 端口，`ip link del` 返回 `Operation not supported`，
+宿主又没有 `ovs-vsctl`/`ovs-dpctl`；模块 refcount 不为 0 时不能卸载。这些设备与模块
+保留到重新安装（ovs-ovn 会接管同名 datapath）或经批准的节点维护处理。
+
+2026-11-14 首次 canary 的旧回滚先删了 kube-ovn-controller，留下 6 个带
+`kubeovn.io/kube-ovn-controller` finalizer 的 Vpc/Subnet/IP 卡住 3 个 CRD；经集成方批准，
+按"UID 与记录一致、创建时间不早于运行开始、managedFields 为 kube-ovn-controller"三重核对，
+以带 `metadata.uid` test 的 JSON patch 只移除该 finalizer。新回滚顺序避免再出现此情况。
 
 Resource 网络编译产物是 stage 前缀、稳定 ID 命名的每项目 VPC、每网络 Subnet/NAD；
 Link 使用独立的 /29（IPv6 /125）以容纳 OVN gateway 和两个端点。Pod/Service/节点
