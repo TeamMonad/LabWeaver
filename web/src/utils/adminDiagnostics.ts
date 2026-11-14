@@ -1,0 +1,43 @@
+import type { Violation } from '@labweaver/client-sdk'
+import { diagnosticFromError, extractProblemDetails, type DiagnosticViewModel } from '@/types/async'
+
+/**
+ * Chinese reasons for the Resource diagnostics the Supervisor pages act on. The
+ * server detail (English, safe) is kept after the reason because it often names
+ * the exact object, such as the stage holding node administration.
+ */
+const REASONS: Record<string, string> = {
+  gpu_in_use: '该节点仍有 Pod 在使用 GPU，必须先删除它们才能切换模式。',
+  gpu_mode_fixed: 'VM 直通 GPU 的模式固定，不能切换。',
+  node_admin_elsewhere: '节点分组和 GPU 模式由其他环境统一管理，本环境不能修改。',
+  policy_in_use: '仍有资源在使用该出网策略，不能删除。',
+  cidr_excluded: 'CIDR 与平台保留网段重叠，不能放行。',
+  capability_unavailable: '平台当前不提供这项能力。',
+  conflict: '对象已被其他操作修改或仍被使用。',
+  idempotency_conflict: '同一请求标识已用于不同的内容，请刷新后重新提交。',
+}
+
+export interface AdminFailure {
+  diagnostic: DiagnosticViewModel
+  /** Objects the server named as the reason (for example the resources still using an image). */
+  references: Violation[]
+}
+
+export function adminFailure(error: unknown, fallbackCode: string, fallbackMessage: string): AdminFailure {
+  const diagnostic = diagnosticFromError(error, fallbackCode, fallbackMessage)
+  const reason = REASONS[diagnostic.code]
+  if (reason) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
+  return { diagnostic, references: extractProblemDetails(error)?.violations ?? [] }
+}
+
+/** Readable label of a server reference: `resourceId` and `pod` entries carry the object in `message`. */
+export function referenceLabel(reference: Violation): string {
+  switch (reference.field) {
+    case 'resourceId':
+      return `资源 ${reference.message}`
+    case 'pod':
+      return `Pod ${reference.message}`
+    default:
+      return `${reference.field}：${reference.message}`
+  }
+}
