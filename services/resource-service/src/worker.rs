@@ -206,7 +206,7 @@ impl Worker {
             self.cluster_id,
             self.stage,
             sender,
-            stop,
+            stop.clone(),
             self.project_scope,
             namespace_updates,
         );
@@ -283,6 +283,13 @@ impl Worker {
             projections,
             operations,
             namespace_tracking,
+            async {
+                // The catalog is stage-global; project-scoped test workers never run it.
+                if self.project_scope.is_none() {
+                    crate::catalog::run(self, stop).await;
+                }
+                Ok::<(), Error>(())
+            },
         )?;
         Ok(())
     }

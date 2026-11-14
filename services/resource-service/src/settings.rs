@@ -103,6 +103,20 @@ pub struct Platform {
     pub node_admin_stage: Option<Stage>,
     pub harbor: HarborSettings,
     pub prometheus_base: url::Url,
+    /// PEM trusted by Jobs and CDI importers for the internal S3 endpoint.
+    pub transfer_ca_file: Option<PathBuf>,
+}
+/// Reads a protected (owner-only) secret file without its trailing newline.
+pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).map_err(|_| "secret reference unreadable".to_owned())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("Secret reference must be a protected regular file".into());
+    }
+    Ok(std::fs::read_to_string(path)
+        .map_err(|_| "secret reference unreadable".to_owned())?
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
 }
 impl Config {
     /// Fails closed on inconsistent node-admin facts or non-pinned images.
@@ -118,6 +132,13 @@ impl Config {
                 .any(|image| !crate::images::digest_image(&image.reference))
         {
             return Err("toolbox, task-io and builtin images must be digest-pinned".into());
+        }
+        if self
+            .builtin_images
+            .iter()
+            .any(|image| image.kind != ImageKind::Container)
+        {
+            return Err("builtin images must be container images".into());
         }
         if self.docker_mirror.is_empty()
             || self.workspace_storage_class.is_empty()
@@ -139,6 +160,7 @@ impl Config {
             node_admin_stage: self.node_admin_stage,
             harbor: self.harbor.clone(),
             prometheus_base: self.prometheus_base.clone(),
+            transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),
         })
     }
     /// Loads the secretEnv keyring and idempotency HMAC key from their protected files.

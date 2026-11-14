@@ -19,3 +19,8 @@ CREATE TABLE resource.images (
 CREATE UNIQUE INDEX images_builtin_name ON resource.images ((source->'builtin'->>'name'))
     WHERE source ? 'builtin';
 CREATE INDEX images_visible ON resource.images(project_id, status);
+-- Worker-owned import progress (staged object versions, Job/Pod/DataVolume names);
+-- presigned URLs are never stored here.
+ALTER TABLE resource.images
+    ADD COLUMN import_state jsonb NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN updated_at timestamptz(3) NOT NULL DEFAULT now();

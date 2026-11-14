@@ -38,6 +38,7 @@ pub struct ApiState {
     pub artifact_prefix: String,
     pub gateway_clients: std::collections::BTreeSet<String>,
 }
+#[allow(clippy::too_many_lines, reason = "flat route table")]
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/api/v1/clusters", get(list_clusters))
@@ -116,6 +117,29 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .patch(crate::egress::admin_update)
                 .delete(crate::egress::admin_delete),
         )
+        .route("/api/v1/images", get(crate::catalog::list))
+        .route(
+            "/api/v1/admin/images",
+            get(crate::catalog::admin_list).post(crate::catalog::admin_create),
+        )
+        .route(
+            "/api/v1/admin/images/lxc-catalog",
+            get(crate::catalog_import::lxc_catalog),
+        )
+        .route(
+            "/api/v1/admin/images/{id}",
+            get(crate::catalog::admin_get)
+                .patch(crate::catalog::admin_update)
+                .delete(crate::catalog::admin_delete),
+        )
+        .route(
+            "/api/v1/admin/images/{id}/complete",
+            post(crate::catalog_import::complete),
+        )
+        .route(
+            "/internal/v1/images/builtin/{builtinName}",
+            get(crate::catalog::builtin),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -127,16 +151,28 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .with_state(state)
 }
+const SERVICE_ONLY: [&str; 2] = [
+    "/internal/v1/images/builtin/",
+    "/internal/v1/container-profiles/validate",
+];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, Error> {
-    let actor = s.identity.authenticate(request.headers()).await?;
+    // Called by scenario services without an end user (e.g. Sandbox readiness).
+    let service_only = SERVICE_ONLY
+        .iter()
+        .any(|prefix| request.uri().path().starts_with(prefix));
+    let actor = if service_only {
+        s.identity.authenticate_service(request.headers()).await?
+    } else {
+        s.identity.authenticate(request.headers()).await?
+    };
     if request.uri().path().starts_with("/internal/") && actor.service.is_none() {
         return Err(Error::forbidden());
     }
-    if request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
+    if !service_only && request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
         return Err(Error::forbidden());
     }
     request.extensions_mut().insert(actor);

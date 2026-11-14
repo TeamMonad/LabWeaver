@@ -1,13 +1,15 @@
 //! Image import/export steps. No catalog write is claimed until CDI, disk
 //! verification and publication have been observed; callers persist each step.
 
-mod registry;
+pub mod registry;
 use crate::container::{CoreError, ResourceRef};
 use crate::kubevirt::{self, DiskBus, Firmware, Initialization, ResourceContext, VmClient};
 use crate::network;
 use kube::core::DynamicObject;
 use kube::{Api, Client, ResourceExt};
-pub use registry::{RegistryLocation, publish_oci_digest};
+pub use registry::{
+    RegistryLocation, publish_oci_digest, publish_oci_layout, verify_platform_manifest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,6 +23,8 @@ pub enum ImageError {
     Core(#[from] CoreError),
     #[error("image verification failed")]
     Verification,
+    #[error("image is not a single linux/amd64 image")]
+    Platform,
     #[error("image operation cancelled")]
     Cancelled,
     #[error("VM must be explicitly stopped and its VMI must disappear before export")]

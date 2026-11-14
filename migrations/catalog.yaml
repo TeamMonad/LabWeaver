@@ -35,13 +35,13 @@ domains:
         sha256: cf000bd2e8faa91e8bef685140d2b25fa29a060bf5d74413406752c1ec5a3b0f
       - id: 7
         file: resource/0007_images.sql
-        sha256: 9e6a86c47a4da0ad3c426b654358a73fb9760137063c080736d8f79dc221e16d
+        sha256: e6791baca6951301b8f32d8ef3ab051d0fc91f0ca4b5337b28df5ae61af19292
       - id: 8
         file: resource/0008_admin_operations.sql
         sha256: f2b19bab1bff0e07853a93b22be35468490ab8d58ded41535dfcb3d0132a6965
       - id: 9
         file: resource/0009_project_limits.sql
-        sha256: ddb2661f5970a5ca9d6af19fa7e50a6bb17c83ad55b49c7641f6f03cc2a372a9
+        sha256: e82d0edbcfe66028b20e4124888a3f5dd0472337c30fad0b88c479652e0d1843
   - name: sandbox
     migrations:
       - id: 1

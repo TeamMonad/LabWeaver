@@ -3,6 +3,8 @@
 pub mod api;
 pub mod attached_network;
 pub mod billing;
+pub mod catalog;
+pub mod catalog_import;
 pub mod clusters;
 pub mod container;
 pub mod controllers;

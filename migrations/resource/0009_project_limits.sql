@@ -10,3 +10,6 @@ CREATE TABLE resource.project_limits (
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     updated_at timestamptz(3) NOT NULL DEFAULT now()
 );
+-- Revision last applied to the project's Namespace, ResourceQuota and PSA labels.
+ALTER TABLE resource.project_limits
+    ADD COLUMN provisioned_revision bigint NOT NULL DEFAULT 0;

@@ -136,10 +136,10 @@ impl AuthorizedProfile {
         if self.docker_mode == DockerMode::Privileged {
             return Err(CoreError::Invalid("privileged Docker is unavailable"));
         }
-        if let Some(gpu) = self.gpu {
-            if gpu.count == 0 || (gpu.mode == GpuShareMode::TimeSlice && gpu.count != 1) {
-                return Err(CoreError::Invalid("invalid GPU count for its sharing mode"));
-            }
+        if let Some(gpu) = self.gpu
+            && (gpu.count == 0 || (gpu.mode == GpuShareMode::TimeSlice && gpu.count != 1))
+        {
+            return Err(CoreError::Invalid("invalid GPU count for its sharing mode"));
         }
         Ok(())
     }
@@ -322,13 +322,13 @@ pub fn render_env_secret(
     )
 }
 
-fn init_security(add: &[&str]) -> Value {
+pub(crate) fn init_security(add: &[&str]) -> Value {
     json!({"runAsUser":0,"runAsGroup":0,"runAsNonRoot":false,"privileged":false,
         "allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"],"add":add},
         "seccompProfile":{"type":"RuntimeDefault"}})
 }
 
-fn init_resources() -> Value {
+pub(crate) fn init_resources() -> Value {
     let quantities = json!({"cpu":"100m","memory":"64Mi","ephemeral-storage":"1Gi"});
     json!({"requests":quantities.clone(),"limits":quantities})
 }

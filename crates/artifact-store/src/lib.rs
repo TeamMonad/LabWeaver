@@ -658,6 +658,164 @@ impl S3ImmutableObjectStore {
         })
     }
 
+    /// Maximum object size accepted by this store binding.
+    #[must_use]
+    pub const fn max_object_bytes(&self) -> u64 {
+        self.config.max_object_bytes
+    }
+
+    /// Signs a browser-facing exact-length conditional PUT using presignEndpoint.
+    /// The client must send every returned header byte-for-byte.
+    /// # Errors
+    /// Rejects invalid identities, oversized objects or signing failures.
+    pub async fn presign_browser_upload_exact(
+        &self,
+        key: &str,
+        size_bytes: u64,
+        media_type: &str,
+        now: UtcTimestamp,
+    ) -> Result<PresignedUpload, ObjectStoreError> {
+        self.validate_key(key)?;
+        if size_bytes == 0
+            || size_bytes > self.config.max_object_bytes
+            || media_type.trim().is_empty()
+            || media_type.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(ObjectStoreError::ObjectIdentityInvalid);
+        }
+        let ttl = self.config.upload_ttl_seconds;
+        let request = self
+            .signer
+            .put_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .content_length(
+                i64::try_from(size_bytes).map_err(|_| ObjectStoreError::ObjectIdentityInvalid)?,
+            )
+            .content_type(media_type)
+            .if_none_match("*")
+            .presigned(
+                PresigningConfig::builder()
+                    .start_time(system_time_from_utc(now)?)
+                    .expires_in(Duration::from_secs(ttl))
+                    .build()
+                    .map_err(|_| ObjectStoreError::ConfigurationInvalid)?,
+            )
+            .await
+            .map_err(|_| ObjectStoreError::SigningFailed)?;
+        Ok(PresignedUpload {
+            url: request.uri().to_string(),
+            required_headers: request
+                .headers()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+            expires_at: expiry(now, ttl)?,
+        })
+    }
+
+    /// Signs an internal GET of one exact version for a platform Job or CDI importer.
+    /// `lifetime_seconds` is bounded by [`MAX_TRANSFER_LIFETIME_SECONDS`].
+    /// # Errors
+    /// Rejects invalid identities, unbounded lifetimes or signing failures.
+    pub async fn presign_transfer_download(
+        &self,
+        key: &str,
+        version: &str,
+        lifetime_seconds: u64,
+        now: UtcTimestamp,
+    ) -> Result<PresignedDownload, ObjectStoreError> {
+        self.validate_key(key)?;
+        if version.trim().is_empty() {
+            return Err(ObjectStoreError::ObjectIdentityInvalid);
+        }
+        let request = self
+            .client
+            .get_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .version_id(version)
+            .presigned(transfer_presigning(now, lifetime_seconds)?)
+            .await
+            .map_err(|_| ObjectStoreError::SigningFailed)?;
+        Ok(PresignedDownload {
+            url: request.uri().to_string(),
+            required_headers: request
+                .headers()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+            expires_at: expiry(now, lifetime_seconds)?,
+        })
+    }
+
+    /// Signs an internal PUT bound only to host and key, for Job uploaders that
+    /// send no headers beyond `Content-Length`. The uploader enforces its byte
+    /// bound and the caller re-verifies size and SHA256 before trusting the object.
+    /// # Errors
+    /// Rejects invalid keys, unbounded lifetimes or signing failures.
+    pub async fn presign_transfer_upload(
+        &self,
+        key: &str,
+        lifetime_seconds: u64,
+        now: UtcTimestamp,
+    ) -> Result<PresignedUpload, ObjectStoreError> {
+        self.validate_key(key)?;
+        let request = self
+            .client
+            .put_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .presigned(transfer_presigning(now, lifetime_seconds)?)
+            .await
+            .map_err(|_| ObjectStoreError::SigningFailed)?;
+        Ok(PresignedUpload {
+            url: request.uri().to_string(),
+            required_headers: request
+                .headers()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+            expires_at: expiry(now, lifetime_seconds)?,
+        })
+    }
+
+    /// Current version, size and stored media type of one key.
+    /// # Errors
+    /// Rejects invalid keys, absent objects or unversioned buckets.
+    pub async fn head_current(&self, key: &str) -> Result<(String, u64, String), ObjectStoreError> {
+        self.validate_key(key)?;
+        let result = self
+            .client
+            .head_object()
+            .bucket(&self.config.bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|_| ObjectStoreError::ObjectUnavailable)?;
+        let version = result
+            .version_id()
+            .filter(|v| !v.is_empty() && *v != "null")
+            .ok_or(ObjectStoreError::VersioningRequired)?
+            .to_owned();
+        let size = result
+            .content_length()
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(ObjectStoreError::ObjectIdentityInvalid)?;
+        let media_type = result
+            .content_type()
+            .unwrap_or("binary/octet-stream")
+            .to_owned();
+        Ok((version, size, media_type))
+    }
+
+    /// Deletes every version of one exact key. Repeating the call is safe.
+    /// # Errors
+    /// Rejects invalid keys or storage failures.
+    pub async fn delete_all_versions(&self, key: &str) -> Result<(), ObjectStoreError> {
+        for version in self.list_key_versions(key).await? {
+            self.delete_orphan(key, &version).await?;
+        }
+        Ok(())
+    }
+
     /// Stores an immutable version in a versioned bucket without requiring
     /// S3 Object Lock. The conditional write, version id, and read-back hash
     /// still make the artifact identity explicit for clusters whose existing
@@ -947,6 +1105,30 @@ impl S3ImmutableObjectStore {
         }
         Ok(())
     }
+}
+
+/// Upper bound for internal Job/CDI transfer presigns.
+pub const MAX_TRANSFER_LIFETIME_SECONDS: u64 = 7_200;
+
+fn transfer_presigning(
+    now: UtcTimestamp,
+    lifetime_seconds: u64,
+) -> Result<PresigningConfig, ObjectStoreError> {
+    if lifetime_seconds == 0 || lifetime_seconds > MAX_TRANSFER_LIFETIME_SECONDS {
+        return Err(ObjectStoreError::ConfigurationInvalid);
+    }
+    PresigningConfig::builder()
+        .start_time(system_time_from_utc(now)?)
+        .expires_in(Duration::from_secs(lifetime_seconds))
+        .build()
+        .map_err(|_| ObjectStoreError::ConfigurationInvalid)
+}
+
+fn expiry(now: UtcTimestamp, seconds: u64) -> Result<UtcTimestamp, ObjectStoreError> {
+    let ttl = time::Duration::seconds(
+        i64::try_from(seconds).map_err(|_| ObjectStoreError::ConfigurationInvalid)?,
+    );
+    UtcTimestamp::from_utc(now.get() + ttl).map_err(|_| ObjectStoreError::ConfigurationInvalid)
 }
 
 fn system_time_from_utc(timestamp: UtcTimestamp) -> Result<SystemTime, ObjectStoreError> {
@@ -1923,6 +2105,73 @@ mod tests {
         let now = time::OffsetDateTime::now_utc();
         let now = now.replace_nanosecond(now.nanosecond() / 1_000_000 * 1_000_000)?;
         Ok(UtcTimestamp::from_utc(now)?)
+    }
+
+    #[tokio::test]
+    async fn transfer_presigns_are_host_only_and_bounded() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let config = S3StoreConfig {
+            binding: "test-store".to_owned(),
+            endpoint: "https://minio.invalid".parse()?,
+            presign_endpoint: Some("https://public.invalid".parse()?),
+            bucket: "artifacts".to_owned(),
+            region: "test-region".to_owned(),
+            object_prefix: "resources".to_owned(),
+            upload_ttl_seconds: 300,
+            max_object_bytes: 1_024,
+            force_path_style: true,
+            ca_bundle_file: None,
+        };
+        let build = |endpoint: &str| {
+            aws_sdk_s3::Client::from_conf(
+                S3ConfigBuilder::new()
+                    .behavior_version(BehaviorVersion::latest())
+                    .region(Region::new(config.region.clone()))
+                    .endpoint_url(endpoint)
+                    .credentials_provider(Credentials::new("a", "s", None, None, "test"))
+                    .force_path_style(true)
+                    .build(),
+            )
+        };
+        let store = S3ImmutableObjectStore {
+            client: build("https://minio.invalid"),
+            signer: build("https://public.invalid"),
+            config: config.clone(),
+        };
+        let now: UtcTimestamp = "2026-07-15T08:00:20.000Z".parse()?;
+        let put = store
+            .presign_transfer_upload("resources/images/x/layout", 3_600, now)
+            .await?;
+        assert!(put.url.starts_with("https://minio.invalid/"));
+        assert!(
+            put.required_headers
+                .keys()
+                .all(|name| name.eq_ignore_ascii_case("host")),
+            "{:?}",
+            put.required_headers
+        );
+        assert!(
+            store
+                .presign_transfer_upload("resources/images/x/layout", 7_201, now)
+                .await
+                .is_err()
+        );
+        let browser = store
+            .presign_browser_upload_exact(
+                "resources/images/x/upload",
+                10,
+                "application/octet-stream",
+                now,
+            )
+            .await?;
+        assert!(browser.url.starts_with("https://public.invalid/"));
+        assert!(
+            store
+                .presign_browser_upload_exact("resources/images/x/upload", 1_025, "a/b", now)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

@@ -152,6 +152,18 @@ pub enum ImageStatus {
     Failed,
     Disabled,
 }
+impl ImageStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Importing => "importing",
+            Self::Verifying => "verifying",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::Disabled => "disabled",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UploadFormat {
@@ -296,6 +308,12 @@ pub struct LxcCatalogEntry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LxcCatalog {
     pub items: Vec<LxcCatalogEntry>,
+}
+/// Internal lookup result for a ready builtin catalog image.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuiltinImageRef {
+    pub image_id: Uuid,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
