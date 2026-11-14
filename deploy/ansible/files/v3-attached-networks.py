@@ -139,7 +139,9 @@ def verify(kube, nodes, journal):
             if pod['status'].get('phase') == 'Running':
                 try:
                     cep = cep_api.get(**kwargs(probe)).to_dict()
-                    ips = [ip['ipv4'] for ip in cep.get('status', {}).get('networking', {}).get('addressing', []) if ip.get('ipv4')]
+                    # to_dict() returns None (not a missing key) for unset status fields.
+                    addressing = ((cep.get('status') or {}).get('networking') or {}).get('addressing') or []
+                    ips = [ip['ipv4'] for ip in addressing if ip.get('ipv4')]
                     if pod['status'].get('podIP') in ips:
                         break
                 except dynamic.exceptions.NotFoundError:
@@ -205,7 +207,7 @@ def main():
                 deadline = time.monotonic() + 90
                 while time.monotonic() < deadline:
                     crd = resource(kube, obj).get(**kwargs(obj)).to_dict()
-                    if any(c['type'] == 'Established' and c['status'] == 'True' for c in crd.get('status', {}).get('conditions', [])):
+                    if any(c['type'] == 'Established' and c['status'] == 'True' for c in (crd.get('status') or {}).get('conditions') or []):
                         break
                     time.sleep(1)
                 else:
