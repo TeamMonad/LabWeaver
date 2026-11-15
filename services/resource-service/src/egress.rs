@@ -371,7 +371,7 @@ mod tests {
         ClusterNetworkFacts {
             pod_cidrs: vec!["10.0.0.0/8".into()],
             service_cidrs: vec!["10.96.0.0/12".into()],
-            node_cidrs: vec!["49.52.27.0/24".into()],
+            node_cidrs: vec!["203.0.113.0/24".into()],
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
         }
@@ -409,7 +409,7 @@ mod tests {
         for excluded in [
             "0.0.0.0/0",
             "10.1.0.0/16",
-            "49.52.27.63/32",
+            "203.0.113.10/32",
             "172.16.0.0/12",
             "0.0.0.0/4",
         ] {

@@ -624,9 +624,9 @@ mod tests {
     )]
     fn node(labels: Value, allocatable: Value) -> Node {
         serde_json::from_value(
-            json!({"metadata":{"name":"w158","resourceVersion":"7","labels":labels},
+            json!({"metadata":{"name":"node-b","resourceVersion":"7","labels":labels},
             "status":{"allocatable":allocatable,"conditions":[{"type":"Ready","status":"True"}],
-                "addresses":[{"type":"InternalIP","address":"49.52.27.158"}]}}),
+                "addresses":[{"type":"InternalIP","address":"203.0.113.12"}]}}),
         )
         .unwrap_or_else(|_| unreachable!())
     }
@@ -638,7 +638,7 @@ mod tests {
     }
     fn holder() -> PodFacts {
         PodFacts {
-            node: "w158".into(),
+            node: "node-b".into(),
             namespace: "lw-test-p-abc".into(),
             name: "r-1-0".into(),
             stage: Some("test".into()),
@@ -739,19 +739,19 @@ mod tests {
     #[test]
     fn rawfile_samples_match_by_node_or_instance() {
         let response = json!({"data":{"result":[
-            {"metric":{"node":"w97"},"value":[0,"100"]},
-            {"metric":{"instance":"49.52.27.158:9100"},"value":[0,"40"]},
-            {"metric":{"instance":"49.52.27.158:9100","pool":"b"},"value":[0,"2"]},
+            {"metric":{"node":"node-a"},"value":[0,"100"]},
+            {"metric":{"instance":"203.0.113.12:9100"},"value":[0,"40"]},
+            {"metric":{"instance":"203.0.113.12:9100","pool":"b"},"value":[0,"2"]},
             {"metric":{"pod":"x"},"value":[0,"5"]}]}});
         let nodes = vec![
-            ("w97".to_owned(), vec!["49.52.27.97".to_owned()]),
-            ("w158".to_owned(), vec!["49.52.27.158".to_owned()]),
-            ("w63".to_owned(), vec![]),
+            ("node-a".to_owned(), vec!["203.0.113.11".to_owned()]),
+            ("node-b".to_owned(), vec!["203.0.113.12".to_owned()]),
+            ("node-c".to_owned(), vec![]),
         ];
         let by = rawfile_by_node(&response, &nodes);
-        assert_eq!(by.get("w97"), Some(&100));
-        assert_eq!(by.get("w158"), Some(&42));
-        assert_eq!(by.get("w63"), None);
+        assert_eq!(by.get("node-a"), Some(&100));
+        assert_eq!(by.get("node-b"), Some(&42));
+        assert_eq!(by.get("node-c"), None);
     }
     #[test]
     fn groups_aggregate_gpu_allocatable() {

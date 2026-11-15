@@ -269,7 +269,6 @@ pub fn compile(
         Cidr::parse("169.254.0.0/16")?,
         Cidr::parse("::1/128")?,
         Cidr::parse("fe80::/10")?,
-        Cidr::parse("49.52.27.0/24")?,
     ];
     for text in protected_cidrs {
         protected.push(Cidr::parse(text)?);
@@ -875,9 +874,12 @@ mod tests {
         });
         assert!(compile(Stage::Dev, &network, &[], &locations, &[]).is_err());
         network.routes.clear();
-        network.cidr = "49.52.27.0/24".into();
-        network.gateway = "49.52.27.1".parse()?;
-        assert!(compile(Stage::Dev, &network, &[], &locations, &[]).is_err());
+        // Node networks are protected only because the deployment supplies them.
+        network.cidr = "203.0.113.0/24".into();
+        network.gateway = "203.0.113.1".parse()?;
+        assert!(compile(Stage::Dev, &network, &[], &locations, &[]).is_ok());
+        let node_networks = ["203.0.113.0/24".to_owned()];
+        assert!(compile(Stage::Dev, &network, &[], &locations, &node_networks).is_err());
         assert!(serde_json::from_value::<Network>(json!({"bridge":"eth0"})).is_err());
         Ok(())
     }

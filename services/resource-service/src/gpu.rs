@@ -237,7 +237,7 @@ mod tests {
         let nodes: Vec<Node> = serde_json::from_str(include_str!("gpu_nodes_sample.json"))?;
         let kubevirt: Value = serde_json::from_str(include_str!("gpu_kubevirt_sample.json"))?;
         let auth = GpuAuthorization {
-            device_models: BTreeMap::from([("v1-worker-158".into(), "Tesla-P40".into())]),
+            device_models: BTreeMap::from([("node-gpu".into(), "Tesla-P40".into())]),
             ..Default::default()
         };
         let entries = catalog(Uuid::now_v7(), &nodes, &kubevirt, &auth);
@@ -245,7 +245,7 @@ mod tests {
             .iter()
             .find(|e| {
                 e.mode == GpuMode::Exclusive
-                    && e.node_selector["kubernetes.io/hostname"] == "v1-worker-158"
+                    && e.node_selector["kubernetes.io/hostname"] == "node-gpu"
             })
             .ok_or("missing P40")?;
         assert_eq!(
@@ -261,7 +261,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .filter(|e| e.node_selector["kubernetes.io/hostname"] == "v1-cp-63")
+                .filter(|e| e.node_selector["kubernetes.io/hostname"] == "node-cp")
                 .all(|e| !e.available)
         );
         Ok(())
