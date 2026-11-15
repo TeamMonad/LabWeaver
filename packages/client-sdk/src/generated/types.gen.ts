@@ -235,6 +235,14 @@ export type ConsumerSettings = {
 };
 
 /**
+ * Additional container interface on an attached subnet `network` resource.
+ */
+export type ContainerInterfaceRequest = {
+    name: string;
+    networkId: string;
+};
+
+/**
  * ContainerProfile
  */
 export type ContainerProfile = {
@@ -260,6 +268,10 @@ export type ContainerResourceSpec = {
     env?: {
         [key: string]: string;
     };
+    /**
+     * Attached subnet interfaces (Multus); `networkId` must name a subnet network.
+     */
+    interfaces?: Array<ContainerInterfaceRequest>;
     maxExpiresAt?: UtcTimestamp | null;
     ports?: Array<number>;
     profile: ContainerProfile;
@@ -1118,6 +1130,22 @@ export type ImageSource = {
 
 export type ImageStatus = 'importing' | 'verifying' | 'ready' | 'failed' | 'disabled';
 
+export type LinkEndpointRef = {
+    interfaceName: string;
+    resourceId: string;
+};
+
+/**
+ * Point-to-point /29 between two existing containers/VMs of the project; the
+ * endpoints receive the new interface on their next (re)start.
+ */
+export type LinkSpec = {
+    endpoints: [
+        LinkEndpointRef,
+        LinkEndpointRef
+    ];
+};
+
 /**
  * LogoutBrowserSessionResponse
  */
@@ -1151,6 +1179,20 @@ export type LxcImageSource = {
      * Absent selects the latest version at creation time.
      */
     version?: string | null;
+};
+
+/**
+ * NetworkResourceSpec
+ */
+export type NetworkResourceSpec = {
+    subnet: SubnetSpec;
+} | {
+    link: LinkSpec;
+};
+
+export type NetworkRoute = {
+    destination: string;
+    gateway: string;
 };
 
 export type NodeGpu = {
@@ -1397,11 +1439,73 @@ export type PutProjectLimits = {
 };
 
 /**
+ * PutQueueQuota
+ *
+ * `If-Match: 0` adds a new node group; otherwise the current revision.
+ */
+export type PutQueueQuota = {
+    cpu: string;
+    ephemeralStorage: string;
+    gpu: number;
+    gpuShared: number;
+    memory: string;
+};
+
+/**
  * `requested` is absent when this stage cannot list Pods cluster-wide.
  */
 export type QuantityUsage = {
     allocatable: string;
     requested?: string | null;
+};
+
+/**
+ * Admitted usage of one flavor (`resource name -> quantity`), from Kueue status.
+ */
+export type QueueFlavorUsage = {
+    nodeGroup: string;
+    usage: {
+        [key: string]: string;
+    };
+};
+
+/**
+ * QueueOverview
+ */
+export type QueueOverview = {
+    clusterQueue: string;
+    quotas: Array<QueueQuota>;
+    /**
+     * `None` when the `ClusterQueue` status could not be read.
+     */
+    usage?: Array<QueueFlavorUsage> | null;
+    workloads: Array<QueueWorkload>;
+};
+
+/**
+ * Nominal quota of one node group's flavor in the stage `ClusterQueue`.
+ * `ephemeralStorage` is covered because project `LimitRange` defaults give
+ * every container an ephemeral-storage request.
+ */
+export type QueueQuota = {
+    /**
+     * `true` once the worker applied this revision to the `ClusterQueue`.
+     */
+    applied: boolean;
+    cpu: string;
+    ephemeralStorage: string;
+    gpu: number;
+    gpuShared: number;
+    memory: string;
+    nodeGroup: string;
+    revision: number;
+};
+
+export type QueueWorkload = {
+    phase?: string | null;
+    projectId: string;
+    reason?: string | null;
+    resourceId: string;
 };
 
 export type RawfileUsage = {
@@ -1751,6 +1855,62 @@ export type Submission = {
     status: string;
 };
 
+/**
+ * Project subnet (Kube-OVN, isolated VPC). No NAT or egress in V0.
+ */
+export type SubnetSpec = {
+    cidr: string;
+    dns?: Array<string>;
+    /**
+     * Defaults to the first usable address.
+     */
+    gateway?: string | null;
+    routes?: Array<NetworkRoute>;
+};
+
+export type TaskClass = 'batch' | 'build';
+
+/**
+ * A ready artifact of the same project, placed at `path` under `/workspace`.
+ */
+export type TaskInputArtifact = {
+    artifactId: string;
+    path: string;
+};
+
+/**
+ * TaskResourceSpec
+ *
+ * Kueue-queued gVisor Job. GPU tasks are refused with `capability_unavailable`.
+ * `batch` runs `argv` in the ready container image `imageId`; `outputPaths`
+ * are published as artifacts. `build` runs the deployment's rootless `BuildKit`
+ * on the `Containerfile` among the inputs (no `imageId`, `argv` or `outputPaths`)
+ * and registers the result as project image `imageName`.
+ */
+export type TaskResourceSpec = {
+    argv?: Array<string>;
+    class?: TaskClass;
+    cpu: string;
+    egressPolicy: string;
+    env?: {
+        [key: string]: string;
+    };
+    gpu?: GpuRequest | null;
+    imageId?: string | null;
+    /**
+     * `build` only: name of the registered project image.
+     */
+    imageName?: string | null;
+    inputArtifacts?: Array<TaskInputArtifact>;
+    memory: string;
+    nodeGroup?: string | null;
+    outputPaths?: Array<string>;
+    /**
+     * 1..=86400.
+     */
+    timeoutSeconds: number;
+};
+
 export type TaskResources = {
     cpu: string;
     gpu?: string | null;
@@ -1921,6 +2081,57 @@ export type Violation = {
     message: string;
 };
 
+export type VmDataVolume = {
+    name: string;
+    readOnly?: boolean;
+    resourceId: string;
+};
+
+export type VmFirmware = 'bios' | 'uefi';
+
+export type VmGpuMode = 'vm_passthrough';
+
+export type VmGpuRequest = {
+    count: number;
+    mode: VmGpuMode;
+};
+
+/**
+ * `networkId` absent: the Pod network (masquerade, egress policy applies).
+ * Present: an attached `network` resource of the same project (bridge).
+ */
+export type VmInterfaceRequest = {
+    name: string;
+    networkId?: string | null;
+};
+
+/**
+ * VmResourceSpec
+ *
+ * KubeVirt VM from a ready catalog `vm_disk` image. The system disk is cloned
+ * on the deployment VM-disk class; `local` volumes pin the VM to their node.
+ */
+export type VmResourceSpec = {
+    cpu: number;
+    dataVolumes?: Array<VmDataVolume>;
+    egressPolicy: string;
+    firmware?: VmFirmware;
+    gpu?: VmGpuRequest | null;
+    imageId: string;
+    interfaces?: Array<VmInterfaceRequest>;
+    memory: string;
+    nodeGroup?: string | null;
+    sharedDirectories?: Array<VmSharedDirectory>;
+    sshAuthorizedKeys?: Array<string>;
+    start?: boolean;
+    systemDiskGiB: number;
+};
+
+export type VmSharedDirectory = {
+    mountPath: string;
+    resourceId: string;
+};
+
 export type VolumeMount = {
     mountPath: string;
     readOnly?: boolean;
@@ -1937,6 +2148,10 @@ export type ContainerResourceSpecWritable = {
     env?: {
         [key: string]: string;
     };
+    /**
+     * Attached subnet interfaces (Multus); `networkId` must name a subnet network.
+     */
+    interfaces?: Array<ContainerInterfaceRequest>;
     maxExpiresAt?: UtcTimestamp | null;
     ports?: Array<number>;
     profile: ContainerProfile;
@@ -3233,6 +3448,125 @@ export type PutAdminProjectLimitsResponses = {
 };
 
 export type PutAdminProjectLimitsResponse = PutAdminProjectLimitsResponses[keyof PutAdminProjectLimitsResponses];
+
+export type ListAdminQueuesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/queues';
+};
+
+export type ListAdminQueuesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAdminQueuesError = ListAdminQueuesErrors[keyof ListAdminQueuesErrors];
+
+export type ListAdminQueuesResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: QueueOverview;
+};
+
+export type ListAdminQueuesResponse = ListAdminQueuesResponses[keyof ListAdminQueuesResponses];
+
+export type PutAdminQueueQuotaData = {
+    body: PutQueueQuota;
+    headers: {
+        'If-Match': string;
+    };
+    path: {
+        nodeGroup: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/queues/{nodeGroup}';
+};
+
+export type PutAdminQueueQuotaErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PutAdminQueueQuotaError = PutAdminQueueQuotaErrors[keyof PutAdminQueueQuotaErrors];
+
+export type PutAdminQueueQuotaResponses = {
+    /**
+     * Authoritative Resource result
+     */
+    200: QueueQuota;
+};
+
+export type PutAdminQueueQuotaResponse = PutAdminQueueQuotaResponses[keyof PutAdminQueueQuotaResponses];
 
 export type GetAdminSandboxUsageData = {
     body?: never;
@@ -6826,6 +7160,67 @@ export type PutResourceFileResponses = {
 };
 
 export type PutResourceFileResponse = PutResourceFileResponses[keyof PutResourceFileResponses];
+
+export type GetResourceLogsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        tailLines?: number;
+    };
+    url: '/api/v1/resources/{id}/logs';
+};
+
+export type GetResourceLogsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    410: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    413: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetResourceLogsError = GetResourceLogsErrors[keyof GetResourceLogsErrors];
+
+export type GetResourceLogsResponses = {
+    /**
+     * Task container log tail
+     */
+    200: string;
+};
+
+export type GetResourceLogsResponse = GetResourceLogsResponses[keyof GetResourceLogsResponses];
 
 export type GetResourceManifestData = {
     body?: never;

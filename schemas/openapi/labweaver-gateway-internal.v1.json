@@ -522,6 +522,24 @@
         "title": "ConsumerSettings",
         "type": "object"
       },
+      "ContainerInterfaceRequest": {
+        "additionalProperties": false,
+        "description": "Additional container interface on an attached subnet `network` resource.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "networkId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "networkId"
+        ],
+        "type": "object"
+      },
       "ContainerProfile": {
         "additionalProperties": false,
         "properties": {
@@ -597,6 +615,14 @@
             },
             "default": {},
             "type": "object"
+          },
+          "interfaces": {
+            "default": [],
+            "description": "Attached subnet interfaces (Multus); `networkId` must name a subnet network.",
+            "items": {
+              "$ref": "#/components/schemas/ContainerInterfaceRequest"
+            },
+            "type": "array"
           },
           "maxExpiresAt": {
             "anyOf": [
@@ -1896,6 +1922,41 @@
         ],
         "type": "string"
       },
+      "LinkEndpointRef": {
+        "additionalProperties": false,
+        "properties": {
+          "interfaceName": {
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "interfaceName"
+        ],
+        "type": "object"
+      },
+      "LinkSpec": {
+        "additionalProperties": false,
+        "description": "Point-to-point /29 between two existing containers/VMs of the project; the\nendpoints receive the new interface on their next (re)start.",
+        "properties": {
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/LinkEndpointRef"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "endpoints"
+        ],
+        "type": "object"
+      },
       "LxcCatalog": {
         "additionalProperties": false,
         "properties": {
@@ -1967,6 +2028,51 @@
         },
         "required": [
           "product"
+        ],
+        "type": "object"
+      },
+      "NetworkResourceSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "subnet": {
+                "$ref": "#/components/schemas/SubnetSpec"
+              }
+            },
+            "required": [
+              "subnet"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "link": {
+                "$ref": "#/components/schemas/LinkSpec"
+              }
+            },
+            "required": [
+              "link"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "NetworkResourceSpec"
+      },
+      "NetworkRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "type": "string"
+          },
+          "gateway": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "gateway"
         ],
         "type": "object"
       },
@@ -2557,6 +2663,40 @@
         "title": "PutProjectLimits",
         "type": "object"
       },
+      "PutQueueQuota": {
+        "additionalProperties": false,
+        "description": "`If-Match: 0` adds a new node group; otherwise the current revision.",
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "ephemeralStorage": {
+            "type": "string"
+          },
+          "gpu": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gpuShared": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cpu",
+          "memory",
+          "ephemeralStorage",
+          "gpu",
+          "gpuShared"
+        ],
+        "title": "PutQueueQuota",
+        "type": "object"
+      },
       "QuantityUsage": {
         "additionalProperties": false,
         "description": "`requested` is absent when this stage cannot list Pods cluster-wide.",
@@ -2573,6 +2713,141 @@
         },
         "required": [
           "allocatable"
+        ],
+        "type": "object"
+      },
+      "QueueFlavorUsage": {
+        "additionalProperties": false,
+        "description": "Admitted usage of one flavor (`resource name -> quantity`), from Kueue status.",
+        "properties": {
+          "nodeGroup": {
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "nodeGroup",
+          "usage"
+        ],
+        "type": "object"
+      },
+      "QueueOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "clusterQueue": {
+            "type": "string"
+          },
+          "quotas": {
+            "items": {
+              "$ref": "#/components/schemas/QueueQuota"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "description": "`None` when the `ClusterQueue` status could not be read.",
+            "items": {
+              "$ref": "#/components/schemas/QueueFlavorUsage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/QueueWorkload"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clusterQueue",
+          "quotas",
+          "workloads"
+        ],
+        "title": "QueueOverview",
+        "type": "object"
+      },
+      "QueueQuota": {
+        "additionalProperties": false,
+        "description": "Nominal quota of one node group's flavor in the stage `ClusterQueue`.\n`ephemeralStorage` is covered because project `LimitRange` defaults give\nevery container an ephemeral-storage request.",
+        "properties": {
+          "applied": {
+            "description": "`true` once the worker applied this revision to the `ClusterQueue`.",
+            "type": "boolean"
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "ephemeralStorage": {
+            "type": "string"
+          },
+          "gpu": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gpuShared": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "nodeGroup": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nodeGroup",
+          "cpu",
+          "memory",
+          "ephemeralStorage",
+          "gpu",
+          "gpuShared",
+          "revision",
+          "applied"
+        ],
+        "type": "object"
+      },
+      "QueueWorkload": {
+        "additionalProperties": false,
+        "properties": {
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "projectId"
         ],
         "type": "object"
       },
@@ -3671,6 +3946,165 @@
         ],
         "type": "string"
       },
+      "SubnetSpec": {
+        "additionalProperties": false,
+        "description": "Project subnet (Kube-OVN, isolated VPC). No NAT or egress in V0.",
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "dns": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gateway": {
+            "description": "Defaults to the first usable address.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/NetworkRoute"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cidr"
+        ],
+        "type": "object"
+      },
+      "TaskClass": {
+        "oneOf": [
+          {
+            "enum": [
+              "batch"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Builds a Containerfile from the input artifacts into a project image.",
+            "enum": [
+              "build"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "TaskInputArtifact": {
+        "additionalProperties": false,
+        "description": "A ready artifact of the same project, placed at `path` under `/workspace`.",
+        "properties": {
+          "artifactId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifactId",
+          "path"
+        ],
+        "type": "object"
+      },
+      "TaskResourceSpec": {
+        "additionalProperties": false,
+        "description": "Kueue-queued gVisor Job. GPU tasks are refused with `capability_unavailable`.\n`batch` runs `argv` in the ready container image `imageId`; `outputPaths`\nare published as artifacts. `build` runs the deployment's rootless `BuildKit`\non the `Containerfile` among the inputs (no `imageId`, `argv` or `outputPaths`)\nand registers the result as project image `imageName`.",
+        "properties": {
+          "argv": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "class": {
+            "$ref": "#/components/schemas/TaskClass"
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "egressPolicy": {
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GpuRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imageName": {
+            "description": "`build` only: name of the registered project image.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputArtifacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TaskInputArtifact"
+            },
+            "type": "array"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outputPaths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeoutSeconds": {
+            "description": "1..=86400.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu",
+          "memory",
+          "timeoutSeconds",
+          "egressPolicy"
+        ],
+        "title": "TaskResourceSpec",
+        "type": "object"
+      },
       "Terminal": {
         "additionalProperties": false,
         "properties": {
@@ -4040,6 +4474,182 @@
           "field",
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "VmDataVolume": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "readOnly": {
+            "default": false,
+            "type": "boolean"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "name"
+        ],
+        "type": "object"
+      },
+      "VmFirmware": {
+        "enum": [
+          "bios",
+          "uefi"
+        ],
+        "type": "string"
+      },
+      "VmGpuMode": {
+        "enum": [
+          "vm_passthrough"
+        ],
+        "type": "string"
+      },
+      "VmGpuRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/VmGpuMode"
+          }
+        },
+        "required": [
+          "mode",
+          "count"
+        ],
+        "type": "object"
+      },
+      "VmInterfaceRequest": {
+        "additionalProperties": false,
+        "description": "`networkId` absent: the Pod network (masquerade, egress policy applies).\nPresent: an attached `network` resource of the same project (bridge).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "networkId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "VmResourceSpec": {
+        "additionalProperties": false,
+        "description": "KubeVirt VM from a ready catalog `vm_disk` image. The system disk is cloned\non the deployment VM-disk class; `local` volumes pin the VM to their node.",
+        "properties": {
+          "cpu": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dataVolumes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VmDataVolume"
+            },
+            "type": "array"
+          },
+          "egressPolicy": {
+            "type": "string"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/VmFirmware"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VmGpuRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "interfaces": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VmInterfaceRequest"
+            },
+            "type": "array"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "nodeGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sharedDirectories": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VmSharedDirectory"
+            },
+            "type": "array"
+          },
+          "sshAuthorizedKeys": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "start": {
+            "default": false,
+            "type": "boolean"
+          },
+          "systemDiskGiB": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "imageId",
+          "cpu",
+          "memory",
+          "systemDiskGiB",
+          "egressPolicy"
+        ],
+        "title": "VmResourceSpec",
+        "type": "object"
+      },
+      "VmSharedDirectory": {
+        "additionalProperties": false,
+        "properties": {
+          "mountPath": {
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "mountPath"
         ],
         "type": "object"
       },
