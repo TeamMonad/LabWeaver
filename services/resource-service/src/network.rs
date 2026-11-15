@@ -72,7 +72,6 @@ pub fn excluded_cidrs(facts: &ClusterNetworkFacts) -> Result<Vec<String>, CoreEr
         "192.168.0.0/16",
         "224.0.0.0/4",
         "240.0.0.0/4",
-        "49.52.27.0/24",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -322,7 +321,7 @@ mod tests {
         ClusterNetworkFacts {
             pod_cidrs: vec!["10.244.0.0/16".into(), "10.0.0.0/8".into()],
             service_cidrs: vec!["10.96.0.0/12".into()],
-            node_cidrs: vec!["49.52.27.0/24".into()],
+            node_cidrs: vec!["203.0.113.0/24".into()],
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
         }
@@ -335,7 +334,7 @@ mod tests {
             "10.244.0.0/16",
             "10.96.0.0/12",
             "10.0.0.0/8",
-            "49.52.27.0/24",
+            "203.0.113.0/24",
             "127.0.0.0/8",
             "169.254.0.0/16",
             "172.16.0.0/12",
@@ -366,7 +365,7 @@ mod tests {
             "no DNS proxy without FQDN rules"
         );
         let endpoint = PlatformEndpoint {
-            address: "49.52.27.63"
+            address: "203.0.113.10"
                 .parse()
                 .map_err(|_| CoreError::Invalid("test address"))?,
             port: 9000,
@@ -390,7 +389,7 @@ mod tests {
             egress[1]["toServices"][0]["k8sService"]["serviceName"],
             "docker-mirror"
         );
-        assert_eq!(egress[2]["toCIDR"], json!(["49.52.27.63/32"]));
+        assert_eq!(egress[2]["toCIDR"], json!(["203.0.113.10/32"]));
         assert_eq!(
             policy.data["spec"]["endpointSelector"]["matchLabels"]["labweaver.io/resource-id"],
             Uuid::nil().to_string()

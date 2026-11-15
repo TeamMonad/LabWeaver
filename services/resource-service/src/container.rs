@@ -1295,7 +1295,7 @@ mod tests {
             &network::ClusterNetworkFacts {
                 pod_cidrs: vec!["10.0.0.0/8".into()],
                 service_cidrs: vec!["10.96.0.0/12".into()],
-                node_cidrs: vec!["49.52.27.0/24".into()],
+                node_cidrs: vec!["203.0.113.0/24".into()],
                 dns_namespace: "kube-system".into(),
                 dns_service: "kube-dns".into(),
             },

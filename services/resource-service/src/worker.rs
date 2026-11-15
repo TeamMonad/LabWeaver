@@ -29,6 +29,8 @@ use uuid::Uuid;
 pub struct Worker {
     pub store: Store,
     pub kube: Client,
+    /// Same credentials without the short read timeout; only for long watches.
+    pub watch_kube: Client,
     pub cluster_id: Uuid,
     pub stage: container::Stage,
     pub namespace: String,
@@ -203,7 +205,7 @@ impl Worker {
         let (namespaces, namespace_updates) = watch::channel(owned);
         let (sender, mut receiver) = mpsc::channel(256);
         let controllers = controllers::run_cluster(
-            self.kube.clone(),
+            self.watch_kube.clone(),
             self.cluster_id,
             self.stage,
             sender,

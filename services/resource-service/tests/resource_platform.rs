@@ -293,6 +293,7 @@ impl RuntimeFixture {
         let worker = resource_service::worker::Worker {
             store: store.clone(),
             kube: kube.clone(),
+            watch_kube: kube.clone(),
             cluster_id: cluster,
             stage: config.stage,
             namespace: format!("lw-{}", config.stage.as_str()),

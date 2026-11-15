@@ -41,14 +41,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(20)
         .connect(&secret(&config.database_url_secret_ref)?)
         .await?;
-    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
-    let expected = catalog
+    let expected = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?
         .domains
         .into_iter()
         .find(|d| d.name == Domain::Resource)
         .ok_or("Resource migrations absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
-    let kube = selected_cluster(&config).await?;
+    let (kube, watch_kube) = selected_cluster(&config).await?;
     let artifact_prefix = config.s3.object_prefix.clone();
     let (platform, secrets) = (config.platform()?, config.secret_keys()?);
     let artifacts = Arc::new(
@@ -66,6 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker = Worker {
         store: store.clone(),
         kube: kube.clone(),
+        watch_kube,
         cluster_id: config.cluster_id,
         stage: config.stage,
         namespace: format!("lw-{}", config.stage.as_str()),
@@ -200,7 +200,12 @@ async fn load_authentication(
     .await?;
     Ok((callers, services, tokens))
 }
-async fn selected_cluster(config: &Config) -> Result<kube::Client, Box<dyn std::error::Error>> {
+/// Request client and watch client for the selected cluster. Watches wait up to
+/// 290 s for events, so their client must not have the 20 s request read timeout
+/// (it would end every idle watch, mark objects unknown and relist every 20 s).
+async fn selected_cluster(
+    config: &Config,
+) -> Result<(kube::Client, kube::Client), Box<dyn std::error::Error>> {
     // Only explicitly selected credentials; never the host's default admin config.
     secret(&config.kubeconfig_secret_ref)?;
     let credentials = kube::config::Kubeconfig::read_from(&config.kubeconfig_secret_ref)?;
@@ -216,9 +221,14 @@ async fn selected_cluster(config: &Config) -> Result<kube::Client, Box<dyn std::
         return Err("Kubernetes TLS/API identity differs from selected cluster".into());
     }
     connection.connect_timeout = Some(Duration::from_secs(10));
-    connection.read_timeout = Some(Duration::from_secs(20));
     connection.write_timeout = Some(Duration::from_secs(20));
-    Ok(kube::Client::try_from(connection)?)
+    let mut watch = connection.clone();
+    connection.read_timeout = Some(Duration::from_secs(20));
+    watch.read_timeout = Some(Duration::from_mins(5));
+    Ok((
+        kube::Client::try_from(connection)?,
+        kube::Client::try_from(watch)?,
+    ))
 }
 fn with_readiness(
     state: Arc<ApiState>,
