@@ -24,6 +24,7 @@ WORKERS = ('v1-worker-97', 'v1-worker-158')
 # Headscale CGNAT clients, the planned access-network block and node Docker bridges.
 RESERVED = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/16')] + \
     [ipaddress.ip_network('172.%d.0.0/16' % n) for n in range(17, 25)]
+MULTUS_RESOURCES = {'requests': {'cpu': '100m', 'memory': '128Mi'}, 'limits': {'cpu': '500m', 'memory': '512Mi'}}
 
 
 def ranges(facts, live_service_cidr):
@@ -89,6 +90,12 @@ def objects(chart_ranges):
                     container['image'] = LOCK['multus']['image']
                 elif container.get('image') == 'docker.io/kubeovn/kube-ovn:v1.17.0':
                     container['image'] = LOCK['kube_ovn']['image']
+            if obj['metadata']['name'] == 'kube-multus-ds':
+                # Upstream's 50Mi limit OOM-kills the thick-plugin daemon when several Pods
+                # start at once on a node (observed 6x on .158), stalling every CNI ADD there.
+                for container in spec['containers']:
+                    if container['name'] == 'kube-multus':
+                        container['resources'] = MULTUS_RESOURCES
         result.append(obj)
     return result
 
