@@ -12,23 +12,28 @@ import os
 from pathlib import Path
 import ssl
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'deploy'))
+from cluster_site import Site
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--stage', choices=('dev', 'test'), required=True)
 parser.add_argument('--seed-profile', action='store_true')
 args = parser.parse_args()
 stage = args.stage
 ns = 'lw-' + stage
-base = 'https://' + stage + '.labweaver.2018wzh.top'
 config_path = Path(os.environ['LABWEAVER_BOOTSTRAP_VARS'])
 if not config_path.is_absolute() or config_path.is_symlink() or config_path.stat().st_mode & 0o077:
     raise ValueError('protected bootstrap config is required')
 config = yaml.safe_load(config_path.read_text())
+site = Site(config)
+base = site.portal_url(stage)
 kubeconfig = Path(os.environ['KUBECONFIG'])
 if not kubeconfig.is_absolute() or not kubeconfig.is_file():
     raise ValueError('explicit KUBECONFIG is required')
@@ -41,7 +46,7 @@ def kube(*argv, data=None):
 
 secret = json.loads(kube('get', 'secret', 'lw-verification-auth', '-o', 'json'))
 auth = json.loads(base64.b64decode(secret['data']['auth.json']))
-issuer = 'https://keycloak.labweaver.2018wzh.top/realms/' + ns
+issuer = site.issuer(stage)
 if auth['issuer'] != issuer:
     raise ValueError('verification issuer mismatch')
 context = ssl.create_default_context(cafile=auth.get('caFile'))

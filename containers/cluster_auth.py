@@ -14,7 +14,11 @@ def verification_environment():
     if stage not in ('dev', 'test'):
         raise ValueError('verification password client is unavailable in production')
     auth = json.loads(Path(os.environ['LABWEAVER_VERIFICATION_AUTH_FILE']).read_text())
-    issuer = 'https://keycloak.labweaver.2018wzh.top/realms/lw-' + stage
+    # xtask passes the stage issuer from the deployment-site file; the realm name is fixed.
+    issuer = os.environ['LABWEAVER_OIDC_ISSUER']
+    origin, _, realm = issuer.rpartition('/realms/')
+    if not issuer.startswith('https://') or realm != 'lw-' + stage:
+        raise ValueError('verification issuer is not the stage realm')
     if auth['issuer'] != issuer:
         raise ValueError('verification realm mismatch')
     ca = os.environ.get('LABWEAVER_TEST_CA_FILE', auth.get('caFile', '/etc/ssl/certs/ca-certificates.crt'))
@@ -55,7 +59,7 @@ def verification_environment():
                 'LABWEAVER_TEST_SUPERVISOR_BASE': 'https://supervisor-service.lw-' + stage + '.svc:8443/',
                 'LABWEAVER_TEST_DIRECTORY_CLIENT_ID': 'labweaver-supervisor-directory',
                 'LABWEAVER_TEST_DIRECTORY_SECRET_FILE': '/etc/labweaver/directory-client-secret',
-                'LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE': 'https://keycloak.labweaver.2018wzh.top/admin/realms/lw-' + stage + '/',
+                'LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE': origin + '/admin/realms/' + realm + '/',
                 'LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID': 'labweaver-supervisor-admin',
                 'LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE': '/etc/labweaver/keycloak-admin-client-secret',
             })

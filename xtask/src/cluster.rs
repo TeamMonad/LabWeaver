@@ -416,6 +416,7 @@ fn locked<'a>(lock: &'a serde_yaml::Value, path: &[&str]) -> Result<&'a str, App
 struct Site {
     registry: String,
     portal_url: String,
+    issuer: String,
     chart_values: Value,
 }
 fn site(root: &Path, stage: Stage) -> Result<Site, AppError> {
@@ -836,6 +837,7 @@ fn job(
     let mut env = vec![
         json!({"name":"LABWEAVER_STAGE","value":stage.name()}),
         json!({"name":"LABWEAVER_BASE_URL","value":site.portal_url}),
+        json!({"name":"LABWEAVER_OIDC_ISSUER","value":site.issuer}),
         json!({"name":"LABWEAVER_VERIFICATION_AUTH_FILE","value":"/run/verification/auth.json"}),
     ];
     if migration {

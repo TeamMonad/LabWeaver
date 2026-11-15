@@ -7,13 +7,18 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cluster_site import load_file
 
 stage = os.environ.get('LABWEAVER_STAGE')
 if stage not in ('dev', 'test'):
     raise SystemExit('full deployment verification is restricted to dev/test')
 ns = 'lw-' + stage
-host = stage + '.labweaver.2018wzh.top'
-base = 'https://' + host
+site = load_file(os.environ['LABWEAVER_BOOTSTRAP_VARS'])
+base = site.portal_url(stage)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -37,7 +42,7 @@ if status != 200 or json.loads(body).get('features') != 'sandbox':
     raise RuntimeError('runtime config is not the deployed sandbox feature set')
 status, headers, _ = get('/auth/login')
 target = urllib.parse.urlsplit(headers.get('Location', ''))
-if status not in (302, 303, 307) or target.scheme != 'https' or target.hostname != 'keycloak.labweaver.2018wzh.top' or target.path != '/realms/' + ns + '/protocol/openid-connect/auth':
+if status not in (302, 303, 307) or target.scheme != 'https' or target.hostname != site.keycloak or target.path != '/realms/' + ns + '/protocol/openid-connect/auth':
     raise RuntimeError('OIDC login did not redirect to the correct Keycloak realm')
 apps = {'resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway', 'web'}
 raw = subprocess.check_output(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', ns, 'get', 'pods', '-l', 'app in (' + ','.join(sorted(apps)) + ')', '-o', 'json'], stderr=subprocess.DEVNULL)

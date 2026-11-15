@@ -9,6 +9,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import sys
 import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -17,7 +18,10 @@ parser.add_argument('--project', type=uuid.UUID, required=True)
 parser.add_argument('--since', required=True)
 parser.add_argument('--output-dir', type=Path, required=True)
 args = parser.parse_args()
-if os.environ.get('LABWEAVER_BASE_URL') != 'https://dev.labweaver.2018wzh.top':
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cluster_site import load_file
+
+if os.environ.get('LABWEAVER_BASE_URL') != load_file(os.environ['LABWEAVER_BOOTSTRAP_VARS']).portal_url('dev'):
     raise SystemExit('this diagnostic is restricted to authorized lw-dev resources')
 if not args.output_dir.is_absolute() or args.output_dir.is_symlink() or args.output_dir.stat().st_mode & 0o077:
     raise SystemExit('protected existing output directory required')

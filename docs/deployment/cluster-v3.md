@@ -462,7 +462,8 @@ test name，返回首个真实非零退出码，不因第一个失败而伪称�
 手动 CLI 验收：
 
 ```sh
-export LABWEAVER_BASE_URL=https://dev.labweaver.2018wzh.top
+export LABWEAVER_BOOTSTRAP_VARS=<受保护站点文件>        # 脚本从 site.stages.dev.portal 校验 BASE_URL
+export LABWEAVER_BASE_URL=https://<site.stages.dev.portal>
 export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-dev.json   # cluster-verification.py --seed-profile 写出，0600
 export PATH=$HOME/.local/share/labweaver/pi-acceptance/<node 目录>/node-v22.19.0-linux-x64/bin:$PATH
 python3 -I deploy/cluster-cli-verify.py --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
@@ -542,7 +543,7 @@ CLI 手动脚本先核对真实 workspace 文件的 CSV/PNG/ZIP 与执行退出/
 再发布和下载工件。workspace 文件读取与工件下载分别记录，后者失败会明确令整个
 scenario 失败；不会把内部文件 API 成功冒充公共工件 302 下载成功。
 
-dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 -I deploy/cluster-portal-check.py`，
+dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev LABWEAVER_BOOTSTRAP_VARS=<站点文件> python3 -I deploy/cluster-portal-check.py`，
 以正常 CA/SAN 校验检查真实门户文档、sandbox runtime-config、到对应 Keycloak realm
 的登录重定向及六个应用进程的 Pod Ready/UID/imageID。输出不包含 Cookie、OIDC state
 或完整认证 query；它不创建业务资源，不替代后续真实登录/CLI/集群 suite。
