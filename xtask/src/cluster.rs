@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::{AppError, repository_root};
 
-const REGISTRY: &str = "harbor.labweaver.2018wzh.top";
 const COMPONENTS: &[&str] = &[
     "resource-service",
     "sandbox-service",
@@ -235,7 +234,7 @@ struct DigestManifest {
     images: BTreeMap<String, String>,
 }
 impl DigestManifest {
-    fn validate(&self) -> Result<(), AppError> {
+    fn validate(&self, registry: &str) -> Result<(), AppError> {
         if self.schema_version != 1
             || self.source_commit.len() != 40
             || !hex(&self.source_commit)
@@ -252,7 +251,7 @@ impl DigestManifest {
             {
                 return Err(invalid("unknown image component"));
             }
-            let prefix = format!("{REGISTRY}/labweaver/{component}@sha256:");
+            let prefix = format!("{registry}/labweaver/{component}@sha256:");
             let digest = reference
                 .strip_prefix(&prefix)
                 .ok_or_else(|| invalid("image must use approved Harbor repository and digest"))?;
@@ -262,8 +261,8 @@ impl DigestManifest {
         }
         Ok(())
     }
-    fn promoted(&self, from: Stage, to: Stage) -> Result<Self, AppError> {
-        self.validate()?;
+    fn promoted(&self, from: Stage, to: Stage, registry: &str) -> Result<Self, AppError> {
+        self.validate(registry)?;
         if self.stage != from
             || !matches!(
                 (from, to),
@@ -379,17 +378,17 @@ fn state_dir(root: &Path, stage: Stage) -> PathBuf {
 fn manifest_path(root: &Path, stage: Stage) -> PathBuf {
     state_dir(root, stage).join("digests.json")
 }
-fn load_manifest(root: &Path, stage: Stage) -> Result<DigestManifest, AppError> {
+fn load_manifest(root: &Path, stage: Stage, registry: &str) -> Result<DigestManifest, AppError> {
     let m: DigestManifest =
         serde_json::from_slice(&fs::read(manifest_path(root, stage)).map_err(io)?).map_err(io)?;
-    m.validate()?;
+    m.validate(registry)?;
     if m.stage != stage {
         return Err(invalid("digest manifest stage mismatch"));
     }
     Ok(m)
 }
-fn save_manifest(root: &Path, manifest: &DigestManifest) -> Result<(), AppError> {
-    manifest.validate()?;
+fn save_manifest(root: &Path, manifest: &DigestManifest, registry: &str) -> Result<(), AppError> {
+    manifest.validate(registry)?;
     fs::create_dir_all(state_dir(root, manifest.stage)).map_err(io)?;
     let path = manifest_path(root, manifest.stage);
     let tmp = path.with_extension("json.tmp");
@@ -409,6 +408,36 @@ fn locked<'a>(lock: &'a serde_yaml::Value, path: &[&str]) -> Result<&'a str, App
     }
     v.as_str()
         .ok_or_else(|| invalid(format!("missing version lock {}", path.join("."))))
+}
+/// Deployment-site facts for one stage, exported (and validated) by `deploy/cluster_site.py`
+/// from the protected `$LABWEAVER_BOOTSTRAP_VARS` file; no site value lives in this crate.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Site {
+    registry: String,
+    portal_url: String,
+    chart_values: Value,
+}
+fn site(root: &Path, stage: Stage) -> Result<Site, AppError> {
+    let output = command(root, "python3")
+        .args([
+            "-I",
+            "deploy/cluster_site.py",
+            "export",
+            "--stage",
+            stage.name(),
+            "--config",
+            &required("LABWEAVER_BOOTSTRAP_VARS")?,
+        ])
+        .output()
+        .map_err(io)?;
+    if !output.status.success() {
+        // The validator reports key names only; the site file holds no secrets.
+        return Err(invalid(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(io)
 }
 fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     let inventory = required("LABWEAVER_ANSIBLE_INVENTORY")?;
@@ -443,6 +472,7 @@ fn build(
     services_only: bool,
 ) -> Result<(), AppError> {
     let versions = lock(root)?;
+    let site = site(root, stage)?;
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
         || !Path::new(&docker_config).join("config.json").is_file()
@@ -457,7 +487,7 @@ fn build(
     )
     .map_err(io)?;
     if receipt["stage"] != stage.name()
-        || receipt["registry"] != REGISTRY
+        || receipt["registry"] != site.registry.as_str()
         || receipt["oidcDiscoveryVerified"] != true
         || (receipt["registryPushPullVerified"] != true
             && !(receipt["sharedComponentsReused"] == true
@@ -547,7 +577,7 @@ fn build(
                 _ => "service",
             };
             let metadata = state_dir(root, stage).join(format!("{component}-build.json"));
-            let tag = format!("{REGISTRY}/labweaver/{component}:{commit}-{epoch}");
+            let tag = format!("{}/labweaver/{component}:{commit}-{epoch}", site.registry);
             let mut c = command(root, "docker");
             let runtime = runtime_image(component, &versions, &images)?;
             let dockerfile = runtime
@@ -628,7 +658,7 @@ fn build(
                 .ok_or_else(|| invalid("BuildKit did not return image digest"))?;
             images.insert(
                 (*component).to_owned(),
-                format!("{REGISTRY}/labweaver/{component}@{digest}"),
+                format!("{}/labweaver/{component}@{digest}", site.registry),
             );
         }
         let manifest = DigestManifest {
@@ -637,7 +667,7 @@ fn build(
             source_commit: commit,
             images,
         };
-        save_manifest(root, &manifest)
+        save_manifest(root, &manifest, &site.registry)
     })();
     let cleanup = if existing_builder.is_none() {
         run_command(command(root, "docker").args(["buildx", "rm", &builder]))
@@ -648,7 +678,7 @@ fn build(
     cleanup?;
     Ok(())
 }
-fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result<(), AppError> {
+fn helm(root: &Path, stage: Stage, chart: &str, values: &[&Path]) -> Result<(), AppError> {
     let _ = kube(root)?;
     let mut c = command(root, "helm");
     c.args([
@@ -666,7 +696,7 @@ fn helm(root: &Path, stage: Stage, chart: &str, values: Option<&Path>) -> Result
     ]);
     c.args(["--kubeconfig", &required("KUBECONFIG")?]);
     // No --create-namespace: only bootstrap may establish stage boundaries.
-    if let Some(path) = values {
+    for path in values {
         c.arg("--values").arg(path);
     }
     if chart == "labweaver-foundation" {
@@ -701,8 +731,9 @@ fn apply(
     stage: Stage,
     features: Features,
     manifest: &DigestManifest,
+    site: &Site,
 ) -> Result<(), AppError> {
-    manifest.validate()?;
+    manifest.validate(&site.registry)?;
     if manifest.stage != stage {
         return Err(invalid("apply stage mismatch"));
     }
@@ -714,10 +745,17 @@ fn apply(
         return Err(invalid("full apply requires cluster build --features full"));
     }
     let values = state_dir(root, stage).join("release-values.json");
+    // Site hostnames reach both charts only through this file; profiles hold none.
+    let site_values = state_dir(root, stage).join("site-values.json");
     fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
     fs::write(&values, serde_json::to_vec_pretty(&json!({"images":manifest.images, "features":features.name(), "sourceCommit":manifest.source_commit})).map_err(io)?).map_err(io)?;
+    fs::write(
+        &site_values,
+        serde_json::to_vec_pretty(&site.chart_values).map_err(io)?,
+    )
+    .map_err(io)?;
     template_step(root, stage, "s3")?;
-    helm(root, stage, "labweaver-foundation", None)?;
+    helm(root, stage, "labweaver-foundation", &[&site_values])?;
     template_step(root, stage, "s3-cors")?;
     run_command(command(root, "python3").args([
         "-I",
@@ -738,6 +776,7 @@ fn apply(
         root,
         stage,
         manifest,
+        site,
         "migration",
         &["python3", "-I", "/workspace/containers/cluster-migrate.py"],
         900,
@@ -746,7 +785,7 @@ fn apply(
     if stage != Stage::Prod {
         template_step(root, stage, "template-seal")?;
     }
-    helm(root, stage, "labweaver", Some(&values))
+    helm(root, stage, "labweaver", &[&site_values, &values])
 }
 fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError> {
     run_command(command(root, "python3").args([
@@ -760,10 +799,15 @@ fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError
     ]))?;
     Ok(())
 }
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one Job launcher: stage target, release, site and Job shape"
+)]
 fn job(
     root: &Path,
     stage: Stage,
     manifest: &DigestManifest,
+    site: &Site,
     kind: &str,
     args: &[&str],
     deadline: u64,
@@ -791,7 +835,7 @@ fn job(
     };
     let mut env = vec![
         json!({"name":"LABWEAVER_STAGE","value":stage.name()}),
-        json!({"name":"LABWEAVER_BASE_URL","value":portal(stage)}),
+        json!({"name":"LABWEAVER_BASE_URL","value":site.portal_url}),
         json!({"name":"LABWEAVER_VERIFICATION_AUTH_FILE","value":"/run/verification/auth.json"}),
     ];
     if migration {
@@ -964,13 +1008,6 @@ fn job(
         thread::sleep(Duration::from_secs(2));
     }
 }
-fn portal(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Dev => "https://dev.labweaver.2018wzh.top",
-        Stage::Test => "https://test.labweaver.2018wzh.top",
-        Stage::Prod => "https://portal.labweaver.2018wzh.top",
-    }
-}
 pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
     let root = repository_root();
     match workflow {
@@ -986,7 +1023,9 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             build(&root, stage, features, services_only)
         }
         ClusterCommand::Apply { stage, features } => {
-            apply(&root, stage, features, &load_manifest(&root, stage)?)
+            let site = site(&root, stage)?;
+            let manifest = load_manifest(&root, stage, &site.registry)?;
+            apply(&root, stage, features, &manifest, &site)
         }
         ClusterCommand::MigrationResolve {
             stage,
@@ -996,10 +1035,12 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             if reason.trim().is_empty() {
                 return Err(invalid("migration resolution requires a nonempty reason"));
             }
+            let site = site(&root, stage)?;
             job(
                 &root,
                 stage,
-                &load_manifest(&root, stage)?,
+                &load_manifest(&root, stage, &site.registry)?,
+                &site,
                 "migration-resolve",
                 &[
                     "/usr/local/bin/lw-migrate",
@@ -1015,7 +1056,8 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
         }
         ClusterCommand::Test { stage, suite } => {
             stage.allow_test()?;
-            let m = load_manifest(&root, stage)?;
+            let site = site(&root, stage)?;
+            let m = load_manifest(&root, stage, &site.registry)?;
             run_command(command(&root, "python3").args([
                 "-I",
                 "deploy/cluster-verification.py",
@@ -1031,6 +1073,7 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
                 &root,
                 stage,
                 &m,
+                &site,
                 kind,
                 &[
                     "python3",
@@ -1042,19 +1085,28 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
                 false,
             )
         }
-        ClusterCommand::Smoke { stage } => job(
-            &root,
-            stage,
-            &load_manifest(&root, stage)?,
-            "smoke",
-            &["python3", "-I", "/workspace/containers/cluster-smoke.py"],
-            600,
-            true,
-        ),
+        ClusterCommand::Smoke { stage } => {
+            let site = site(&root, stage)?;
+            job(
+                &root,
+                stage,
+                &load_manifest(&root, stage, &site.registry)?,
+                &site,
+                "smoke",
+                &["python3", "-I", "/workspace/containers/cluster-smoke.py"],
+                600,
+                true,
+            )
+        }
         ClusterCommand::Promote { from, to, features } => {
-            let promoted = load_manifest(&root, from)?.promoted(from, to)?;
-            apply(&root, to, features, &promoted)?;
-            save_manifest(&root, &promoted)
+            let (source, target) = (site(&root, from)?, site(&root, to)?);
+            let promoted = load_manifest(&root, from, &source.registry)?.promoted(
+                from,
+                to,
+                &target.registry,
+            )?;
+            apply(&root, to, features, &promoted, &target)?;
+            save_manifest(&root, &promoted, &target.registry)
         }
     }
 }
@@ -1062,6 +1114,8 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Placeholder registry; the deployment registry comes from the site file.
+    const TEST_REGISTRY: &str = "harbor.example.test";
     fn manifest() -> DigestManifest {
         DigestManifest {
             schema_version: 1,
@@ -1072,7 +1126,7 @@ mod tests {
                 .map(|c| {
                     (
                         (*c).into(),
-                        format!("{REGISTRY}/labweaver/{c}@sha256:{}", "b".repeat(64)),
+                        format!("{TEST_REGISTRY}/labweaver/{c}@sha256:{}", "b".repeat(64)),
                     )
                 })
                 .collect(),
@@ -1087,47 +1141,70 @@ mod tests {
     #[test]
     fn manifests_reject_tags_foreign_registries_and_missing_components() {
         let mut m = manifest();
-        assert!(m.validate().is_ok());
-        m.images
-            .insert("web".into(), format!("{REGISTRY}/labweaver/web:current"));
-        assert!(m.validate().is_err());
+        assert!(m.validate(TEST_REGISTRY).is_ok());
+        m.images.insert(
+            "web".into(),
+            format!("{TEST_REGISTRY}/labweaver/web:current"),
+        );
+        assert!(m.validate(TEST_REGISTRY).is_err());
         m = manifest();
         m.images.insert(
             "web".into(),
             format!("other.invalid/labweaver/web@sha256:{}", "b".repeat(64)),
         );
-        assert!(m.validate().is_err());
+        assert!(m.validate(TEST_REGISTRY).is_err());
         m = manifest();
         m.images.remove("migration");
-        assert!(m.validate().is_err());
+        assert!(m.validate(TEST_REGISTRY).is_err());
         m = manifest();
         m.images.insert("surprise".into(), "x".into());
-        assert!(m.validate().is_err());
+        assert!(m.validate(TEST_REGISTRY).is_err());
     }
     #[test]
     fn promotion_preserves_every_digest_without_a_builder() {
         let source = manifest();
-        let promoted = source.promoted(Stage::Dev, Stage::Test).unwrap();
+        let promoted = source
+            .promoted(Stage::Dev, Stage::Test, TEST_REGISTRY)
+            .unwrap();
         assert_eq!(promoted.images, source.images);
         assert_eq!(promoted.source_commit, source.source_commit);
         assert_eq!(promoted.stage, Stage::Test);
-        let prod = promoted.promoted(Stage::Test, Stage::Prod).unwrap();
+        let prod = promoted
+            .promoted(Stage::Test, Stage::Prod, TEST_REGISTRY)
+            .unwrap();
         assert_eq!(prod.images, source.images);
-        assert!(source.promoted(Stage::Dev, Stage::Prod).is_err());
-        assert!(source.promoted(Stage::Test, Stage::Prod).is_err());
+        assert!(
+            source
+                .promoted(Stage::Dev, Stage::Prod, TEST_REGISTRY)
+                .is_err()
+        );
+        assert!(
+            source
+                .promoted(Stage::Test, Stage::Prod, TEST_REGISTRY)
+                .is_err()
+        );
+        // A manifest for another site's registry is never promoted.
+        assert!(
+            source
+                .promoted(Stage::Dev, Stage::Test, "other.example.test")
+                .is_err()
+        );
     }
     #[test]
     fn digest_manifest_roundtrip_and_stage_binding() {
         let root = tempfile::tempdir().unwrap();
         let m = manifest();
-        save_manifest(root.path(), &m).unwrap();
-        assert_eq!(load_manifest(root.path(), Stage::Dev).unwrap(), m);
+        save_manifest(root.path(), &m, TEST_REGISTRY).unwrap();
+        assert_eq!(
+            load_manifest(root.path(), Stage::Dev, TEST_REGISTRY).unwrap(),
+            m
+        );
         fs::create_dir_all(state_dir(root.path(), Stage::Test)).unwrap();
         fs::copy(
             manifest_path(root.path(), Stage::Dev),
             manifest_path(root.path(), Stage::Test),
         )
         .unwrap();
-        assert!(load_manifest(root.path(), Stage::Test).is_err());
+        assert!(load_manifest(root.path(), Stage::Test, TEST_REGISTRY).is_err());
     }
 }
