@@ -19,6 +19,7 @@ export type ScenarioId = 'sandbox' | 'resources' | 'workspace' | 'experiment' | 
 export type NavigationItemId =
   | 'sandbox-sessions'
   | 'resources-vms'
+  | 'resources-tasks'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -85,6 +86,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
     requiresPlatformAdmin: false,
     items: [
       { id: 'resources-vms', label: '虚拟机', description: '创建和管理项目 VM，打开 VNC、串口控制台，用 lw vm ssh 登录', path: '/resources/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'vnc', '串口', 'ssh', 'kubevirt'], projectScoped: true },
+      { id: 'resources-tasks', label: '任务', description: '提交排队运行的批任务和镜像构建，查看排队原因、日志和产物', path: '/resources/tasks', icon: 'play_circle', keywords: ['task', '任务', '队列', 'kueue', 'batch', 'build', '构建', '日志'], projectScoped: true },
     ],
   },
   { id: 'workspace', label: 'Workspace', basePath: '/workspaces', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
