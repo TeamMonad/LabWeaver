@@ -459,10 +459,46 @@ Resource 真实 Kubernetes 测试使用独立本 stage `test-runner` SA 与自�
 每个用例结束删除自己的 CREATEDB 数据库，runner 最后输出实际 passed/failed 和失败
 test name，返回首个真实非零退出码，不因第一个失败而伪称后续用例已通过。
 
-手动 CLI 验收可运行 `deploy/cluster-cli-verify.py --lw <built lw path> --output
-<protected evidence.json>`。仅接受 dev portal 和受保护的真实 consumer 凭据文件；
-两轮 CSV/PNG/ZIP、exit7、timeout、忽略 TERM 后取消均通过 `lw` 实际请求执行，
-保存 sandbox/execution/artifact ID、SHA-256 和真实删除回读，不使用业务 Mock。
+手动 CLI 验收：
+
+```sh
+export LABWEAVER_BASE_URL=https://dev.labweaver.2018wzh.top
+export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-dev.json   # cluster-verification.py --seed-profile 写出，0600
+export PATH=$HOME/.local/share/labweaver/pi-acceptance/<node 目录>/node-v22.19.0-linux-x64/bin:$PATH
+python3 -I deploy/cluster-cli-verify.py --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
+  --vm-image <ready vm_disk 镜像 UUID> [--project <项目 UUID>]
+```
+
+仅接受 dev portal 和受保护的真实 consumer 凭据文件（`issuer,clientId,clientSecret`，
+client-credentials）。consumer 不带委托头时由 Supervisor 映射到自己的技术项目并为
+editor，因此同一凭据即可创建 task/VM 与申请 tunnel；`--project` 缺省取 sandbox
+create 返回的映射项目，显式给出时必须就是该项目（否则 Sandbox 403）。前提：
+
+- `lw` 启动器使用 PATH 上的 `node`；`lw vm ssh` 需 Node.js ≥ 22.19（全局 WebSocket，
+  ProxyCommand 复用同一 node），脚本在 VM 场景前检查并拒绝更低版本。
+- `--vm-image` 是 Resource 目录中 `ready` 的 `vm_disk` 镜像（cloud-init Ubuntu，登录
+  用户 `ubuntu`）；内置 `ubuntu-24.04` 容器镜像须为 `ready`；项目默认限额（4 CPU、
+  8Gi、1 台 VM）足够，各场景串行并各自清理。
+- 本机有 `ssh`、`ssh-keygen`。
+
+场景（证据各有 `passed`，0600 写入，不使用业务 Mock）：
+
+- `sandbox`/`csv`：带 `--env A=1 --secret-env TOKEN=@<0600 临时文件>` 创建，两轮
+  CSV/PNG/ZIP、exit7、timeout、忽略 TERM 后取消、工件发布与下载 SHA-256，最后真实删除回读。
+- `env`：执行 `echo "$A $TOKEN"` 输出等于 `1 <secret>`；`sandbox get` 不含 secret 值、
+  `secretEnvNames` 含 `TOKEN`、`env` 为 `{"A":"1"}`。secret 由 `secrets.token_urlsafe(16)`
+  生成，证据只记布尔值；写出前若序列化结果含该值，则只写失败记录。
+- `task`：解析内置 `ubuntu-24.04` 容器镜像，`lw task create --output-path out/result.txt`
+  （输出路径相对任务 `/workspace`，且为单个普通文件）至 `succeeded`，`lw task logs`
+  含 `task-ok`，经 `GET /api/v1/resources/{id}/artifacts`（`lw` 无该列表命令）取工件并
+  下载校验内容与 SHA-256；第二个 `sleep 600` 任务运行后 `lw task cancel --wait` 为
+  `cancelled`。两者以 `DELETE /api/v1/resources/{id}`（经 `lw vm delete`）删除并回读 `deleted`。
+- `vm`：临时 ed25519 密钥创建 2 vCPU/4Gi/20GiB VM，`--start --wait` 至 `ready`；`lw vm ssh
+  … -l ubuntu uname -a` 最多重试 5 分钟直到输出含 `Linux`；`lw vm stop --wait` 回读
+  `stopped`；删除回读 `deleted`。
+
+未给 `--vm-image` 时证据记 `vm: skipped`，`passed` 为 false，进程以非零退出并提示 VM
+覆盖被跳过；任一场景失败同样非零退出。
 
 Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootstrap/apply
 只授予本 stage Namespace 的 Lease get/create/update/patch，测试的独立 clusterId
