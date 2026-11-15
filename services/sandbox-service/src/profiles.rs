@@ -140,16 +140,12 @@ impl Profiles {
     ) -> Result<bool, Error> {
         let existing = self.names().await?;
         for builtin in pending(builtins, &existing) {
-            let mut path = url::Url::parse("https://resource.invalid/internal/v1/images/builtin/")
-                .map_err(|_| Error::invalid("Invalid builtin path"))?;
-            path.path_segments_mut()
-                .map_err(|()| Error::invalid("Invalid builtin path"))?
-                .push(&builtin.builtin_image);
+            let path = builtin_image_path(&builtin.builtin_image)?;
             let image: BuiltinImageRef = serde_json::from_value(
                 resource
                     .json(
                         http::Method::GET,
-                        path.path(),
+                        &path,
                         resource.service_headers().await?,
                         None,
                     )
@@ -336,10 +332,32 @@ async fn write_revision(
         .await?;
     Ok(())
 }
+/// Resource's service-only builtin lookup path. The name is one percent-encoded
+/// segment; the base has no trailing empty segment (`builtin//name` is a 404).
+fn builtin_image_path(name: &str) -> Result<String, Error> {
+    let mut url = url::Url::parse("https://resource.invalid/internal/v1/images/builtin")
+        .map_err(|_| Error::invalid("Invalid builtin path"))?;
+    url.path_segments_mut()
+        .map_err(|()| Error::invalid("Invalid builtin path"))?
+        .push(name);
+    Ok(url.path().to_owned())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn builtin_lookup_path_has_one_segment_per_name() -> Result<(), Error> {
+        assert_eq!(
+            builtin_image_path("ubuntu-24.04")?,
+            "/internal/v1/images/builtin/ubuntu-24.04"
+        );
+        assert_eq!(
+            builtin_image_path("a/b")?,
+            "/internal/v1/images/builtin/a%2Fb"
+        );
+        Ok(())
+    }
 
     fn builtin(name: &str, docker: &str, disk: u32) -> BuiltinProfile {
         serde_json::from_value(json!({
