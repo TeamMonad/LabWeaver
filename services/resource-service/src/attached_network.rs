@@ -60,7 +60,92 @@ pub struct EndpointLocation {
 #[derive(Clone, Debug)]
 pub struct CompiledNetwork {
     pub objects: Vec<DynamicObject>,
-    pub annotations: BTreeMap<Uuid, Value>,
+}
+/// One attached interface of a container or VM endpoint. `address` is fixed for
+/// link endpoints; subnet interfaces receive a Kube-OVN IPAM address.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attachment {
+    pub network_id: Uuid,
+    pub interface: String,
+    #[serde(default)]
+    pub address: Option<IpAddr>,
+}
+/// Pod annotations selecting the attachments. `KubeVirt` generates the Multus
+/// `networks` annotation of virt-launcher itself, so VMs only carry the
+/// Kube-OVN provider keys (`include_networks = false`).
+#[must_use]
+pub fn endpoint_annotations(
+    stage: Stage,
+    project_id: Uuid,
+    attachments: &[Attachment],
+    include_networks: bool,
+) -> BTreeMap<String, String> {
+    let namespace = namespace_name(stage, project_id);
+    let mut annotations = BTreeMap::new();
+    let mut selections = Vec::new();
+    for attachment in attachments {
+        let subnet = attachment_name(stage, attachment.network_id);
+        let provider = format!("{subnet}.{namespace}.ovn");
+        annotations.insert(
+            format!("{provider}.kubernetes.io/logical_switch"),
+            subnet.clone(),
+        );
+        let mut selection =
+            json!({"name":subnet,"namespace":namespace,"interface":attachment.interface});
+        if let Some(ip) = attachment.address {
+            annotations.insert(
+                format!("{provider}.kubernetes.io/ip_address"),
+                ip.to_string(),
+            );
+            selection["ips"] = json!([ip]);
+        }
+        selections.push(selection);
+    }
+    if include_networks && !selections.is_empty() {
+        annotations.insert(
+            "k8s.v1.cni.cncf.io/networks".into(),
+            Value::Array(selections).to_string(),
+        );
+    }
+    annotations
+}
+/// Project VPC name; one per project and stage, shared by all its networks.
+#[must_use]
+pub fn vpc_name(stage: Stage, project_id: Uuid) -> String {
+    stable(stage, "vpc", project_id)
+}
+/// First usable address of `cidr`, the default subnet gateway.
+pub fn first_usable(cidr: &str) -> Result<IpAddr, CoreError> {
+    let parsed = Cidr::parse(cidr)?;
+    if parsed.last - parsed.first < 3 {
+        return Err(CoreError::Invalid("subnet too small"));
+    }
+    address(parsed.v4, parsed.first + 1)
+}
+/// Per-project pool of point-to-point link subnets. Links of different projects
+/// live in different VPCs, so only same-project ranges must be avoided.
+pub const LINK_POOL: &str = "192.168.252.0/22";
+/// First free /29 of [`LINK_POOL`] not overlapping `taken`; `None` when exhausted.
+pub fn allocate_link(taken: &[String]) -> Result<Option<String>, CoreError> {
+    let pool = Cidr::parse(LINK_POOL)?;
+    let taken = taken
+        .iter()
+        .map(|cidr| Cidr::parse(cidr))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut first = pool.first;
+    while first + 7 <= pool.last {
+        let candidate = Cidr {
+            first,
+            last: first + 7,
+            v4: true,
+        };
+        if !taken.iter().any(|t| t.overlaps(candidate)) {
+            return Ok(Some(format!("{}/29", address(true, first)?)));
+        }
+        first += 8;
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -247,13 +332,12 @@ pub fn compile(
             ));
         }
     }
-    render(stage, network, interfaces, &protected)
+    render(stage, network, &protected)
 }
 
 fn render(
     stage: Stage,
     network: &Network,
-    interfaces: &[Interface],
     protected: &[Cidr],
 ) -> Result<CompiledNetwork, CoreError> {
     let namespace = namespace_name(stage, network.project_id);
@@ -305,52 +389,48 @@ fn render(
     }
     acls.push(json!({"direction":"to-lport","priority":0,"match":"ip","action":"drop"}));
     acls.push(json!({"direction":"from-lport","priority":0,"match":"ip","action":"drop"}));
-    let dns = network
-        .dns
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let dhcp = if network.gateway.is_ipv4() {
+    let mut dhcp = if network.gateway.is_ipv4() {
+        // No `router`: the default route stays on the Cilium Pod interface.
         format!(
-            "router={{}},server_id={},server_mac=00:00:00:00:00:01,dns_server={{{dns}}}",
+            "lease_time=3600,server_id={},server_mac=00:00:00:00:00:01",
             network.gateway
         )
     } else {
-        format!("dns_server={{{dns}}}")
+        "server_id=00:00:00:00:00:01".to_owned()
     };
+    if !network.dns.is_empty() {
+        let dns = network
+            .dns
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        dhcp.push_str(",dns_server={");
+        dhcp.push_str(&dns);
+        dhcp.push('}');
+    }
     let mut subnet_spec = json!({"vpc":vpc,"cidrBlock":network.cidr,"gateway":network.gateway,"provider":provider,"protocol":if network.gateway.is_ipv4(){"IPv4"}else{"IPv6"},"default":false,"natOutgoing":network.egress,"private":true,"allowSubnets":[network.cidr],"acls":acls,"excludeIps":[network.gateway],"enableDHCP":true});
     subnet_spec[if network.gateway.is_ipv4() {
         "dhcpV4Options"
     } else {
         "dhcpV6Options"
     }] = json!(dhcp);
+    // Subnet and NAD belong to exactly this network resource (projection label);
+    // the shared project VPC carries project labels only.
+    let mut owned = labels.clone();
+    owned.insert("labweaver.io/resource-id".into(), network.id.to_string());
     let subnet_object = dynamic(
         "kubeovn.io/v1",
         "Subnet",
-        json!({"metadata":{"name":subnet,"labels":labels},"spec":subnet_spec}),
+        json!({"metadata":{"name":subnet,"labels":owned},"spec":subnet_spec}),
     )?;
     let nad = dynamic(
         "k8s.cni.cncf.io/v1",
         "NetworkAttachmentDefinition",
-        json!({"metadata":{"name":subnet,"namespace":namespace,"labels":labels},"spec":{"config":json!({"cniVersion":"0.3.1","type":"kube-ovn","server_socket":"/run/openvswitch/kube-ovn-daemon.sock","provider":provider}).to_string()}}),
+        json!({"metadata":{"name":subnet,"namespace":namespace,"labels":owned},"spec":{"config":json!({"cniVersion":"0.3.1","type":"kube-ovn","server_socket":"/run/openvswitch/kube-ovn-daemon.sock","provider":provider}).to_string()}}),
     )?;
-    let mut annotations: BTreeMap<Uuid, Value> = BTreeMap::new();
-    for i in interfaces {
-        let value = annotations.entry(i.resource_id).or_insert_with(|| json!({"k8s.v1.cni.cncf.io/networks":[],format!("{provider}.kubernetes.io/logical_switch"):subnet}));
-        let mut selection = json!({"name":subnet,"namespace":namespace,"interface":i.name});
-        if let Some(ip) = i.address {
-            selection["ips"] = json!([ip]);
-            value[format!("{provider}.kubernetes.io/ip_address")] = json!(ip);
-        }
-        value["k8s.v1.cni.cncf.io/networks"]
-            .as_array_mut()
-            .ok_or(CoreError::Invalid("invalid selection"))?
-            .push(selection);
-    }
     Ok(CompiledNetwork {
         objects: vec![vpc_object, subnet_object, nad],
-        annotations,
     })
 }
 
@@ -429,10 +509,7 @@ pub fn compile_project(
     locations: &BTreeMap<Uuid, EndpointLocation>,
     protected: &[String],
 ) -> Result<CompiledNetwork, CoreError> {
-    let mut result = CompiledNetwork {
-        objects: vec![],
-        annotations: BTreeMap::new(),
-    };
+    let mut result = CompiledNetwork { objects: vec![] };
     let Some(first) = networks.first() else {
         return Ok(result);
     };
@@ -492,30 +569,6 @@ pub fn compile_project(
             compiled.objects.remove(0);
         }
         result.objects.extend(compiled.objects);
-        for (id, value) in compiled.annotations {
-            let existing = result
-                .annotations
-                .entry(id)
-                .or_insert_with(|| json!({"k8s.v1.cni.cncf.io/networks":[]}));
-            for (key, v) in value
-                .as_object()
-                .ok_or(CoreError::Invalid("invalid annotations"))?
-            {
-                if key == "k8s.v1.cni.cncf.io/networks" {
-                    existing[key]
-                        .as_array_mut()
-                        .ok_or(CoreError::Invalid("invalid selections"))?
-                        .extend(
-                            v.as_array()
-                                .ok_or(CoreError::Invalid("invalid selections"))?
-                                .iter()
-                                .cloned(),
-                        );
-                } else {
-                    existing[key] = v.clone();
-                }
-            }
-        }
     }
     if interfaces.iter().any(|i| !ids.contains(&i.network_id)) {
         return Err(CoreError::Invalid("interface references missing network"));
@@ -829,6 +882,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one link graph exercised end to end")]
     fn link_has_dedicated_subnet_and_distinct_addresses() -> Result<(), Box<dyn std::error::Error>>
     {
         let project = Uuid::now_v7();
@@ -878,7 +932,50 @@ mod tests {
         let (result, link_interfaces) =
             compile_link(Stage::Test, &link, &network, &locations, &[])?;
         assert_ne!(link_interfaces[0].address, link_interfaces[1].address);
-        assert_ne!(result.annotations[&client], result.annotations[&server]);
+        let annotations = |index: usize, include| {
+            endpoint_annotations(
+                Stage::Test,
+                project,
+                &[Attachment {
+                    network_id: id,
+                    interface: link_interfaces[index].name.clone(),
+                    address: link_interfaces[index].address,
+                }],
+                include,
+            )
+        };
+        let (client_pod, server_pod) = (annotations(0, true), annotations(1, true));
+        assert_ne!(client_pod, server_pod);
+        let selection: Value = serde_json::from_str(&client_pod["k8s.v1.cni.cncf.io/networks"])?;
+        assert_eq!(selection[0]["ips"][0], json!(link_interfaces[0].address));
+        // VMs: KubeVirt owns the Multus selection, only provider keys remain.
+        let vm = annotations(0, false);
+        assert!(!vm.contains_key("k8s.v1.cni.cncf.io/networks"));
+        assert!(
+            vm.keys()
+                .any(|k| k.ends_with(".ovn.kubernetes.io/ip_address"))
+        );
+        let labels = |index: usize| {
+            result.objects[index]
+                .metadata
+                .labels
+                .clone()
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            labels(1).get("labweaver.io/resource-id"),
+            Some(&id.to_string())
+        );
+        assert_eq!(
+            labels(2).get("labweaver.io/resource-id"),
+            Some(&id.to_string())
+        );
+        assert!(!labels(0).contains_key("labweaver.io/resource-id"));
+        assert!(
+            !result.objects[1].data["spec"]["dhcpV4Options"]
+                .as_str()
+                .is_some_and(|o| o.contains("router"))
+        );
         assert_eq!(result.objects[1].data["spec"]["cidrBlock"], "172.20.1.0/29");
         let mut second = network.clone();
         second.id = Uuid::now_v7();
@@ -896,6 +993,21 @@ mod tests {
         second.gateway = "172.20.2.1".parse()?;
         let graph = compile_project(Stage::Test, &[network, second], &[], &locations, &[])?;
         assert_eq!(graph.objects.len(), 5);
+        Ok(())
+    }
+    #[test]
+    fn link_allocation_skips_taken_ranges_and_reports_exhaustion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(allocate_link(&[])?.as_deref(), Some("192.168.252.0/29"));
+        let taken = vec!["192.168.252.0/29".into(), "192.168.252.8/30".into()];
+        assert_eq!(allocate_link(&taken)?.as_deref(), Some("192.168.252.16/29"));
+        // A user subnet covering the whole pool leaves no link range.
+        assert_eq!(allocate_link(&["192.168.252.0/22".into()])?, None);
+        assert_eq!(
+            first_usable("192.168.252.16/29")?.to_string(),
+            "192.168.252.17"
+        );
+        assert!(first_usable("10.1.1.0/31").is_err());
         Ok(())
     }
     #[test]

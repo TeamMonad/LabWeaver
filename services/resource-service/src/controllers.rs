@@ -244,9 +244,12 @@ fn projection(
             cluster_id,
             api_version: api_version.into(),
             kind: kind.into(),
-            namespace: object
-                .namespace()
-                .ok_or(CoreError::Invalid("namespace missing"))?,
+            namespace: match object.namespace() {
+                Some(namespace) => namespace,
+                // Kube-OVN Subnets are cluster-scoped.
+                None if kind == "Subnet" => String::new(),
+                None => return Err(CoreError::Invalid("namespace missing")),
+            },
             name: object.name_any(),
             uid: object.uid().ok_or(CoreError::IdentityChanged)?,
         },
@@ -293,6 +296,17 @@ fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
             _ => ObservedStatus::Pending,
         },
         "Service" => ObservedStatus::Ready,
+        "Subnet"
+            if data["status"]["conditions"]
+                .as_array()
+                .is_some_and(|conditions| {
+                    conditions
+                        .iter()
+                        .any(|c| c["type"] == "Ready" && c["status"] == "True")
+                }) =>
+        {
+            ObservedStatus::Ready
+        }
         // Policy creation does not establish that every node enforces it.
         _ => ObservedStatus::Pending,
     }
@@ -320,6 +334,26 @@ pub async fn run_cluster(
     }
     let selector: Arc<str> = selector.into();
     let mut tasks = JoinSet::new();
+    // Attached-network Subnets are cluster-scoped: one stage-wide watch; the
+    // set aborts it when this manager returns.
+    let mut cluster_wide = JoinSet::new();
+    {
+        let (client, sender, stop, selector) = (
+            client.clone(),
+            sender.clone(),
+            stop.clone(),
+            Arc::clone(&selector),
+        );
+        cluster_wide.spawn(async move {
+            let target = WatchTarget {
+                namespace: None,
+                selector: &selector,
+                version: "kubeovn.io/v1",
+                kind: "Subnet",
+            };
+            run_kind(client, cluster_id, target, sender, stop).await;
+        });
+    }
     let mut active: BTreeMap<String, AbortHandle> = BTreeMap::new();
     loop {
         if *stop.borrow() || sender.is_closed() {
@@ -373,7 +407,7 @@ pub async fn run_cluster(
 }
 
 struct WatchTarget<'a> {
-    namespace: &'a str,
+    namespace: Option<&'a str>,
     selector: &'a str,
     version: &'static str,
     kind: &'static str,
@@ -405,7 +439,7 @@ async fn run_namespace(
                 client.clone(),
                 cluster_id,
                 WatchTarget {
-                    namespace,
+                    namespace: Some(namespace),
                     // Kueue labels Workloads only with its own keys.
                     selector: if kind == "Workload" {
                         "kueue.x-k8s.io/job-uid"
@@ -500,11 +534,11 @@ async fn run_kind(
     sender: mpsc::Sender<ProjectionUpdate>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let api = Api::namespaced_with(
-        client,
-        target.namespace,
-        &api_resource(target.version, target.kind),
-    );
+    let resource = api_resource(target.version, target.kind);
+    let api = match target.namespace {
+        Some(namespace) => Api::namespaced_with(client, namespace, &resource),
+        None => Api::all_with(client, &resource),
+    };
     let mut cache = WatchState::default();
     loop {
         if *stop.borrow() || sender.is_closed() {
@@ -520,7 +554,7 @@ async fn run_kind(
             Ok(()) => "watch disconnected".into(),
             Err(error) => error.to_string(),
         };
-        tracing::warn!(kind=target.kind,namespace=target.namespace,reason=%reason,"Resource projection watch session failed");
+        tracing::warn!(kind=target.kind,namespace=target.namespace.unwrap_or("*"),reason=%reason,"Resource projection watch session failed");
         if publish(&sender, cache.disconnected(&reason)).await.is_err() {
             return;
         }

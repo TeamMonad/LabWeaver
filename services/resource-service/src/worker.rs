@@ -299,6 +299,7 @@ impl Worker {
         let expected = match update.resource.kind.as_str() {
             "StatefulSet" => "container",
             "PersistentVolumeClaim" => "volume",
+            "Subnet" => "network",
             _ => return Ok(()),
         };
         let status = match update.status {
@@ -309,7 +310,8 @@ impl Worker {
             controllers::ObservedStatus::Deleted => "deleted",
             controllers::ObservedStatus::Unknown => "unknown",
         };
-        let native = if status != "unknown" && status != "deleted" {
+        // Subnets are cluster-scoped; their projection carries status only.
+        let native = if status != "unknown" && status != "deleted" && expected != "network" {
             ContainerClient::new(self.kube.clone())
                 .observe(&update.resource)
                 .await?
@@ -379,7 +381,12 @@ impl Worker {
                 ResourceKind::Volume => return self.create_volume(operation, id, request).await,
                 ResourceKind::Vm => return crate::vm::create(self, operation, id).await,
                 ResourceKind::Task => return crate::tasks::create(self, operation, id).await,
-                _ => return self.create_container(operation, id, &client).await,
+                ResourceKind::Network => {
+                    return crate::networks::create(self, operation, &resource).await;
+                }
+                ResourceKind::Container => {
+                    return self.create_container(operation, id, &client).await;
+                }
             }
         }
         if action == "delete" {
@@ -421,6 +428,32 @@ impl Worker {
         let client = ContainerClient::new(self.kube.clone());
         let actual = match action {
             "start" | "stop" => {
+                if action == "start" {
+                    // Links created while stopped attach on this start.
+                    let Some(annotations) =
+                        crate::networks::container_annotations(self, &plan).await?
+                    else {
+                        return Ok(());
+                    };
+                    if annotations != plan.network_annotations {
+                        plan.network_annotations = annotations;
+                        let current = client
+                            .observe(target)
+                            .await?
+                            .ok_or_else(|| Error::conflict("Compute disappeared"))?;
+                        let mut rendered = container::render_container(&plan)?;
+                        rendered.data["spec"]["replicas"] =
+                            current.data["spec"]["replicas"].clone();
+                        client.reapply_owned(&plan, rendered).await?;
+                        sqlx::query(
+                            "UPDATE resource.resource_locations SET plan=$2 WHERE resource_id=$1",
+                        )
+                        .bind(id)
+                        .bind(serde_json::to_value(&plan)?)
+                        .execute(&self.store.pool)
+                        .await?;
+                    }
+                }
                 let actual = client.set_running(target, action == "start").await?;
                 let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &target.namespace);
                 if action == "stop"
@@ -552,17 +585,18 @@ impl Worker {
                 .fetch_one(&self.store.pool)
                 .await?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        if resource.kind == ResourceKind::Task {
-            if !crate::tasks::delete(self, &resource, &mut refs).await? {
-                return Ok(());
-            }
-            return self.finish_delete(operation, id).await;
-        }
-        if resource.kind == ResourceKind::Vm {
-            if !crate::vm::delete(self, &resource, &mut refs).await? {
-                return Ok(());
-            }
-            return self.finish_delete(operation, id).await;
+        let delegated = match resource.kind {
+            ResourceKind::Task => Some(crate::tasks::delete(self, &resource, &mut refs).await?),
+            ResourceKind::Network => Some(crate::networks::delete(self, &resource).await?),
+            ResourceKind::Vm => Some(crate::vm::delete(self, &resource, &mut refs).await?),
+            _ => None,
+        };
+        if let Some(done) = delegated {
+            return if done {
+                self.finish_delete(operation, id).await
+            } else {
+                Ok(())
+            };
         }
         if self
             .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
@@ -1018,7 +1052,18 @@ impl Worker {
                 .bind(id)
                 .fetch_one(&self.store.pool)
                 .await?;
-        let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let mut plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let Some(annotations) = crate::networks::container_annotations(self, &plan).await? else {
+            return Ok(());
+        };
+        if annotations != plan.network_annotations {
+            plan.network_annotations = annotations;
+            sqlx::query("UPDATE resource.resource_locations SET plan=$2 WHERE resource_id=$1")
+                .bind(id)
+                .bind(serde_json::to_value(&plan)?)
+                .execute(&self.store.pool)
+                .await?;
+        }
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
         let env = self.container_env(&plan).await?;
         let (egress, egress_revision) =

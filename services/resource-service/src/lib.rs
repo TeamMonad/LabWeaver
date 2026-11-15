@@ -18,6 +18,7 @@ pub mod images;
 pub mod kubevirt;
 pub mod limits;
 pub mod network;
+pub mod networks;
 pub mod nodes;
 pub mod profile;
 pub mod queues;
