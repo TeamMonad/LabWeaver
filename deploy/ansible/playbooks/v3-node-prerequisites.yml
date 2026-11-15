@@ -9,9 +9,9 @@
   vars:
     v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
   tasks:
-    - name: Restrict runtime maintenance to the two authorized workers
+    - name: Restrict runtime maintenance to site worker nodes
       ansible.builtin.assert:
-        that: ["ansible_host in ['49.52.27.97', '49.52.27.158']"]
+        that: ["nodes | selectattr('address', 'equalto', ansible_host) | selectattr('roles', 'contains', 'worker') | list | length == 1"]
     - name: Require the existing containerd CRI endpoint
       ansible.builtin.command:
         argv: [crictl, --runtime-endpoint, unix:///run/containerd/containerd.sock, info]
@@ -50,15 +50,16 @@
   gather_facts: false
   become: true
   serial: 1
-  # Canonical inventory names order .97, then .158, then the control plane .63.
+  # Workers first (reverse-sorted inventory names), then the control plane.
   order: reverse_sorted
   tags: [registry]
   vars:
     v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
+    v3_site_node: "{{ nodes | selectattr('address', 'equalto', ansible_host) | first }}"
   tasks:
-    - name: Restrict distribution to the authorized three nodes
+    - name: Restrict distribution to the deployment-site nodes
       ansible.builtin.assert:
-        that: ["ansible_host in ['49.52.27.63', '49.52.27.97', '49.52.27.158']"]
+        that: ["nodes | selectattr('address', 'equalto', ansible_host) | list | length == 1"]
     - name: Install locked distro TOML parser through the controller
       ansible.builtin.include_tasks: ../tasks/v3-toml.yml
     - name: Copy targeted configuration helper
@@ -79,7 +80,7 @@
         mode: '0600'
     - name: Install per-registry trust without changing CRI
       ansible.builtin.command:
-        argv: [python3, /var/tmp/lw-v3-node-config.py, "{{ 'crio-registry' if ansible_host == '49.52.27.63' else 'containerd-registry' }}"]
+        argv: [python3, /var/tmp/lw-v3-node-config.py, "{{ 'crio-registry' if v3_site_node.criEndpoint is search('/crio\\.sock$') else 'containerd-registry' }}", "{{ site.registry }}"]
       no_log: true
       register: v3_registry_config
       changed_when: "v3_registry_config.stdout | trim == 'changed'"

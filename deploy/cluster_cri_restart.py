@@ -5,7 +5,7 @@ import time
 from cluster_site import Site
 
 
-def restart_cri(kubectl, get, run, private, receipt, node):
+def restart_cri(kubectl, get, run, private, receipt, node, registry):
     address = node['address']
     service = Site.cri_service(node)
     local = Site.is_local(node)
@@ -66,7 +66,7 @@ def restart_cri(kubectl, get, run, private, receipt, node):
         if record['before'] != record['after']:
             raise ValueError('STOP: protected container/pod identities changed across CRI restart')
         record['readyz'] = ready
-        record['proxyEnvironment'] = json.loads(host('python3', '/var/tmp/lw-v3-node-config.py', 'verify-registry-proxy', service))
+        record['proxyEnvironment'] = json.loads(host('python3', '/var/tmp/lw-v3-node-config.py', 'verify-registry-proxy', service, registry))
         record['nodeReady'] = True
         record['verified'] = True
     except Exception as error:

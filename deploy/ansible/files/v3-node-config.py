@@ -13,8 +13,12 @@ try:
 except ModuleNotFoundError:  # Ubuntu 22.04 retains Python 3.10.
     import toml as tomllib
 
-HOST = 'harbor.labweaver.2018wzh.top'
 action = sys.argv[1]
+# Registry actions name the deployment-site Harbor host explicitly:
+#   crio-registry|containerd-registry <registry>; verify-registry-proxy <service> <registry>
+HOST = sys.argv[3] if action == 'verify-registry-proxy' else sys.argv[2] if action in ('crio-registry', 'containerd-registry') else None
+if HOST is not None and not re.fullmatch(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+', HOST):
+    raise SystemExit('registry must be a lowercase DNS hostname')
 
 def write(path, content, mode=0o600):
     path = Path(path)

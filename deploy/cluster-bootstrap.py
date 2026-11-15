@@ -412,7 +412,7 @@ def remove_bootstrap(kind, name, ns):
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
-    restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node))
+    restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node), SITE.registry)
 
 elif args.action in ('prepare', 'prepare-stage'):
     kubectl('get', '--raw=/readyz')

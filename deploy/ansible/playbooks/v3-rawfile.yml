@@ -1,7 +1,7 @@
 ---
 # M1.2: OpenEBS Rawfile only (chart/images pinned in versions.lock.yml), the
 # lw-rawfile StorageClass and its monitoring. Requires v3-data-disk.yml
-# (.158 pool bind mount) and v3-user-runtime.yml (node selector label).
+# (data-disk node pool bind mount) and v3-user-runtime.yml (node selector label).
 - name: Install the OpenEBS Rawfile engine and lw-rawfile
   hosts: localhost
   connection: local

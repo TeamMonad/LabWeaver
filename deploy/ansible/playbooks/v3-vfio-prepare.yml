@@ -4,6 +4,9 @@
   gather_facts: false
   become: true
   serial: 1
+  vars:
+    # The vfio-gpu node and its device come from the deployment-site file (extra-vars).
+    v3_vfio_node: "{{ nodes | selectattr('address', 'equalto', ansible_host) | selectattr('roles', 'contains', 'vfio-gpu') | list }}"
   tasks:
     - name: Observe the exact V100 worker Node
       kubernetes.core.k8s_info:
@@ -15,25 +18,26 @@
       register: v3_v100_node
       delegate_to: localhost
       become: false
-      when: ansible_host == '49.52.27.97'
+      when: v3_vfio_node | length == 1
     - name: Refuse a replaced or address-mismatched V100 worker
       ansible.builtin.assert:
         that:
           - v3_v100_node.resources | length == 1
           - v3_v100_node.resources[0].metadata.uid == kubernetes_node_uid
           - ansible_host in (v3_v100_node.resources[0].status.addresses | map(attribute='address') | list)
-      when: ansible_host == '49.52.27.97'
+      when: v3_vfio_node | length == 1
     - name: Copy the exact-device VFIO maintenance helper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../files/v3-vfio-prepare.py"
         dest: /var/tmp/lw-v3-vfio-prepare.py
         mode: '0700'
-      when: ansible_host == '49.52.27.97'
+      when: v3_vfio_node | length == 1
     - name: Verify IOMMU group and idle state then bind only the authorized V100
-      ansible.builtin.command: {argv: [python3, /var/tmp/lw-v3-vfio-prepare.py]}
+      ansible.builtin.command:
+        argv: [python3, /var/tmp/lw-v3-vfio-prepare.py, "{{ v3_vfio_node[0].vfio.pciAddress }}", "{{ v3_vfio_node[0].vfio.iommuGroup }}"]
       register: v3_vfio
       changed_when: "v3_vfio.stdout | trim == 'changed'"
-      when: ansible_host == '49.52.27.97'
+      when: v3_vfio_node | length == 1
     - name: Mark VFIO-prepared worker for VM capability observation
       kubernetes.core.k8s:
         kubeconfig: "{{ lookup('env', 'KUBECONFIG') }}"
@@ -47,4 +51,4 @@
             labels: {labweaver.io/v100-vfio-prepared: 'true'}
       delegate_to: localhost
       become: false
-      when: ansible_host == '49.52.27.97'
+      when: v3_vfio_node | length == 1

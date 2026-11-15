@@ -1,17 +1,22 @@
 ---
-# M1.9: .158 3.6 TB data disk (runs before Rawfile). Never formats, wipes or
+# M1.9: the site's data-disk worker (runs before Rawfile). Never formats, wipes or
 # repartitions: the existing ext4 filesystem is only mounted by its UUID.
-- name: Mount the .158 data disk and export its NFS subtree
+# Node roles, addresses and the UUID come from the deployment-site file (extra-vars).
+- name: Mount the data disk and export its NFS subtree
   hosts: workers
   gather_facts: false
   become: true
   vars:
-    v3_data_uuid: e89120dd-a32c-43b1-b6f0-457c30fa0b48
+    v3_site_node: "{{ nodes | selectattr('address', 'equalto', ansible_host) | first }}"
+    v3_data_uuid: "{{ v3_site_node.dataDiskUuid | default('') }}"
     v3_data_root: /var/lib/labweaver/data
   tasks:
-    - name: Only the .158 worker carries the data disk
+    - name: Require this host in the deployment-site nodes
+      ansible.builtin.assert:
+        that: [nodes | selectattr('address', 'equalto', ansible_host) | list | length == 1]
+    - name: Only the data-disk worker carries the data disk
       ansible.builtin.meta: end_host
-      when: ansible_host != '49.52.27.158'
+      when: "'data-disk' not in v3_site_node.roles"
     - name: Read the filesystem type of the authorized UUID
       ansible.builtin.command: {argv: [blkid, -t, "UUID={{ v3_data_uuid }}", -o, value, -s, TYPE]}
       register: v3_data_blkid
@@ -58,7 +63,7 @@
       failed_when: not (v3_rawfile_bind.stdout | trim).endswith('[/rawfile]')
     - name: Create the exports drop-in directory
       ansible.builtin.file: {path: /etc/exports.d, state: directory, owner: root, group: root, mode: '0755'}
-    - name: Export the data-disk NFS subtree to the three node addresses only
+    - name: Export the data-disk NFS subtree to the site node addresses only
       ansible.builtin.copy:
         dest: /etc/exports.d/labweaver-data.exports
         owner: root
@@ -66,7 +71,7 @@
         mode: '0644'
         content: |
           # Managed by LabWeaver v3 bootstrap (v3-data-disk.yml). /srv/nfs/k8s is unchanged.
-          {{ v3_data_root }}/nfs 49.52.27.63(rw,sync,no_subtree_check,no_root_squash) 49.52.27.97(rw,sync,no_subtree_check,no_root_squash) 49.52.27.158(rw,sync,no_subtree_check,no_root_squash)
+          {{ v3_data_root }}/nfs {% for node in nodes %}{{ node.address }}(rw,sync,no_subtree_check,no_root_squash){{ ' ' if not loop.last else '' }}{% endfor %}
       register: v3_data_exports
     - name: Re-export when the drop-in changed
       ansible.builtin.command: {argv: [exportfs, -ra]}
