@@ -31,15 +31,13 @@ yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.const
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
-REGISTRY = 'harbor.labweaver.2018wzh.top'
-IDENTITY = 'https://keycloak.labweaver.2018wzh.top'
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
-parser.add_argument('--node', choices=('49.52.27.97', '49.52.27.158', '49.52.27.63'))
+parser.add_argument('--node', help='node address from the deployment-site nodes (cri-restart action)')
 parser.add_argument('--facts', type=Path, help='protected per-worker runtime probe facts (runtimeclass action)')
 args = parser.parse_args()
 STAGE = args.stage
@@ -60,6 +58,12 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
+from cluster_site import Site
+
+# Every hostname, address and node role below comes from the deployment-site file.
+SITE = Site(config)
+REGISTRY = SITE.registry
+IDENTITY = SITE.identity_url
 private = Path(config['privateDir'])
 if not private.is_absolute() or private.resolve().is_relative_to(ROOT):
     raise ValueError('privateDir must be absolute and outside the repository')
@@ -287,7 +291,7 @@ def public_dns(hostnames):
         token = pairs['CLOUDFLARE_API_TOKEN'].strip().strip('\"\'')
     if not token or not config.get('acmeEmail'):
         raise ValueError('valid DNS-01 credential and ACME email are required; no TLS downgrade')
-    zones = http('https://api.cloudflare.com/client/v4/zones?name=2018wzh.top', token=token)
+    zones = http('https://api.cloudflare.com/client/v4/zones?name=' + urllib.parse.quote(SITE.dns_zone), token=token)
     if not zones.get('success') or len(zones['result']) != 1:
         raise ValueError('exactly one authorized Cloudflare zone is required')
     dns_api = 'https://api.cloudflare.com/client/v4/zones/' + zones['result'][0]['id'] + '/dns_records'
@@ -295,7 +299,7 @@ def public_dns(hostnames):
         records = http(dns_api + '?name=' + urllib.parse.quote(hostname), token=token)
         if not records.get('success') or len(records['result']) > 1:
             raise ValueError('ambiguous public DNS record; operator diagnosis required')
-        record = {'type': 'A', 'name': hostname, 'content': '49.52.27.63', 'ttl': 300, 'proxied': False}
+        record = {'type': 'A', 'name': hostname, 'content': SITE.public_address, 'ttl': 300, 'proxied': False}
         if records['result']:
             existing = records['result'][0]
             if any(existing.get(k) != v for k, v in record.items()):
@@ -306,8 +310,7 @@ def public_dns(hostnames):
     return token
 
 def public_s3():
-    profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
-    hostname = profile['minio']['publicHostname']
+    hostname = SITE.s3(STAGE)
     public_dns([hostname])
     public_issuer(NS)
     cert('minio-public', NS, [hostname], 'public-acme')
@@ -409,7 +412,7 @@ def remove_bootstrap(kind, name, ns):
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
-    restart_cri(kubectl, get, run, private, receipt, next(n for n in config['nodes'] if n['address'] == args.node))
+    restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node))
 
 elif args.action in ('prepare', 'prepare-stage'):
     kubectl('get', '--raw=/readyz')
@@ -427,8 +430,7 @@ elif args.action in ('prepare', 'prepare-stage'):
         from cluster_stage_bootstrap import check_shared
         check_shared(kubectl, get, run, save, private, lock, config, STAGE)
         namespace(NS, STAGE)
-        profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
-        public_dns([profile['portalHostname'], profile['runtimeBaseHostname'], '*.' + profile['runtimeBaseHostname']])
+        public_dns([SITE.portal(STAGE), SITE.runtime_base(STAGE), '*.' + SITE.runtime_base(STAGE)])
     else:
         namespace(NS, STAGE)
         for ns in ('lw-ingress', 'lw-registry', 'lw-identity', 'lw-monitoring'):
@@ -547,12 +549,12 @@ elif args.action == 'operators':
     helm('monitoring', chart, 'lw-monitoring', monitoring_values)
 
 elif args.action == 'ingress':
-    token = public_dns(('dev.labweaver.2018wzh.top', 'test.labweaver.2018wzh.top', 'portal.labweaver.2018wzh.top', REGISTRY, 'keycloak.labweaver.2018wzh.top', 'dev.runtime.labweaver.2018wzh.top', 'test.runtime.labweaver.2018wzh.top', 'runtime.labweaver.2018wzh.top', '*.dev.runtime.labweaver.2018wzh.top', '*.test.runtime.labweaver.2018wzh.top', '*.runtime.labweaver.2018wzh.top'))
+    token = public_dns(SITE.public_hostnames())
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
     apply({'apiVersion': 'cert-manager.io/v1', 'kind': 'Issuer', 'metadata': {'name': 'public-acme', 'namespace': 'lw-ingress'}, 'spec': {'acme': {'email': config['acmeEmail'], 'server': 'https://acme-v02.api.letsencrypt.org/directory', 'privateKeySecretRef': {'name': 'public-acme-account'}, 'solvers': [{'dns01': {'cloudflare': {'apiTokenSecretRef': {'name': 'lw-cloudflare', 'key': 'api-token'}}}}]}}})
     listeners = [{'name': 'http', 'port': 80, 'protocol': 'HTTP', 'allowedRoutes': {'namespaces': {'from': 'Same'}}}]
-    hosts = {'portal-dev': 'dev.labweaver.2018wzh.top', 'portal-test': 'test.labweaver.2018wzh.top', 'portal-prod': 'portal.labweaver.2018wzh.top', 'runtime-dev': '*.dev.runtime.labweaver.2018wzh.top', 'runtime-test': '*.test.runtime.labweaver.2018wzh.top', 'runtime-prod': '*.runtime.labweaver.2018wzh.top', 'runtime-base-dev': 'dev.runtime.labweaver.2018wzh.top', 'runtime-base-test': 'test.runtime.labweaver.2018wzh.top', 'runtime-base-prod': 'runtime.labweaver.2018wzh.top', 'harbor-tls': REGISTRY, 'keycloak-tls': 'keycloak.labweaver.2018wzh.top'}
+    hosts = SITE.gateway_hosts()
     for name, hostname in hosts.items():
         listeners.append({'name': name, 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'All'}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}})
     previous = get('gateway', 'labweaver-public', 'lw-ingress')
@@ -652,19 +654,18 @@ elif args.action == 'identity':
     secret('lw-postgres-provisioner', 'lw-identity', {'username': 'keycloak', 'password': shared['keycloakDatabase']})
     secret('lw-keycloak', 'lw-identity', {'KC_BOOTSTRAP_ADMIN_USERNAME': 'admin', 'KC_BOOTSTRAP_ADMIN_PASSWORD': shared['keycloakAdmin'], 'KC_DB_URL': 'jdbc:postgresql://business-db-rw.lw-identity.svc:5432/labweaver', 'KC_DB_USERNAME': 'keycloak', 'KC_DB_PASSWORD': shared['keycloakDatabase']})
     public_issuer('lw-identity')
-    cert('keycloak', 'lw-identity', ['keycloak.labweaver.2018wzh.top'], 'public-acme')
-    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
+    cert('keycloak', 'lw-identity', [SITE.keycloak], 'public-acme')
+    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'hostname': SITE.keycloak, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
     remove_bootstrap('HTTPRoute', 'keycloak', 'lw-identity')
     remove_bootstrap('BackendTLSPolicy', 'keycloak', 'lw-identity')
-    route('keycloak', 'lw-identity', 'keycloak.labweaver.2018wzh.top', 'keycloak', 8443)
+    route('keycloak', 'lw-identity', SITE.keycloak, 'keycloak', 8443)
 
 elif args.action == 's3':
     public_s3()
 
 elif args.action == 's3-cors':
-    profile = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
-    hostname = profile['minio']['publicHostname']
-    origin = 'https://' + profile['portalHostname']
+    hostname = SITE.s3(STAGE)
+    origin = SITE.portal_url(STAGE)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     def probe(method, path, request_origin):
         request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': 'GET'})
@@ -698,7 +699,7 @@ elif args.action == 'stage':
     images_namespace(apply, STAGE)
     stage_ca = ca(NS)
     public_issuer(NS)
-    values = yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text())
+    values = SITE.stage_values(yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text()), STAGE)
     cert('access-gateway-public', NS, [values['portalHostname'], '*.' + values['runtimeBaseHostname'], values['runtimeBaseHostname']], 'public-acme')
     public_s3()
     account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
@@ -785,7 +786,7 @@ elif args.action == 'stage':
     if not any(r['name'] == 'platform_admin' for r in roles):
         http(admin_url + '/roles', 'POST', {'name': 'platform_admin'}, token=token)
     clients = http(admin_url + '/clients', token=token)
-    portal = {'dev': 'dev', 'test': 'test', 'prod': 'portal'}[STAGE] + '.labweaver.2018wzh.top'
+    portal = SITE.portal(STAGE)
     client_defs = [
         {'clientId': 'labweaver-web', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + '/auth/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
         {'clientId': 'labweaver-cli', 'publicClient': True, 'standardFlowEnabled': False, 'attributes': {'oauth2.device.authorization.grant.enabled': 'true'}},
@@ -960,7 +961,7 @@ elif args.action == 'verify':
     # Require all three real CRIs to pull the same pushed digest with their own configuration.
     for node in config['nodes']:
         remote = ['sudo', '-n', 'crictl', '--runtime-endpoint', node['criEndpoint'], 'pull', reference]
-        if node['address'] == '49.52.27.63':
+        if SITE.is_local(node):
             run(remote)
         else:
             run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
