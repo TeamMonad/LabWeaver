@@ -459,15 +459,15 @@ elif args.action == 'runtimeclass':
 
 elif args.action == 'data-disk':
     from cluster_platform import data_disk
-    data_disk(apply)
+    data_disk(apply, SITE)
 
 elif args.action == 'rawfile':
     from cluster_platform import rawfile
-    rawfile(lock, private, download, run, save, namespace, helm, apply)
+    rawfile(lock, private, download, run, save, namespace, helm, apply, SITE)
 
 elif args.action == 'docker-mirror':
     from cluster_platform import docker_mirror
-    docker_mirror(lock, apply, kubectl)
+    docker_mirror(lock, apply, kubectl, SITE)
 
 elif args.action == 'cilium':
     cilium = lock['cilium']
@@ -966,9 +966,9 @@ elif args.action == 'verify':
         else:
             run(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *remote])
     from cluster_bootstrap_checks import verify, verify_platform
-    verify_platform(kubectl, get, apply, wait, private, STAGE, reference, lock, mutate=STAGE != 'prod')
+    verify_platform(kubectl, get, apply, wait, private, STAGE, reference, lock, SITE, mutate=STAGE != 'prod')
     if STAGE != 'prod':
-        verify(kubectl, get, apply, wait, private, STAGE, reference, stage_only=STAGE_ONLY, node_admin_stage=NODE_ADMIN_STAGE)
+        verify(kubectl, get, apply, wait, private, STAGE, reference, SITE, stage_only=STAGE_ONLY, node_admin_stage=NODE_ADMIN_STAGE)
     if STAGE_ONLY:
         from cluster_stage_bootstrap import check_shared
         check_shared(kubectl, get, run, save, private, lock, config, STAGE, compare=True)

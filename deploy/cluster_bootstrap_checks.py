@@ -12,9 +12,7 @@ import urllib.request
 import uuid
 
 
-WORKERS = {'v1-worker-97': '49.52.27.97', 'v1-worker-158': '49.52.27.158'}
-GPU_NODE = 'v1-worker-158'
-DATA_DISK_UUID = 'e89120dd-a32c-43b1-b6f0-457c30fa0b48'
+# Node names, addresses, roles, data-disk UUID and VFIO device come from the deployment-site file.
 NESTED_SYSCALLS = ['unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'keyctl', 'add_key', 'request_key', 'clone', 'clone3',
                    'sethostname', 'setdomainname', 'fsopen', 'fsconfig', 'fsmount', 'fspick', 'move_mount', 'open_tree', 'mount_setattr', 'umount']
 
@@ -26,11 +24,11 @@ def save_evidence(private, name, evidence):
         json.dump(evidence, stream, indent=2)
 
 
-def ssh(address, *command):
-    return subprocess.check_output(['ssh', '-o', 'BatchMode=yes', 'dase@' + address, *command], text=True)
+def ssh(node, *command):
+    return subprocess.check_output(['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], *command], text=True)
 
 
-def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, mutate):
+def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, site, mutate):
     """M1 foundation: RuntimeClasses, node profiles/labels, storage, Kueue, GPU plugin, docker mirror."""
     ns = 'lw-' + stage
     evidence = {'stage': stage}
@@ -46,55 +44,60 @@ def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, muta
     nodes = {n['metadata']['name']: n for n in json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']}
     evidence['nodes'] = {}
     profiles = set()
-    for name, address in WORKERS.items():
+    workers = {node['name']: node for node in site.workers}
+    gpu_nodes = {node['name'] for node in site.role('gpu')}
+    for name, node in workers.items():
         labels = nodes[name]['metadata']['labels']
         if labels.get('labweaver.io/user-runtime') != 'true' or not labels.get('labweaver.io/node-group'):
             raise ValueError(name + ' lacks user-runtime/node-group labels')
-        if (labels.get('labweaver.io/gpu-node') == 'true') != (name == GPU_NODE):
-            raise ValueError(name + ' gpu-node label does not match the verified GPU host')
-        seccomp = json.loads(ssh(address, 'sudo', '-n', 'cat', '/var/lib/kubelet/seccomp/labweaver/user-nested.json'))
+        if (labels.get('labweaver.io/gpu-node') == 'true') != (name in gpu_nodes):
+            raise ValueError(name + ' gpu-node label does not match the site gpu role')
+        seccomp = json.loads(ssh(node, 'sudo', '-n', 'cat', '/var/lib/kubelet/seccomp/labweaver/user-nested.json'))
         if not any(rule['action'] == 'SCMP_ACT_ALLOW' and sorted(rule['names']) == sorted(NESTED_SYSCALLS) for rule in seccomp['syscalls']):
             raise ValueError(name + ' user-nested seccomp profile lacks the nested-namespace allow rule')
         profiles.add(json.dumps(seccomp, sort_keys=True))
-        loaded = ssh(address, 'sudo', '-n', 'cat', '/sys/kernel/security/apparmor/profiles').splitlines()
+        loaded = ssh(node, 'sudo', '-n', 'cat', '/sys/kernel/security/apparmor/profiles').splitlines()
         if 'labweaver-user-nested (enforce)' not in loaded:
             raise ValueError(name + ' AppArmor profile labweaver-user-nested is not loaded in enforce mode')
         evidence['nodes'][name] = {k: v for k, v in labels.items() if k.startswith(('labweaver.io/', 'nvidia.com/'))}
     if len(profiles) != 1:
         raise ValueError('workers carry different user-nested seccomp profiles')
-    mount = ssh(WORKERS[GPU_NODE], 'findmnt', '-n', '-o', 'UUID,FSTYPE,TARGET', '/var/lib/labweaver/data').split()
-    if mount != [DATA_DISK_UUID, 'ext4', '/var/lib/labweaver/data']:
-        raise ValueError('.158 data disk is not mounted by UUID at /var/lib/labweaver/data: ' + ' '.join(mount))
-    rawfile_root = ssh(WORKERS[GPU_NODE], 'findmnt', '-n', '-o', 'SOURCE,TARGET', '/var/lib/labweaver/rawfile').split()
+    data_node = site.data_disk_node
+    mount = ssh(data_node, 'findmnt', '-n', '-o', 'UUID,FSTYPE,TARGET', '/var/lib/labweaver/data').split()
+    if mount != [data_node['dataDiskUuid'], 'ext4', '/var/lib/labweaver/data']:
+        raise ValueError(data_node['name'] + ' data disk is not mounted by UUID at /var/lib/labweaver/data: ' + ' '.join(mount))
+    rawfile_root = ssh(data_node, 'findmnt', '-n', '-o', 'SOURCE,TARGET', '/var/lib/labweaver/rawfile').split()
     if len(rawfile_root) != 2 or not rawfile_root[0].endswith('[/rawfile]'):
-        raise ValueError('.158 Rawfile pool is not bind-mounted from the data disk')
+        raise ValueError(data_node['name'] + ' Rawfile pool is not bind-mounted from the data disk')
     evidence['dataDisk'] = {'mount': mount, 'rawfileBind': rawfile_root}
     rawfile_sc = get('storageclass', 'lw-rawfile')
     if not rawfile_sc or rawfile_sc['provisioner'] != 'rawfile.csi.openebs.io' or rawfile_sc['volumeBindingMode'] != 'WaitForFirstConsumer' or rawfile_sc['parameters'] != {'csi.storage.k8s.io/fstype': 'ext4', 'thinProvision': 'true', 'formatOptions': '-m 0'}:
         raise ValueError('lw-rawfile StorageClass differs from the plan')
     nfs_sc = get('storageclass', 'lw-nfs-data')
-    if not nfs_sc or nfs_sc['provisioner'] != 'nfs.csi.k8s.io' or nfs_sc['parameters'] != {'server': '49.52.27.158', 'share': '/var/lib/labweaver/data/nfs'}:
+    if not nfs_sc or nfs_sc['provisioner'] != 'nfs.csi.k8s.io' or nfs_sc['parameters'] != {'server': data_node['address'], 'share': '/var/lib/labweaver/data/nfs'}:
         raise ValueError('lw-nfs-data StorageClass differs from the plan')
     plugins = json.loads(kubectl('-n', 'openebs', 'get', 'pods', '-l', 'app.kubernetes.io/name=rawfile-localpv,component=node', '-o', 'json'))['items']
     running = sorted(p['spec']['nodeName'] for p in plugins if p['status'].get('phase') == 'Running' and all(c.get('ready') for c in p['status'].get('containerStatuses', [])))
-    if running != sorted(WORKERS):
-        raise ValueError('Rawfile node plugin is not Running/Ready on both workers: ' + ', '.join(running))
+    if running != sorted(workers):
+        raise ValueError('Rawfile node plugin is not Running/Ready on every worker: ' + ', '.join(running))
     evidence['rawfileNodePods'] = {p['spec']['nodeName']: p['metadata']['uid'] for p in plugins}
     for namespace, deployment in (('kueue-system', 'kueue-controller-manager'), ('lw-registry', 'docker-mirror')):
         kubectl('-n', namespace, 'wait', 'deployment/' + deployment, '--for=condition=Available', '--timeout=5m')
         evidence[deployment] = get('deployment', deployment, namespace)['metadata']['uid']
     plugin = get('daemonset', 'nvidia-device-plugin', 'kube-system')
-    if not plugin or plugin['status'].get('numberReady', 0) < 1 or plugin['status']['numberReady'] != plugin['status']['desiredNumberScheduled']:
+    if not plugin or plugin['status'].get('numberReady', 0) < len(gpu_nodes) or plugin['status']['numberReady'] != plugin['status']['desiredNumberScheduled']:
         raise ValueError('nvidia-device-plugin DaemonSet is not Ready')
-    gpu = nodes[GPU_NODE]
-    mode = gpu['metadata']['labels'].get('nvidia.com/device-plugin.config', '')
-    allocatable = gpu['status']['allocatable']
-    if mode == 'exclusive':
-        if allocatable.get('nvidia.com/gpu') != '1':
-            raise ValueError('.158 exclusive mode must expose nvidia.com/gpu: 1')
-    elif not mode.startswith('time-slice-') or allocatable.get('nvidia.com/gpu.shared') != mode.removeprefix('time-slice-'):
-        raise ValueError('.158 time-slice mode does not expose the configured nvidia.com/gpu.shared replicas')
-    evidence['gpu'] = {'config': mode, 'allocatable': {k: v for k, v in allocatable.items() if k.startswith('nvidia.com/')}, 'daemonSetUid': plugin['metadata']['uid']}
+    evidence['gpu'] = {'daemonSetUid': plugin['metadata']['uid'], 'nodes': {}}
+    for name in sorted(gpu_nodes):
+        gpu = nodes[name]
+        mode = gpu['metadata']['labels'].get('nvidia.com/device-plugin.config', '')
+        allocatable = gpu['status']['allocatable']
+        if mode == 'exclusive':
+            if allocatable.get('nvidia.com/gpu') != '1':
+                raise ValueError(name + ' exclusive mode must expose nvidia.com/gpu: 1')
+        elif not mode.startswith('time-slice-') or allocatable.get('nvidia.com/gpu.shared') != mode.removeprefix('time-slice-'):
+            raise ValueError(name + ' time-slice mode does not expose the configured nvidia.com/gpu.shared replicas')
+        evidence['gpu']['nodes'][name] = {'config': mode, 'allocatable': {k: v for k, v in allocatable.items() if k.startswith('nvidia.com/')}}
     # Real pull-through: the mirror fetches a manifest through the egress proxy.
     port = {'dev': 19500, 'test': 19501, 'prod': 19502}[stage]
     forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', 'lw-registry', 'port-forward', '--address=127.0.0.1', 'deployment/docker-mirror', str(port) + ':5000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -115,12 +118,12 @@ def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, muta
         forward.terminate()
         forward.wait(timeout=10)
     if mutate:
-        evidence['probes'] = platform_probes(kubectl, get, apply, ns, image)
+        evidence['probes'] = platform_probes(kubectl, get, apply, ns, image, sorted(workers))
     save_evidence(private, 'platform-' + stage + '.json', evidence)
     return evidence
 
 
-def platform_probes(kubectl, get, apply, ns, image):
+def platform_probes(kubectl, get, apply, ns, image, workers):
     """Mutating dev/test probes: storage classes and the user-runtime handler/profiles on both workers."""
     def delete(kind, name, plural, group='api/v1'):
         obj = get(kind, name, ns)
@@ -151,7 +154,7 @@ def platform_probes(kubectl, get, apply, ns, image):
         for name in claims.values():
             delete('persistentvolumeclaim', name, 'persistentvolumeclaims')
     result['userRuntime'] = {}
-    for node in WORKERS:
+    for node in workers:
         name = 'bootstrap-userns-' + uuid.uuid4().hex[:10]
         try:
             apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {
@@ -172,25 +175,25 @@ def platform_probes(kubectl, get, apply, ns, image):
     return result
 
 
-def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, node_admin_stage='dev'):
+def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=False, node_admin_stage='dev'):
     def delete_observed(kind, name, namespace, uid):
         uri = '/api/v1/namespaces/' + namespace + '/pods/' + name if kind == 'Pod' else '/api/v1/namespaces/' + name
         body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': uid}}
         kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps(body).encode())
     ns = 'lw-' + stage
     evidence = {'stage': stage, 'pods': [], 'admission': {}}
-    portal = ('dev' if stage == 'dev' else 'test') + '.labweaver.2018wzh.top'
+    portal = site.portal(stage)
     addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(portal, 443, type=socket.SOCK_STREAM)})
-    if '49.52.27.63' not in addresses:
+    if site.public_address not in addresses:
         raise ValueError('portal DNS does not target the retained public entry')
-    runtime_base = stage + '.runtime.labweaver.2018wzh.top'
+    runtime_base = site.runtime_base(stage)
     expected_dns = {portal, runtime_base, '*.' + runtime_base}
     wait('certificate', 'access-gateway-public', ns)
     certificate = get('certificate', 'access-gateway-public', ns)
     if set(certificate['spec']['dnsNames']) != expected_dns:
         raise ValueError('stage public certificate SANs differ from portal/runtime hosts')
     for hostname in (runtime_base, 'bootstrap-probe.' + runtime_base):
-        if '49.52.27.63' not in {entry[4][0] for entry in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}:
+        if site.public_address not in {entry[4][0] for entry in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}:
             raise ValueError('runtime DNS does not target the public entry')
     evidence['publicTls'] = {'dnsAddresses': addresses, 'dnsNames': sorted(expected_dns), 'certificateUid': certificate['metadata']['uid'], 'certificateReady': True, 'gatewayUid': get('gateway', 'labweaver-public', 'lw-ingress')['metadata']['uid'], 'portalHandshake': 'pending_business_apply', 'decision': 'Main approved no temporary Gateway TLS termination before access-gateway deployment'}
     cluster = get('cluster.postgresql.cnpg.io', 'business-db', ns)
@@ -202,14 +205,18 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
     if role != 't':
         raise ValueError('test database role permissions are incorrect')
     evidence['database'] = {'clusterUid': cluster['metadata']['uid'], 'primary': primary, 'testRoleCreatedbOnly': True}
-    driver = subprocess.check_output(['ssh', '-o', 'BatchMode=yes', 'dase@49.52.27.97', 'readlink', '-f', '/sys/bus/pci/devices/0000:af:00.0/driver'], text=True).strip()
-    if Path(driver).name != 'vfio-pci':
-        raise ValueError('authorized V100 is not bound to vfio-pci')
-    virt = json.loads(kubectl('get', 'kubevirt', '-A', '-o', 'json'))['items'][0]
-    mapping = virt['spec']['configuration']['permittedHostDevices']['pciHostDevices']
-    if not any(d['resourceName'] == 'nvidia.com/Tesla_V100' and d['pciVendorSelector'].lower() == '10de:1db5' for d in mapping):
-        raise ValueError('KubeVirt V100 mapping is missing')
-    evidence['v100'] = {'driver': driver, 'kubevirtUid': virt['metadata']['uid'], 'permittedHostDevices': mapping}
+    vfio = site.vfio_node
+    if vfio is None:
+        evidence['v100'] = {'present': False}
+    else:
+        driver = ssh(vfio, 'readlink', '-f', '/sys/bus/pci/devices/' + vfio['vfio']['pciAddress'] + '/driver').strip()
+        if Path(driver).name != 'vfio-pci':
+            raise ValueError('authorized V100 is not bound to vfio-pci')
+        virt = json.loads(kubectl('get', 'kubevirt', '-A', '-o', 'json'))['items'][0]
+        mapping = virt['spec']['configuration']['permittedHostDevices']['pciHostDevices']
+        if not any(d['resourceName'] == 'nvidia.com/Tesla_V100' and d['pciVendorSelector'].lower() == '10de:1db5' for d in mapping):
+            raise ValueError('KubeVirt V100 mapping is missing')
+        evidence['v100'] = {'present': True, 'node': vfio['name'], 'driver': driver, 'kubevirtUid': virt['metadata']['uid'], 'permittedHostDevices': mapping}
 
     def delete_pod(name):
         obj = get('pod', name, ns)
@@ -220,7 +227,9 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
     # Exercise actual runtime and cross-worker Pod connectivity, not just config rendering.
     probes = []
     try:
-        for worker in ('v1-worker-97', 'v1-worker-158'):
+        if len(site.workers) < 2:
+            raise ValueError('cross-worker connectivity acceptance requires at least two site workers')
+        for worker in [node['name'] for node in site.workers][:2]:
             name = 'bootstrap-runsc-' + uuid.uuid4().hex[:12]
             probes.append(name)
             apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'runtimeClassName': 'labweaver-sandbox', 'nodeSelector': {'kubernetes.io/hostname': worker}, 'automountServiceAccountToken': False, 'restartPolicy': 'Never', 'activeDeadlineSeconds': 300, 'containers': [{'name': 'probe', 'image': image, 'command': ['sh', '-c', 'mkdir -p /tmp/www; echo connected >/tmp/www/index.html; httpd -f -p 8080 -h /tmp/www'], 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}}, 'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '200m', 'memory': '128Mi'}}}]}})
@@ -316,9 +325,9 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
         # Node label authority: only the node-admin stage may change the two declared labels.
         def node_patch(labels):
             patch = json.dumps({'metadata': {'labels': labels}})
-            return subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, 'patch', 'node', 'v1-worker-97', '--type=merge', '-p', patch, '--dry-run=server'], capture_output=True)
+            return subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, 'patch', 'node', site.workers[0]['name'], '--type=merge', '-p', patch, '--dry-run=server'], capture_output=True)
         foreign_label = node_patch({'foo': 'bar'})
-        group_label = node_patch({'labweaver.io/node-group': get('node', 'v1-worker-97')['metadata']['labels']['labweaver.io/node-group']})
+        group_label = node_patch({'labweaver.io/node-group': get('node', site.workers[0]['name'])['metadata']['labels']['labweaver.io/node-group']})
         if stage == node_admin_stage:
             if foreign_label.returncode == 0 or b'lw-node-admin-labels' not in foreign_label.stderr or group_label.returncode:
                 raise ValueError('node-admin label fence differs: ' + foreign_label.stderr.decode() + group_label.stderr.decode())
@@ -370,10 +379,11 @@ def verify(kubectl, get, apply, wait, private, stage, image, stage_only=False, n
         forward.terminate()
         forward.wait(timeout=10)
     evidence['runtimeClass'] = get('runtimeclass', 'labweaver-sandbox')
-    v100 = get('node', 'v1-worker-97')['status']['allocatable'].get('nvidia.com/Tesla_V100')
-    if not v100 or int(v100) < 1:
-        raise ValueError('V100 hostDevice is not allocatable')
-    evidence['v100Allocatable'] = v100
+    if vfio is not None:
+        v100 = get('node', vfio['name'])['status']['allocatable'].get('nvidia.com/Tesla_V100')
+        if not v100 or int(v100) < 1:
+            raise ValueError('V100 hostDevice is not allocatable')
+        evidence['v100Allocatable'] = v100
     path = private / ('acceptance-' + stage + '.json')
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as stream:

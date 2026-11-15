@@ -4,10 +4,7 @@ import json
 import yaml
 
 USER_RUNTIME = {'labweaver.io/user-runtime': 'true'}
-DATA_DISK_UUID = 'e89120dd-a32c-43b1-b6f0-457c30fa0b48'
-NFS_SERVER = '49.52.27.158'
 NFS_MOUNT_OPTIONS = ['nfsvers=4.2', 'hard', 'timeo=600', 'retrans=2']
-EGRESS_PROXY = ('49.52.27.95', 7897)
 CLUSTER_NO_PROXY = '10.0.0.0/8,10.96.0.0/12,.svc,.cluster.local,127.0.0.1,localhost'
 MONITORING = {'release': 'monitoring'}
 
@@ -49,17 +46,18 @@ def node_labels(kubectl, receipt, facts):
     return applied
 
 
-def data_disk(apply):
-    apply({'apiVersion': 'storage.k8s.io/v1', 'kind': 'StorageClass', 'metadata': {'name': 'lw-nfs-data'}, 'provisioner': 'nfs.csi.k8s.io', 'parameters': {'server': NFS_SERVER, 'share': '/var/lib/labweaver/data/nfs'}, 'mountOptions': NFS_MOUNT_OPTIONS, 'reclaimPolicy': 'Delete', 'allowVolumeExpansion': True, 'volumeBindingMode': 'Immediate'})
-    disk = 'instance="' + NFS_SERVER + ':9100",mountpoint="/var/lib/labweaver/data"'
+def data_disk(apply, site):
+    node = site.data_disk_node
+    apply({'apiVersion': 'storage.k8s.io/v1', 'kind': 'StorageClass', 'metadata': {'name': 'lw-nfs-data'}, 'provisioner': 'nfs.csi.k8s.io', 'parameters': {'server': node['address'], 'share': '/var/lib/labweaver/data/nfs'}, 'mountOptions': NFS_MOUNT_OPTIONS, 'reclaimPolicy': 'Delete', 'allowVolumeExpansion': True, 'volumeBindingMode': 'Immediate'})
+    disk = 'instance="' + node['address'] + ':9100",mountpoint="/var/lib/labweaver/data"'
     ratio = 'node_filesystem_avail_bytes{' + disk + '} / node_filesystem_size_bytes{' + disk + '}'
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'PrometheusRule', 'metadata': {'name': 'lw-data-disk', 'namespace': 'lw-monitoring', 'labels': MONITORING}, 'spec': {'groups': [{'name': 'lw-data-disk', 'rules': [
-        {'alert': 'LabWeaverDataDiskLow', 'expr': ratio + ' < 0.15', 'for': '10m', 'labels': {'severity': 'warning'}, 'annotations': {'summary': '.158 /var/lib/labweaver/data has less than 15% free space'}},
-        {'alert': 'LabWeaverDataDiskCritical', 'expr': ratio + ' < 0.05', 'for': '5m', 'labels': {'severity': 'critical'}, 'annotations': {'summary': '.158 /var/lib/labweaver/data has less than 5% free space'}},
+        {'alert': 'LabWeaverDataDiskLow', 'expr': ratio + ' < 0.15', 'for': '10m', 'labels': {'severity': 'warning'}, 'annotations': {'summary': node['name'] + ' /var/lib/labweaver/data has less than 15% free space'}},
+        {'alert': 'LabWeaverDataDiskCritical', 'expr': ratio + ' < 0.05', 'for': '5m', 'labels': {'severity': 'critical'}, 'annotations': {'summary': node['name'] + ' /var/lib/labweaver/data has less than 5% free space'}},
     ]}]}})
 
 
-def rawfile(lock, private, download, run, save, namespace, helm, apply):
+def rawfile(lock, private, download, run, save, namespace, helm, apply, site):
     spec = lock['platform_foundation']['openebs']
     chart = download(spec['chart_url'], spec['chart_sha256'], 'openebs.tgz')
     pins = spec['images']
@@ -105,24 +103,32 @@ def rawfile(lock, private, download, run, save, namespace, helm, apply):
     helm('openebs', chart, 'openebs', values)
     apply({'apiVersion': 'storage.k8s.io/v1', 'kind': 'StorageClass', 'metadata': {'name': 'lw-rawfile'}, 'provisioner': 'rawfile.csi.openebs.io', 'volumeBindingMode': 'WaitForFirstConsumer', 'allowVolumeExpansion': True, 'reclaimPolicy': 'Delete', 'parameters': {'csi.storage.k8s.io/fstype': 'ext4', 'thinProvision': 'true', 'formatOptions': '-m 0'}})
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'rawfile-localpv-node', 'namespace': 'openebs', 'labels': MONITORING}, 'spec': {'namespaceSelector': {'matchNames': ['openebs']}, 'selector': {'matchLabels': {'app.kubernetes.io/instance': 'openebs', 'app.kubernetes.io/name': 'rawfile-localpv', 'component': 'node'}}, 'endpoints': [{'port': 'metrics', 'path': '/metrics', 'interval': '1m'}]}})
-    root = 'instance="' + NFS_SERVER + ':9100",mountpoint="/"'
+    node = site.data_disk_node
+    root = 'instance="' + node['address'] + ':9100",mountpoint="/"'
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'PrometheusRule', 'metadata': {'name': 'lw-rawfile', 'namespace': 'lw-monitoring', 'labels': MONITORING}, 'spec': {'groups': [{'name': 'lw-rawfile', 'rules': [
         {'alert': 'LabWeaverRawfilePoolLow', 'expr': 'rawfile_pool_remaining_capacity_bytes < 21474836480', 'for': '10m', 'labels': {'severity': 'warning'}, 'annotations': {'summary': 'Rawfile pool has less than 20 GiB remaining'}},
         {'alert': 'LabWeaverRawfilePoolCritical', 'expr': 'rawfile_pool_remaining_capacity_bytes < 10737418240', 'for': '5m', 'labels': {'severity': 'critical'}, 'annotations': {'summary': 'Rawfile pool has less than 10 GiB remaining'}},
-        {'alert': 'LabWeaverNode158RootDiskLow', 'expr': 'node_filesystem_avail_bytes{' + root + '} / node_filesystem_size_bytes{' + root + '} < 0.15', 'for': '10m', 'labels': {'severity': 'critical'}, 'annotations': {'summary': '.158 root filesystem has less than 15% free space'}},
+        {'alert': 'LabWeaverDataNodeRootDiskLow', 'expr': 'node_filesystem_avail_bytes{' + root + '} / node_filesystem_size_bytes{' + root + '} < 0.15', 'for': '10m', 'labels': {'severity': 'critical'}, 'annotations': {'summary': node['name'] + ' root filesystem has less than 15% free space'}},
     ]}]}})
 
 
-def docker_mirror(lock, apply, kubectl):
+def docker_mirror(lock, apply, kubectl, site):
     image = lock['platform_foundation']['docker_mirror']
     ns = 'lw-registry'
     labels = {'app.kubernetes.io/name': 'docker-mirror'}
-    proxy = 'http://' + EGRESS_PROXY[0] + ':' + str(EGRESS_PROXY[1])
+    # Upstream fetches go through the site's egress proxy when one is declared, else direct HTTPS.
+    if site.egress_proxy:
+        proxy_host, proxy_port = site.egress_proxy
+        proxy = 'http://' + proxy_host + ':' + str(proxy_port)
+        env = [{'name': key, 'value': proxy} for key in ('HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy')]
+        env += [{'name': key, 'value': CLUSTER_NO_PROXY} for key in ('NO_PROXY', 'no_proxy')]
+        upstream = {'toCIDR': [proxy_host + '/32'], 'toPorts': [{'ports': [{'port': str(proxy_port), 'protocol': 'TCP'}]}]}
+    else:
+        env = []
+        upstream = {'toEntities': ['world'], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}
     config = {'version': 0.1, 'log': {'level': 'info'}, 'storage': {'filesystem': {'rootdirectory': '/var/lib/registry'}, 'delete': {'enabled': True}}, 'http': {'addr': ':5000'}, 'proxy': {'remoteurl': 'https://registry-1.docker.io', 'ttl': '168h'}}
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'docker-mirror', 'namespace': ns}, 'data': {'config.yml': yaml.safe_dump(config, sort_keys=True)}})
     apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'docker-mirror', 'namespace': ns}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'lw-nfs-data', 'resources': {'requests': {'storage': '100Gi'}}}})
-    env = [{'name': key, 'value': proxy} for key in ('HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy')]
-    env += [{'name': key, 'value': CLUSTER_NO_PROXY} for key in ('NO_PROXY', 'no_proxy')]
     apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'docker-mirror', 'namespace': ns, 'labels': labels}, 'spec': {
         'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': labels},
         'template': {'metadata': {'labels': labels, 'annotations': {'labweaver.io/config-sha256': __import__('hashlib').sha256(yaml.safe_dump(config, sort_keys=True).encode()).hexdigest()}}, 'spec': {
@@ -144,7 +150,7 @@ def docker_mirror(lock, apply, kubectl):
             'toPorts': [{'ports': [{'port': '5000', 'protocol': 'TCP'}]}]}],
         'egress': [
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}], 'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}]}]},
-            {'toCIDR': [EGRESS_PROXY[0] + '/32'], 'toPorts': [{'ports': [{'port': str(EGRESS_PROXY[1]), 'protocol': 'TCP'}]}]}]}})
+            upstream]}})
     kubectl('-n', ns, 'rollout', 'status', 'deployment/docker-mirror', '--timeout=10m')
 
 
