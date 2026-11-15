@@ -22,9 +22,7 @@ async fn address(c: &Cluster, id: Uuid, interface: &str, prefix: &str) -> TestRe
 }
 
 async fn ping(c: &Cluster, from: Uuid, to: &str) -> TestResult {
-    let (code, stdout) = c
-        .exec(from, &["/usr/bin/python3", "-c", PING3, to])
-        .await?;
+    let (code, stdout) = c.exec(from, &["/usr/bin/python3", "-c", PING3, to]).await?;
     assert_eq!(code, 0, "ping {to} failed: {stdout}");
     Ok(())
 }

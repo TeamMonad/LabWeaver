@@ -1,4 +1,4 @@
-//! Dedicated `vm` cluster suite: KubeVirt VM from a ready catalog `vm_disk`
+//! Dedicated `vm` cluster suite: `KubeVirt` VM from a ready catalog `vm_disk`
 //! image, VNC console handoff, stop and delete on the deployed stage.
 mod common;
 use common::TestResult;

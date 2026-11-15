@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Keycloak access tokens default to 5 minutes; re-mint well before that.
-const TOKEN_TTL: Duration = Duration::from_secs(120);
+const TOKEN_TTL: Duration = Duration::from_mins(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Principal {
@@ -45,7 +45,7 @@ pub struct Cluster {
     created: Mutex<Vec<(Uuid, String)>>,
     pub project: Uuid,
     project_revision: u64,
-    pub cluster: Uuid,
+    pub primary: Uuid,
 }
 
 fn protected(path: &Path) -> TestResult<String> {
@@ -114,7 +114,7 @@ impl Cluster {
             created: Mutex::new(Vec::new()),
             project: Uuid::nil(),
             project_revision: 0,
-            cluster: Uuid::nil(),
+            primary: Uuid::nil(),
         };
         let (status, clusters) = cluster
             .request(Principal::UserA, "GET", "/api/v1/clusters", &[], None)
@@ -123,12 +123,15 @@ impl Cluster {
             return Err(format!("GET /api/v1/clusters: {status} {clusters}").into());
         }
         let items = clusters["items"].as_array().or_else(|| clusters.as_array());
-        cluster.cluster = items
+        cluster.primary = items
             .and_then(|items| items.iter().find(|c| c["name"] == "primary"))
             .and_then(|c| c["id"].as_str())
             .ok_or_else(|| format!("No primary cluster registered: {clusters}"))?
             .parse()?;
-        let name = format!("cluster-{suite}-{}", &Uuid::now_v7().simple().to_string()[24..]);
+        let name = format!(
+            "cluster-{suite}-{}",
+            &Uuid::now_v7().simple().to_string()[24..]
+        );
         let (status, project) = cluster
             .request(
                 Principal::UserA,
@@ -247,7 +250,12 @@ impl Cluster {
     }
 
     /// User A request with an optional JSON body.
-    pub async fn json(&self, method: &str, path: &str, body: Option<Value>) -> TestResult<(u16, Value)> {
+    pub async fn json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> TestResult<(u16, Value)> {
         self.request(Principal::UserA, method, path, &[], body.as_ref())
             .await
     }
@@ -255,7 +263,7 @@ impl Cluster {
     /// Raw create: returns status and body so callers can assert refusals.
     pub async fn try_create(&self, kind: &str, spec: Value) -> TestResult<(u16, Value)> {
         let project = self.project;
-        let body = json!({"projectId":project,"clusterId":self.cluster,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":kind,"spec":spec});
+        let body = json!({"projectId":project,"clusterId":self.primary,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":kind,"spec":spec});
         self.json("POST", "/api/v1/resources", Some(body)).await
     }
 
@@ -269,7 +277,11 @@ impl Cluster {
             .as_str()
             .ok_or_else(|| format!("Missing operationId: {accepted}"))?;
         let (status, op) = self
-            .json("GET", &format!("/api/v1/resources/operations/{operation}"), None)
+            .json(
+                "GET",
+                &format!("/api/v1/resources/operations/{operation}"),
+                None,
+            )
             .await?;
         if status != 200 {
             return Err(format!("Operation lookup returned {status}: {op}").into());
@@ -287,7 +299,12 @@ impl Cluster {
 
     /// Polls `GET /api/v1/resources/{id}` until `wanted`; `failed` aborts early.
     /// For `deleted`, a 404 also counts as reached.
-    pub async fn wait_status(&self, id: Uuid, wanted: &str, timeout: Duration) -> TestResult<Value> {
+    pub async fn wait_status(
+        &self,
+        id: Uuid,
+        wanted: &str,
+        timeout: Duration,
+    ) -> TestResult<Value> {
         let deadline = Instant::now() + timeout;
         loop {
             let (status, resource) = self
@@ -313,7 +330,11 @@ impl Cluster {
     /// `POST /api/v1/resources/{id}/{action}` (start/stop), 202 required.
     pub async fn action(&self, id: Uuid, action: &str) -> TestResult {
         let (status, body) = self
-            .json("POST", &format!("/api/v1/resources/{id}/{action}"), Some(Value::Null))
+            .json(
+                "POST",
+                &format!("/api/v1/resources/{id}/{action}"),
+                Some(Value::Null),
+            )
             .await?;
         if status != 202 {
             return Err(format!("{action} {id} returned {status}: {body}").into());
@@ -323,8 +344,12 @@ impl Cluster {
 
     /// Raw delete: returns status and body so callers can assert refusals.
     pub async fn try_delete(&self, id: Uuid) -> TestResult<(u16, Value)> {
-        self.json("DELETE", &format!("/api/v1/resources/{id}"), Some(Value::Null))
-            .await
+        self.json(
+            "DELETE",
+            &format!("/api/v1/resources/{id}"),
+            Some(Value::Null),
+        )
+        .await
     }
 
     pub async fn delete_and_wait(&self, id: Uuid) -> TestResult {
@@ -361,7 +386,11 @@ impl Cluster {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             let (status, body) = self
-                .json("GET", &format!("/api/v1/resources/{id}/executions/{eid}"), None)
+                .json(
+                    "GET",
+                    &format!("/api/v1/resources/{id}/executions/{eid}"),
+                    None,
+                )
                 .await?;
             if status != 200 {
                 return Err(format!("Execution lookup returned {status}: {body}").into());
@@ -396,9 +425,9 @@ impl Cluster {
         list["items"]
             .as_array()
             .and_then(|items| {
-                items.iter().find(|i| {
-                    i["status"] == "ready" && name.is_none_or(|name| i["name"] == name)
-                })
+                items
+                    .iter()
+                    .find(|i| i["status"] == "ready" && name.is_none_or(|name| i["name"] == name))
             })
             .and_then(|i| i["imageId"].as_str())
             .ok_or_else(|| {
@@ -416,7 +445,7 @@ impl Cluster {
     pub fn container_spec(
         image: Uuid,
         interfaces: &Value,
-        gpu: Option<Value>,
+        gpu: Option<&Value>,
         node_group: Option<&str>,
     ) -> Value {
         json!({"env":{},"ports":[],"interfaces":interfaces,"maxExpiresAt":null,"profile":{
@@ -478,7 +507,11 @@ impl Cluster {
             .await?;
         if !(200..300).contains(&status) {
             first.get_or_insert_with(|| {
-                format!("Project {} deletion returned {status}: {body}", self.project).into()
+                format!(
+                    "Project {} deletion returned {status}: {body}",
+                    self.project
+                )
+                .into()
             });
         }
         first.map_or(Ok(()), Err)

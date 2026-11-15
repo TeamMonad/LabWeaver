@@ -30,7 +30,7 @@ async fn exclusive_gpu_container_runs_cuda_and_gpu_tasks_are_refused() -> TestRe
         let container = c
             .create(
                 "container",
-                Cluster::container_spec(image, &json!([]), Some(gpu.clone()), Some(&group)),
+                Cluster::container_spec(image, &json!([]), Some(&gpu), Some(&group)),
             )
             .await?;
         c.wait_status(container, "ready", Duration::from_mins(8))
