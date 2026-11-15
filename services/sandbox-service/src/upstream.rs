@@ -85,7 +85,10 @@ impl Upstream {
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
-            return Err(problem(status, &response.json().await?));
+            // A non-JSON or empty error body (e.g. a router 404) must not become a
+            // transport failure; the upstream status is the fact to relay.
+            let body = response.json::<Value>().await.unwrap_or(Value::Null);
+            return Err(problem(status, &body));
         }
         if status == http::StatusCode::NO_CONTENT {
             Ok(Value::Null)
