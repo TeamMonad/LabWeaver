@@ -1,8 +1,9 @@
 ---
 # Attached CNIs (Multus thick + secondary Kube-OVN) without replacing Cilium.
 # Two explicit phases, each re-checked independently before the next:
-#   -e attached_network_phase=canary   installs only on v1-worker-97
-#   -e attached_network_phase=expand   extends the DaemonSets to v1-worker-158
+#   -e attached_network_phase=canary   installs only on the site attached-network-central worker
+#   -e attached_network_phase=expand   extends the DaemonSets to every other site worker
+# Node names, addresses and roles come from the deployment-site file (extra-vars).
 # Requires Cilium cni.exclusive=false (bootstrap `cilium` action) so agents never
 # rename the added CNI files. Any failure rolls back every object in the journal
 # and removes only the two added config files.
@@ -18,9 +19,13 @@
     journal: "{{ attached_network_journal }}"
     evidence: "{{ attached_network_journal | dirname }}"
     phase: "{{ attached_network_phase }}"
-    phase_node: "{{ 'v1-worker-97' if attached_network_phase == 'canary' else 'v1-worker-158' }}"
+    site_workers: "{{ nodes | selectattr('roles', 'contains', 'worker') | list }}"
+    worker_names: "{{ site_workers | map(attribute='name') | list }}"
+    central_node: "{{ nodes | selectattr('roles', 'contains', 'attached-network-central') | first }}"
+    phase_nodes: "{{ [central_node.name] if attached_network_phase == 'canary' else (worker_names | reject('equalto', central_node.name) | list) }}"
     added_files: ['00-multus.conf', '90-kube-ovn.conflist']
-    attached_workers: "{{ groups['workers'] | map('extract', hostvars) | selectattr('ansible_host', 'in', ['49.52.27.97', '49.52.27.158']) | map(attribute='inventory_hostname') | list }}"
+    attached_workers: "{{ groups['workers'] | map('extract', hostvars) | selectattr('ansible_host', 'in', site_workers | map(attribute='address') | list) | map(attribute='inventory_hostname') | list }}"
+    phase_hosts: "{{ groups['workers'] | map('extract', hostvars) | selectattr('ansible_host', 'in', site_workers | selectattr('name', 'in', phase_nodes) | map(attribute='address') | list) | map(attribute='inventory_hostname') | list }}"
   tasks:
     - name: Require protected explicit inputs and a known phase
       ansible.builtin.assert:
@@ -29,7 +34,9 @@
           - attached_network_journal is defined and attached_network_journal is match('^/')
           - attached_network_baseline is defined and attached_network_baseline is match('^/')
           - attached_network_phase in ['canary', 'expand']
-          - attached_workers | length == 2
+          - attached_workers | length == site_workers | length
+          - site_workers | length >= 2
+          - phase_hosts | length == phase_nodes | length and phase_nodes | length > 0
           - attached_network_phase == 'expand' or (attached_network_ranges is defined and attached_network_ranges is match('^/'))
     - name: Require Cilium to leave other CNI configuration files in place
       ansible.builtin.command:
@@ -56,21 +63,21 @@
       become: true
       loop: "{{ attached_workers | product(added_files) | list }}"
       register: added_before
-    - name: Canary requires no added files anywhere; expand requires them only on 97
+    - name: Canary requires no added files anywhere; expand requires them only on the central worker
       ansible.builtin.assert:
         that: >-
-          item.stat.exists == (attached_network_phase == 'expand' and hostvars[item.item.0].ansible_host == '49.52.27.97')
+          item.stat.exists == (attached_network_phase == 'expand' and hostvars[item.item.0].ansible_host == central_node.address)
       loop: "{{ added_before.results }}"
     - name: Verify checksums, ranges, Cilium health and object nonexistence before mutations
       ansible.builtin.command:
-        argv: [python3, "{{ helper }}", prepare, --journal, "{{ journal }}", --ranges, "{{ attached_network_ranges }}"]
+        argv: [python3, "{{ helper }}", prepare, --journal, "{{ journal }}", --ranges, "{{ attached_network_ranges }}", --central, "{{ central_node.name }}", --central-address, "{{ central_node.address }}"]
       changed_when: false
       when: attached_network_phase == 'canary'
     - name: Install this phase, then check it independently
       block:
         - name: Install attached network components on this phase's node
           ansible.builtin.command:
-            argv: [python3, "{{ helper }}", "{{ phase }}", --journal, "{{ journal }}"]
+            argv: [python3, "{{ helper }}", "{{ phase }}", --journal, "{{ journal }}", --nodes, "{{ phase_nodes | join(',') }}", --placement, "{{ worker_names | join(',') }}"]
           changed_when: true
         - name: Verify original primary delegate after this phase
           ansible.builtin.stat:
@@ -90,18 +97,19 @@
           changed_when: false
         - name: Cross-worker pod, ClusterIP and DNS connectivity with Cilium-managed IPs
           ansible.builtin.command:
-            argv: [python3, "{{ netcheck }}", connect, --evidence, "{{ evidence }}/netcheck-{{ phase }}-connect.json"]
+            argv: [python3, "{{ netcheck }}", connect, --workers, "{{ worker_names | join(',') }}", --evidence, "{{ evidence }}/netcheck-{{ phase }}-connect.json"]
           changed_when: false
         - name: Replace this node's Cilium agent
           ansible.builtin.command:
-            argv: [python3, "{{ netcheck }}", restart-agent, --node, "{{ phase_node }}", --evidence, "{{ evidence }}/netcheck-{{ phase }}-agent-restart.json"]
+            argv: [python3, "{{ netcheck }}", restart-agent, --workers, "{{ worker_names | join(',') }}", --node, "{{ item }}", --evidence, "{{ evidence }}/netcheck-{{ phase }}-agent-restart-{{ item }}.json"]
           changed_when: true
+          loop: "{{ phase_nodes }}"
         - name: Read added CNI files after the agent restart
           ansible.builtin.stat:
-            path: "/etc/cni/net.d/{{ item }}"
-          delegate_to: "{{ attached_workers | map('extract', hostvars) | selectattr('ansible_host', 'equalto', '49.52.27.97' if attached_network_phase == 'canary' else '49.52.27.158') | map(attribute='inventory_hostname') | first }}"
+            path: "/etc/cni/net.d/{{ item.1 }}"
+          delegate_to: "{{ item.0 }}"
           become: true
-          loop: "{{ added_files }}"
+          loop: "{{ phase_hosts | product(added_files) | list }}"
           register: added_after
         - name: Added CNI files survive a Cilium agent restart
           ansible.builtin.assert:

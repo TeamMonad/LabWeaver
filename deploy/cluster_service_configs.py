@@ -10,14 +10,17 @@ import uuid
 
 import yaml
 
+from cluster_site import Site
+
 
 def render(root, stage, private, config, get, kubectl, save):
     ns = 'lw-' + stage
-    profile = yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text())
+    site = Site(config)
+    profile = site.stage_values(yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text()), stage)
     manifest = json.loads((root / '.tmp/cluster' / stage / 'digests.json').read_text())
     images = manifest['images']
     runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
-    if manifest['stage'] != stage or any(not images.get(name, '').startswith('harbor.labweaver.2018wzh.top/labweaver/' + name + '@sha256:') for name in runtime_images):
+    if manifest['stage'] != stage or any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
         raise ValueError('stage runtime image digest receipt required')
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
     clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())
@@ -30,8 +33,8 @@ def render(root, stage, private, config, get, kubectl, save):
         identity = {'clusterId': str(uuid.UUID(int=value)), 'sessionKey': 'v1:' + secrets.token_urlsafe(32)}
         save(identity_path, identity)
     base = '/etc/labweaver/'
-    issuer = profile['issuer']
-    portal = 'https://' + profile['portalHostname']
+    issuer = site.issuer(stage)
+    portal = site.portal_url(stage)
     service_url = lambda name: 'https://' + name + '.' + ns + '.svc:8443/'
     for field in ['credentialKey', 'resourceSecretKey', 'sandboxSecretKey']:
         if field not in identity:
@@ -56,7 +59,7 @@ def render(root, stage, private, config, get, kubectl, save):
     cilium = get('configmap', 'cilium-config', 'kube-system')['data']
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
     node_cidrs = sorted({str(ipaddress.ip_network(a['address'] + ('/32' if ':' not in a['address'] else '/128'))) for n in nodes for a in n['status']['addresses'] if a['type'] == 'InternalIP'})
-    node_cidrs.append('49.52.27.0/24')
+    node_cidrs.extend(site.node_cidrs)
     network = {'pod_cidrs': list(dict.fromkeys([kubeadm['networking']['podSubnet'], *cilium['cluster-pool-ipv4-cidr'].split(',')])), 'service_cidrs': kubeadm['networking']['serviceSubnet'].split(','), 'node_cidrs': node_cidrs, 'dns_namespace': 'kube-system', 'dns_service': 'kube-dns'}
     # The single node-admin stage is whichever stage bootstrap bound lw-node-admin to.
     holders = [candidate for candidate in ['dev', 'test', 'prod'] if get('clusterrolebinding', 'lw-' + candidate + '-node-admin') is not None]
@@ -75,7 +78,7 @@ def render(root, stage, private, config, get, kubectl, save):
             robot = json.loads((private / 'v3-registry-robot.json').read_text())
             files.update({'kubeconfig': yaml.safe_dump(kubeconfig), 's3-access-key': account['s3Access'], 's3-secret-key': account['s3Secret'], 'resource-keyring': identity['resourceSecretKey'], 'idempotency-hmac-key': identity['resourceIdempotencyKey'], 'harbor-username': robot['username'], 'harbor-password': robot['password']})
             settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'], 'gatewayClientIds': ['labweaver-access-gateway'], 'supervisorBase': service_url('supervisor-service'), 'scenarios': {'labweaver-sandbox': {'ownerService': 'sandbox', 'baseUrl': service_url('sandbox-service'), 'audience': 'labweaver-sandbox', 'operationPath': '/api/v1/sandboxes/operations/'}}, 'stage': stage, 'clusterId': identity['clusterId'], 'kubeconfigSecretRef': base + 'kubeconfig', 'apiServer': 'https://kubernetes.default.svc:443', 'accessBaseUrl': portal, 'network': network, 'platformEndpoints': [], 'stagingDirectory': '/tmp/artifact-staging', 'prometheusBase': 'http://monitoring-kube-prometheus-prometheus.lw-monitoring.svc:9090/', 's3': {'binding': ns + '-artifacts', 'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': 'artifacts', 'region': 'us-east-1', 'objectPrefix': 'resources/', 'uploadTtlSeconds': 300, 'maxObjectBytes': 1073741824, 'forcePathStyle': True, 'caBundleFile': base + 'ca.pem'}, 's3AccessKeySecretRef': base + 's3-access-key', 's3SecretKeySecretRef': base + 's3-secret-key'})
-            settings.update({'workspaceStorageClass': 'lw-rawfile', 'networkVolumeStorageClass': 'lw-nfs-data', 'vmDiskStorageClass': 'lw-nfs-data', 'toolboxImage': images['toolbox'], 'taskIoImage': images['task-io'], 'dockerMirror': 'docker-mirror.lw-registry.svc:5000', 'builtinImages': [{'name': name, 'kind': 'container', 'reference': images[name]} for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']], 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False}, 'nodeAdmin': node_admin_stage == stage, 'nodeAdminStage': node_admin_stage, 'secretKeyringRef': base + 'resource-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key', 'harbor': {'base': 'https://harbor.labweaver.2018wzh.top/', 'catalogRepository': 'labweaver/catalog', 'usernameSecretRef': base + 'harbor-username', 'passwordSecretRef': base + 'harbor-password'}})
+            settings.update({'workspaceStorageClass': 'lw-rawfile', 'networkVolumeStorageClass': 'lw-nfs-data', 'vmDiskStorageClass': 'lw-nfs-data', 'toolboxImage': images['toolbox'], 'taskIoImage': images['task-io'], 'dockerMirror': 'docker-mirror.lw-registry.svc:5000', 'builtinImages': [{'name': name, 'kind': 'container', 'reference': images[name]} for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']], 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False}, 'nodeAdmin': node_admin_stage == stage, 'nodeAdminStage': node_admin_stage, 'secretKeyringRef': base + 'resource-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key', 'harbor': {'base': 'https://' + site.registry + '/', 'catalogRepository': 'labweaver/catalog', 'usernameSecretRef': base + 'harbor-username', 'passwordSecretRef': base + 'harbor-password'}})
             settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
             settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
         elif domain == 'sandbox':
@@ -83,7 +86,7 @@ def render(root, stage, private, config, get, kubectl, save):
             settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'defaultClusterId': identity['clusterId'], 'builtinProfiles': builtin_profiles, 'secretKeyringRef': base + 'sandbox-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key'})
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
-            settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'resourceServiceClientId': 'labweaver-resource', 'keycloakAdminBase': 'https://keycloak.labweaver.2018wzh.top/admin/realms/' + ns + '/', 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
+            settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'resourceServiceClientId': 'labweaver-resource', 'keycloakAdminBase': site.keycloak_admin_base(stage), 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
             directory = json.loads((private / ('directory-client-' + stage + '.json')).read_text())
             files['directory-client-secret'] = directory['clientSecret']
             files['credential-keyring'] = identity['credentialKey']

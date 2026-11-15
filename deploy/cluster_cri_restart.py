@@ -2,13 +2,16 @@
 import json
 import time
 
+from cluster_site import Site
 
-def restart_cri(kubectl, get, run, private, receipt, node):
+
+def restart_cri(kubectl, get, run, private, receipt, node, registry):
     address = node['address']
-    service = 'crio' if address == '49.52.27.63' else 'containerd'
+    service = Site.cri_service(node)
+    local = Site.is_local(node)
     def host(*command):
         argv = ['sudo', '-n', *command]
-        if service != 'crio':
+        if not local:
             argv = ['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + address, *argv]
         return run(argv)
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
@@ -22,8 +25,9 @@ def restart_cri(kubectl, get, run, private, receipt, node):
         infrastructure = {p['metadata']['name']: {'uid': p['metadata']['uid'], 'containers': {c['name']: c.get('containerID') for c in p['status'].get('containerStatuses', [])}} for p in pods if p['metadata']['name'].startswith(('cilium-', 'csi-'))}
         containers = json.loads(host('crictl', '--runtime-endpoint', node['criEndpoint'], 'ps', '-o', 'json'))['containers']
         control = {c['metadata']['name']: c['id'] for c in containers if c['metadata']['name'] in ('kube-apiserver', 'etcd', 'kube-controller-manager', 'kube-scheduler')}
-        services = host('systemctl', 'is-active', 'ollama', 'strata-orca', 'labweaver-proxy-tunnel').decode().splitlines() if service == 'crio' else []
-        if service == 'crio' and (len(control) != 4 or services != ['active'] * 3):
+        # The control-plane node also runs the protected host services.
+        services = host('systemctl', 'is-active', 'ollama', 'strata-orca', 'labweaver-proxy-tunnel').decode().splitlines() if local else []
+        if local and (len(control) != 4 or services != ['active'] * 3):
             raise ValueError('control-plane containers or protected host services are not healthy')
         return {'infrastructure': infrastructure, 'controlPlaneContainers': control, 'protectedServices': services}
     path = private / 'cri-restarts.json'
@@ -62,7 +66,7 @@ def restart_cri(kubectl, get, run, private, receipt, node):
         if record['before'] != record['after']:
             raise ValueError('STOP: protected container/pod identities changed across CRI restart')
         record['readyz'] = ready
-        record['proxyEnvironment'] = json.loads(host('python3', '/var/tmp/lw-v3-node-config.py', 'verify-registry-proxy', service))
+        record['proxyEnvironment'] = json.loads(host('python3', '/var/tmp/lw-v3-node-config.py', 'verify-registry-proxy', service, registry))
         record['nodeReady'] = True
         record['verified'] = True
     except Exception as error:

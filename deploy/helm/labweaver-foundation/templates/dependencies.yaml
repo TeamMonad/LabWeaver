@@ -66,14 +66,14 @@ spec:
           ports: [{name: https, containerPort: 9000}]
           envFrom: [{secretRef: {name: lw-minio-root}}]
           env:
-            - {name: MINIO_API_CORS_ALLOW_ORIGIN, value: {{ printf "https://%s" .Values.portalHostname | quote }}}
+            - {name: MINIO_API_CORS_ALLOW_ORIGIN, value: {{ printf "https://%s" (required "portalHostname is required (deployment-site file)" .Values.portalHostname) | quote }}}
           readinessProbe: {tcpSocket: {port: https}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 2Gi}}
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: tls, mountPath: /run/tls, readOnly: true}
-            - {name: public-tls, mountPath: {{ printf "/run/tls/%s" .Values.minio.publicHostname | quote }}, readOnly: true}
+            - {name: public-tls, mountPath: {{ printf "/run/tls/%s" (required "minio.publicHostname is required (deployment-site file)" .Values.minio.publicHostname) | quote }}, readOnly: true}
       volumes:
         - {name: data, persistentVolumeClaim: {claimName: object-store}}
         - {name: tls, secret: {secretName: minio-tls, items: [{key: tls.crt, path: public.crt}, {key: tls.key, path: private.key}]}}
@@ -110,7 +110,7 @@ spec:
           image: {{ .Values.identity.image | quote }}
           args: [start, --https-port=8443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-headers=xforwarded]
           env:
-            - {name: KC_HOSTNAME, value: {{ printf "https://%s" .Values.identity.hostname | quote }}}
+            - {name: KC_HOSTNAME, value: {{ printf "https://%s" (required "identity.hostname is required (deployment-site file)" .Values.identity.hostname) | quote }}}
             - {name: KC_DB, value: postgres}
           envFrom: [{secretRef: {name: lw-keycloak}}]
           ports: [{name: https, containerPort: 8443}]

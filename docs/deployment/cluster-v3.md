@@ -31,7 +31,7 @@ export CARGO_TARGET_DIR=/var/tmp/labweaver/targets/v3-cluster
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export KUBECONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/admin.conf
 export LABWEAVER_ANSIBLE_INVENTORY=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-hosts.yaml
-export NO_PROXY="${NO_PROXY:+$NO_PROXY,}49.52.27.63,49.52.27.97,49.52.27.158,127.0.0.1,localhost,.svc,.cluster.local,.labweaver.2018wzh.top,10.0.0.0/8"
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}<站点文件 nodes[].address 逗号列表>,127.0.0.1,localhost,.svc,.cluster.local,.<site.dnsZone 下的平台域>,10.0.0.0/8"
 export LABWEAVER_BOOTSTRAP_VARS=/home/wzh/.local/share/labweaver/rebuild-inputs/v3-bootstrap.yaml
 export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 ```
@@ -221,9 +221,9 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
    再按观测 UID 删除旧 `nvidia-gpu-device-plugin-{exclusive,shared}` DaemonSet/ConfigMap
    和 `labweaver.io/gpu-mode` 标签。
 6. **docker-mirror**：`lw-registry/docker-mirror`（registry 3.0.0 digest，`proxy.ttl 168h`，
-   PVC 100Gi `lw-nfs-data`，经 `49.52.27.95:7897` 出网）。Service
+   PVC 100Gi `lw-nfs-data`，经站点文件 `site.egressProxy` 出网；未声明代理时直连 443）。Service
    `docker-mirror.lw-registry.svc:5000` 纯 HTTP；CNP 入站只允许项目 Namespace 中带
-   `labweaver.io/docker-mode in (rootless,privileged)` 的 Pod，出站只允许 DNS 和代理。
+   `labweaver.io/docker-mode in (rootless,privileged)` 的 Pod，出站只允许 DNS 和代理（或无代理时 443）。
 7. **stage action**（`v3-stage-isolation.yaml.j2` + `cluster_platform.images_namespace`）：
    - `lw-resource-project` 增加 `secrets`、`configmaps`、`pods/log` 与 CDI `datasources`；
      `lw-<stage>-worker-bootstrap` 可 get 四个 LabWeaver RuntimeClass。
@@ -273,12 +273,12 @@ dev 与 test 的 bootstrap 撤销其绑定，最后用
 
 ### GPU 模式切换
 
-- 由 node-admin stage 的 Resource 修改 `.158` 的 `nvidia.com/device-plugin.config`；
+- 由 node-admin stage 的 Resource 修改站点 `gpu` 角色节点的 `nvidia.com/device-plugin.config`；
   config-manager sidecar 发现标签变化后切换配置并向插件发送 SIGHUP，allocatable 在
   `nvidia.com/gpu: 1`（exclusive）与 `nvidia.com/gpu.shared: N`（time-slice-N）之间切换。
 - 有任何 stage 的 Pod 占用 `nvidia.com/gpu*` 时 Resource 返回 409 `gpu_in_use`；时间片
-  没有显存隔离。`.97` 的 V100 绑定 vfio-pci，只用于 VM 直通，不提供切换。
-- 手工核对：`kubectl get node v1-worker-158 -o jsonpath='{.status.allocatable}'`。
+  没有显存隔离。站点 `vfio-gpu` 节点的 V100 绑定 vfio-pci，只用于 VM 直通，不提供切换。
+- 手工核对：`kubectl get node <gpu 角色节点名> -o jsonpath='{.status.allocatable}'`。
 
 ### 残余风险
 
@@ -289,7 +289,7 @@ dev 与 test 的 bootstrap 撤销其绑定，最后用
 - `.158` 同时是 NFS 服务器、数据盘与 P40 所在节点：该节点故障时全部 NFS 卷不可用。
 - 数据盘挂载为 `nofail`：盘缺失时节点照常启动，但 bind 目标为空目录；verify 会因 UUID
   不符失败，Rawfile 池不得在未挂载状态下使用。
-- docker-mirror 是单副本、无认证的只读缓存，依赖外部代理 `49.52.27.95:7897`。
+- docker-mirror 是单副本、无认证的只读缓存；声明 `site.egressProxy` 时依赖该外部代理。
 
 ## Build / apply / promote
 
@@ -357,8 +357,7 @@ audience/Caller JWT 和严格 TLS。公开入口仍只在 access-gateway 终止�
 终端只显示诊断文件 locator，不打印可能含凭据的诊断内容。
 
 工件下载保持授权后 302 到五分钟 presign，不经 Gateway 二次代理。各 stage S3
-公开主机为 `s3.dev.labweaver.2018wzh.top`、`s3.test.labweaver.2018wzh.top`、
-`s3.labweaver.2018wzh.top`。apply/bootstrap 只为当前 stage 建 Cloudflare DNS-01
+公开主机来自站点文件 `site.stages.<stage>.s3`。apply/bootstrap 只为当前 stage 建 Cloudflare DNS-01
 公共证书、追加同一 lw-ingress Gateway 的 SNI passthrough listener，并在 stage
 建 TLSRoute 到 stage-local `s3-public:8443` 只读 nginx；它校验 stage CA/SAN 后以
 HTTPS 访问内部 MinIO:9000，并保持签名的公共 Host。公共主机仅允许 artifacts 桶的
@@ -462,7 +461,8 @@ test name，返回首个真实非零退出码，不因第一个失败而伪称�
 手动 CLI 验收：
 
 ```sh
-export LABWEAVER_BASE_URL=https://dev.labweaver.2018wzh.top
+export LABWEAVER_BOOTSTRAP_VARS=<受保护站点文件>        # 脚本从 site.stages.dev.portal 校验 BASE_URL
+export LABWEAVER_BASE_URL=https://<site.stages.dev.portal>
 export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-dev.json   # cluster-verification.py --seed-profile 写出，0600
 export PATH=$HOME/.local/share/labweaver/pi-acceptance/<node 目录>/node-v22.19.0-linux-x64/bin:$PATH
 python3 -I deploy/cluster-cli-verify.py --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
@@ -542,7 +542,7 @@ CLI 手动脚本先核对真实 workspace 文件的 CSV/PNG/ZIP 与执行退出/
 再发布和下载工件。workspace 文件读取与工件下载分别记录，后者失败会明确令整个
 scenario 失败；不会把内部文件 API 成功冒充公共工件 302 下载成功。
 
-dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev python3 -I deploy/cluster-portal-check.py`，
+dev/test apply 成功后可运行 `LABWEAVER_STAGE=dev LABWEAVER_BOOTSTRAP_VARS=<站点文件> python3 -I deploy/cluster-portal-check.py`，
 以正常 CA/SAN 校验检查真实门户文档、sandbox runtime-config、到对应 Keycloak realm
 的登录重定向及六个应用进程的 Pod Ready/UID/imageID。输出不包含 Cookie、OIDC state
 或完整认证 query；它不创建业务资源，不替代后续真实登录/CLI/集群 suite。
@@ -572,7 +572,7 @@ scopeId 从本 realm 查询得到；不能只 PUT ClientRepresentation 的 defau
 
 附属网络安装入口是 `deploy/ansible/playbooks/v3-attached-networks.yml`，**不是主 CNI
 替换入口**。它只支持首次安装：拒绝已有同名 Multus/Kube-OVN 对象、CRD 或新增 CNI
-配置文件，不接管其他安装。明确的 inventory 必须包含 `.97/.158` 两个 worker；Cilium
+配置文件，不接管其他安装。明确的 inventory 必须包含站点文件的全部 `worker` 节点；Cilium
 委托配置必须确为 `/etc/cni/net.d/05-cilium.conflist`。
 
 **前提：Cilium `cni.exclusive=false`。** chart 默认 `true` 会在 agent 启动时把其他 CNI
@@ -594,10 +594,10 @@ playbook 读取 `cilium-config` 的 `cni-exclusive`，不是 `false` 即停止�
 ```sh
 E=/protected/attached-networks            # 0700
 python3 -I deploy/ansible/files/v3-network-check.py baseline --evidence $E/baseline.json
-python3 -I deploy/ansible/files/v3-network-check.py connect  --evidence $E/before-connect.json
-for phase in canary expand; do            # canary=.97，expand=.158；检查通过才进行下一阶段
+python3 -I deploy/ansible/files/v3-network-check.py connect  --workers <站点 worker 节点名逗号列表> --evidence $E/before-connect.json
+for phase in canary expand; do            # canary=attached-network-central 节点，expand=其余 worker；检查通过才进行下一阶段
   ANSIBLE_ROLES_PATH=deploy/ansible/roles ansible-playbook -i /protected/inventory.yml \
-    deploy/ansible/playbooks/v3-attached-networks.yml \
+    deploy/ansible/playbooks/v3-attached-networks.yml -e @"$LABWEAVER_BOOTSTRAP_VARS" \
     -e attached_network_phase=$phase -e attached_network_journal=$E/journal.json \
     -e attached_network_baseline=$E/baseline.json -e attached_network_ranges=$E/kube-ovn-ranges.json
 done

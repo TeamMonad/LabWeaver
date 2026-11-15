@@ -3,10 +3,13 @@ features: sandbox
 replicas: 1
 workerReplicas: 1
 sourceCommit: ""
-portalHostname: dev.labweaver.2018wzh.top
-runtimeBaseHostname: dev.runtime.labweaver.2018wzh.top
+# Site values (portal/runtime hostnames, issuer, registry) come only from the
+# deployment-site file via `cargo xtask cluster apply` (site-values.json).
+portalHostname: ""
+runtimeBaseHostname: ""
 gatewayTlsSecretName: access-gateway-public-tls
-issuer: https://keycloak.labweaver.2018wzh.top/realms/lw-dev
+issuer: ""
+registryHost: ""
 images: {}
 services:
   resource-service: {port: 8443, role: api}

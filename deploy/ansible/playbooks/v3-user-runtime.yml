@@ -1,5 +1,5 @@
 ---
-# M1.1: LabWeaver user runtimes on the two workers. One writer for the
+# M1.1: LabWeaver user runtimes on the site worker nodes. One writer for the
 # containerd drop-in (runc user/privileged handlers + runsc options), activated
 # only through the UID-fenced two-minute CRI restart gate; Localhost seccomp and
 # AppArmor profiles; then node labels and RuntimeClasses from localhost.
@@ -8,15 +8,15 @@
   gather_facts: false
   become: true
   serial: 1
-  # Canonical inventory names order .97, then .158.
+  # Reverse-sorted inventory names: one worker at a time.
   order: reverse_sorted
   vars:
     v3_lock: "{{ lookup('file', playbook_dir ~ '/../../versions.lock.yml') | from_yaml }}"
     v3_seccomp_dir: /var/lib/kubelet/seccomp/labweaver
   tasks:
-    - name: Restrict runtime maintenance to the two authorized workers
+    - name: Restrict runtime maintenance to site worker nodes
       ansible.builtin.assert:
-        that: ["ansible_host in ['49.52.27.97', '49.52.27.158']"]
+        that: ["nodes | selectattr('address', 'equalto', ansible_host) | selectattr('roles', 'contains', 'worker') | list | length == 1"]
     - name: Observe the worker kernel release for seccomp condition resolution
       ansible.builtin.command: {argv: [uname, -r]}
       register: v3_kernel
@@ -129,11 +129,11 @@
   vars:
     v3_private: "{{ (lookup('file', lookup('env', 'LABWEAVER_BOOTSTRAP_VARS')) | from_yaml).privateDir }}"
   tasks:
-    - name: Require exactly one host-driver GPU worker (the P40 on .158)
+    - name: Require detected host-driver GPU workers to equal the site gpu role
       ansible.builtin.assert:
         that:
-          - groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | selectattr('gpu') | map(attribute='address') | list == ['49.52.27.158']
-        fail_msg: "STOP: GPU detection differs from the verified inventory (.158 P40 host driver, .97 V100 on vfio-pci)"
+          - groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | selectattr('gpu') | map(attribute='address') | sort == (nodes | selectattr('roles', 'contains', 'gpu') | map(attribute='address') | sort)
+        fail_msg: "STOP: detected host-driver GPU workers differ from the deployment-site gpu role (vfio-gpu nodes must stay on vfio-pci)"
     - name: Write protected per-worker probe facts
       ansible.builtin.copy:
         content: "{{ groups['workers'] | map('extract', hostvars, 'v3_runtime_fact') | list | to_json }}"

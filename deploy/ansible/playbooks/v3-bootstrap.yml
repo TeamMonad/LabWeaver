@@ -31,7 +31,7 @@
 - import_playbook: 82-public-ingress.yml
 - import_playbook: 95-harbor.yml
 - import_playbook: v3-node-prerequisites.yml
-# M1 order: .158 data disk before Rawfile; user runtime labels before Rawfile/GPU.
+# M1 order: data-disk node before Rawfile; user runtime labels before Rawfile/GPU.
 - import_playbook: v3-data-disk.yml
 - import_playbook: v3-user-runtime.yml
 - import_playbook: v3-rawfile.yml

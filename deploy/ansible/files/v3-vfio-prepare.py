@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Exact-device V100 preparation. Never reboots, changes other groups, or stops services."""
-from pathlib import Path
-import subprocess
+"""Exact-device V100 preparation. Never reboots, changes other groups, or stops services.
 
-BDF = '0000:af:00.0'
+Usage: v3-vfio-prepare.py <pci-address> <iommu-group> (from the site vfio-gpu node).
+"""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+if len(sys.argv) != 3 or not re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]', sys.argv[1]) or not sys.argv[2].isdigit():
+    raise SystemExit('usage: v3-vfio-prepare.py <pci-address> <iommu-group>')
+BDF, GROUP = sys.argv[1], sys.argv[2]
 ROOT = Path('/sys/bus/pci/devices')
 device = ROOT / BDF
 if device.joinpath('vendor').read_text().strip() != '0x10de' or device.joinpath('device').read_text().strip() != '0x1db5':
     raise SystemExit('authorized V100 PCI identity mismatch')
 group = device.joinpath('iommu_group').resolve(strict=True)
-if group.name != '10' or sorted(p.name for p in group.joinpath('devices').iterdir()) != [BDF]:
+if group.name != GROUP or sorted(p.name for p in group.joinpath('devices').iterdir()) != [BDF]:
     raise SystemExit('STOP: IOMMU group differs or contains an unauthorized companion device')
 matching = [p.name for p in ROOT.iterdir() if (p / 'vendor').read_text().strip() == '0x10de' and (p / 'device').read_text().strip() == '0x1db5']
 if matching != [BDF]:

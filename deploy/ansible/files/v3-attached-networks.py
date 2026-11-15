@@ -19,7 +19,6 @@ from kubernetes import client, config, dynamic
 ROOT = Path(__file__).resolve().parent
 LOCK = yaml.safe_load((ROOT / '../../versions.lock.yml').resolve().read_text())['attached_networks']
 WORKLOADS = {'Deployment', 'DaemonSet', 'StatefulSet', 'Job'}
-WORKERS = ('v1-worker-97', 'v1-worker-158')
 # Ranges the Kube-OVN default/join subnets must never claim: Cilium cluster-pool,
 # Headscale CGNAT clients, the planned access-network block and node Docker bridges.
 RESERVED = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/16')] + \
@@ -55,7 +54,7 @@ def api():
     return dynamic.DynamicClient(client.ApiClient(configuration))
 
 
-def objects(chart_ranges):
+def objects(chart_ranges, central, central_address):
     chart = ROOT / 'kube-ovn-v1.17.0.tgz'
     multus = ROOT / 'multus-v4.3.2.yml'
     for path, checksum in [(chart, LOCK['kube_ovn']['chart_sha256']), (multus, LOCK['multus']['manifest_sha256'])]:
@@ -67,8 +66,8 @@ def objects(chart_ranges):
         if values['cni_conf']['NON_PRIMARY_CNI'] is not False or '.Values.cni_conf.NON_PRIMARY_CNI' not in template:
             raise RuntimeError('unrecognized non-primary chart schema')
     rendered = command('helm', 'template', 'lw-attached', str(chart), '--namespace', 'kube-system',
-                       '--set', 'MASTER_NODES=49.52.27.97',
-                       '--set', 'MASTER_NODES_LABEL=kubernetes.io/hostname=v1-worker-97',
+                       '--set', 'MASTER_NODES=' + central_address,
+                       '--set', 'MASTER_NODES_LABEL=kubernetes.io/hostname=' + central,
                        '--set', 'cni_conf.NON_PRIMARY_CNI=true',
                        '--set', 'cni_conf.INSTALL_CNI_PLUGINS=false',
                        '--set-string', 'cni_conf.CNI_CONFIG_PRIORITY=90',
@@ -83,8 +82,8 @@ def objects(chart_ranges):
         obj['metadata'].setdefault('labels', {})['labweaver.io/component'] = 'attached-network'
         if obj['kind'] in WORKLOADS:
             spec = obj['spec']['template']['spec']
-            spec['nodeSelector'] = {'kubernetes.io/hostname': 'v1-worker-97'}
-            # Keep central/controller placement pinned .97 on expansion.
+            spec['nodeSelector'] = {'kubernetes.io/hostname': central}
+            # Keep central/controller placement pinned to the central node on expansion.
             for container in spec.get('containers', []) + spec.get('initContainers', []):
                 if obj['metadata']['name'] == 'kube-multus-ds':
                     container['image'] = LOCK['multus']['image']
@@ -92,7 +91,7 @@ def objects(chart_ranges):
                     container['image'] = LOCK['kube_ovn']['image']
             if obj['metadata']['name'] == 'kube-multus-ds':
                 # Upstream's 50Mi limit OOM-kills the thick-plugin daemon when several Pods
-                # start at once on a node (observed 6x on .158), stalling every CNI ADD there.
+                # start at once on a node (observed 6x on one worker), stalling every CNI ADD there.
                 for container in spec['containers']:
                     if container['name'] == 'kube-multus':
                         container['resources'] = MULTUS_RESOURCES
@@ -120,8 +119,9 @@ def save(path, data):
 
 def ready_cilium(kube):
     pods = kube.resources.get(api_version='v1', kind='Pod').get(namespace='kube-system', label_selector='k8s-app=cilium').to_dict()['items']
-    if len(pods) < 3 or any(not any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', [])) for p in pods):
-        raise RuntimeError('all three Cilium agents must be Ready')
+    nodes = kube.resources.get(api_version='v1', kind='Node').get().to_dict()['items']
+    if len(pods) != len(nodes) or any(not any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', [])) for p in pods):
+        raise RuntimeError('a Ready Cilium agent is required on every node')
 
 
 def primary_ips(kube):
@@ -180,6 +180,10 @@ def main():
     parser.add_argument('action', choices=['prepare', 'canary', 'expand', 'rollback'])
     parser.add_argument('--journal', required=True, type=Path)
     parser.add_argument('--ranges', type=Path, help='protected JSON {defaultCidr, joinCidr, serviceCidr} (prepare)')
+    parser.add_argument('--central', help='attached-network-central node name (prepare)')
+    parser.add_argument('--central-address', help='attached-network-central node address (prepare)')
+    parser.add_argument('--nodes', type=lambda value: value.split(','), help='comma-separated node names verified by this phase (canary/expand)')
+    parser.add_argument('--placement', type=lambda value: value.split(','), help='comma-separated node names the DaemonSets extend to (expand)')
     args = parser.parse_args()
     kube = api()
     if args.action == 'prepare':
@@ -191,7 +195,9 @@ def main():
         if len(set(flags)) != 1:
             raise RuntimeError('cannot read the single live kube-apiserver service range')
         chart_ranges = ranges(json.loads(args.ranges.read_text()), flags[0])
-        docs = objects(chart_ranges)
+        if not args.central or not args.central_address:
+            raise RuntimeError('prepare requires --central and --central-address from the deployment-site file')
+        docs = objects(chart_ranges, args.central, args.central_address)
         # Reject existing owned-name collisions before any mutation, including CRDs.
         for obj in docs:
             try:
@@ -223,17 +229,19 @@ def main():
             command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + ds, '--timeout=240s')
         for deployment in ['ovn-central', 'kube-ovn-controller']:
             command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'deployment/' + deployment, '--timeout=240s')
-        verify(kube, ['v1-worker-97'], journal)
+        verify(kube, args.nodes, journal)
     elif args.action == 'expand':
         if not journal.get('evidence'):
             raise RuntimeError('canary evidence missing')
-        placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['v1-worker-97', 'v1-worker-158']}]}]}}}}
+        if not args.placement or not args.nodes:
+            raise RuntimeError('expand requires --placement and --nodes from the deployment-site file')
+        placement = {'nodeSelector': {'kubernetes.io/os': 'linux', 'kubernetes.io/hostname': None}, 'affinity': {'nodeAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': {'nodeSelectorTerms': [{'matchExpressions': [{'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': args.placement}]}]}}}}
         for step, obj in expand_plan(journal['created']):
             if step == 'patch':
                 resource(kube, obj).patch(**kwargs(obj), body={'metadata': {'uid': obj['metadata']['uid']}, 'spec': {'template': {'spec': placement}}}, content_type='application/merge-patch+json')
             else:
                 command('kubectl', 'rollout', 'status', '-n', 'kube-system', 'daemonset/' + obj['metadata']['name'], '--timeout=300s')
-        verify(kube, ['v1-worker-158'], journal)
+        verify(kube, args.nodes, journal)
     else:
         rollback(kube, journal['created'])
 

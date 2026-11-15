@@ -29,7 +29,10 @@ parser.add_argument('--lw', default='lw')
 parser.add_argument('--project', type=uuid.UUID, help='project of the task/VM resources; default: the project the consumer credential is mapped to (the sandbox projectId)')
 parser.add_argument('--vm-image', type=uuid.UUID, help='ready vm_disk catalog image (cloud-init Ubuntu, login user ubuntu); without it VM coverage is skipped and the run is not passed')
 args = parser.parse_args()
-if os.environ.get('LABWEAVER_BASE_URL') != 'https://dev.labweaver.2018wzh.top':
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cluster_site import load_file
+
+if os.environ.get('LABWEAVER_BASE_URL') != load_file(os.environ['LABWEAVER_BOOTSTRAP_VARS']).portal_url('dev'):
     raise SystemExit('this manual verification is restricted to the authorized dev portal')
 if not os.environ.get('LABWEAVER_CREDENTIALS_FILE'):
     raise SystemExit('set a protected real verification consumer credential file')

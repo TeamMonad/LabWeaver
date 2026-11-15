@@ -13,6 +13,8 @@ import uuid
 
 import yaml
 
+from cluster_site import Site
+
 
 def check_shared(kubectl, get, run, save, private, lock, config, stage, compare=False):
     cilium = yaml.safe_load(run(['helm', 'get', 'values', 'cilium', '-n', 'kube-system', '-o', 'yaml'])) or {}
@@ -43,7 +45,7 @@ import hashlib, json, subprocess
 from pathlib import Path
 import toml
 service = expected['service']
-host = 'harbor.labweaver.2018wzh.top'
+host = expected['registry']
 pid = subprocess.check_output(['systemctl','show',service,'--property=MainPID','--value'], text=True).strip()
 env = dict(row.split('=', 1) for row in Path('/proc/'+pid+'/environ').read_text().split('\0') if '=' in row)
 if not all(host in env.get(key, '').split(',') for key in ('NO_PROXY','no_proxy')):
@@ -74,12 +76,13 @@ if hashlib.sha256(ca.read_bytes()).hexdigest() != expected['caSha256']:
 files += ['/etc/systemd/system/'+service+'.service.d/zz-labweaver-v3-registry-proxy.conf', '/etc/labweaver/'+service+'-registry-proxy.env']
 print(json.dumps({'service':service,'pid':pid,'harborBypassEffective':True,'fileSha256':{name:hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in files}}))
 '''
+    site = Site(config)
     for node in config['nodes']:
-        service = 'crio' if node['address'] == '49.52.27.63' else 'containerd'
-        expected = {'service': service, 'auth': auth, 'caSha256': ca_sha, 'runscVersion': lock['gvisor']['version'].removeprefix('release-')}
+        service = Site.cri_service(node)
+        expected = {'service': service, 'registry': site.registry, 'auth': auth, 'caSha256': ca_sha, 'runscVersion': lock['gvisor']['version'].removeprefix('release-')}
         source = ('expected = ' + repr(expected) + '\n' + program).encode()
         argv = ['sudo', '-n', 'python3', '-I', '-']
-        if service == 'containerd':
+        if not Site.is_local(node):
             argv = ['ssh', '-o', 'BatchMode=yes', node['user'] + '@' + node['address'], shlex.join(argv)]
         observed = json.loads(run(argv, source))
         observed['address'] = node['address']
@@ -108,7 +111,8 @@ def migrate_template(kubectl, get, apply, save, private, root, receipt, stage, c
         raise ValueError('a real built dev migration runner digest is required')
     source = max(candidates, key=lambda job: job['metadata']['creationTimestamp'])
     image = source['spec']['template']['spec']['containers'][0]['image']
-    if not re.fullmatch(r'harbor\.labweaver\.2018wzh\.top/labweaver/migration@sha256:[0-9a-f]{64}', image):
+    registry = Site(yaml.safe_load(Path(config_file).read_text())).registry
+    if not re.fullmatch(re.escape(registry) + r'/labweaver/migration@sha256:[0-9a-f]{64}', image):
         raise ValueError('migration runner must use the observed immutable Harbor digest')
     catalog = yaml.safe_load((root / 'migrations/catalog.yaml').read_text())
     entries = [catalog['bootstrap']] + [entry for domain in catalog['domains'] for entry in domain['migrations']]
