@@ -70,3 +70,7 @@ path = "tests/cluster_network.rs"
 [[test]]
 name = "cluster_vm"
 path = "tests/cluster_vm.rs"
+
+[[test]]
+name = "cluster_gpu"
+path = "tests/cluster_gpu.rs"
