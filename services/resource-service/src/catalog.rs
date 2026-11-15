@@ -870,6 +870,10 @@ pub(crate) mod tests {
             vm_disk_storage_class: "lw-nfs-data".into(),
             toolbox_image: format!("harbor.example/labweaver/toolbox@sha256:{}", "1".repeat(64)),
             task_io_image: format!("harbor.example/labweaver/task-io@sha256:{}", "2".repeat(64)),
+            buildkit_image: Some(format!(
+                "harbor.example/labweaver/buildkit@sha256:{}",
+                "3".repeat(64)
+            )),
             docker_mirror: "docker-mirror.lw-registry.svc:5000".into(),
             builtin_images: Vec::new(),
             project_defaults: crate::network::ProjectLimits {

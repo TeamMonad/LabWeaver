@@ -80,6 +80,7 @@ pub fn resource_create(
         secret_env_names: Vec::new(),
         ports: Vec::new(),
         volumes: Vec::new(),
+        interfaces: Vec::new(),
         profile: profile.container_profile(),
         max_expires_at: Some(max_expires_at),
     })?;

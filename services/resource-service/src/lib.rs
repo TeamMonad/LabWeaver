@@ -18,13 +18,16 @@ pub mod images;
 pub mod kubevirt;
 pub mod limits;
 pub mod network;
+pub mod networks;
 pub mod nodes;
 pub mod profile;
+pub mod queues;
 pub mod secret;
 pub mod settings;
 pub mod storage;
 pub mod store;
 pub mod task;
+pub mod tasks;
 pub mod vm;
 pub mod worker;
 use axum::{

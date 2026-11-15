@@ -63,6 +63,7 @@ impl Worker {
         let kind = match resource.kind {
             ResourceKind::Volume => "PersistentVolumeClaim",
             ResourceKind::Vm => "VirtualMachine",
+            ResourceKind::Task => "Job",
             _ => "StatefulSet",
         };
         let target = resource
@@ -292,9 +293,13 @@ impl Worker {
         if crate::vm::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
             return crate::vm::project(self, &update).await;
         }
+        if crate::tasks::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
+            return crate::tasks::project(self, &update).await;
+        }
         let expected = match update.resource.kind.as_str() {
             "StatefulSet" => "container",
             "PersistentVolumeClaim" => "volume",
+            "Subnet" => "network",
             _ => return Ok(()),
         };
         let status = match update.status {
@@ -305,7 +310,8 @@ impl Worker {
             controllers::ObservedStatus::Deleted => "deleted",
             controllers::ObservedStatus::Unknown => "unknown",
         };
-        let native = if status != "unknown" && status != "deleted" {
+        // Subnets are cluster-scoped; their projection carries status only.
+        let native = if status != "unknown" && status != "deleted" && expected != "network" {
             ContainerClient::new(self.kube.clone())
                 .observe(&update.resource)
                 .await?
@@ -340,6 +346,7 @@ impl Worker {
         }
         Ok(())
     }
+    #[allow(clippy::too_many_lines, reason = "one per-kind operation dispatcher")]
     async fn advance(
         &self,
         operation: Uuid,
@@ -373,7 +380,13 @@ impl Worker {
             match resource.kind {
                 ResourceKind::Volume => return self.create_volume(operation, id, request).await,
                 ResourceKind::Vm => return crate::vm::create(self, operation, id).await,
-                _ => return self.create_container(operation, id, &client).await,
+                ResourceKind::Task => return crate::tasks::create(self, operation, id).await,
+                ResourceKind::Network => {
+                    return crate::networks::create(self, operation, &resource).await;
+                }
+                ResourceKind::Container => {
+                    return self.create_container(operation, id, &client).await;
+                }
             }
         }
         if action == "delete" {
@@ -386,6 +399,12 @@ impl Worker {
         }
         if ["fileWrite", "artifactPublish", "terminal", "pi"].contains(&action) {
             return crate::data::advance(self, operation, &resource, action, request).await;
+        }
+        if resource.kind == ResourceKind::Task {
+            return match action {
+                "stop" => crate::tasks::cancel(self, operation, id).await,
+                _ => Err(Error::invalid("Unsupported task operation action")),
+            };
         }
         if resource.kind == ResourceKind::Vm {
             return match action {
@@ -409,6 +428,32 @@ impl Worker {
         let client = ContainerClient::new(self.kube.clone());
         let actual = match action {
             "start" | "stop" => {
+                if action == "start" {
+                    // Links created while stopped attach on this start.
+                    let Some(annotations) =
+                        crate::networks::container_annotations(self, &plan).await?
+                    else {
+                        return Ok(());
+                    };
+                    if annotations != plan.network_annotations {
+                        plan.network_annotations = annotations;
+                        let current = client
+                            .observe(target)
+                            .await?
+                            .ok_or_else(|| Error::conflict("Compute disappeared"))?;
+                        let mut rendered = container::render_container(&plan)?;
+                        rendered.data["spec"]["replicas"] =
+                            current.data["spec"]["replicas"].clone();
+                        client.reapply_owned(&plan, rendered).await?;
+                        sqlx::query(
+                            "UPDATE resource.resource_locations SET plan=$2 WHERE resource_id=$1",
+                        )
+                        .bind(id)
+                        .bind(serde_json::to_value(&plan)?)
+                        .execute(&self.store.pool)
+                        .await?;
+                    }
+                }
                 let actual = client.set_running(target, action == "start").await?;
                 let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &target.namespace);
                 if action == "stop"
@@ -540,11 +585,18 @@ impl Worker {
                 .fetch_one(&self.store.pool)
                 .await?;
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        if resource.kind == ResourceKind::Vm {
-            if !crate::vm::delete(self, &resource, &mut refs).await? {
-                return Ok(());
-            }
-            return self.finish_delete(operation, id).await;
+        let delegated = match resource.kind {
+            ResourceKind::Task => Some(crate::tasks::delete(self, &resource, &mut refs).await?),
+            ResourceKind::Network => Some(crate::networks::delete(self, &resource).await?),
+            ResourceKind::Vm => Some(crate::vm::delete(self, &resource, &mut refs).await?),
+            _ => None,
+        };
+        if let Some(done) = delegated {
+            return if done {
+                self.finish_delete(operation, id).await
+            } else {
+                Ok(())
+            };
         }
         if self
             .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
@@ -1000,7 +1052,18 @@ impl Worker {
                 .bind(id)
                 .fetch_one(&self.store.pool)
                 .await?;
-        let plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let mut plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+        let Some(annotations) = crate::networks::container_annotations(self, &plan).await? else {
+            return Ok(());
+        };
+        if annotations != plan.network_annotations {
+            plan.network_annotations = annotations;
+            sqlx::query("UPDATE resource.resource_locations SET plan=$2 WHERE resource_id=$1")
+                .bind(id)
+                .bind(serde_json::to_value(&plan)?)
+                .execute(&self.store.pool)
+                .await?;
+        }
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
         let env = self.container_env(&plan).await?;
         let (egress, egress_revision) =
@@ -1080,6 +1143,18 @@ impl Worker {
                 diagnostic_code = e.code
             );
         }
+        if let Err(e) = crate::queues::converge(self).await {
+            tracing::error!(
+                event = "resource.queue.converge.failed",
+                diagnostic_code = e.code
+            );
+        }
+        if let Err(e) = crate::tasks::tick(self).await {
+            tracing::error!(
+                event = "resource.task.tick.failed",
+                diagnostic_code = e.code
+            );
+        }
     }
     /// Recompile CNPs of live containers whose policy changed since they were compiled.
     /// Resources whose CNP is not created yet are left to `create_container`.
@@ -1109,6 +1184,11 @@ impl Worker {
                     plan.profile.docker_mode != contracts::resource::DockerMode::None,
                 )?;
                 client.reapply_owned(&plan, policy).await?;
+            } else if row.try_get::<String, _>("kind")? == "task" {
+                let record: crate::tasks::TaskRecord =
+                    serde_json::from_value(row.try_get("plan")?)?;
+                let policy = crate::tasks::policy(self, &record, &definition)?;
+                crate::vm::reapply_owned(self, &record.plan.context, policy).await?;
             } else {
                 let resource = self.scoped_resource(id).await?;
                 let context = crate::vm::context(self.stage, &resource);

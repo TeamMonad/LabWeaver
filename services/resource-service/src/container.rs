@@ -223,6 +223,13 @@ pub struct ContainerPlan {
     /// Bumped whenever `env.json` changes so the Pod restarts and rereads it.
     #[serde(default)]
     pub env_revision: u64,
+    /// Requested attached-subnet interfaces, authorized at create.
+    #[serde(default)]
+    pub interfaces: Vec<crate::attached_network::Attachment>,
+    /// Kube-OVN/Multus Pod annotations of `interfaces` plus ready links;
+    /// computed by the worker before (re)starting the Pod.
+    #[serde(default)]
+    pub network_annotations: BTreeMap<String, String>,
 }
 
 impl ContainerPlan {
@@ -380,6 +387,16 @@ fn runtime_resources(profile: &AuthorizedProfile) -> Value {
     json!({"requests":quantities.clone(),"limits":quantities})
 }
 
+/// Pod template annotations: the env revision (restart on `env.json` change)
+/// plus attached-network selections, which cannot override platform keys.
+fn template_annotations(plan: &ContainerPlan) -> BTreeMap<String, String> {
+    let mut annotations = plan.network_annotations.clone();
+    annotations.insert(
+        "labweaver.io/env-revision".into(),
+        plan.env_revision.to_string(),
+    );
+    annotations
+}
 pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError> {
     plan.profile.validate()?;
     validate_user_spec(&plan.spec)?;
@@ -420,7 +437,7 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
             "metadata":{"name":plan.name(),"namespace":plan.namespace(),"labels":plan.labels()},
             "spec":{"replicas":1,"serviceName":plan.name(),"selector":{"matchLabels":selector},
                 "template":{"metadata":{"labels":plan.pod_labels(),
-                    "annotations":{"labweaver.io/env-revision":plan.env_revision.to_string()}},
+                    "annotations":template_annotations(plan)},
                 "spec":{
                     "runtimeClassName":profile.runtime_class(),"nodeSelector":profile.node_selector(),
                     "hostUsers":false,"automountServiceAccountToken":false,"enableServiceLinks":false,
@@ -949,6 +966,8 @@ mod tests {
             spec: ContainerSpec::default(),
             mounts: vec![],
             env_revision: 0,
+            interfaces: vec![],
+            network_annotations: BTreeMap::new(),
         }
     }
     fn with(mutate: impl FnOnce(&mut AuthorizedProfile)) -> ContainerPlan {

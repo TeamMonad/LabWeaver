@@ -5,6 +5,7 @@
 use crate::{
     Error,
     api::ApiState,
+    attached_network::Attachment,
     container::{self, CoreError, ResourceRef},
     kubevirt::{
         self, DataDisk, DiskBus, Firmware, Initialization, ResourceContext, SharedDirectory,
@@ -48,6 +49,58 @@ pub struct VmRecord {
     pub plan: VmPlan,
     pub start: bool,
     pub egress_policy: String,
+    /// Ready link interfaces applied to the VM template (refreshed on start).
+    #[serde(default)]
+    pub links: Vec<Attachment>,
+}
+/// Attached-subnet interfaces requested in the VM spec.
+fn subnet_attachments(plan: &VmPlan) -> Vec<Attachment> {
+    plan.spec
+        .interfaces
+        .iter()
+        .filter_map(|i| {
+            i.network_id.map(|network_id| Attachment {
+                network_id,
+                interface: i.name.clone(),
+                address: None,
+            })
+        })
+        .collect()
+}
+/// The applied plan: the stored plan plus link interfaces, and the Kube-OVN
+/// provider annotations (fixed link addresses) of every attached interface.
+#[must_use]
+pub fn effective(record: &VmRecord) -> VmPlan {
+    let mut plan = record.plan.clone();
+    let stage = plan.context.stage;
+    for link in &record.links {
+        plan.spec.interfaces.push(VmInterface {
+            name: link.interface.clone(),
+            network_id: Some(link.network_id),
+            model: "virtio".into(),
+        });
+        plan.bindings.network_attachments.insert(
+            link.network_id,
+            crate::attached_network::attachment_name(stage, link.network_id),
+        );
+    }
+    let mut attachments = subnet_attachments(&record.plan);
+    attachments.extend(record.links.iter().cloned());
+    plan.bindings.template_annotations = crate::attached_network::endpoint_annotations(
+        stage,
+        plan.context.owner.project_id,
+        &attachments,
+        false,
+    );
+    plan
+}
+async fn save_record(worker: &Worker, id: Uuid, record: &VmRecord) -> Result<(), Error> {
+    sqlx::query("UPDATE resource.resource_locations SET plan=$2 WHERE resource_id=$1")
+        .bind(id)
+        .bind(serde_json::to_value(record)?)
+        .execute(&worker.store.pool)
+        .await?;
+    Ok(())
 }
 
 /// Scheduling facts of one node for VM placement.
@@ -485,6 +538,7 @@ pub async fn authorize_create(
         plan,
         start: spec.start,
         egress_policy: spec.egress_policy.clone(),
+        links: vec![],
     };
     Ok((
         serde_json::to_value(record)?,
@@ -652,8 +706,19 @@ fn vmi_running(vmi: Option<&DynamicObject>) -> bool {
 
 pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, mut refs) = load(worker, id).await?;
-    let record: VmRecord = serde_json::from_value(plan)?;
-    let plan = &record.plan;
+    let mut record: VmRecord = serde_json::from_value(plan)?;
+    if !refs.iter().any(|r| r.kind == "VirtualMachine") {
+        if !crate::networks::subnets_ready(worker, &subnet_attachments(&record.plan)).await? {
+            return Ok(());
+        }
+        let links = crate::networks::link_attachments(worker, id).await?;
+        if links != record.links {
+            record.links = links;
+            save_record(worker, id, &record).await?;
+        }
+    }
+    let applied = effective(&record);
+    let plan = &applied;
     let (egress, revision) =
         crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
     record_egress_revision(worker, id, &refs, revision).await?;
@@ -709,12 +774,27 @@ pub async fn run_state(
     id: Uuid,
     running: bool,
 ) -> Result<(), Error> {
-    let (_, refs) = load(worker, id).await?;
+    let (stored, refs) = load(worker, id).await?;
     let vm = find(&refs, "VirtualMachine")?;
     let client = VmClient::new(worker.kube.clone());
     let actual = client.observe(vm).await?.ok_or_else(Error::not_found)?;
     let desired = if running { "RerunOnFailure" } else { "Halted" };
     if actual.data["spec"]["runStrategy"] != desired {
+        if running {
+            // Halted VM: links created or deleted since the last start apply now.
+            let mut record: VmRecord = serde_json::from_value(stored)?;
+            let links = crate::networks::link_attachments(worker, id).await?;
+            if links != record.links {
+                record.links = links;
+                reapply_owned(
+                    worker,
+                    &record.plan.context,
+                    effective(&record).render_vm()?,
+                )
+                .await?;
+                save_record(worker, id, &record).await?;
+            }
+        }
         client.set_running(vm, running).await?;
         return Ok(());
     }

@@ -13,13 +13,16 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+/// gVisor `RuntimeClass` of every Resource task; tasks never run on runc.
+pub const TASK_RUNTIME_CLASS: &str = "labweaver-task";
+pub const RUNSC_LABEL: &str = "labweaver.io/runsc-verified";
+/// CPU and memory only: GPU tasks are refused (gVisor nvproxy fails on the P40),
+/// so no extended resource is ever rendered into a task Pod.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskResources {
     pub cpu: String,
     pub memory: String,
-    #[serde(default)]
-    pub extended: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -64,6 +67,9 @@ pub struct TaskBindings {
     pub build_authorized: bool,
     #[serde(default)]
     pub ca_bundle_config_map: Option<String>,
+    /// Must pin `labweaver.io/runsc-verified=true`; plus node group/egress labels.
+    #[serde(default)]
+    pub node_selector: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskPlan {
@@ -97,6 +103,12 @@ impl TaskPlan {
                 .as_deref()
                 .is_some_and(|name| !kubevirt::dns_label(name))
             || spec.output_paths.len() > 16
+            || self
+                .bindings
+                .node_selector
+                .get(RUNSC_LABEL)
+                .map(String::as_str)
+                != Some("true")
         {
             return Err(CoreError::Invalid(
                 "invalid Task image, command, resources or queue",
@@ -214,11 +226,7 @@ impl TaskPlan {
                 security.clone(),
             )
         };
-        let mut requests =
-            json!({"cpu":self.spec.resources.cpu,"memory":self.spec.resources.memory});
-        for (name, count) in &self.spec.resources.extended {
-            requests[name] = json!(count);
-        }
+        let requests = json!({"cpu":self.spec.resources.cpu,"memory":self.spec.resources.memory});
         let mut containers = vec![
             json!({"name":"task","image":self.spec.image,"command":command,"args":self.spec.argv,"env":env,"workingDir":"/workspace",
             "securityContext":main_security,"resources":{"requests":requests,"limits":requests},"volumeMounts":main_mounts}),
@@ -238,7 +246,9 @@ impl TaskPlan {
             "Job",
             json!({"metadata":metadata,"spec":{"suspend":true,"backoffLimit":0,
             "activeDeadlineSeconds":self.spec.timeout_seconds,"template":{"metadata":{"labels":self.context.labels()},
-            "spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"fsGroup":1000},
+            "spec":{"restartPolicy":"Never","runtimeClassName":TASK_RUNTIME_CLASS,"nodeSelector":self.bindings.node_selector,
+                "automountServiceAccountToken":false,"enableServiceLinks":false,
+                "securityContext":{"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
                 "initContainers":init,"containers":containers,"volumes":volumes}}}}),
         )
     }
@@ -541,33 +551,39 @@ pub fn validate_evaluation_result(result: &Value) -> Result<(), CoreError> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BuildTask {
-    pub buildkit_image: String,
-    pub context_artifacts: Vec<InputArtifact>,
-    pub dockerfile: String,
-    pub target_image: String,
-    pub registry_secret: String,
-    pub timeout_seconds: u32,
-}
-/// Rootless `BuildKit` uses its own daemon in this Job, never a host Docker socket.
-/// Registry Secret is a project-scoped Harbor robot config, mounted only here.
-pub fn render_build(plan: &TaskPlan, build: &BuildTask) -> Result<DynamicObject, CoreError> {
+/// Transfer Secret key holding the `buildkitd.toml` (registry mirror only).
+pub const BUILDKIT_CONFIG_KEY: &str = "buildkitd.toml";
+/// The single output of a build task: the OCI image layout tar.
+pub const BUILD_OUTPUT: &str = "image.tar";
+/// Builds `Containerfile` from the downloaded inputs into an OCI layout tar,
+/// uploaded like any task output. Registry credentials never enter the Pod: the
+/// worker publishes the verified layout to Harbor itself.
+///
+/// S7 on dev (2026-11-14, `labweaver-task` = gVisor): rootful `BuildKit` v0.31.1
+/// refuses `--oci-worker-no-process-sandbox` (`can't enable NoProcessSandbox
+/// without Rootless`); rootful without it fails the snapshot bind mount with
+/// EPERM; the `labweaver-user` + rootless + `user-nested` contingency fails
+/// `newuidmap` (`uid_map` write EPERM). The pinned rootless image as uid 1000
+/// under gVisor with only SETUID/SETGID and `RuntimeDefault` seccomp built a
+/// digest. Build steps share the sandbox with buildkitd, which is this task's
+/// own gVisor sandbox. No `Unconfined` profile is used.
+pub fn render_build(plan: &TaskPlan, buildkit_image: &str) -> Result<DynamicObject, CoreError> {
     if !plan.bindings.build_authorized
         || plan.spec.queue != "build"
         || plan.spec.evaluation.is_some()
-        || !digest_image(&build.buildkit_image)
-        || !relative(&build.dockerfile)
-        || !kubevirt::dns_label(&build.registry_secret)
-        || build.target_image.contains(['\n', '\0', ' '])
-        || !build.target_image.contains('/')
+        || plan.spec.image != buildkit_image
+        || !digest_image(buildkit_image)
+        || plan.spec.output_paths != [BUILD_OUTPUT]
+        || !plan
+            .spec
+            .input_artifacts
+            .iter()
+            .any(|input| input.path == "Containerfile")
     {
-        return Err(CoreError::Invalid("invalid rootless BuildKit Task"));
+        return Err(CoreError::Invalid("invalid BuildKit Task"));
     }
     let mut build_plan = plan.clone();
-    build_plan.spec.image.clone_from(&build.buildkit_image);
     build_plan.spec.argv = vec![
-        "rootlesskit".into(),
         "buildctl-daemonless.sh".into(),
         "build".into(),
         "--frontend".into(),
@@ -577,40 +593,46 @@ pub fn render_build(plan: &TaskPlan, build: &BuildTask) -> Result<DynamicObject,
         "--local".into(),
         "dockerfile=/workspace".into(),
         "--opt".into(),
-        format!("filename={}", build.dockerfile),
+        "filename=Containerfile".into(),
         "--output".into(),
-        format!("type=image,name={},push=true", build.target_image),
-        "--metadata-file".into(),
-        "/workspace/build-metadata.json".into(),
+        format!("type=oci,dest=/workspace/{BUILD_OUTPUT}"),
     ];
     build_plan.spec.env.insert(
         "BUILDKITD_FLAGS".into(),
-        "--oci-worker-no-process-sandbox".into(),
+        format!("--oci-worker-no-process-sandbox --config /etc/lw-buildkit/{BUILDKIT_CONFIG_KEY}"),
     );
-    build_plan
-        .spec
-        .env
-        .insert("DOCKER_CONFIG".into(), "/registry".into());
-    build_plan
-        .spec
-        .input_artifacts
-        .clone_from(&build.context_artifacts);
-    build_plan.spec.output_paths = vec!["build-metadata.json".into()];
-    build_plan.spec.timeout_seconds = build.timeout_seconds;
     let mut job = build_plan.render()?;
-    job.data["spec"]["template"]["spec"]["volumes"].as_array_mut().ok_or(CoreError::Invalid("missing volumes"))?.push(json!({"name":"registry","secret":{"secretName":build.registry_secret,"defaultMode":256}}));
-    let main = &mut job.data["spec"]["template"]["spec"]["containers"][0];
+    let template = &mut job.data["spec"]["template"];
+    // The stage registry mirror admits only Pods carrying this label.
+    template["metadata"]["labels"]["labweaver.io/docker-mode"] = json!("rootless");
+    let spec = &mut template["spec"];
+    spec["volumes"]
+        .as_array_mut()
+        .ok_or(CoreError::Invalid("missing volumes"))?
+        .extend([
+            json!({"name":"buildkit-state","emptyDir":{}}),
+            json!({"name":"buildkit-config","secret":{"secretName":plan.bindings.transfer_secret,"defaultMode":292,
+                "items":[{"key":BUILDKIT_CONFIG_KEY,"path":BUILDKIT_CONFIG_KEY}]}}),
+        ]);
+    let main = &mut spec["containers"][0];
     main["volumeMounts"]
         .as_array_mut()
         .ok_or(CoreError::Invalid("missing mounts"))?
-        .push(json!({"name":"registry","mountPath":"/registry","readOnly":true}));
+        .extend([
+            json!({"name":"buildkit-state","mountPath":"/home/user/.local/share/buildkit"}),
+            json!({"name":"buildkit-config","mountPath":"/etc/lw-buildkit","readOnly":true}),
+        ]);
+    // rootlesskit maps the uid range through setuid newuidmap inside gVisor.
     main["securityContext"]["allowPrivilegeEscalation"] = json!(true);
-    main["securityContext"]["capabilities"]["add"] = json!(["SETUID", "SETGID"]);
-    // Rootlesskit requires unprivileged user namespaces; no privileged Pod or
-    // host mounts. This explicit seccomp exception belongs to the build profile.
-    main["securityContext"]["seccompProfile"] = json!({"type":"Unconfined"});
-    main["securityContext"]["appArmorProfile"] = json!({"type":"Unconfined"});
+    main["securityContext"]["capabilities"] = json!({"drop":["ALL"],"add":["SETUID","SETGID"]});
     Ok(job)
+}
+/// Registry mirror for `FROM docker.io/...`; no credentials.
+#[must_use]
+pub fn buildkit_config(docker_mirror: &str) -> String {
+    format!(
+        "[registry.\"docker.io\"]\n  mirrors = [\"{docker_mirror}\"]\n[registry.\"{docker_mirror}\"]\n  http = true\n"
+    )
 }
 pub fn build_digest(metadata: &Value) -> Result<&str, CoreError> {
     metadata
@@ -644,7 +666,6 @@ mod tests {
                 resources: TaskResources {
                     cpu: "1".into(),
                     memory: "1Gi".into(),
-                    extended: BTreeMap::new(),
                 },
                 timeout_seconds: 60,
                 input_artifacts: vec![],
@@ -658,8 +679,86 @@ mod tests {
                 experiment_authorized: false,
                 build_authorized: false,
                 ca_bundle_config_map: None,
+                node_selector: BTreeMap::from([(RUNSC_LABEL.into(), "true".into())]),
             },
         }
+    }
+    fn no_unconfined(value: &Value) -> bool {
+        !value.to_string().contains("Unconfined")
+    }
+    #[test]
+    fn task_job_is_gvisor_queued_and_credential_free() -> Result<(), CoreError> {
+        let job = plan().render()?;
+        let pod = &job.data["spec"]["template"]["spec"];
+        assert_eq!(pod["runtimeClassName"], TASK_RUNTIME_CLASS);
+        assert_eq!(pod["nodeSelector"][RUNSC_LABEL], "true");
+        assert_eq!(pod["automountServiceAccountToken"], false);
+        assert!(no_unconfined(&job.data));
+        let text = job.data.to_string();
+        assert!(!text.contains("nvidia.com/"));
+        // Only the transfer Secret (presigned URLs) is mounted; no registry or S3 credentials.
+        for volume in pod["volumes"].as_array().into_iter().flatten() {
+            if let Some(secret) = volume["secret"]["secretName"].as_str() {
+                assert_eq!(secret, "task-transfer");
+            }
+        }
+        assert!(
+            !text.contains("AWS_")
+                && !text.contains("DOCKER_CONFIG")
+                && !text.contains("/registry")
+        );
+        let mut unpinned = plan();
+        unpinned.bindings.node_selector.clear();
+        assert!(unpinned.render().is_err());
+        Ok(())
+    }
+    #[test]
+    fn build_job_runs_rootless_buildkit_in_gvisor() -> Result<(), CoreError> {
+        let mut plan = plan();
+        let buildkit = format!("buildkit@sha256:{}", "3".repeat(64));
+        plan.spec.image.clone_from(&buildkit);
+        plan.spec.queue = "build".into();
+        plan.spec.output_paths = vec![BUILD_OUTPUT.into()];
+        plan.spec.input_artifacts = vec![InputArtifact {
+            artifact_id: Uuid::now_v7(),
+            path: "Containerfile".into(),
+            size: 10,
+            sha256: "a".repeat(64),
+        }];
+        assert!(
+            render_build(&plan, &buildkit).is_err(),
+            "requires build authorization"
+        );
+        plan.bindings.build_authorized = true;
+        let job = render_build(&plan, &buildkit)?;
+        let pod = &job.data["spec"]["template"]["spec"];
+        assert_eq!(pod["runtimeClassName"], TASK_RUNTIME_CLASS);
+        assert!(no_unconfined(&job.data));
+        let main = &pod["containers"][0];
+        assert_eq!(main["securityContext"]["runAsUser"], 1000);
+        assert_eq!(
+            main["securityContext"]["capabilities"],
+            json!({"drop":["ALL"],"add":["SETUID","SETGID"]})
+        );
+        assert!(
+            main.get("securityContext")
+                .and_then(|s| s.get("privileged"))
+                .is_none()
+        );
+        assert!(
+            main["env"]
+                .to_string()
+                .contains("--oci-worker-no-process-sandbox")
+        );
+        assert_eq!(
+            job.metadata
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get("kueue.x-k8s.io/queue-name"))
+                .map(String::as_str),
+            Some("tasks")
+        );
+        Ok(())
     }
     #[test]
     fn kueue_job_suspends_and_observes_admission() -> Result<(), CoreError> {

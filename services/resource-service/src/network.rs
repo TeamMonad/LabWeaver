@@ -179,6 +179,8 @@ pub fn project_objects(
             json!({"metadata":{"name":"default-deny","namespace":name,"labels":labels},
             "spec":{"podSelector":{},"policyTypes":["Ingress","Egress"],"ingress":[],"egress":[]}}),
         )?,
+        // Kueue queue for this project's task Jobs (ClusterQueue lw-<stage>-tasks).
+        project_local_queue(stage, project_id)?,
     ])
 }
 

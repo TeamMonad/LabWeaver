@@ -127,6 +127,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
             get(crate::console::tunnel_stream),
         )
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
+        .route("/api/v1/resources/{id}/logs", get(crate::tasks::logs))
         .route(
             "/api/v1/egress-policies",
             get(crate::egress::list_summaries),
@@ -170,6 +171,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
             axum::routing::patch(crate::nodes::admin_update),
         )
         .route("/api/v1/node-groups", get(crate::nodes::groups))
+        .route("/api/v1/admin/queues", get(crate::queues::admin_list))
+        .route(
+            "/api/v1/admin/queues/{nodeGroup}",
+            axum::routing::put(crate::queues::admin_put),
+        )
         .route(
             "/api/v1/admin/project-limits/{projectId}",
             get(crate::limits::admin_get).put(crate::limits::admin_put),
@@ -369,6 +375,8 @@ async fn create(
         ResourceKind::Container,
         ResourceKind::Volume,
         ResourceKind::Vm,
+        ResourceKind::Task,
+        ResourceKind::Network,
     ]
     .contains(&body.kind)
     {
@@ -397,6 +405,12 @@ async fn create(
     let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
         let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
+        (plan, None, storage)
+    } else if body.kind == ResourceKind::Network {
+        let (plan, storage) = crate::networks::authorize_create(&s, id, &body).await?;
+        (plan, None, storage)
+    } else if body.kind == ResourceKind::Task {
+        let (plan, storage) = crate::tasks::authorize_create(&s, id, &body).await?;
         (plan, None, storage)
     } else if body.kind == ResourceKind::Container {
         let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
@@ -490,6 +504,25 @@ async fn create(
                 read_only: mount.read_only,
             });
         }
+        let mut interfaces = Vec::new();
+        let mut interface_names = std::collections::BTreeSet::new();
+        let mut interface_networks = std::collections::BTreeSet::new();
+        for interface in &spec.interfaces {
+            if !crate::networks::valid_interface_name(&interface.name)
+                || !interface_names.insert(interface.name.clone())
+                || !interface_networks.insert(interface.network_id)
+            {
+                return Err(Error::invalid(
+                    "Interfaces need unique lowercase names (at most 15 characters, not eth0) and distinct subnets",
+                ));
+            }
+            crate::attached_network::subnet_attachment(&s, &body, interface.network_id).await?;
+            interfaces.push(crate::attached_network::Attachment {
+                network_id: interface.network_id,
+                interface: interface.name.clone(),
+                address: None,
+            });
+        }
         let owner = container::ResourceOwner {
             project_id: body.project_id,
             owner_service: body.owner.owner_service,
@@ -508,6 +541,8 @@ async fn create(
             max_expires_at: expiry.get(),
             mounts,
             env_revision: 0,
+            interfaces,
+            network_annotations: std::collections::BTreeMap::new(),
         };
         container::validate_user_spec(&plan.spec)?;
         let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});
@@ -602,10 +637,28 @@ async fn change(
         &body,
         r.owner.owner_id,
     )?;
+    if r.kind == ResourceKind::Network && action == "delete" {
+        let users = crate::networks::in_use(&s.store.pool, id).await?;
+        if !users.is_empty() {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "network_in_use",
+                format!(
+                    "Stop or delete the attached resources first: {}",
+                    users
+                        .iter()
+                        .map(Uuid::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
     let allowed = match r.kind {
         ResourceKind::Container => true,
         ResourceKind::Vm => ["delete", "start", "stop"].contains(&action),
-        ResourceKind::Volume | ResourceKind::Task | ResourceKind::Network => action == "delete",
+        ResourceKind::Task => ["delete", "stop"].contains(&action),
+        ResourceKind::Volume | ResourceKind::Network => action == "delete",
     };
     if !allowed {
         return Err(Error::new(
