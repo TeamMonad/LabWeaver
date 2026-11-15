@@ -39,6 +39,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'sandbox-sessions': () => import('@/views/sandbox/SandboxListView.vue'),
   'resources-vms': () => import('@/views/resources/VmListView.vue'),
   'resources-tasks': () => import('@/views/resources/TaskListView.vue'),
+  'resources-networks': () => import('@/views/resources/NetworkView.vue'),
   'supervisor-sandboxes': () => import('@/views/supervisor/SandboxAdminView.vue'),
   'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
   'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
