@@ -28,6 +28,7 @@ export type NavigationItemId =
   | 'supervisor-network'
   | 'supervisor-usage'
   | 'supervisor-vms'
+  | 'supervisor-queues'
 
 export interface NavigationItem {
   id: NavigationItemId
@@ -104,6 +105,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'supervisor-network', label: '网络', description: '维护命名出网策略', path: '/supervisor/network', icon: 'lan', keywords: ['egress', 'network', '出网', '策略', 'allowlist', '网络'] },
       { id: 'supervisor-usage', label: '用量', description: '按应用、项目、用户或规格统计 Sandbox 用量并导出 CSV', path: '/supervisor/usage', icon: 'monitoring', keywords: ['usage', '用量', 'csv', '统计', '报表'] },
       { id: 'supervisor-vms', label: '虚拟机', description: '全平台 VM：状态、节点、GPU、项目；停止、删除、打开控制台', path: '/supervisor/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'kubevirt', '控制台'] },
+      { id: 'supervisor-queues', label: '队列', description: '按节点分组设置任务队列配额，查看排队原因并取消任务', path: '/supervisor/queues', icon: 'pending_actions', keywords: ['queue', '队列', 'kueue', '配额', '任务', 'task'] },
     ],
   },
 ]
