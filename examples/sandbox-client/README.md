@@ -38,7 +38,7 @@ lw vm list --project PROJECT_UUID
 lw vm create --project PROJECT_UUID --image VM_IMAGE_UUID --cpu 2 --memory 4Gi --disk 20 --ssh-key-file ~/.ssh/id_ed25519.pub --start --wait
 lw vm start|stop|get|delete RESOURCE_UUID [--wait]
 lw vm ssh RESOURCE_UUID -- uname -a
-lw task create --project PROJECT_UUID --image IMAGE_UUID --cpu 1 --memory 2Gi --timeout 600 --output-path /workspace/out -- python3 train.py
+lw task create --project PROJECT_UUID --image IMAGE_UUID --cpu 1 --memory 2Gi --timeout 600 --output-path out/model.pt -- python3 train.py
 lw task get RESOURCE_UUID
 lw task logs RESOURCE_UUID --tail 200
 lw task cancel RESOURCE_UUID --wait
@@ -49,6 +49,8 @@ lw logout
 Use `--idempotency-key KEY` to retain the same mutation key across process retries. Create generates an external session ID if omitted; explicitly retain `--external-session` when wanting reuse across commands. `--wait` observes the persisted operation; it does not cancel on client disconnect. `--wait-timeout SECONDS` bounds CLI observation (default create/delete600, execution3700). The HTTP create/execute observation is at most60 seconds per request; create retains its 202 acceptance semantics. Non-success execution states remain JSON facts, not fabricated shell success; scripts must inspect `state` and `exitCode`.
 
 `--env NAME=VALUE` and `--secret-env NAME=@FILE` repeat. Plain `env` values are returned by reads; secret values are read only from files (a single trailing newline is stripped), never accepted on the command line, and never returned — reads show `secretEnvNames`. `vm create`/`task create` need `--project`; `--cluster` defaults to the only visible cluster. `--spec FILE` sends a full native `VmResourceSpec`/`TaskResourceSpec` instead of the flag-built one. VM flags: `--image --cpu --memory --disk --firmware bios|uefi --ssh-key-file F (repeat) --interface NAME=NETWORK_UUID (repeat) --gpu-passthrough --node-group --egress --start`. Task flags: `--image --cpu --memory --gpu exclusive|time_slice [--gpu-count N] --timeout --env --input ARTIFACT_UUID=PATH (repeat) --output-path P (repeat) --node-group --egress (default offline) --class batch|build`, then `-- ARGV`. `task logs` prints text/plain verbatim; `task cancel` is Resource stop. GPU tasks currently return 409 `capability_unavailable` (gVisor, no runc fallback).
+
+`--output-path` names a regular file relative to `/workspace` (no leading `/`, no `.`/`..`, at most 96 bytes, up to 16 paths); each becomes a task artifact when the task finishes. Task artifacts are listed with `GET /api/v1/resources/{id}/artifacts` and downloaded with `lw artifacts download`. A finished task resource is removed with the generic `DELETE /api/v1/resources/{id}` (for example `lw vm delete TASK_UUID`).
 
 `./scripts/csv-two-rounds.sh` is the executable CSV scenario (requires installed `lw`, jq and sha256sum). Set `LABWEAVER_PROJECT_ID` for an interactive user; consumer callers use Supervisor's mapped project. It uploads the four specified CSV rows, computes A=6/B=3, publishes a real PNG/CSV/Markdown, then reads the same CSV without reuploading and computes Jan=2/Feb=7 plus an archive. It checks execution state and downloaded artifact SHA-256. The EXIT trap explicitly deletes and waits for cleanup. This script is not a substitute for the native pi/real-model MCP test.
 
