@@ -62,3 +62,7 @@ path = "tests/billing_postgres.rs"
 [[test]]
 name = "network_clusters"
 path = "tests/network_clusters.rs"
+
+[[test]]
+name = "cluster_network"
+path = "tests/cluster_network.rs"

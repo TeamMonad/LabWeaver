@@ -1,0 +1,108 @@
+//! Dedicated `network` cluster suite: Kube-OVN subnets, Multus container
+//! interfaces, point-to-point links and their delete fences on the deployed stage.
+mod common;
+use common::{Cluster, IPV4_OF, PING3, TestResult};
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
+
+const READY: Duration = Duration::from_mins(6);
+
+async fn address(c: &Cluster, id: Uuid, interface: &str, prefix: &str) -> TestResult<String> {
+    let (code, stdout) = c
+        .exec(id, &["/usr/bin/python3", "-c", IPV4_OF, interface])
+        .await?;
+    let address = stdout.trim().to_owned();
+    assert_eq!(code, 0, "{interface} address lookup failed: {stdout}");
+    assert!(
+        address.starts_with(prefix),
+        "{interface} address {address} is not in {prefix}"
+    );
+    Ok(address)
+}
+
+async fn ping(c: &Cluster, from: Uuid, to: &str) -> TestResult {
+    let (code, stdout) = c
+        .exec(from, &["/usr/bin/python3", "-c", PING3, to])
+        .await?;
+    assert_eq!(code, 0, "ping {to} failed: {stdout}");
+    Ok(())
+}
+
+fn code(body: &Value) -> &str {
+    body["diagnosticCode"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn subnets_interfaces_links_and_delete_fences() -> TestResult {
+    common::run("network", |c| async move {
+        let subnet = c
+            .create("network", json!({"subnet":{"cidr":"192.168.100.0/24"}}))
+            .await?;
+        c.wait_status(subnet, "ready", READY).await?;
+        let (status, body) = c
+            .try_create("network", json!({"subnet":{"cidr":"192.168.100.128/25"}}))
+            .await?;
+        assert_eq!(status, 409, "overlapping subnet: {body}");
+        let (status, body) = c
+            .try_create("network", json!({"subnet":{"cidr":"10.200.0.0/24"}}))
+            .await?;
+        assert_eq!(status, 400, "cluster-overlapping subnet: {body}");
+
+        let image = c.image("container", Some("ubuntu-24.04")).await?;
+        let interfaces = json!([{"name":"net1","networkId":subnet}]);
+        let a = c
+            .create("container", Cluster::container_spec(image, &interfaces, None, None))
+            .await?;
+        let b = c
+            .create("container", Cluster::container_spec(image, &interfaces, None, None))
+            .await?;
+        c.wait_status(a, "ready", READY).await?;
+        c.wait_status(b, "ready", READY).await?;
+        address(&c, a, "net1", "192.168.100.").await?;
+        let b_net1 = address(&c, b, "net1", "192.168.100.").await?;
+        ping(&c, a, &b_net1).await?;
+
+        let (status, body) = c.try_delete(subnet).await?;
+        assert_eq!(status, 409, "subnet delete while attached: {body}");
+        assert_eq!(code(&body), "network_in_use", "{body}");
+
+        let link = c
+            .create(
+                "network",
+                json!({"link":{"endpoints":[{"resourceId":a,"interfaceName":"p2p0"},{"resourceId":b,"interfaceName":"p2p0"}]}}),
+            )
+            .await?;
+        c.wait_status(link, "ready", READY).await?;
+        for id in [a, b] {
+            c.action(id, "stop").await?;
+        }
+        for id in [a, b] {
+            c.wait_status(id, "stopped", READY).await?;
+        }
+        for id in [a, b] {
+            c.action(id, "start").await?;
+        }
+        for id in [a, b] {
+            c.wait_status(id, "ready", READY).await?;
+        }
+        address(&c, a, "p2p0", "192.168.252.").await?;
+        let b_p2p = address(&c, b, "p2p0", "192.168.252.").await?;
+        ping(&c, a, &b_p2p).await?;
+
+        let (status, body) = c.try_delete(link).await?;
+        assert_eq!(status, 409, "link delete while endpoints run: {body}");
+        for id in [a, b] {
+            c.action(id, "stop").await?;
+        }
+        for id in [a, b] {
+            c.wait_status(id, "stopped", READY).await?;
+        }
+        c.delete_and_wait(link).await?;
+        c.delete_and_wait(a).await?;
+        c.delete_and_wait(b).await?;
+        c.delete_and_wait(subnet).await?;
+        Ok(())
+    })
+    .await
+}
