@@ -1,5 +1,7 @@
 stage: dev
-portalHostname: dev.labweaver.2018wzh.top
+# portalHostname, minio.publicHostname and identity.hostname come only from the
+# deployment-site file (cluster_site.py); rendering fails when an enabled part lacks them.
+portalHostname: ""
 postgres:
   enabled: true
   instances: 1
@@ -12,12 +14,12 @@ minio:
   image: ""
   storageClass: nfs-rwx
   size: 100Gi
-  publicHostname: s3.dev.labweaver.2018wzh.top
+  publicHostname: ""
   publicProxyImage: ""
 identity:
   enabled: false
   image: ""
-  hostname: keycloak.labweaver.2018wzh.top
+  hostname: ""
 registry:
   enabled: false
   # Harbor is installed by 95-harbor.yml from the checksum-verified upstream chart.

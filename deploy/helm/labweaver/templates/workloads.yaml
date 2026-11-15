@@ -1,7 +1,8 @@
 {{- range $name, $service := .Values.services }}
 {{- $image := index $.Values.images ($service.image | default $name) | default "" }}
 {{- if and $image (or (not $service.full) (eq $.Values.features "full")) }}
-{{- if not (regexMatch "^harbor\\.labweaver\\.2018wzh\\.top/labweaver/[a-z-]+@sha256:[0-9a-f]{64}$" $image) }}{{ fail "business images must be Harbor digest references" }}{{ end }}
+{{- $registry := required "registryHost is required (deployment-site file)" $.Values.registryHost }}
+{{- if not (regexMatch (printf "^%s/labweaver/[a-z-]+@sha256:[0-9a-f]{64}$" (regexQuoteMeta $registry)) $image) }}{{ fail "business images must be Harbor digest references" }}{{ end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -60,7 +61,7 @@ spec:
           env:
             - {name: LABWEAVER_STAGE, value: {{ $.Values.stage | quote }}}
             - {name: LABWEAVER_BIND_ADDR, value: {{ printf "0.0.0.0:%v" $service.port | quote }}}
-            - {name: LABWEAVER_OIDC_ISSUER, value: {{ $.Values.issuer | quote }}}
+            - {name: LABWEAVER_OIDC_ISSUER, value: {{ required "issuer is required (deployment-site file)" $.Values.issuer | quote }}}
             - {name: LABWEAVER_SERVICE_OIDC_ISSUER, value: {{ $.Values.issuer | quote }}}
             - {name: LABWEAVER_SERVER_CERT_PATH, value: /run/tls/tls.crt}
             - {name: LABWEAVER_SERVER_KEY_PATH, value: /run/tls/tls.key}

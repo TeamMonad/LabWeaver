@@ -3,6 +3,6 @@ kind: TLSRoute
 metadata: {name: portal}
 spec:
   parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: "portal-{{ .Values.stage }}"}]
-  hostnames: [{{ .Values.portalHostname | quote }}]
+  hostnames: [{{ required "portalHostname is required (deployment-site file)" .Values.portalHostname | quote }}]
   rules:
     - backendRefs: [{name: access-gateway, port: 8443}]
