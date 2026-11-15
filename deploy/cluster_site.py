@@ -1,0 +1,265 @@
+"""Deployment-site facts: the single source of hostnames, addresses and node roles.
+
+Read from the protected, non-secret `$LABWEAVER_BOOTSTRAP_VARS` file: its `site:` section
+plus the existing top-level `gatewayVip` and `nodes` lists (documented in
+deploy/site.example.yaml and docs/deployment/cluster-v3.md). No code default embeds a site.
+
+CLI (used by `cargo xtask cluster`):
+  python3 -I deploy/cluster_site.py validate --config <file>
+  python3 -I deploy/cluster_site.py export --stage <dev|test|prod> --config <file>
+"""
+import argparse
+import copy
+import ipaddress
+import json
+from pathlib import Path
+import re
+import sys
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+STAGES = ('dev', 'test', 'prod')
+ROLES = ('control-plane', 'worker', 'gpu', 'vfio-gpu', 'data-disk', 'attached-network-central')
+HOSTNAME = re.compile(r'^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
+NODE_NAME = re.compile(r'^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$')
+PCI_ADDRESS = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$')
+UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+
+class SiteError(ValueError):
+    pass
+
+
+def _value(data, path):
+    for key in path.split('.'):
+        if not isinstance(data, dict) or data.get(key) in (None, '', [], {}):
+            return None
+        data = data[key]
+    return data
+
+
+def _ip(value):
+    try:
+        ipaddress.ip_address(str(value))
+        return True
+    except ValueError:
+        return False
+
+
+def validate(config):
+    """Raise one SiteError naming every missing or invalid key."""
+    missing, invalid = [], []
+    hostnames = ['site.registry', 'site.keycloak', 'site.dnsZone']
+    hostnames += ['site.stages.%s.%s' % (stage, key) for stage in STAGES for key in ('portal', 's3', 'runtimeBase')]
+    for path in hostnames + ['site.publicAddress', 'site.nodeCidrs', 'site.egressProbeUrl', 'gatewayVip', 'nodes']:
+        if _value(config, path) is None:
+            missing.append(path)
+    for path in hostnames:
+        value = _value(config, path)
+        if value is not None and not (isinstance(value, str) and HOSTNAME.match(value)):
+            invalid.append(path + ' (lowercase DNS hostname)')
+    for path in ('site.publicAddress', 'gatewayVip'):
+        value = _value(config, path)
+        if value is not None and not _ip(value):
+            invalid.append(path + ' (IP address)')
+    cidrs = _value(config, 'site.nodeCidrs')
+    if cidrs is not None:
+        try:
+            if not isinstance(cidrs, list):
+                raise ValueError
+            for cidr in cidrs:
+                ipaddress.ip_network(str(cidr))
+        except ValueError:
+            invalid.append('site.nodeCidrs (list of CIDRs)')
+    probe = _value(config, 'site.egressProbeUrl')
+    if probe is not None and not str(probe).startswith('https://'):
+        invalid.append('site.egressProbeUrl (https URL)')
+    proxy = _value(config, 'site.egressProxy')
+    if proxy is not None:
+        if not isinstance(proxy, dict) or not _ip(proxy.get('host')) or not isinstance(proxy.get('port'), int) or not 0 < proxy['port'] < 65536:
+            invalid.append('site.egressProxy ({host: IP, port: 1-65535})')
+    nodes = config.get('nodes') if isinstance(config, dict) else None
+    if isinstance(nodes, list):
+        for index, node in enumerate(nodes):
+            prefix = 'nodes[%d].' % index
+            for key in ('name', 'address', 'user', 'criEndpoint', 'roles'):
+                if _value(node, key) is None:
+                    missing.append(prefix + key)
+            if not isinstance(node, dict):
+                continue
+            if node.get('name') and not NODE_NAME.match(str(node['name'])):
+                invalid.append(prefix + 'name (Kubernetes node name)')
+            if node.get('address') and not _ip(node['address']):
+                invalid.append(prefix + 'address (IP address)')
+            if node.get('criEndpoint') and not re.search(r'/(crio|containerd)\.sock$', str(node['criEndpoint'])):
+                invalid.append(prefix + 'criEndpoint (crio.sock or containerd.sock)')
+            roles = node.get('roles') or []
+            if not isinstance(roles, list) or any(role not in ROLES for role in roles):
+                invalid.append(prefix + 'roles (subset of ' + ', '.join(ROLES) + ')')
+                continue
+            if 'data-disk' in roles and not UUID.match(str(node.get('dataDiskUuid', ''))):
+                (missing if 'dataDiskUuid' not in node else invalid).append(prefix + 'dataDiskUuid')
+            if 'vfio-gpu' in roles:
+                vfio = node.get('vfio') if isinstance(node.get('vfio'), dict) else {}
+                if not PCI_ADDRESS.match(str(vfio.get('pciAddress', ''))):
+                    (missing if 'pciAddress' not in vfio else invalid).append(prefix + 'vfio.pciAddress')
+                if not isinstance(vfio.get('iommuGroup'), int):
+                    (missing if 'iommuGroup' not in vfio else invalid).append(prefix + 'vfio.iommuGroup')
+            if {'attached-network-central', 'gpu', 'vfio-gpu', 'data-disk'} & set(roles) and 'worker' not in roles:
+                invalid.append(prefix + 'roles (gpu/vfio-gpu/data-disk/attached-network-central require worker)')
+        roles = [role for node in nodes if isinstance(node, dict) and isinstance(node.get('roles'), list) for role in node['roles']]
+        for role, low, high in (('control-plane', 1, 1), ('worker', 1, None), ('data-disk', 1, 1), ('attached-network-central', 1, 1), ('vfio-gpu', 0, 1)):
+            count = roles.count(role)
+            if count < low or (high is not None and count > high):
+                invalid.append('nodes (%s role on %s node%s)' % (role, low if low == high else ('at least %d' % low if high is None else 'at most %d' % high), '' if high == 1 else 's'))
+        for key in ('name', 'address'):
+            values = [node.get(key) for node in nodes if isinstance(node, dict) and node.get(key)]
+            if len(values) != len(set(values)):
+                invalid.append('nodes (duplicate %s)' % key)
+    elif nodes is not None:
+        invalid.append('nodes (list)')
+    if missing or invalid:
+        raise SiteError('deployment-site file is incomplete: ' + '; '.join(
+            (['missing: ' + ', '.join(missing)] if missing else []) + (['invalid: ' + ', '.join(invalid)] if invalid else [])))
+
+
+class Site:
+    def __init__(self, config):
+        validate(config)
+        site = config['site']
+        self._site = site
+        self.dns_zone = site['dnsZone']
+        self.public_address = site['publicAddress']
+        self.registry = site['registry']
+        self.keycloak = site['keycloak']
+        self.identity_url = 'https://' + self.keycloak
+        self.node_cidrs = [str(cidr) for cidr in site['nodeCidrs']]
+        self.egress_probe_url = site['egressProbeUrl']
+        proxy = site.get('egressProxy')
+        self.egress_proxy = (proxy['host'], proxy['port']) if proxy else None
+        self.gateway_vip = config['gatewayVip']
+        self.nodes = config['nodes']
+
+    def portal(self, stage):
+        return self._site['stages'][stage]['portal']
+
+    def portal_url(self, stage):
+        return 'https://' + self.portal(stage)
+
+    def s3(self, stage):
+        return self._site['stages'][stage]['s3']
+
+    def runtime_base(self, stage):
+        return self._site['stages'][stage]['runtimeBase']
+
+    def issuer(self, stage):
+        return self.identity_url + '/realms/lw-' + stage
+
+    def keycloak_admin_base(self, stage):
+        return self.identity_url + '/admin/realms/lw-' + stage + '/'
+
+    def role(self, name):
+        return [node for node in self.nodes if name in node['roles']]
+
+    @property
+    def workers(self):
+        return self.role('worker')
+
+    @property
+    def local_node(self):
+        """The control-plane node; bootstrap runs there, so its commands run without SSH."""
+        return self.role('control-plane')[0]
+
+    @property
+    def data_disk_node(self):
+        return self.role('data-disk')[0]
+
+    @property
+    def vfio_node(self):
+        nodes = self.role('vfio-gpu')
+        return nodes[0] if nodes else None
+
+    @property
+    def attached_central(self):
+        return self.role('attached-network-central')[0]
+
+    def node(self, address):
+        for node in self.nodes:
+            if node['address'] == address:
+                return node
+        raise SiteError('node ' + str(address) + ' is not in the deployment-site nodes: ' + ', '.join(n['address'] for n in self.nodes))
+
+    @staticmethod
+    def cri_service(node):
+        return 'crio' if node['criEndpoint'].endswith('/crio.sock') else 'containerd'
+
+    @staticmethod
+    def is_local(node):
+        return 'control-plane' in node['roles']
+
+    def chart_values(self, stage):
+        """Helm values for both charts; profiles hold only non-site settings."""
+        return {'portalHostname': self.portal(stage), 'runtimeBaseHostname': self.runtime_base(stage),
+                'issuer': self.issuer(stage), 'registryHost': self.registry, 'minio': {'publicHostname': self.s3(stage)}}
+
+    def stage_values(self, profile, stage):
+        values = copy.deepcopy(profile)
+        for key, value in self.chart_values(stage).items():
+            if isinstance(value, dict):
+                values.setdefault(key, {}).update(value)
+            else:
+                values[key] = value
+        return values
+
+    def identity_values(self, values):
+        values = copy.deepcopy(values)
+        values.setdefault('identity', {})['hostname'] = self.keycloak
+        return values
+
+    def public_hostnames(self):
+        """Every public A record the shared ingress owns (DNS-01 + Gateway)."""
+        return [*(self.portal(stage) for stage in STAGES), self.registry, self.keycloak,
+                *(self.runtime_base(stage) for stage in STAGES), *('*.' + self.runtime_base(stage) for stage in STAGES)]
+
+    def gateway_hosts(self):
+        """Ordered TLS-passthrough listener name -> hostname for the shared Gateway."""
+        hosts = {'portal-' + stage: self.portal(stage) for stage in STAGES}
+        hosts.update({'runtime-' + stage: '*.' + self.runtime_base(stage) for stage in STAGES})
+        hosts.update({'runtime-base-' + stage: self.runtime_base(stage) for stage in STAGES})
+        hosts.update({'harbor-tls': self.registry, 'keycloak-tls': self.keycloak})
+        return hosts
+
+    def export(self, stage):
+        return {'registry': self.registry, 'portalUrl': self.portal_url(stage), 'issuer': self.issuer(stage), 'chartValues': self.chart_values(stage)}
+
+
+def load_file(path):
+    """Load the protected site file (absolute, regular, 0600, outside the repository)."""
+    path = Path(path)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+        raise SiteError('deployment-site file must be an absolute regular 0600 file')
+    if path.resolve().is_relative_to(ROOT):
+        raise SiteError('deployment-site file must be outside the repository')
+    return Site(yaml.safe_load(path.read_text()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=('validate', 'export'))
+    parser.add_argument('--config', required=True)
+    parser.add_argument('--stage', choices=STAGES)
+    args = parser.parse_args()
+    try:
+        site = load_file(args.config)
+    except SiteError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(2)
+    if args.command == 'export':
+        if not args.stage:
+            parser.error('export requires --stage')
+        print(json.dumps(site.export(args.stage)))
+
+
+if __name__ == '__main__':
+    main()

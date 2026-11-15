@@ -1,0 +1,46 @@
+# Deployment-site file example: copy outside Git as a 0600 file and point
+# LABWEAVER_BOOTSTRAP_VARS at it. Non-secret: every credential is a path to a protected file.
+# All values below are placeholders (example.edu, RFC 5737 addresses, neutral node names).
+# Validate: python3 -I deploy/cluster_site.py validate --config "$LABWEAVER_BOOTSTRAP_VARS"
+privateDir: /srv/labweaver-inputs/v3                 # protected 0700 directory outside the repository
+cleanupReceipt: /srv/labweaver-inputs/v3-cleanup-receipt.json
+cloudflareTokenFile: /srv/labweaver-inputs/cloudflare.env
+acmeEmail: ops@example.edu
+labweaver_node_admin_stage: dev                       # optional; default dev
+gatewayVip: 198.51.100.140                            # MetalLB address of the shared public Gateway
+
+site:
+  dnsZone: example.edu                                # Cloudflare zone holding every public name below
+  publicAddress: 203.0.113.10                         # A-record target: the public-entry (haproxy) node address
+  registry: harbor.labweaver.example.edu              # Harbor; image references are <registry>/labweaver/<name>@sha256:...
+  keycloak: keycloak.labweaver.example.edu            # issuer is derived: https://<keycloak>/realms/lw-<stage>
+  stages:
+    dev:  {portal: dev.labweaver.example.edu,    s3: s3.dev.labweaver.example.edu,  runtimeBase: dev.runtime.labweaver.example.edu}
+    test: {portal: test.labweaver.example.edu,   s3: s3.test.labweaver.example.edu, runtimeBase: test.runtime.labweaver.example.edu}
+    prod: {portal: portal.labweaver.example.edu, s3: s3.labweaver.example.edu,      runtimeBase: runtime.labweaver.example.edu}
+  nodeCidrs: [203.0.113.0/24]                         # node LAN; protected from attached networks and sandbox egress
+  egressProbeUrl: https://pypi.org/simple/pip/        # proxy-free probe deciding labweaver.io/egress-direct
+  egressProxy: {host: 192.0.2.95, port: 3128}         # optional upstream HTTP proxy for docker-mirror; omit for direct 443 egress
+
+# Every Kubernetes node. Roles: control-plane (exactly one; bootstrap runs there without SSH),
+# worker, gpu (host-driver GPU), vfio-gpu (at most one; V100 passthrough), data-disk (exactly
+# one worker; NFS server for lw-nfs-data), attached-network-central (exactly one worker; Kube-OVN
+# central placement and attached-network canary). The data-disk exports list follows this order.
+nodes:
+  - name: node-a
+    address: 203.0.113.10
+    user: labweaver
+    criEndpoint: unix:///var/run/crio/crio.sock
+    roles: [control-plane]
+  - name: node-b
+    address: 203.0.113.11
+    user: labweaver
+    criEndpoint: unix:///run/containerd/containerd.sock
+    roles: [worker, vfio-gpu, attached-network-central]
+    vfio: {pciAddress: '0000:3b:00.0', iommuGroup: 10}
+  - name: node-c
+    address: 203.0.113.12
+    user: labweaver
+    criEndpoint: unix:///run/containerd/containerd.sock
+    roles: [worker, gpu, data-disk]
+    dataDiskUuid: 00000000-0000-4000-8000-000000000000
