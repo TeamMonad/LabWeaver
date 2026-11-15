@@ -81,7 +81,7 @@ describe('NetworkAdminView', () => {
 
   it('shows affected resources before a PATCH with If-Match and maps cidr_excluded to its row', async () => {
     listEgressPolicies.mockResolvedValue({ data: { items: [allowlist] }, error: undefined })
-    updateEgressPolicy.mockResolvedValue({ data: undefined, error: problem(422, 'cidr_excluded', '49.52.27.0/24 overlaps a platform-excluded range') })
+    updateEgressPolicy.mockResolvedValue({ data: undefined, error: problem(422, 'cidr_excluded', '203.0.113.0/24 overlaps a platform-excluded range') })
     const wrapper = mount(NetworkAdminView, { attachTo: document.body })
     await flushPromises()
     await wrapper.findAll('button').find((button) => button.text() === '修改')?.trigger('click')
@@ -91,7 +91,7 @@ describe('NetworkAdminView', () => {
     const view = wrapper.vm as unknown as { form: { rules: { kind: string }[] } }
     view.form.rules[1].kind = 'cidr'
     await flushPromises()
-    await wrapper.get('[data-testid="rule-1-value"]').setValue('49.52.27.0/24')
+    await wrapper.get('[data-testid="rule-1-value"]').setValue('203.0.113.0/24')
     await wrapper.get('[data-testid="rule-1-ports"]').setValue('22')
     await wrapper.get('[data-testid="policy-submit"]').trigger('click')
     await flushPromises()
@@ -104,7 +104,7 @@ describe('NetworkAdminView', () => {
     expect(updateEgressPolicy).toHaveBeenCalledWith({
       path: { name: 'pypi-only' },
       headers: { 'If-Match': '"3"' },
-      body: { rules: [{ fqdn: 'pypi.org', ports: [443] }, { cidr: '49.52.27.0/24', ports: [22] }] },
+      body: { rules: [{ fqdn: 'pypi.org', ports: [443] }, { cidr: '203.0.113.0/24', ports: [22] }] },
     })
     expect(wrapper.get('[data-testid="rule-1-value-error"]').text()).toContain('平台保留网段')
     expect(wrapper.find('[data-testid="rule-0-value-error"]').exists()).toBe(false)

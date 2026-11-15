@@ -2,12 +2,13 @@ import type { CreateResource, LinkSpec, NetworkResourceSpec, Resource, SubnetSpe
 import { ipv4Number, maskOf } from '@/utils/egress'
 
 /**
- * Ranges a project subnet may never use: loopback, link-local, the node
- * network and the cluster Pod/Service pools (`10.0.0.0/8` covers both), plus
- * the pool links draw their /29 from. The server still decides; it answers
- * `invalid_argument` for protected ranges and `conflict` for overlaps.
+ * Ranges a project subnet may never use: loopback, link-local and the cluster
+ * Pod/Service pools (`10.0.0.0/8` covers both), plus the pool links draw their
+ * /29 from. Node networks are deployment configuration known only to the
+ * server, which answers `invalid_argument` for protected ranges and
+ * `conflict` for overlaps.
  */
-const PROTECTED_CIDRS = ['0.0.0.0/8', '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '49.52.27.0/24', '192.168.252.0/22', '224.0.0.0/4', '240.0.0.0/4']
+const PROTECTED_CIDRS = ['0.0.0.0/8', '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '192.168.252.0/22', '224.0.0.0/4', '240.0.0.0/4']
 
 export const SUBNET_PLACEHOLDER = '192.168.100.0/24'
 
