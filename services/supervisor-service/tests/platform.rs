@@ -179,7 +179,7 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         let(status,_)=f.request(&f.b,"GET",&path,None,None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
         let(status,_)=f.request(&f.a,"POST",&format!("{path}/members"),Some("member-b"),None,json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"viewer"})).await?;assert_eq!(status,StatusCode::OK);
         let(status,_)=f.request(&f.b,"PATCH",&path,Some("viewer-write"),Some(1),json!({"name":"forbidden","description":null})).await?;assert_eq!(status,StatusCode::FORBIDDEN);
-        let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["python-data"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
+        let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
         let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["references"].as_array().is_some_and(|r|r.iter().any(|r|r["kind"]=="consumer")));
         let empty=f.create("empty","empty-create").await?;let empty_path=format!("/api/v1/projects/{}",empty["id"].as_str().ok_or("empty ID missing")?);
         let(status,_)=f.request(&f.a,"DELETE",&empty_path,Some("empty-delete"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::OK);
@@ -349,7 +349,7 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         admin.validate()?;
         let project = f.create("secret-delivery", "secret-project").await?;
         let (status, accepted) = f.request(&f.admin, "POST", "/api/v1/admin/clients", Some("secret-client"), None,
-            json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["python-data"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true})).await?;
+            json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true})).await?;
         assert_eq!(status, StatusCode::ACCEPTED);
         let path = accepted["statusUrl"].as_str().ok_or("status URL")?;
         let (_, pending) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
