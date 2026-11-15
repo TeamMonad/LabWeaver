@@ -427,10 +427,12 @@ pub async fn admin_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Upserts deployment builtins by name; a changed digest re-verifies the image.
+/// Upserts deployment builtins by name. A changed digest re-verifies the image; so
+/// does a previous failure, once per catalog-leader start: builtins are not
+/// admin-deletable, so a transient selftest failure must not be permanent.
 pub async fn seed(worker: &Worker) -> Result<(), Error> {
     for builtin in &worker.platform.builtin_images {
-        sqlx::query("INSERT INTO resource.images(id,name,kind,source,status,digest,created_by,import_state) VALUES($1,$2,$3,$4,'verifying',$5,'{\"kind\":\"deployment\"}','{\"step\":\"selftest\"}') ON CONFLICT ((source->'builtin'->>'name')) WHERE source ? 'builtin' DO UPDATE SET digest=EXCLUDED.digest,kind=EXCLUDED.kind,status='verifying',capabilities=NULL,failure=NULL,size_bytes=NULL,import_state=EXCLUDED.import_state,revision=resource.images.revision+1,updated_at=now() WHERE resource.images.digest IS DISTINCT FROM EXCLUDED.digest")
+        sqlx::query("INSERT INTO resource.images(id,name,kind,source,status,digest,created_by,import_state) VALUES($1,$2,$3,$4,'verifying',$5,'{\"kind\":\"deployment\"}','{\"step\":\"selftest\"}') ON CONFLICT ((source->'builtin'->>'name')) WHERE source ? 'builtin' DO UPDATE SET digest=EXCLUDED.digest,kind=EXCLUDED.kind,status='verifying',capabilities=NULL,failure=NULL,size_bytes=NULL,import_state=EXCLUDED.import_state,revision=resource.images.revision+1,updated_at=now() WHERE resource.images.digest IS DISTINCT FROM EXCLUDED.digest OR resource.images.status='failed'")
             .bind(Uuid::now_v7())
             .bind(&builtin.name)
             .bind(builtin.kind.as_str())
