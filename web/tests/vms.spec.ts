@@ -133,6 +133,22 @@ describe('VmListView', () => {
     withoutGpu.unmount()
   })
 
+  it('offers only ready subnets as extra interfaces, never links', async () => {
+    mockOptions()
+    const SUBNET = '0198f3a4-0000-7000-8000-0000000000e1'
+    const LINK = '0198f3a4-0000-7000-8000-0000000000e2'
+    const network = (id: string, spec: Resource['spec']): Resource => ({ ...vm, resourceId: id, kind: 'network', spec, observation: null })
+    const subnet = network(SUBNET, { subnet: { cidr: '192.168.100.0/24', dns: [], routes: [] } })
+    const link = network(LINK, { link: { endpoints: [{ resourceId: VM_ID, interfaceName: 'link1' }, { resourceId: IMAGE, interfaceName: 'link1' }] } })
+    sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [vm] : [subnet, link], nextCursor: null }, error: undefined }))
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="vm-network-${SUBNET}"]`).exists()).toBe(true)
+    expect(wrapper.find(`[data-testid="vm-network-${LINK}"]`).exists()).toBe(false)
+    expect(wrapper.text()).toContain('192.168.100.0/24')
+    wrapper.unmount()
+  })
+
   it('shows validation errors on fields, then maps a 409 egress_unavailable to the policy field', async () => {
     mockOptions()
     sdk.createResource.mockResolvedValue({ data: undefined, error: problem(409, 'egress_unavailable', 'No direct-egress node in the node group for this egress policy') })

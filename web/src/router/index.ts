@@ -38,6 +38,8 @@ type ViewLoader = () => Promise<unknown>
 const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'sandbox-sessions': () => import('@/views/sandbox/SandboxListView.vue'),
   'resources-vms': () => import('@/views/resources/VmListView.vue'),
+  'resources-tasks': () => import('@/views/resources/TaskListView.vue'),
+  'resources-networks': () => import('@/views/resources/NetworkView.vue'),
   'supervisor-sandboxes': () => import('@/views/supervisor/SandboxAdminView.vue'),
   'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
   'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
@@ -47,6 +49,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'supervisor-network': () => import('@/views/supervisor/NetworkAdminView.vue'),
   'supervisor-usage': () => import('@/views/supervisor/UsageAdminView.vue'),
   'supervisor-vms': () => import('@/views/supervisor/VmsAdminView.vue'),
+  'supervisor-queues': () => import('@/views/supervisor/QueuesAdminView.vue'),
 }
 
 /**
@@ -56,6 +59,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
 const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title: string; view: ViewLoader }>> = {
   'sandbox-sessions': { path: ':sandboxId', title: 'Sandbox 会话详情', view: () => import('@/views/sandbox/SandboxDetailView.vue') },
   'resources-vms': { path: ':resourceId', title: 'VM 详情', view: () => import('@/views/resources/VmDetailView.vue') },
+  'resources-tasks': { path: ':resourceId', title: '任务详情', view: () => import('@/views/resources/TaskDetailView.vue') },
 }
 
 function scenarioRoutes(): RouteRecordRaw[] {

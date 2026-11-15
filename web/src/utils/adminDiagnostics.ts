@@ -20,6 +20,7 @@ const REASONS: Record<string, string> = {
   quota_exceeded: '超出项目配额。',
   placement_conflict: '所选条件在同一个节点上无法同时满足。',
   execution_unsupported: '这种资源不支持该操作。',
+  network_in_use: '仍有容器或 VM 在使用这个网络，不能删除。',
 }
 
 export interface AdminFailure {

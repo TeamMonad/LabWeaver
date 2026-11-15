@@ -62,12 +62,12 @@
         </label>
         <fieldset class="field">
           <legend class="field-label">网卡</legend>
-          <span class="hint">第一块网卡始终接入 Pod 网络，出网按所选策略控制。可以再接入本项目的附属网络（桥接，无 NAT 和出网）。</span>
+          <span class="hint">第一块网卡始终接入 Pod 网络，出网按所选策略控制。可以再接入本项目的子网（桥接，无 NAT 和出网）。链路不在这里选择：在“网络”页的拓扑中连接两台机器，链路网卡在下次启动时自动出现。</span>
           <label v-for="network in networks" :key="network.resourceId" class="checkbox">
             <input v-model="form.networks" type="checkbox" :value="network.resourceId" :data-testid="`vm-network-${network.resourceId}`" />
-            <span>附属网络 <code>{{ shortId(network.resourceId) }}</code></span>
+            <span>子网 <code>{{ subnetOf(network)?.cidr }}</code>（<code>{{ shortId(network.resourceId) }}</code>）</span>
           </label>
-          <span v-if="networks.length === 0" class="hint">本项目还没有附属网络。</span>
+          <span v-if="networks.length === 0" class="hint">本项目还没有可用的子网，可在“网络”页创建。</span>
         </fieldset>
         <label v-if="passthroughAvailable.length > 0" class="checkbox" data-testid="vm-gpu-row">
           <input v-model="form.gpuPassthrough" type="checkbox" data-testid="vm-gpu" />
@@ -137,6 +137,7 @@ import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { canOperateVm, emptyVmForm, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, type VmErrors, type VmForm } from '@/utils/vms'
+import { attachableSubnets, subnetOf } from '@/utils/networks'
 
 const router = useRouter()
 const projects = useProjects()
@@ -231,7 +232,7 @@ async function loadOptions() {
   if (!clusterResult.error) clusterId.value = clusterResult.data.items[0]?.id ?? null
   try {
     const attached = await collectCursorPages((cursor) => listResources({ query: { projectId: project, kind: 'network', limit: 200, ...(cursor ? { cursor } : {}) } }))
-    networks.value = attached.items.filter((network) => network.status === 'ready')
+    networks.value = attachableSubnets(attached.items)
   } catch (error) {
     failed ??= error
   }

@@ -76,13 +76,15 @@ export function validFqdn(value: string): boolean {
  */
 const RESERVED_CIDRS = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '240.0.0.0/4']
 
-function ipv4Number(ip: string): number | null {
+/** A dotted-quad IPv4 address as an unsigned number, or null when malformed. */
+export function ipv4Number(ip: string): number | null {
   const parts = ip.split('.')
   if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null
   return parts.reduce((value, part) => value * 256 + Number(part), 0)
 }
 
-function maskOf(prefix: number): number {
+/** The IPv4 netmask of a prefix length as an unsigned number. */
+export function maskOf(prefix: number): number {
   return prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
 }
 
