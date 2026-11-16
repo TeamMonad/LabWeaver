@@ -788,7 +788,8 @@ elif args.action == 'stage':
     clients = http(admin_url + '/clients', token=token)
     portal = SITE.portal(STAGE)
     client_defs = [
-        {'clientId': 'labweaver-web', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + '/auth/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
+        # The gateway's RP-initiated logout returns the browser to the portal root.
+        {'clientId': 'labweaver-web', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + '/auth/callback'], 'attributes': {'pkce.code.challenge.method': 'S256', 'post.logout.redirect.uris': 'https://' + portal + '/'}},
         {'clientId': 'labweaver-cli', 'publicClient': True, 'standardFlowEnabled': False, 'attributes': {'oauth2.device.authorization.grant.enabled': 'true'}},
         {'clientId': 'labweaver-pi', 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['http://127.0.0.1:8765/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
     ]
@@ -827,6 +828,9 @@ elif args.action == 'stage':
     registered = {c['clientId']: c for c in http(admin_url + '/clients', token=token)}
     cli = registered['labweaver-cli']
     pi = registered['labweaver-pi']
+    web = registered['labweaver-web']
+    if web.get('attributes', {}).get('post.logout.redirect.uris') != 'https://' + portal + '/':
+        raise ValueError('portal post-logout redirect registration differs from the plan')
     if not cli['publicClient'] or cli.get('attributes', {}).get('oauth2.device.authorization.grant.enabled') != 'true':
         raise ValueError('CLI device authorization grant registration differs from the plan')
     if not pi['publicClient'] or not pi['standardFlowEnabled'] or pi.get('redirectUris') != ['http://127.0.0.1:8765/callback'] or pi.get('attributes', {}).get('pkce.code.challenge.method') != 'S256':
