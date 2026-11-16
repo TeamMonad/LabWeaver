@@ -8,6 +8,7 @@ import sys
 import urllib.parse
 import shutil
 import tempfile
+import time
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cluster_auth import verification_environment
@@ -43,6 +44,20 @@ libpq = {'PGHOST': parsed.hostname, 'PGPORT': str(parsed.port or 5432), 'PGUSER'
          'PGSSLMODE': query.get('sslmode', 'verify-full'), 'PGSSLROOTCERT': query.get('sslrootcert', '')}
 def sql(statement):
     return subprocess.check_output(['psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align'], input=statement, text=True, env={**os.environ, **libpq})
+def drop_database(database):
+    # The owner (lw_test) may refuse new connections; it cannot terminate other roles'
+    # sessions (e.g. the CNPG metrics exporter, which scrapes every database briefly).
+    # Close the database, then retry the forced drop until those short sessions end.
+    sql(f'ALTER DATABASE "{database}" WITH ALLOW_CONNECTIONS false;')
+    deadline = time.monotonic() + 120
+    while True:
+        try:
+            sql(f'DROP DATABASE "{database}" WITH (FORCE);')
+            return
+        except subprocess.CalledProcessError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(2)
 identity = sql('SELECT rolcreatedb AND NOT rolsuper AND NOT rolcreaterole AND NOT rolreplication FROM pg_roles WHERE rolname = current_user;').strip()
 if identity != 't':
     raise SystemExit('test database login must have CREATEDB, not superuser/CREATEROLE/replication')
@@ -118,7 +133,7 @@ for binary, target in inventory.items():
                 if not exit_code:
                     exit_code = completed.returncode
         finally:
-            sql(f'DROP DATABASE "{database}" WITH (FORCE);')
+            drop_database(database)
 if count == 0:
     raise SystemExit(f'no actual tests found for suite {suite}; refusing empty success')
 print(json.dumps({'suite': suite, 'cases': count, 'passed': count - len(failures), 'failed': len(failures), 'failures': failures, 'stage': os.environ['LABWEAVER_STAGE']}), flush=True)
