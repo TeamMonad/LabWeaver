@@ -418,7 +418,7 @@ pub async fn admin_delete(
                 .map(|id| ("resourceId".to_owned(), id.to_string())),
         ));
     }
-    cleanup(&s.worker, id, false).await?;
+    cleanup(&s.worker, id).await?;
     sqlx::query("DELETE FROM resource.images WHERE id=$1")
         .bind(id)
         .execute(&mut *tx)
@@ -756,9 +756,14 @@ fn labeled(worker: &Worker, api_version: &str, kind: &str) -> Api<DynamicObject>
         &network::api_resource(api_version, kind),
     )
 }
-/// Deletes every native object and staged S3 version of one image. Repeating
-/// the call is safe; `keep_volume` preserves a ready image's DataVolume/DataSource.
-pub(crate) async fn cleanup(worker: &Worker, id: Uuid, keep_volume: bool) -> Result<(), Error> {
+/// Deletes the native transfer objects (Job, Secret, Pods) of one image, plus its
+/// DataVolume/DataSource unless `keep_volume`. Staged S3 objects are untouched: a
+/// succeeded Job's outputs are the next step's input. Repeating the call is safe.
+pub(crate) async fn cleanup_native(
+    worker: &Worker,
+    id: Uuid,
+    keep_volume: bool,
+) -> Result<(), Error> {
     let selector = format!("labweaver.io/image-id={id}");
     let mut kinds = vec![("batch/v1", "Job"), ("v1", "Secret"), ("v1", "Pod")];
     if !keep_volume {
@@ -779,6 +784,11 @@ pub(crate) async fn cleanup(worker: &Worker, id: Uuid, keep_volume: bool) -> Res
             }
         }
     }
+    Ok(())
+}
+/// Deletes every native object and staged S3 version of one image (failure path).
+pub(crate) async fn cleanup(worker: &Worker, id: Uuid) -> Result<(), Error> {
+    cleanup_native(worker, id, false).await?;
     crate::catalog_import::delete_staged(worker, id).await
 }
 pub(crate) async fn fail(
@@ -788,7 +798,7 @@ pub(crate) async fn fail(
     code: &str,
     detail: &str,
 ) -> Result<(), Error> {
-    cleanup(worker, id, false).await?;
+    cleanup(worker, id).await?;
     sqlx::query("UPDATE resource.images SET status='failed',failure=$3,import_state='{}',revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status IN ('importing','verifying')")
         .bind(id)
         .bind(revision)

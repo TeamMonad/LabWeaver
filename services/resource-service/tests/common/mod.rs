@@ -327,8 +327,10 @@ impl Cluster {
         }
     }
 
-    /// `POST /api/v1/resources/{id}/{action}` (start/stop), 202 required.
-    pub async fn action(&self, id: Uuid, action: &str) -> TestResult {
+    /// `POST /api/v1/resources/{id}/{action}` (start/stop), 202 required; returns the
+    /// operation. The projected status can show `stopped` before the operation commits
+    /// the lifecycle, so fences that depend on it must wait for the operation.
+    pub async fn action(&self, id: Uuid, action: &str) -> TestResult<Uuid> {
         let (status, body) = self
             .json(
                 "POST",
@@ -339,7 +341,37 @@ impl Cluster {
         if status != 202 {
             return Err(format!("{action} {id} returned {status}: {body}").into());
         }
-        Ok(())
+        Ok(body["operationId"]
+            .as_str()
+            .ok_or_else(|| format!("{action} {id}: missing operationId: {body}"))?
+            .parse()?)
+    }
+
+    /// Polls a Resource operation until `succeeded`; `failed`/`cancelled` abort.
+    pub async fn wait_operation(&self, operation: Uuid, timeout: Duration) -> TestResult {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let (status, op) = self
+                .json(
+                    "GET",
+                    &format!("/api/v1/resources/operations/{operation}"),
+                    None,
+                )
+                .await?;
+            if status != 200 {
+                return Err(format!("Operation {operation} returned {status}: {op}").into());
+            }
+            match op["status"].as_str() {
+                Some("succeeded") => return Ok(()),
+                Some("failed" | "cancelled") => {
+                    return Err(format!("Operation {operation} ended: {op}").into());
+                }
+                _ if Instant::now() >= deadline => {
+                    return Err(format!("Operation {operation} did not finish: {op}").into());
+                }
+                _ => tokio::time::sleep(Duration::from_secs(2)).await,
+            }
+        }
     }
 
     /// Raw delete: returns status and body so callers can assert refusals.

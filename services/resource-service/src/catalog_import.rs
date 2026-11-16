@@ -620,6 +620,43 @@ pub fn render_import_job(
     )?;
     Ok((secret, job))
 }
+/// Replaces every URL-like token with `<url>`: CDI/Go transport errors quote the
+/// request URL, which here is a presigned capability.
+fn without_urls(text: &str) -> String {
+    text.split_inclusive(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .map(|token| {
+            if token.contains("://") {
+                let end = token
+                    .chars()
+                    .last()
+                    .filter(|c| c.is_whitespace() || *c == '"' || *c == '\'');
+                format!("<url>{}", end.map(String::from).unwrap_or_default())
+            } else {
+                token.to_owned()
+            }
+        })
+        .collect()
+}
+/// Non-empty `DataVolume` condition messages (`Running` first), URL-free.
+fn cdi_reason(volume: &Value) -> String {
+    let mut conditions: Vec<&Value> = volume["status"]["conditions"]
+        .as_array()
+        .map(|c| c.iter().collect())
+        .unwrap_or_default();
+    conditions.sort_by_key(|c| c["type"] != "Running");
+    let messages: Vec<String> = conditions
+        .iter()
+        .filter_map(|c| {
+            let message = c["message"].as_str().filter(|m| !m.trim().is_empty())?;
+            Some(format!(
+                "{}: {}",
+                c["type"].as_str().unwrap_or("?"),
+                without_urls(message)
+            ))
+        })
+        .collect();
+    messages.join("; ")
+}
 /// Size and sha256 bound to the `DataVolume` HTTP source; the URL is a presign.
 pub fn render_data_volume(
     platform: &Platform,
@@ -963,7 +1000,9 @@ async fn observe_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), 
     }
     let pod = pod.ok_or_else(|| Error::unprocessable("protocol_failed", "Import Pod missing"))?;
     let next = completed_state(worker, row, state, &pod).await?;
-    catalog::cleanup(worker, id, true).await?;
+    // Only the transfer objects go: the staged disk/layout this Job just wrote is
+    // the CDI source or publish input, deleted when the import reaches ready/failed.
+    catalog::cleanup_native(worker, id, true).await?;
     save_state(worker, row, &next).await
 }
 async fn completed_state(
@@ -1128,12 +1167,23 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
         .await;
     };
     let volume = serde_json::to_value(&volume)?;
-    let running = volume["status"]["conditions"]
-        .as_array()
-        .and_then(|c| c.iter().find(|c| c["type"] == "Running"))
-        .and_then(|c| c["message"].as_str())
-        .unwrap_or_default()
-        .to_owned();
+    let mut running = cdi_reason(&volume);
+    if running.is_empty() {
+        // CDI mirrors the importer's last error onto the target PVC. Best effort: a
+        // failed read only leaves the reason empty, never retries a terminal state.
+        running = api(worker, "v1", "PersistentVolumeClaim")
+            .get_opt(&volume_name(id))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|pvc| {
+                pvc.metadata
+                    .annotations?
+                    .get("cdi.kubevirt.io/storage.condition.running.message")
+                    .map(|message| without_urls(message))
+            })
+            .unwrap_or_default();
+    }
     let restarts = volume["status"]["restartCount"].as_u64().unwrap_or(0);
     match volume["status"]["phase"].as_str() {
         Some("Succeeded") => {
@@ -1395,5 +1445,20 @@ mod tests {
             job_failure(&job, Some(&foreign)).1,
             "Source download failed: exit 1 (Error)"
         );
+    }
+    #[test]
+    fn cdi_reason_prefers_running_and_never_carries_urls() {
+        let volume = json!({"status":{"conditions":[
+            {"type":"Bound","status":"True","message":"PVC img-x Bound"},
+            {"type":"Ready","status":"False","message":""},
+            {"type":"Running","status":"False","reason":"Error",
+             "message":"Unable to connect to http data source: Get \"https://minio.lw-dev.svc:9000/b/k?X-Amz-Signature=secret\": dial tcp: refused"}]}});
+        let reason = cdi_reason(&volume);
+        assert_eq!(
+            reason,
+            "Running: Unable to connect to http data source: Get \"<url>\": dial tcp: refused; Bound: PVC img-x Bound"
+        );
+        assert!(!reason.contains("Signature"));
+        assert_eq!(cdi_reason(&json!({"status":{}})), "");
     }
 }

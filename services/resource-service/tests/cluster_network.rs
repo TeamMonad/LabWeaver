@@ -72,16 +72,20 @@ async fn subnets_interfaces_links_and_delete_fences() -> TestResult {
             )
             .await?;
         c.wait_status(link, "ready", READY).await?;
+        let mut stops = Vec::new();
         for id in [a, b] {
-            c.action(id, "stop").await?;
+            stops.push(c.action(id, "stop").await?);
         }
-        for id in [a, b] {
+        for (id, op) in [a, b].into_iter().zip(stops) {
+            c.wait_operation(op, READY).await?;
             c.wait_status(id, "stopped", READY).await?;
         }
+        let mut starts = Vec::new();
         for id in [a, b] {
-            c.action(id, "start").await?;
+            starts.push(c.action(id, "start").await?);
         }
-        for id in [a, b] {
+        for (id, op) in [a, b].into_iter().zip(starts) {
+            c.wait_operation(op, READY).await?;
             c.wait_status(id, "ready", READY).await?;
         }
         address(&c, a, "p2p0", "192.168.252.").await?;
@@ -90,10 +94,14 @@ async fn subnets_interfaces_links_and_delete_fences() -> TestResult {
 
         let (status, body) = c.try_delete(link).await?;
         assert_eq!(status, 409, "link delete while endpoints run: {body}");
+        // The link fence reads the committed lifecycle, so wait for the stop operations
+        // themselves (the projected status says `stopped` slightly earlier).
+        let mut stops = Vec::new();
         for id in [a, b] {
-            c.action(id, "stop").await?;
+            stops.push(c.action(id, "stop").await?);
         }
-        for id in [a, b] {
+        for (id, op) in [a, b].into_iter().zip(stops) {
+            c.wait_operation(op, READY).await?;
             c.wait_status(id, "stopped", READY).await?;
         }
         c.delete_and_wait(link).await?;
