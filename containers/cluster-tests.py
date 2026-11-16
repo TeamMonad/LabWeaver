@@ -35,8 +35,14 @@ parsed = urllib.parse.urlsplit(url)
 if not parsed.hostname or parsed.hostname not in ('business-db-rw', f'business-db-rw.lw-{os.environ["LABWEAVER_STAGE"]}.svc'):
     raise SystemExit('test database role must point at this stage business-db-rw')
 # psql credentials remain in env, never argv/output. No superuser or cross-stage fallback.
+# libpq expands a URI only as the dbname argument, not in PGDATABASE; split it into libpq
+# variables so the runner's uid 1000 (no passwd entry) never becomes the default user.
+query = dict(urllib.parse.parse_qsl(parsed.query))
+libpq = {'PGHOST': parsed.hostname, 'PGPORT': str(parsed.port or 5432), 'PGUSER': urllib.parse.unquote(parsed.username or ''),
+         'PGPASSWORD': urllib.parse.unquote(parsed.password or ''), 'PGDATABASE': parsed.path.lstrip('/'),
+         'PGSSLMODE': query.get('sslmode', 'verify-full'), 'PGSSLROOTCERT': query.get('sslrootcert', '')}
 def sql(statement):
-    return subprocess.check_output(['psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align'], input=statement, text=True, env={**os.environ, 'PGDATABASE': url}, stderr=subprocess.DEVNULL)
+    return subprocess.check_output(['psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '--tuples-only', '--no-align'], input=statement, text=True, env={**os.environ, **libpq})
 identity = sql('SELECT rolcreatedb AND NOT rolsuper AND NOT rolcreaterole AND NOT rolreplication FROM pg_roles WHERE rolname = current_user;').strip()
 if identity != 't':
     raise SystemExit('test database login must have CREATEDB, not superuser/CREATEROLE/replication')
