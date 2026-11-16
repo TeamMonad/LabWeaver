@@ -7,6 +7,7 @@ the suite Job itself never receives Kubernetes administrator credentials.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -90,24 +91,35 @@ if len(clusters) != 1:
 cluster_id = clusters[0]['id']
 project = api('/api/v1/projects', 'POST', {'name': ns + '-verification-billing', 'description': 'Dedicated verification inputs'}, 'billing-project')
 project_id = project['id']
-consumers = []
-for index in (1, 2):
-    client_id = ns + '-verification-consumer-' + str(index)
-    accepted = api('/api/v1/admin/clients', 'POST', {'clientId': client_id, 'allowedTenants': [client_id, 'tenant-a', 'tenant-b'], 'allowedProfiles': ['ubuntu-24.04'], 'maxActiveSandboxes': 2, 'defaultClusterId': cluster_id, 'billingProjectId': project_id, 'canDelegateSubject': True, 'enabled': True}, 'consumer-' + str(index))
-    status_url = accepted['statusUrl']
+
+def wait_operation(status_url):
     if not status_url.startswith('/api/v1/projects/operations/'):
         raise ValueError('unexpected client operation owner')
     deadline = time.monotonic() + 180
     while True:
         operation = api(status_url)
         if operation['status'] == 'succeeded':
-            break
+            return operation['result']
         if operation['status'] in ('failed', 'cancelled'):
-            raise RuntimeError('Supervisor client provisioning failed')
+            raise RuntimeError('Supervisor client operation failed')
         if time.monotonic() >= deadline:
-            raise TimeoutError('Supervisor client provisioning deadline exceeded')
+            raise TimeoutError('Supervisor client operation deadline exceeded')
         time.sleep(2)
-    result = operation['result']
+
+def body_key(prefix, body):
+    # The key names the exact request: a changed body is a new request, never a 409 replay.
+    return prefix + '-' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:24]
+
+def clients_by_id():
+    found, cursor = {}, None
+    while True:
+        page = api('/api/v1/admin/clients?limit=200' + ('&cursor=' + urllib.parse.quote(cursor) if cursor else ''))
+        found.update({c['clientId']: c for c in page['items']})
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return found
+
+def read_credentials(result, client_id):
     path = Path(result['credentialFile'])
     if not path.is_absolute() or '..' in path.parts or not path.is_relative_to('/var/lib/labweaver/supervisor-credentials'):
         raise ValueError('Supervisor credential result escaped its designated private mount')
@@ -118,7 +130,33 @@ for index in (1, 2):
     credentials = json.loads(kube('exec', ready[0]['metadata']['name'], '--', '/usr/local/bin/lw-read-client-credential', str(path)))
     if set(credentials) != {'clientId', 'clientSecret'} or credentials['clientId'] != client_id:
         raise ValueError('Supervisor credential receipt does not match its operation')
-    consumers.append({'consumerId': result['consumerId'], **credentials})
+    return credentials
+
+# Converge the two consumers: create when absent, PATCH settings at the current revision when
+# they differ, and rotate only when the stored secret has no credentials for that consumer.
+existing = clients_by_id()
+stored = {c['clientId']: c for c in auth.get('consumers', []) if c.get('clientSecret')}
+consumers = []
+for index in (1, 2):
+    client_id = ns + '-verification-consumer-' + str(index)
+    settings = {'allowedTenants': [client_id, 'tenant-a', 'tenant-b'], 'allowedProfiles': ['ubuntu-24.04'], 'maxActiveSandboxes': 2, 'defaultClusterId': cluster_id, 'billingProjectId': project_id, 'canDelegateSubject': True, 'enabled': True}
+    current = existing.get(client_id)
+    if current is None:
+        body = {'clientId': client_id, **settings}
+        result = wait_operation(api('/api/v1/admin/clients', 'POST', body, body_key('consumer-create', body))['statusUrl'])
+        consumers.append({'consumerId': result['consumerId'], **read_credentials(result, client_id)})
+        continue
+    consumer_id = current['consumerId']
+    if any(current.get(field) != value for field, value in settings.items()):
+        key = body_key('consumer-update-' + consumer_id + '-r' + str(current['revision']), settings)
+        wait_operation(api('/api/v1/admin/clients/' + consumer_id, 'PATCH', settings, key, current['revision'])['statusUrl'])
+    previous = stored.get(client_id)
+    if previous and previous.get('consumerId') == consumer_id:
+        consumers.append(previous)
+        continue
+    # A rotation is always a new request; its key must not replay an earlier rotation.
+    result = wait_operation(api('/api/v1/admin/clients/' + consumer_id + '/rotate', 'POST', None, 'consumer-rotate-' + consumer_id + '-' + os.urandom(12).hex())['statusUrl'])
+    consumers.append({'consumerId': consumer_id, **read_credentials(result, client_id)})
 if args.seed_profile:
     credential_path = Path(config['privateDir']) / ('cli-consumer-' + stage + '.json')
     if credential_path.parent.is_symlink() or credential_path.parent.stat().st_mode & 0o077:
