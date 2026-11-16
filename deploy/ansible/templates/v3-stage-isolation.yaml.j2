@@ -229,7 +229,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata: {name: lw-{{ stage }}-node-reader}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-reader}
-subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+# test-runner exercises Resource's real create path, which lists Nodes like resource-worker.
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}, {kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
 ---
 # Node group / GPU mode switching. Only the single node-admin stage
 # (bootstrap var labweaver_node_admin_stage) is bound; other stages delete
