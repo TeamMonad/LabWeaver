@@ -115,9 +115,18 @@ pub(crate) fn dynamic(
     Ok(object)
 }
 
+/// Dynamic API descriptor. kube derives plurals by lowercasing the kind, which
+/// is wrong for Multus: its CRD plural is `network-attachment-definitions`, and
+/// the derived `networkattachmentdefinitions` is forbidden (not 404) under the
+/// worker's per-resource RBAC, so every NAD read/write failed as unavailable.
 pub(crate) fn api_resource(api_version: &str, kind: &str) -> ApiResource {
     let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
-    ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind))
+    let gvk = GroupVersionKind::gvk(group, version, kind);
+    if group == "k8s.cni.cncf.io" && kind == "NetworkAttachmentDefinition" {
+        ApiResource::from_gvk_with_plural(&gvk, "network-attachment-definitions")
+    } else {
+        ApiResource::from_gvk(&gvk)
+    }
 }
 
 /// Bootstrap these objects before applying any compute. The caller supplies
@@ -325,6 +334,15 @@ mod tests {
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
         }
+    }
+    #[test]
+    fn api_resource_uses_crd_plurals() {
+        assert_eq!(
+            api_resource("k8s.cni.cncf.io/v1", "NetworkAttachmentDefinition").plural,
+            "network-attachment-definitions"
+        );
+        assert_eq!(api_resource("kubeovn.io/v1", "Subnet").plural, "subnets");
+        assert_eq!(api_resource("kubeovn.io/v1", "Vpc").plural, "vpcs");
     }
     #[test]
     fn public_egress_excludes_all_cluster_facts() -> Result<(), CoreError> {

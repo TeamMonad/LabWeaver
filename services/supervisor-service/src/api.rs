@@ -597,7 +597,7 @@ async fn billing_bindings(
     if service.client_id != s.resource_service_client_id {
         return Err(Error::forbidden());
     }
-    let rows=sqlx::query("SELECT consumer_id AS id,billing_project_id,enabled,'consumer' AS kind FROM platform.service_clients UNION ALL SELECT id,billing_project_id,true,'project' FROM platform.projects WHERE billing_project_id<>id ORDER BY id").fetch_all(&s.store.pool).await?;
+    let rows=sqlx::query("SELECT consumer_id AS id,billing_project_id,enabled,'consumer' AS kind FROM platform.service_clients UNION ALL SELECT id,billing_project_id,deleted_at IS NULL,'project' FROM platform.projects WHERE billing_project_id<>id ORDER BY id").fetch_all(&s.store.pool).await?;
     let bindings = rows
         .into_iter()
         .map(|row| {
