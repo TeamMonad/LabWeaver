@@ -92,8 +92,12 @@ RUN install -d -m 0755 containers
 COPY --chmod=0644 containers/cluster-tests.py containers/cluster-tests.py
 COPY --chmod=0644 containers/cluster_auth.py containers/cluster_auth.py
 COPY examples examples
+# Corepack caches pnpm under COREPACK_HOME; keep it in the image (not root's or the
+# runtime user's HOME) so the uid-1000 offline test Job uses the build-time pnpm.
+ENV COREPACK_HOME=/opt/corepack
 RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate && pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build && pnpm --dir web install --frozen-lockfile
-RUN mkdir -p /home/runner && chown -R 1000:1000 /workspace/web /home/runner
-ENV HOME=/tmp/runner
+RUN chmod -R a+rX /opt/corepack && mkdir -p /home/runner && chown -R 1000:1000 /workspace/web /home/runner
+# The Job has no registry egress: fail rather than attempt a runtime download.
+ENV HOME=/tmp/runner COREPACK_ENABLE_NETWORK=0
 USER 1000:1000
 ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py", "web"]
