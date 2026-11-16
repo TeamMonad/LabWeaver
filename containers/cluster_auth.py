@@ -40,7 +40,10 @@ def verification_environment():
             with os.fdopen(fd, 'w') as stream:
                 stream.write(value)
             return str(path)
-        env = {'LABWEAVER_TEST_OIDC_ISSUER': issuer, 'LABWEAVER_TEST_CA_FILE': ca, 'LABWEAVER_TEST_ALLOWED_CLIENT_IDS': client['clientId'], 'LABWEAVER_TEST_SERVICE_CLIENT_IDS': ','.join(auth['serviceClientIds'])}
+        env = {'LABWEAVER_TEST_OIDC_ISSUER': issuer, 'LABWEAVER_TEST_CA_FILE': ca, 'LABWEAVER_TEST_ALLOWED_CLIENT_IDS': client['clientId'], 'LABWEAVER_TEST_SERVICE_CLIENT_IDS': ','.join(auth['serviceClientIds']),
+               # Real browser login (gateway OIDC navigation) and Supervisor's Resource caller id.
+               'LABWEAVER_TEST_USER_A_USERNAME': auth['users'][0]['username'], 'LABWEAVER_TEST_RESOURCE_CLIENT_ID': 'labweaver-resource'}
+        env['LABWEAVER_TEST_USER_A_PASSWORD_FILE'] = token_file('USER_A_PASSWORD', auth['users'][0]['password'])
         for key, user in [('USER_A', auth['users'][0]), ('USER_B', auth['users'][1]), ('ADMIN', auth['admin'])]:
             value = fetch(discovery['token_endpoint'], {'grant_type': 'password', 'client_id': client['clientId'], 'client_secret': client['clientSecret'], 'username': user['username'], 'password': user['password']})
             env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
