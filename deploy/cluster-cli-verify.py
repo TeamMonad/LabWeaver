@@ -44,8 +44,15 @@ if not args.output.is_absolute() or args.output.parent.is_symlink() or args.outp
 TASK_TERMINAL = ('succeeded', 'failed', 'cancelled')
 
 
-def cli(*words):
+def scan(words, stdout, stderr, secret_output=False):
+    """V0-1: the secret may only appear in the stdout of the execution that echoes it."""
+    if secret in stderr or (not secret_output and secret in stdout):
+        secret_exposures.append(' '.join(words[:2]))
+
+
+def cli(*words, secret_output=False):
     completed = subprocess.run([args.lw, *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    scan(words, completed.stdout, completed.stderr, secret_output)
     if completed.returncode:
         # CLI errors do not contain OAuth secrets; preserve exact response for the failure report.
         raise RuntimeError(completed.stderr)
@@ -54,6 +61,7 @@ def cli(*words):
 
 def cli_text(*words):
     completed = subprocess.run([args.lw, *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    scan(words, completed.stdout, completed.stderr)
     if completed.returncode:
         raise RuntimeError(completed.stderr)
     return completed.stdout
@@ -217,11 +225,17 @@ def sandbox_scenario(record):
 
 
 def env_scenario(record, sandbox):
-    run = cli('exec', '--sandbox', sandbox, '--wait', '--', 'bash', '-lc', 'echo "$A $TOKEN"')
+    run = cli('exec', '--sandbox', sandbox, '--wait', '--', 'bash', '-lc', 'echo "$A $TOKEN"', secret_output=True)
     record['execution'] = {'executionId': run['executionId'], 'state': run['state'], 'exitCode': run['exitCode']}
     # Only the comparison result is kept; the execution output holds the secret.
     record['stdoutMatches'] = run['stdout']['text'].rstrip('\n') == '1 ' + secret and not run['stdout']['truncated']
     del run
+    # The execution record re-read: apart from the echoed stdout, no field (argv, shell, stderr, diagnostics) may hold the value.
+    stored = cli('exec', 'get', record['execution']['executionId'], '--sandbox', sandbox, secret_output=True)
+    stdout_holds_secret = secret in stored['stdout']['text']
+    stored['stdout'] = None
+    record['executionRecordOmitsSecret'] = secret not in json.dumps(stored)
+    del stored
     read = cli('sandbox', 'get', sandbox)
     record['getOmitsSecret'] = secret not in json.dumps(read)
     record['secretEnvNames'] = read.get('secretEnvNames')
@@ -229,9 +243,12 @@ def env_scenario(record, sandbox):
     checks = {
         'succeeded': record['execution']['state'] == 'succeeded' and record['execution']['exitCode'] == 0,
         'stdoutMatches': record['stdoutMatches'],
+        'storedStdoutMatches': stdout_holds_secret,
+        'executionRecordOmitsSecret': record['executionRecordOmitsSecret'],
         'getOmitsSecret': record['getOmitsSecret'],
         'tokenNameListed': 'TOKEN' in (record['secretEnvNames'] or []),
         'plainEnvReturned': record['env'] == {'A': '1'},
+        'cliOutputOmitsSecret': not secret_exposures,
     }
     record['checks'] = checks
     assert all(checks.values()), 'env/secretEnv checks failed: ' + json.dumps(checks)
@@ -429,6 +446,7 @@ def vm_scenario(record):
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            scan(('vm', 'ssh'), stdout, stderr)
             if last.get('exitCode') == 0 and 'Linux' in stdout:
                 break
             if time.monotonic() >= deadline:
@@ -454,6 +472,8 @@ state = {'sandbox': None, 'project': str(args.project) if args.project else None
 if args.project:
     result['project'] = {'projectId': str(args.project), 'source': 'argument'}
 secret = secrets.token_urlsafe(16)
+# Commands whose stdout (other than the echoing execution) or stderr held the secret; names only.
+secret_exposures = []
 private = Path(tempfile.mkdtemp(prefix='lw-cli-verification-'))
 try:
     secret_file = private / 'token'
@@ -469,7 +489,10 @@ try:
         result['vmCoverage'] = 'skipped'
 finally:
     shutil.rmtree(private, ignore_errors=True)
-    result['passed'] = all(result.get(name, {}).get('passed') is True for name in ('sandbox', 'env', 'csv', 'task', 'vm'))
+    result['cliOutputOmitsSecret'] = not secret_exposures
+    if secret_exposures:
+        result['secretExposedBy'] = sorted(set(secret_exposures))
+    result['passed'] = result['cliOutputOmitsSecret'] and all(result.get(name, {}).get('passed') is True for name in ('sandbox', 'env', 'csv', 'task', 'vm'))
     serialized = json.dumps(result, indent=2)
     if secret in serialized:
         result = {'baseUrl': result['baseUrl'], 'scenario': result['scenario'], 'passed': False,

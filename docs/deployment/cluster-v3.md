@@ -416,30 +416,57 @@ cargo xtask cluster smoke --stage prod
 
 operator 先通过真实管理员业务 API 创建专属计费项目 `lw-prod-smoke`，并配置最小
 权限与少量 Credits。随后调用 `POST /api/v1/admin/clients` 创建专用 smoke consumer：
-`allowedProfiles:["python-data"]`、`maxActiveSandboxes:1`、`canDelegateSubject:false`，
+`allowedProfiles:["ubuntu-24.04","ubuntu-24.04-docker"]`、`maxActiveSandboxes:1`、`canDelegateSubject:false`，
 `billingProjectId` 必须为刚创建的 `lw-prod-smoke` 项目的真实 ID；`defaultClusterId`
 从真实已注册集群选取，`allowedTenants` 仅允许该 client 自身的 tenant，`enabled:true`。
 跟随返回的 `statusUrl` 等待成功，从一次性凭据响应或指定的 0600 保护回执取得真实
 `consumerId/clientId/clientSecret`。管理员凭据不能交给 canary Job。
 
 将以下记录写入 **lw-prod** 的 Secret `lw-smoke-auth` 的 `auth.json`：
-`{issuer,clientId,clientSecret,consumerId,smokeOnly:true,profile?,clusterId?,caFile?}`。
+`{issuer,clientId,clientSecret,consumerId,smokeOnly:true,vmImageId,profile?,clusterId?,caFile?}`。
+`vmImageId` 是 Resource 目录中 `ready` 的全局 `vm_disk` 镜像 UUID（与 dev/test 验收所用的
+Ubuntu 24.04 cloud 磁盘同源导入到 prod）；缺失或非 UUID 时 canary 在创建任何对象之前失败并
+说明原因，不跳过 VM 步骤。
 issuer 必须为生产 realm；秘密只在保护文件/Secret 中转，不输出、不进 Git。
 不能发明 consumer/project UUID、写 principal 或用已有管理员 client 代替 smoke
 consumer；缺少真实前提时拒绝运行。此处 `lw-prod-smoke` 是付款项目，不是 consumer
 会话所在的技术项目，所以创建 Sandbox 时**不传 projectId**。
 
-canary 使用该 consumer 的 client_credentials 取得短期 token，由 Supervisor 解析
-它的唯一技术项目。首次创建响应必须属于记录中的 `consumerId`；随后所有 Sandbox
-观察（包括删除回读）都检查相同 consumer 和首次返回的 `projectId`，发现范围漂移
-立即失败且不继续修改该对象。仅创建一个 Sandbox、执行生成一个文件、发布并按
-稳定认证路径下载/核对 SHA-256，finally 删除并读回 deleted。它不列出/清理其他
-consumer/项目，不改节点/配额/组件、不做故障注入；跨域 S3 presign 跳转移除
-Authorization，禁止 HTTP 降级。账务归专属付款项目，仍真实记账，不绕过费率/余额。
+canary 使用该 consumer 的 client_credentials 取得短期 token（按 `expires_in` 的 60% 刷新），
+由 Supervisor 解析它的唯一技术项目。首次创建响应必须属于记录中的 `consumerId`；随后所有
+Sandbox 观察（包括删除回读）都检查相同 consumer 和首次返回的 `projectId`，Task/VM 每次
+读取都检查 `projectId` 与 `owner.ownerService=project`，发现范围漂移立即失败且不继续修改
+该对象。按顺序执行，首个失败步骤终止后续步骤（证据记 `notRun`），每步在自己的 finally
+中删除所建对象并读回 `deleted`：
 
-Sandbox 创建/删除观察读取 `status`；命令观察读取 `state`。执行的 failed、cancelled、
-timed_out、interrupted 均终止 canary，并报告实际状态与 diagnosticCode；finally
-仍删除会话并等待 deleted，不因执行失败跳过真实清理。
+1. `sandbox`：`profile`（缺省 `ubuntu-24.04`）会话执行生成一个文件、发布并按稳定认证路径
+   下载/核对 SHA-256，删除回读。
+2. `docker`：`ubuntu-24.04-docker`（内置 profile，`dockerMode: rootless`）会话等待 rootless
+   dockerd 应答后 `docker run --rm hello-world`，stdout 须含 `Hello from Docker!`；镜像经
+   `docker-mirror` 拉取，因此需要 docker-mirror Ready 且 profile 出网为 `public-web`。
+   与第 1 步串行（`maxActiveSandboxes:1`）。
+3. `task`：在技术项目以内置 `ubuntu-24.04` 容器镜像（须 `ready`）创建 1 CPU/1Gi、出网
+   `offline` 的 batch 任务 `echo <marker>`，`observation.phase` 须为 `succeeded`，
+   `GET /api/v1/resources/{id}/logs` 含 marker。
+4. `vm`：`vmImageId` 须在 `GET /api/v1/images?kind=vm_disk` 中为 `ready`；创建 1 vCPU/2Gi/
+   20GiB、`start:false`、出网 `offline` 的 VM，等待 `stopped`（系统盘克隆完成），
+   `start` 至 `ready`，`stop` 至 `stopped`，删除回读。项目默认限额（1 台 VM）足够。
+
+不做 GPU 或 GPU 模式切换。它不列出/清理其他 consumer/项目，不改节点/配额/组件、不做
+故障注入；跨域 S3 presign 跳转移除 Authorization，禁止 HTTP 降级。账务归专属付款项目，
+仍真实记账，不绕过费率/余额。
+
+时间预算：`cargo xtask cluster smoke` 的 Job `activeDeadlineSeconds` 为 2400，并总是设置
+`LABWEAVER_SMOKE_BUDGET_SECONDS`（Job 期限减 300 s）。脚本把该变量作为必需输入，缺失或
+非整数即失败；其中最后 600 s 只留给 finally 删除，工作步骤的等待截止在预算减 600 s，
+清理的等待截止在预算本身，保证 Pod 被终止前完成删除回读。
+
+Sandbox 创建/删除与 Resource 操作观察读取 `status`；命令观察读取 `state`。执行的 failed、
+cancelled、timed_out、interrupted，以及 Resource 操作的 failed/cancelled 均终止 canary，
+并报告实际状态与 diagnosticCode；HTTP 错误只报告状态码、路径与问题的
+`diagnosticCode/detail`。finally 仍删除并等待 deleted，不因失败跳过真实清理。结束时输出
+一行 JSON：每步 `passed` 与 ID（sandbox/execution/artifact/resource/operation）、SHA-256、
+VM 所在节点，失败步骤的 `failure`，`elapsedSeconds` 和总 `passed`；任一步失败时以非零退出。
 
 ## 容量和未验收边界
 
@@ -485,9 +512,13 @@ create 返回的映射项目，显式给出时必须就是该项目（否则 San
 
 - `sandbox`/`csv`：带 `--env A=1 --secret-env TOKEN=@<0600 临时文件>` 创建，两轮
   CSV/PNG/ZIP、exit7、timeout、忽略 TERM 后取消、工件发布与下载 SHA-256，最后真实删除回读。
-- `env`：执行 `echo "$A $TOKEN"` 输出等于 `1 <secret>`；`sandbox get` 不含 secret 值、
-  `secretEnvNames` 含 `TOKEN`、`env` 为 `{"A":"1"}`。secret 由 `secrets.token_urlsafe(16)`
-  生成，证据只记布尔值；写出前若序列化结果含该值，则只写失败记录。
+- `env`（计划 V0-1）：执行 `echo "$A $TOKEN"` 输出等于 `1 <secret>`；`lw exec get` 回读的
+  执行记录除 stdout 外（argv、shell、stderr、诊断）不含 secret 值；`sandbox get` 不含 secret
+  值、`secretEnvNames` 含 `TOKEN`、`env` 为 `{"A":"1"}`。secret 由 `secrets.token_urlsafe(16)`
+  生成并只写入 `0600` 临时文件经 `--secret-env TOKEN=@<file>` 传入，证据只记布尔值。
+  整个运行中每次 `lw` 调用的 stderr、以及除该执行（及其回读）外的 stdout 都检查是否含
+  secret；命中时证据 `cliOutputOmitsSecret:false` 并在 `secretExposedBy` 只列命令名，
+  `passed` 为 false。写出前若序列化结果含该值，则只写失败记录。
 - `task`：解析内置 `ubuntu-24.04` 容器镜像，`lw task create --output-path out/result.txt`
   （输出路径相对任务 `/workspace`，且为单个普通文件）至 `succeeded`，`lw task logs`
   含 `task-ok`，经 `GET /api/v1/resources/{id}/artifacts`（`lw` 无该列表命令）取工件并
