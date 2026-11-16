@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 use crate::{AppError, repository_root};
 
+/// Prod smoke runs a sandbox, rootless Docker, a CPU task and a VM lifecycle in sequence.
+const SMOKE_DEADLINE_SECONDS: u64 = 2400;
+/// Time kept back from the smoke script's own budget so its finally-cleanup always runs.
+const SMOKE_CLEANUP_MARGIN_SECONDS: u64 = 300;
 const COMPONENTS: &[&str] = &[
     "resource-service",
     "sandbox-service",
@@ -873,6 +877,10 @@ fn job(
     }
     if smoke {
         env.push(json!({"name":"LABWEAVER_SMOKE_ONLY","value":"1"}));
+        // The script must finish, including its own cleanup, before Kubernetes kills the
+        // Job: give it the deadline minus a fixed cleanup margin.
+        let budget = deadline.saturating_sub(SMOKE_CLEANUP_MARGIN_SECONDS);
+        env.push(json!({"name":"LABWEAVER_SMOKE_BUDGET_SECONDS","value":budget.to_string()}));
     }
     let env_from = if migration {
         vec![json!({"secretRef":{"name":"lw-migration-database"}})]
@@ -1096,7 +1104,7 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
                 &site,
                 "smoke",
                 &["python3", "-I", "/workspace/containers/cluster-smoke.py"],
-                600,
+                SMOKE_DEADLINE_SECONDS,
                 true,
             )
         }
