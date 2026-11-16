@@ -87,6 +87,8 @@ WORKDIR /workspace
 COPY packages packages
 COPY web web
 # Explicit modes: the build context keeps operator-local file modes, and this image runs as uid 1000.
+# Create the directory first: COPY --chmod also applies the file mode to directories it creates.
+RUN install -d -m 0755 containers
 COPY --chmod=0644 containers/cluster-tests.py containers/cluster-tests.py
 COPY --chmod=0644 containers/cluster_auth.py containers/cluster_auth.py
 COPY examples examples
