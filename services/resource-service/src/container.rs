@@ -752,9 +752,12 @@ impl ContainerClient {
             .ok_or(CoreError::IdentityChanged)?;
         verify_labels(plan, &existing)?;
         object.metadata.uid = existing.uid();
+        // Forced: creation POSTs under SPEC_MANAGER as an `Update` entry, which SSA
+        // treats as a separate owner of the same fields; an unforced apply that
+        // changes the template (e.g. a new link annotation) 409s forever.
         api.patch(
             &object.name_any(),
-            &PatchParams::apply(SPEC_MANAGER),
+            &PatchParams::apply(SPEC_MANAGER).force(),
             &Patch::Apply(&object),
         )
         .await?;
@@ -807,7 +810,9 @@ impl ContainerClient {
             .target_api(target)
             .patch(
                 &target.name,
-                &PatchParams::apply(SPEC_MANAGER),
+                // Same creation-owner split as `reapply_owned`; the RV precondition
+                // above still makes this an optimistic, validated replacement.
+                &PatchParams::apply(SPEC_MANAGER).force(),
                 &Patch::Apply(patch),
             )
             .await?)

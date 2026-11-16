@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use task_io::oci::Rejected;
-use task_io::{Completion, Download, Error, Receipt, Upload};
+use task_io::{Completion, Download, Error, Receipt, Transfer, Upload};
 use tokio::io::AsyncReadExt;
 
 /// Largest accepted disk virtual size (2 TiB).
@@ -295,6 +295,16 @@ async fn main() -> ExitCode {
                 eprintln!("task_io_rejected: {rejected}");
                 let message =
                     serde_json::json!({"diagnosticCode":"task_io_rejected","detail":rejected.0});
+                let _ = std::fs::write("/dev/termination-log", message.to_string());
+            } else if let Some(failed) = error.downcast_ref::<Transfer>() {
+                // Stage, host and status/cause only; built without the URL.
+                let code = if failed.integrity {
+                    "task_io_integrity_failed"
+                } else {
+                    "task_io_transfer_failed"
+                };
+                eprintln!("{code}: {failed}");
+                let message = serde_json::json!({"diagnosticCode":code,"detail":failed.detail});
                 let _ = std::fs::write("/dev/termination-log", message.to_string());
             } else {
                 // reqwest errors may contain signed URLs. Never print them.

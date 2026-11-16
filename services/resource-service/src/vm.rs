@@ -607,7 +607,9 @@ pub async fn reapply_owned(
     object.metadata.uid = existing.uid();
     api.patch(
         &object.name_any(),
-        &kube::api::PatchParams::apply(container::SPEC_MANAGER),
+        // Forced like container::reapply_owned: the creating POST's `Update`
+        // entry is a separate SSA owner of the same fields.
+        &kube::api::PatchParams::apply(container::SPEC_MANAGER).force(),
         &kube::api::Patch::Apply(&object),
     )
     .await

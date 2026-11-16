@@ -26,6 +26,10 @@ pub struct Download {
     pub size: u64,
     /// Expected lowercase SHA256 hex.
     pub sha256: String,
+    /// Public sources only: hosts a redirect may lead to (`host` exact or
+    /// `*.suffix`), HTTPS on 443. Empty for signed capabilities (never followed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirect_hosts: Vec<String>,
 }
 /// Attempt-only output staging capability issued by Resource.
 #[derive(Clone, Deserialize, Serialize)]
@@ -67,6 +71,73 @@ pub struct Completion {
 fn invalid() -> Error {
     io::Error::other("invalid transfer or failed integrity check").into()
 }
+/// Transfer failure with a URL-free reason (stage, host, HTTP status or error
+/// chain). `integrity` marks bytes that arrived but did not match the declaration.
+#[derive(Debug)]
+pub struct Transfer {
+    /// Bytes arrived but did not match the declared size or digest.
+    pub integrity: bool,
+    /// `<stage> <host>: <status or cause>`; never contains the URL.
+    pub detail: String,
+}
+impl std::fmt::Display for Transfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+impl std::error::Error for Transfer {}
+fn transfer(stage: &str, url: &url::Url, reason: impl std::fmt::Display) -> Error {
+    Transfer {
+        integrity: false,
+        detail: format!("{stage} {}: {reason}", url.host_str().unwrap_or("?")),
+    }
+    .into()
+}
+fn integrity(url: &url::Url, reason: impl std::fmt::Display) -> Error {
+    Transfer {
+        integrity: true,
+        detail: format!("GET {}: {reason}", url.host_str().unwrap_or("?")),
+    }
+    .into()
+}
+/// reqwest's own Display embeds the request URL (a capability); its sources do
+/// not, so only the source chain is reported.
+fn request_reason(error: &reqwest::Error) -> String {
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_body() || error.is_decode() {
+        "body"
+    } else {
+        "request"
+    };
+    let mut chain = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        chain.push(cause.to_string());
+        source = cause.source();
+    }
+    let detail = chain.join(": ");
+    format!(
+        "{kind} error: {}",
+        detail.chars().take(200).collect::<String>()
+    )
+}
+fn redirect_allowed(next: &url::Url, hosts: &[String]) -> bool {
+    next.scheme() == "https"
+        && next.username().is_empty()
+        && next.password().is_none()
+        && next.port_or_known_default() == Some(443)
+        && matches!(next.host(), Some(url::Host::Domain(host)) if hosts.iter().any(|allowed| {
+            allowed.strip_prefix("*.").map_or(host == allowed, |suffix| {
+                host.strip_suffix(suffix)
+                    .and_then(|label| label.strip_suffix('.'))
+                    .is_some_and(|label| !label.is_empty())
+            })
+        }))
+}
+const MAX_REDIRECTS: usize = 3;
 fn relative(path: &str) -> Result<&Path, Error> {
     let path = Path::new(path);
     if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_)))
@@ -104,6 +175,42 @@ pub fn client() -> Result<reqwest::Client, Error> {
     }
     Ok(builder.build()?)
 }
+/// GET that follows redirects only into `entry.redirect_hosts` (never for signed
+/// capabilities) and returns the final URL with its successful response.
+async fn get_following(
+    client: &reqwest::Client,
+    entry: &Download,
+) -> Result<(url::Url, reqwest::Response), Error> {
+    let mut url = url::Url::parse(&entry.url).map_err(|_| invalid())?;
+    for _ in 0..=MAX_REDIRECTS {
+        let response = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|e| transfer("GET", &url, request_reason(&e)))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok((url, response));
+        }
+        if !status.is_redirection() {
+            return Err(transfer("GET", &url, format!("HTTP {}", status.as_u16())));
+        }
+        url = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|l| l.to_str().ok())
+            .and_then(|l| url.join(l).ok())
+            .filter(|next| redirect_allowed(next, &entry.redirect_hosts))
+            .ok_or_else(|| {
+                transfer(
+                    "GET",
+                    &url,
+                    format!("HTTP {} redirect not followed", status.as_u16()),
+                )
+            })?;
+    }
+    Err(transfer("GET", &url, "too many redirects"))
+}
 /// Init runs before untrusted code. Capability-scoped filesystem operations also
 /// prevent a preexisting symlink from escaping the assigned input directory.
 ///
@@ -135,29 +242,45 @@ pub async fn download(
     )?;
     let mut file = tokio::fs::File::from_std(file.into_std());
     let result = async {
-        let mut response = client.get(&entry.url).send().await.map_err(|_| invalid())?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|size| size != entry.size)
+        let (url, mut response) = get_following(client, entry).await?;
+        if let Some(length) = response.content_length()
+            && length != entry.size
         {
-            return Err(invalid());
+            return Err(integrity(
+                &url,
+                format!("Content-Length {length} != declared {}", entry.size),
+            ));
         }
         let mut hash = Sha256::new();
         let mut size = 0_u64;
-        while let Some(bytes) = response.chunk().await.map_err(|_| invalid())? {
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|e| transfer("GET", &url, request_reason(&e)))?
+        {
             size = size
                 .checked_add(u64::try_from(bytes.len())?)
                 .ok_or_else(invalid)?;
             if size > entry.size {
-                return Err(invalid());
+                return Err(integrity(
+                    &url,
+                    format!("body exceeds declared {} bytes", entry.size),
+                ));
             }
-            file.write_all(&bytes).await?;
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| transfer("write", &url, format!("after {size} bytes: {e}")))?;
             hash.update(&bytes);
         }
         let sha256 = format!("{:x}", hash.finalize());
-        if size != entry.size || sha256 != entry.sha256 {
-            return Err(invalid());
+        if size != entry.size {
+            return Err(integrity(
+                &url,
+                format!("received {size} of declared {} bytes", entry.size),
+            ));
+        }
+        if sha256 != entry.sha256 {
+            return Err(integrity(&url, "SHA256 differs from the declared digest"));
         }
         file.sync_all().await?;
         dir.rename(&temporary, &dir, path)?;
@@ -190,8 +313,18 @@ pub async fn upload(
     let file = dir.open(relative(&entry.path)?)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > entry.max_bytes {
-        return Err(invalid());
+        return Err(Transfer {
+            integrity: true,
+            detail: format!(
+                "PUT {}: output is {} bytes, limit {}",
+                entry.path,
+                metadata.len(),
+                entry.max_bytes
+            ),
+        }
+        .into());
     }
+    let url = url::Url::parse(&entry.url).map_err(|_| invalid())?;
     let expected = metadata.len();
     let state = Arc::new(Mutex::new((0_u64, Sha256::new())));
     let progress = Arc::clone(&state);
@@ -203,14 +336,18 @@ pub async fn upload(
             }
         });
     let response = client
-        .put(&entry.url)
+        .put(url.clone())
         .header(reqwest::header::CONTENT_LENGTH, expected)
         .body(reqwest::Body::wrap_stream(stream))
         .send()
         .await
-        .map_err(|_| invalid())?;
+        .map_err(|e| transfer("PUT", &url, request_reason(&e)))?;
     if !response.status().is_success() {
-        return Err(invalid());
+        return Err(transfer(
+            "PUT",
+            &url,
+            format!("HTTP {}", response.status().as_u16()),
+        ));
     }
     let state = Arc::try_unwrap(state)
         .map_err(|_| invalid())?
@@ -270,6 +407,15 @@ mod tests {
         let app = Router::new()
             .route("/input", get(move || async { body.as_slice() }))
             .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "https://elsewhere.example/x")],
+                    )
+                }),
+            )
+            .route(
                 "/output",
                 axum::routing::put(move |bytes: axum::body::Bytes| async move {
                     if let Ok(mut result) = output.lock() {
@@ -287,6 +433,7 @@ mod tests {
             url: format!("http://{address}/input"),
             size: u64::try_from(body.len())?,
             sha256: format!("{:x}", Sha256::digest(body)),
+            redirect_hosts: vec![],
         };
         let downloaded = download(&client()?, root.path(), &entry).await?;
         let uploaded = upload(
@@ -301,8 +448,36 @@ mod tests {
         .await?;
         assert_eq!(downloaded, uploaded);
         assert_eq!(received.lock().map_err(|_| invalid())?.as_slice(), body);
+        // Failures name stage, host and status, never the capability's query.
+        let refused = download(
+            &client()?,
+            root.path(),
+            &Download {
+                path: "redirected.bin".into(),
+                url: format!("http://{address}/redirect?X-Amz-Signature=secret"),
+                redirect_hosts: vec!["*.images.linuxcontainers.org".into()],
+                ..entry.clone()
+            },
+        )
+        .await
+        .err()
+        .ok_or("redirect to a non-allowed host must fail")?;
+        let refused = refused.downcast_ref::<Transfer>().ok_or("typed failure")?;
+        assert!(!refused.integrity);
+        assert_eq!(
+            refused.detail,
+            "GET 127.0.0.1: HTTP 302 redirect not followed"
+        );
         entry.sha256 = "0".repeat(64);
-        assert!(download(&client()?, root.path(), &entry).await.is_err());
+        let mismatch = download(&client()?, root.path(), &entry)
+            .await
+            .err()
+            .ok_or("digest mismatch must fail")?;
+        assert!(
+            mismatch
+                .downcast_ref::<Transfer>()
+                .is_some_and(|t| t.integrity)
+        );
         assert_eq!(std::fs::read(root.path().join("nested/input.bin"))?, body);
         entry.path = "../escape".into();
         assert!(download(&client()?, root.path(), &entry).await.is_err());
@@ -336,5 +511,38 @@ mod tests {
         std::fs::write(&marker, b"not-json")?;
         assert!(wait_for_completion(root.path(), 0).await.is_err());
         Ok(())
+    }
+    #[test]
+    fn redirects_follow_only_allowlisted_https_hosts() {
+        let hosts = vec![
+            "images.linuxcontainers.org".to_owned(),
+            "*.images.linuxcontainers.org".to_owned(),
+        ];
+        let allowed = |s: &str| url::Url::parse(s).is_ok_and(|u| redirect_allowed(&u, &hosts));
+        for ok in [
+            "https://images.linuxcontainers.org/images/x/disk.qcow2",
+            "https://sgp1mirror01.do.images.linuxcontainers.org/images/x/disk.qcow2",
+            "https://IMAGES.linuxcontainers.org:443/x",
+        ] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://images.linuxcontainers.org/x",
+            "http://mirror.images.linuxcontainers.org/x",
+            "https://user@images.linuxcontainers.org/x",
+            "https://user:pw@mirror.images.linuxcontainers.org/x",
+            "https://images.linuxcontainers.org:8443/x",
+            "https://images.linuxcontainers.org.evil.example/x",
+            "https://evilimages.linuxcontainers.org/x",
+            "https://.images.linuxcontainers.org/x",
+            "https://linuxcontainers.org/x",
+            "https://1.2.3.4/x",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
+        assert!(
+            !url::Url::parse("https://images.linuxcontainers.org/x")
+                .is_ok_and(|u| redirect_allowed(&u, &[]))
+        );
     }
 }
