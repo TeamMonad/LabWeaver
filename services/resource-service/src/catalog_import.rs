@@ -39,6 +39,9 @@ use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 const LXC_BASE: &str = "https://images.linuxcontainers.org/";
+const LXC_HOST: &str = "images.linuxcontainers.org";
+/// Redirect hops accepted from the index host to a regional mirror.
+const LXC_REDIRECTS: usize = 3;
 const LXC_INDEX_BYTES: usize = 32 * 1024 * 1024;
 const LXC_CACHE: Duration = Duration::from_hours(1);
 const TRANSFER_CA: &str = "lw-transfer-ca";
@@ -230,12 +233,7 @@ async fn lxc_index() -> Result<Arc<LxcIndex>, Error> {
         return Ok(Arc::clone(index));
     }
     let unavailable = || Error::unavailable("Linux Containers image index unavailable");
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_mins(1))
-        .build()
-        .map_err(|_| unavailable())?;
+    let client = lxc_client().map_err(|_| unavailable())?;
     let mut response = client
         .get(format!("{LXC_BASE}streams/v1/images.json"))
         .send()
@@ -255,6 +253,75 @@ async fn lxc_index() -> Result<Arc<LxcIndex>, Error> {
     let index = Arc::new(parse_lxc(&value));
     *cache = Some((Instant::now(), Arc::clone(&index)));
     Ok(index)
+}
+fn lxc_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_mins(1))
+        .build()
+}
+/// The index host or one of its mirrors (`*.images.linuxcontainers.org`), over
+/// HTTPS on 443 without userinfo; the only hosts the import egress policy allows.
+fn lxc_mirror_allowed(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+        && matches!(url.host(), Some(url::Host::Domain(host)) if host == LXC_HOST
+            || host
+                .strip_suffix(LXC_HOST)
+                .and_then(|prefix| prefix.strip_suffix('.'))
+                .is_some_and(|label| !label.is_empty()))
+}
+/// Resolves the index host's redirect to a regional mirror before the URL is
+/// handed to task-io, which never follows redirects. Size and sha256 still come
+/// from the signed index and are verified by task-io.
+async fn lxc_download_url(path: &str) -> Result<String, Error> {
+    let unavailable = || Error::unavailable("Linux Containers image host unavailable");
+    let rejected = |detail: String| Error::unprocessable("resource_creation_failed", detail);
+    let client = lxc_client().map_err(|_| unavailable())?;
+    let mut url = reqwest::Url::parse(LXC_BASE)
+        .and_then(|base| base.join(path))
+        .map_err(|_| rejected("Linux Containers image path is invalid".into()))?;
+    for _ in 0..=LXC_REDIRECTS {
+        let response = client
+            .head(url.clone())
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(url.into());
+        }
+        if status.is_server_error() {
+            return Err(unavailable());
+        }
+        if !status.is_redirection() {
+            return Err(rejected(format!(
+                "Linux Containers image download answered HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let next = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|l| l.to_str().ok())
+            .and_then(|l| url.join(l).ok())
+            .ok_or_else(|| {
+                rejected("Linux Containers image redirect has no valid Location".into())
+            })?;
+        if !lxc_mirror_allowed(&next) {
+            return Err(rejected(format!(
+                "Linux Containers image redirect to a non-allowed mirror: {}",
+                truncate(next.as_str(), 200)
+            )));
+        }
+        url = next;
+    }
+    Err(rejected(format!(
+        "Linux Containers image download exceeded {LXC_REDIRECTS} redirects"
+    )))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -734,7 +801,7 @@ async fn start_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Er
         }
         ImageSource::Lxc(_) => {
             let item: LxcItem = serde_json::from_value(state["lxc"].clone())?;
-            (format!("{LXC_BASE}{}", item.path), item.size, item.sha256)
+            (lxc_download_url(&item.path).await?, item.size, item.sha256)
         }
         _ => return Err(Error::invalid("Source has no import Job")),
     };
@@ -1126,6 +1193,32 @@ mod tests {
                 "1":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("e"),"size":1,"path":"images/a/rootfs.tar.xz"}}}}},
             "evil:1:amd64:default":{"arch":"amd64","os":"Evil","release":"1","variant":"default","versions":{
                 "1":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("f"),"size":1,"path":"images/../etc/passwd"}}}}}}})
+    }
+    #[test]
+    fn lxc_mirror_allowlist_accepts_only_https_linuxcontainers_hosts() {
+        let allowed = |s: &str| reqwest::Url::parse(s).is_ok_and(|u| lxc_mirror_allowed(&u));
+        for ok in [
+            "https://images.linuxcontainers.org/images/x/disk.qcow2",
+            "https://sgp1mirror01.do.images.linuxcontainers.org/images/x/disk.qcow2",
+            "https://IMAGES.linuxcontainers.org:443/x",
+        ] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://images.linuxcontainers.org/x",
+            "http://mirror.images.linuxcontainers.org/x",
+            "https://user@images.linuxcontainers.org/x",
+            "https://user:pw@mirror.images.linuxcontainers.org/x",
+            "https://images.linuxcontainers.org:8443/x",
+            "https://images.linuxcontainers.org.evil.example/x",
+            "https://evilimages.linuxcontainers.org/x",
+            "https://.images.linuxcontainers.org/x",
+            "https://linuxcontainers.org/x",
+            "https://example.com/images.linuxcontainers.org",
+            "https://1.2.3.4/x",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
     }
     #[test]
     fn lxc_catalog_lists_amd64_latest_items_per_kind() {
