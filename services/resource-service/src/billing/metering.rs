@@ -43,6 +43,13 @@ impl BillingStore {
         if keys.windows(2).any(|w| w[0] == w[1]) {
             return Err(BillingError::Invalid);
         }
+        // The cursor column is timestamptz(3): compare and store the same millisecond
+        // value, so a repeat within one stored millisecond is a no-op, never a
+        // zero-length interval.
+        let observed_at = observation
+            .observed_at
+            .replace_nanosecond(observation.observed_at.nanosecond() / 1_000_000 * 1_000_000)
+            .map_err(|_| BillingError::Invalid)?;
         let mut tx = self.pool.begin().await?;
         let location=sqlx::query("SELECT project_id,billing_project_id FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE").bind(observation.resource_id).fetch_optional(&mut *tx).await?.ok_or(BillingError::NotFound)?;
         let project: Uuid = location.try_get("project_id")?;
@@ -57,7 +64,7 @@ impl BillingStore {
         {
             let at: OffsetDateTime = previous.try_get("observed_at")?;
             // Older native/watch events cannot rewind the durable sampling cursor.
-            if observation.observed_at <= at {
+            if observed_at <= at {
                 return Ok(());
             }
             let uid: String = previous.try_get("resource_uid")?;
@@ -69,14 +76,14 @@ impl BillingStore {
                 && observation.known
                 && uid == observation.resource_uid
                 && incarnation == observation.incarnation
-                && (observation.observed_at - at) <= time::Duration::seconds(45);
+                && (observed_at - at) <= time::Duration::seconds(45);
             for meter in allocation {
                 sqlx::query("INSERT INTO resource.usage_intervals(id,resource_id,project_id,billing_project_id,resource_uid,incarnation,sequence,meter,resource_class,allocated,starts_at,ends_at,measurement_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::numeric,$11,$12,$13) ON CONFLICT DO NOTHING")
-                    .bind(Uuid::now_v7()).bind(observation.resource_id).bind(project).bind(payer).bind(&uid).bind(&incarnation).bind(sequence).bind(&meter.meter).bind(&meter.resource_class).bind(if known {Some(&meter.allocated)}else{None}).bind(at).bind(observation.observed_at).bind(if known {"known"}else{"measurement_unknown"}).execute(&mut *tx).await?;
+                    .bind(Uuid::now_v7()).bind(observation.resource_id).bind(project).bind(payer).bind(&uid).bind(&incarnation).bind(sequence).bind(&meter.meter).bind(&meter.resource_class).bind(if known {Some(&meter.allocated)}else{None}).bind(at).bind(observed_at).bind(if known {"known"}else{"measurement_unknown"}).execute(&mut *tx).await?;
             }
-            sqlx::query("UPDATE resource.billing_observations SET resource_uid=$2,incarnation=$3,observed_at=$4,sequence=sequence+1,allocation=$5,known=$6 WHERE resource_id=$1 AND component=$7").bind(observation.resource_id).bind(&observation.resource_uid).bind(&observation.incarnation).bind(observation.observed_at).bind(serde_json::to_value(&observation.allocation)?).bind(observation.known).bind(&observation.component).execute(&mut *tx).await?;
+            sqlx::query("UPDATE resource.billing_observations SET resource_uid=$2,incarnation=$3,observed_at=$4,sequence=sequence+1,allocation=$5,known=$6 WHERE resource_id=$1 AND component=$7").bind(observation.resource_id).bind(&observation.resource_uid).bind(&observation.incarnation).bind(observed_at).bind(serde_json::to_value(&observation.allocation)?).bind(observation.known).bind(&observation.component).execute(&mut *tx).await?;
         } else {
-            sqlx::query("INSERT INTO resource.billing_observations(resource_id,resource_uid,incarnation,observed_at,sequence,allocation,known,component) VALUES($1,$2,$3,$4,0,$5,$6,$7)").bind(observation.resource_id).bind(&observation.resource_uid).bind(&observation.incarnation).bind(observation.observed_at).bind(serde_json::to_value(&observation.allocation)?).bind(observation.known).bind(&observation.component).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO resource.billing_observations(resource_id,resource_uid,incarnation,observed_at,sequence,allocation,known,component) VALUES($1,$2,$3,$4,0,$5,$6,$7)").bind(observation.resource_id).bind(&observation.resource_uid).bind(&observation.incarnation).bind(observed_at).bind(serde_json::to_value(&observation.allocation)?).bind(observation.known).bind(&observation.component).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())

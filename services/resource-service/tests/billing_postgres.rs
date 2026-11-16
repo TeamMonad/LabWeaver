@@ -112,13 +112,19 @@ async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResul
     support::run(|pool|async move {
         let actor=actor().await?;let source=project(&pool).await?;let payer=project(&pool).await?;let store=BillingStore::new(pool.clone());let id=resource(&pool,source,payer).await?;
         grant(&store,&actor,payer,"0.500000","fund").await?;
-        let at=OffsetDateTime::now_utc()-Duration::hours(2);enable_fixture(&pool,at-Duration::seconds(1)).await?;
+        let at=OffsetDateTime::now_utc()-Duration::hours(2);
+        // Native observation times carry sub-millisecond precision; the stored cursor is
+        // millisecond precision. Below-half fractions once rounded the cursor down and
+        // turned a replay into a zero-length interval.
+        let at=at.replace_nanosecond(at.nanosecond()/1_000_000*1_000_000+400_000)?;enable_fixture(&pool,at-Duration::seconds(1)).await?;
         let mut tx=pool.begin().await?;billing::admit(&mut tx,payer,&[meter()],at).await?;tx.commit().await?;
         // Continuous 30-second native observations establish 1800 seconds, not a fabricated long gap.
         for i in 0..=60 {
             let observation=observation(id,at+Duration::seconds(i*30));
             store.observe(&observation).await?;
             store.observe(&observation).await?;
+            // A later sample inside the same stored millisecond does not advance the cursor.
+            store.observe(&self::observation(id,observation.observed_at+Duration::microseconds(300))).await?;
             if i>1 {store.observe(&self::observation(id,at+Duration::seconds((i-2)*30))).await?;}
         }
         let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM resource.usage_intervals WHERE resource_id=$1 ORDER BY sequence DESC").bind(id).fetch_all(&pool).await?;

@@ -249,6 +249,8 @@ struct RuntimeFixture {
     state: std::sync::Arc<resource_service::api::ApiState>,
     app: axum::Router,
     project: Uuid,
+    /// Catalog ID of the deployment's builtin `ubuntu-24.04` image.
+    image: Uuid,
     user_a: String,
     user_b: String,
     worker: tokio::task::JoinHandle<Result<(), resource_service::Error>>,
@@ -315,6 +317,14 @@ impl RuntimeFixture {
             supervisor_base: supervisor_base.clone(),
             secrets,
         };
+        // Builtin rows come from the deployment's digest-pinned references through the
+        // production seeding path. Their selftest Pod runs in lw-<stage>-images, which this
+        // project-scoped identity cannot use; containers here run that digest unchanged.
+        resource_service::catalog::seed(&worker).await?;
+        let image: Uuid = sqlx::query_scalar("UPDATE resource.images SET status='ready',import_state='{}' WHERE source->'builtin'->>'name'='ubuntu-24.04' AND digest IS NOT NULL RETURNING id")
+            .fetch_optional(&store.pool)
+            .await?
+            .ok_or("Deployment config has no ubuntu-24.04 builtin image")?;
         let identity = resource_service::identity::Identity {
             callers,
             services,
@@ -339,6 +349,7 @@ impl RuntimeFixture {
             state,
             app,
             project,
+            image,
             user_a: protected(std::path::Path::new(&std::env::var(
                 "LABWEAVER_TEST_USER_A_TOKEN_FILE",
             )?))?,
@@ -406,8 +417,18 @@ impl RuntimeFixture {
             },
         ))
     }
+    /// Smallest valid profile on the real builtin image; no sudo, Docker, GPU or egress.
+    fn spec(&self, extra: Value) -> Value {
+        let mut spec = json!({"env":{},"ports":[],"profile":{
+            "name":"ubuntu-24.04","imageId":self.image,"cpu":"1","memory":"1Gi","diskGiB":5,
+            "sudo":false,"dockerMode":"none","egressPolicy":"offline","maxTimeoutSeconds":600}});
+        if let (Some(spec), Value::Object(extra)) = (spec.as_object_mut(), extra) {
+            spec.extend(extra);
+        }
+        spec
+    }
     async fn create(&self) -> TestResult<Uuid> {
-        let body = json!({"projectId":self.project,"clusterId":self.state.worker.cluster_id,"owner":{"projectId":self.project,"ownerService":"project","ownerId":self.project},"kind":"container","spec":{"env":{},"ports":[]}});
+        let body = json!({"projectId":self.project,"clusterId":self.state.worker.cluster_id,"owner":{"projectId":self.project,"ownerService":"project","ownerId":self.project},"kind":"container","spec":self.spec(Value::Null)});
         let (status, accepted) = self
             .json(
                 &self.user_a,
@@ -540,7 +561,7 @@ fn protected(path: &std::path::Path) -> TestResult<String> {
 async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
-        let f=RuntimeFixture::new(pool).await?;let id=f.create().await?;
+        let f=Box::pin(RuntimeFixture::new(pool)).await?;let id=f.create().await?;
         let result=std::panic::AssertUnwindSafe(async{
             let(status,_)=f.json(&f.user_b,"GET",&format!("/api/v1/resources/{id}"),None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
             // Queued cancellation must not create a command process even during provisioning.
@@ -631,14 +652,15 @@ async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult
 async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
-        let f=RuntimeFixture::new(pool).await?;
+        let f=Box::pin(RuntimeFixture::new(pool)).await?;
         let service=protected(std::path::Path::new(&std::env::var("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?))?;
         let owner=Uuid::now_v7();let expiry=resource_service::timestamp(time::OffsetDateTime::now_utc()+time::Duration::hours(1))?;
-        let body=json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":f.project,"ownerService":"sandbox","ownerId":owner},"kind":"container","spec":{"env":{},"ports":[],"maxExpiresAt":expiry}});
+        let body=json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":f.project,"ownerService":"sandbox","ownerId":owner},"kind":"container","spec":f.spec(json!({"maxExpiresAt":expiry}))});
         let(status,_,accepted)=f.call(&service,"POST","/api/v1/resources",Some("scene-create"),&[("Content-Type","application/json".into()),("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::from(serde_json::to_vec(&body)?)).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&accepted));let accepted:Value=serde_json::from_slice(&accepted)?;
         let operation:Uuid=accepted["operationId"].as_str().ok_or("Operation ID missing")?.parse()?;let id=f.state.store.operation(operation).await?.resource_id;
         let result=std::panic::AssertUnwindSafe(async{
-            for(method,path,body)in [("DELETE",format!("/api/v1/resources/{id}"),Value::Null),("POST",format!("/api/v1/resources/{id}/stop"),Value::Null),("PATCH",format!("/api/v1/resources/{id}"),json!({"spec":{"env":{},"ports":[]}}))]{let(status,_)=f.json(&f.user_a,method,&path,Some(&format!("deny-{method}")),body).await?;assert_eq!(status,StatusCode::FORBIDDEN);}
+            // The PATCH repeats the stored spec, so only scenario ownership can deny it.
+            for(method,path,body)in [("DELETE",format!("/api/v1/resources/{id}"),Value::Null),("POST",format!("/api/v1/resources/{id}/stop"),Value::Null),("PATCH",format!("/api/v1/resources/{id}"),json!({"spec":f.spec(json!({"maxExpiresAt":expiry}))}))]{let(status,_)=f.json(&f.user_a,method,&path,Some(&format!("deny-{method}")),body).await?;assert_eq!(status,StatusCode::FORBIDDEN);}
             Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
         }).catch_unwind().await;
         let(status,_,body)=f.call(&service,"DELETE",&format!("/api/v1/resources/{id}"),Some("scene-cleanup"),&[("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::empty()).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&body));
@@ -651,7 +673,7 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
 async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
-        let f=RuntimeFixture::new(pool).await?;let id=f.create().await?;
+        let f=Box::pin(RuntimeFixture::new(pool)).await?;let id=f.create().await?;
         let result=std::panic::AssertUnwindSafe(async{
             f.ready(id).await?;
             let(status,execution)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions?waitSeconds=1"),Some("tree"),json!({"argv":null,"shell":"trap '' TERM; (trap '' TERM; while :; do echo tick >> /workspace/tree.log; sleep 1; done) & wait","cwd":"/workspace","timeoutSeconds":120})).await?;assert_eq!(status,StatusCode::ACCEPTED,"{execution}");let eid:Uuid=execution["executionId"].as_str().ok_or("Execution identity missing")?.parse()?;
