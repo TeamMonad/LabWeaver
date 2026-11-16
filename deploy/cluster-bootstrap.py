@@ -417,8 +417,8 @@ if args.action == 'cri-restart':
 elif args.action in ('prepare', 'prepare-stage'):
     kubectl('get', '--raw=/readyz')
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
-    if len(nodes) != 3 or not all(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) for n in nodes):
-        raise ValueError('all three inventoried nodes must be Ready')
+    if len(nodes) != len(SITE.nodes) or not all(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) for n in nodes):
+        raise ValueError('every deployment-site node must be Ready')
     names = {o['metadata']['name'] for o in json.loads(kubectl('get', 'namespaces', '-o', 'json'))['items']}
     forbidden = {'labweaver-system', 'labweaver-data', 'labweaver-demo', 'labweaver-evaluation', 'labweaver-build', 'labweaver-llm', 'labweaver-gpu-license', 'keycloak-system', 'harbor'}
     if names & forbidden or any(n.startswith('lw-env-') for n in names):
@@ -498,8 +498,8 @@ elif args.action == 'cilium':
         if previous != desired:
             upgrade(desired)
         agents = json.loads(kubectl('-n', 'kube-system', 'get', 'pods', '-l', 'k8s-app=cilium', '-o', 'json'))['items']
-        if len(agents) != 3:
-            raise ValueError('all three Cilium agents are required')
+        if len(agents) != len(SITE.nodes):
+            raise ValueError('a Cilium agent is required on every deployment-site node')
         for agent in agents:
             until = time.monotonic() + 120
             while True:
@@ -958,7 +958,7 @@ elif args.action == 'verify':
         inspect = json.loads(run(['skopeo', 'inspect', '--authfile', str(auth_file), 'docker://' + target]))
         reference = REGISTRY + '/labweaver/bootstrap-probe@' + inspect['Digest']
         run(['skopeo', 'copy', '--src-authfile', str(auth_file), 'docker://' + reference, 'oci:' + str(private / ('bootstrap-probe-' + STAGE)) + ':verified'])
-    # Require all three real CRIs to pull the same pushed digest with their own configuration.
+    # Require every site node's real CRI to pull the same pushed digest with its own configuration.
     for node in config['nodes']:
         remote = ['sudo', '-n', 'crictl', '--runtime-endpoint', node['criEndpoint'], 'pull', reference]
         if SITE.is_local(node):

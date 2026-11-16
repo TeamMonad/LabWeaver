@@ -18,7 +18,8 @@ from cluster_site import Site
 # Placeholder site (example.edu) so offline renders exercise the required site values.
 example_site = Site(yaml.safe_load((ROOT / 'deploy/site.example.yaml').read_text()))
 site_dir = Path(tempfile.mkdtemp(prefix='lw-check-site-'))
-environment = {**os.environ, 'ANSIBLE_YAML_FILENAME_EXT': '.yaml,.yml,.json,.example'}
+# Same roles path xtask bootstrap sets; collections come from the controller's normal search path.
+environment = {**os.environ, 'ANSIBLE_YAML_FILENAME_EXT': '.yaml,.yml,.json,.example', 'ANSIBLE_ROLES_PATH': str(ROOT / 'deploy/ansible/roles')}
 
 for path in sorted([*ROOT.glob('deploy/*.py'), *ROOT.glob('deploy/ansible/files/v3-*.py'), *ROOT.glob('containers/cluster*.py')]):
     ast.parse(path.read_text(), filename=str(path))
