@@ -947,7 +947,7 @@ V1 中 runtime 包负责 `runtime-images/{pi,grader-templates}/**`；cluster 包
    - 备份 Job 失败；docker-mirror 不可用。
    - Alertmanager receivers（webhook 与 SMTP）取自 bootstrap 变量 `alertmanager_webhook_url`、`alertmanager_smtp_{host,port,from,to,username}`，口令放在受保护输入中。另加 receiver 调用 Supervisor `POST /internal/v1/alerts`（Alertmanager `http_config.oauth2` 用 Keycloak client `labweaver-alertmanager` 取 token），给全部 platform_admin 写站内通知。
 3. **真实来源 IP**（第 7 轮）：
-   - `deploy/ansible/roles/public_ingress/templates/entry-configmap.yml.j2` 与 `deploy/cluster-bootstrap.py` 的 public-entry action 同步修改：443 前端改为按 SNI 分流（`tcp-request inspect-delay 5s`，按 `req_ssl_sni` 选择后端）。
+   - `deploy/cluster-bootstrap.py` 的 ingress action（haproxy `labweaver-public-entry` ConfigMap 的唯一写入者）修改：443 前端改为按 SNI 分流（`tcp-request inspect-delay 5s`，按 `req_ssl_sni` 选择后端）。
      - 门户主机名（`dev`、`test`、`portal`）→ 对应 stage 的 access-gateway LoadBalancer VIP，`send-proxy-v2`。
      - `keycloak.labweaver.2018wzh.top` → Keycloak LoadBalancer VIP，`send-proxy-v2`。
      - 其余主机名（Harbor、S3、VPN）→ 现有 Gateway VIP `10.99.0.140`，不加 PROXY 头。
