@@ -285,33 +285,49 @@ async fn run() -> Result<i32, Error> {
     }
     Ok(0)
 }
+/// `(diagnosticCode, detail)` for a failure. Details are built only from types that
+/// never carry request URLs: task-io's own reasons, filesystem errors, and JSON error
+/// positions (not serde's message, which can echo input values).
+fn describe(error: &Error) -> (&'static str, String) {
+    if let Some(rejected) = error.downcast_ref::<Rejected>() {
+        ("task_io_rejected", rejected.0.to_owned())
+    } else if let Some(failed) = error.downcast_ref::<Transfer>() {
+        let code = if failed.integrity {
+            "task_io_integrity_failed"
+        } else {
+            "task_io_transfer_failed"
+        };
+        (code, failed.detail.clone())
+    } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        ("task_io_failed", format!("filesystem or protocol: {io}"))
+    } else if let Some(json) = error.downcast_ref::<serde_json::Error>() {
+        (
+            "task_io_failed",
+            format!(
+                "manifest/marker JSON {:?} error at line {} column {}",
+                json.classify(),
+                json.line(),
+                json.column()
+            ),
+        )
+    } else {
+        // reqwest/url errors may contain signed URLs. Never print them.
+        (
+            "task_io_failed",
+            "transfer, integrity, disk or completion protocol failed".to_owned(),
+        )
+    }
+}
 #[tokio::main]
 async fn main() -> ExitCode {
     match run().await {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
-            if let Some(rejected) = error.downcast_ref::<Rejected>() {
-                // Fixed, input-free reason for image/disk validation failures.
-                eprintln!("task_io_rejected: {rejected}");
-                let message =
-                    serde_json::json!({"diagnosticCode":"task_io_rejected","detail":rejected.0});
-                let _ = std::fs::write("/dev/termination-log", message.to_string());
-            } else if let Some(failed) = error.downcast_ref::<Transfer>() {
-                // Stage, host and status/cause only; built without the URL.
-                let code = if failed.integrity {
-                    "task_io_integrity_failed"
-                } else {
-                    "task_io_transfer_failed"
-                };
-                eprintln!("{code}: {failed}");
-                let message = serde_json::json!({"diagnosticCode":code,"detail":failed.detail});
-                let _ = std::fs::write("/dev/termination-log", message.to_string());
-            } else {
-                // reqwest errors may contain signed URLs. Never print them.
-                eprintln!(
-                    "task_io_failed: transfer, integrity, disk or completion protocol failed"
-                );
-            }
+            let (code, detail) = describe(&error);
+            // Both channels: the file for File policy, stderr for FallbackToLogsOnError.
+            eprintln!("{code}: {detail}");
+            let message = serde_json::json!({"diagnosticCode":code,"detail":detail});
+            let _ = std::fs::write("/dev/termination-log", message.to_string());
             ExitCode::FAILURE
         }
     }

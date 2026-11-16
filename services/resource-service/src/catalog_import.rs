@@ -591,6 +591,11 @@ pub fn render_import_job(
         "command":["lw-task-io","upload","/outputs/manifest.json","/work",MAX_TRANSFER_LIFETIME_SECONDS.to_string()],
         "securityContext":security,"resources":small,
         "volumeMounts":[{"name":"outputs","mountPath":"/outputs","readOnly":true},{"name":"work","mountPath":"/work","readOnly":true}]});
+    // task-io prints only URL-free `<code>: <detail>` on stderr, so its last log line
+    // is a safe failure report even if the termination file never reaches the host.
+    for container in [&mut fetch, &mut results] {
+        container["terminationMessagePolicy"] = json!("FallbackToLogsOnError");
+    }
     if platform.transfer_ca_file.is_some() {
         volumes.push(json!({"name":"transfer-ca","configMap":{"name":TRANSFER_CA,"items":[{"key":"ca.crt","path":"ca.crt"}]}}));
         for container in [&mut fetch, &mut results] {
@@ -829,15 +834,22 @@ fn receipts(terminated: Option<&Value>) -> Result<Vec<Receipt>, Error> {
     serde_json::from_str(message)
         .map_err(|_| Error::unprocessable("protocol_failed", "Import receipt is malformed"))
 }
-/// task-io's structured termination message (`diagnosticCode`, `detail`), which
-/// never carries URLs; `None` for other output.
+/// task-io's failure report, which never carries URLs: the JSON termination file
+/// (`diagnosticCode`, `detail`) or, under `FallbackToLogsOnError`, its last stderr
+/// line `<code>: <detail>`. `None` for anything else.
 fn task_io_message<'c>(terminated: &Value, codes: &[&'c str]) -> Option<(&'c str, String)> {
-    let value: Value = serde_json::from_str(terminated["message"].as_str()?).ok()?;
-    let code = codes
-        .iter()
-        .find(|c| value["diagnosticCode"] == **c)
-        .copied()?;
-    Some((code, truncate(value["detail"].as_str()?, 300)))
+    let message = terminated["message"].as_str()?.trim();
+    let (code, detail) = if let Ok(value) = serde_json::from_str::<Value>(message) {
+        (
+            value["diagnosticCode"].as_str()?.to_owned(),
+            value["detail"].as_str()?.to_owned(),
+        )
+    } else {
+        let (code, detail) = message.lines().last()?.split_once(": ")?;
+        (code.to_owned(), detail.to_owned())
+    };
+    let code = codes.iter().find(|c| **c == code).copied()?;
+    Some((code, truncate(&detail, 300)))
 }
 /// Exit code and Kubernetes reason (e.g. `OOMKilled`) of a failed container.
 fn exit_reason(terminated: &Value) -> String {
@@ -851,7 +863,11 @@ fn exit_reason(terminated: &Value) -> String {
 /// URL-free termination messages and Kubernetes reasons.
 #[must_use]
 pub fn job_failure(job: &Value, pod: Option<&Value>) -> (String, String) {
-    const TRANSFER: [&str; 2] = ["task_io_transfer_failed", "task_io_integrity_failed"];
+    const TRANSFER: [&str; 3] = [
+        "task_io_transfer_failed",
+        "task_io_integrity_failed",
+        "task_io_failed",
+    ];
     let failed = |list: &str, name: &str| {
         pod.and_then(|pod| terminated(pod, list, name))
             .filter(|t| t["exitCode"] != 0)
@@ -1294,6 +1310,19 @@ mod tests {
             assert!(container.get("envFrom").is_none());
         }
         assert_eq!(pod["containers"][0]["command"][1], "run");
+        assert_eq!(
+            pod["initContainers"][0]["terminationMessagePolicy"],
+            "FallbackToLogsOnError"
+        );
+        assert_eq!(
+            pod["containers"][1]["terminationMessagePolicy"],
+            "FallbackToLogsOnError"
+        );
+        assert!(
+            pod["containers"][0]
+                .get("terminationMessagePolicy")
+                .is_none()
+        );
         assert_eq!(job.data["spec"]["backoffLimit"], 0);
         Ok(())
     }
@@ -1349,6 +1378,22 @@ mod tests {
         assert_eq!(
             job_failure(&job, Some(&results)).1,
             "Staging upload failed: PUT minio.lw-dev.svc: HTTP 403"
+        );
+        // FallbackToLogsOnError: the message is task-io's last stderr line.
+        let logged = fetch(json!({"exitCode":1,"reason":"Error","message":
+            "task_io_failed: filesystem or protocol: Permission denied (os error 13)\n"}));
+        assert_eq!(
+            job_failure(&job, Some(&logged)),
+            (
+                "resource_creation_failed".into(),
+                "Source download failed: filesystem or protocol: Permission denied (os error 13)"
+                    .into()
+            )
+        );
+        let foreign = fetch(json!({"exitCode":1,"message":"panicked: https://x/?sig=1"}));
+        assert_eq!(
+            job_failure(&job, Some(&foreign)).1,
+            "Source download failed: exit 1 (Error)"
         );
     }
 }
