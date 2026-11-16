@@ -31,7 +31,9 @@ def verify_stage_boundary(stage):
         if status not in (403, 422) or not any(word in json.dumps(body).lower() for word in ('forbidden', 'denied', 'admission')):
             raise AssertionError('stage boundary request was not denied by actual RBAC/admission')
 
-    namespace = {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': {'labweaver.io/stage': stage, 'labweaver.io/project-id': str(project), 'pod-security.kubernetes.io/enforce': 'baseline'}}}
+    # Same label set Resource writes (network.rs project_objects); the worker-boundary
+    # admission policy rejects project Namespaces without privileged-containers/audit/warn.
+    namespace = {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': {'labweaver.io/stage': stage, 'labweaver.io/project-id': str(project), 'labweaver.io/privileged-containers': 'false', 'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/audit': 'baseline', 'pod-security.kubernetes.io/warn': 'baseline'}}}
     foreign_namespace = {**namespace, 'metadata': {**namespace['metadata'], 'name': foreign}}
     status, body = request('POST', '/api/v1/namespaces?dryRun=All', foreign_namespace)
     denied(status, body)
