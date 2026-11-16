@@ -71,6 +71,9 @@ domains:
       - id: 4
         file: sandbox/0004_session_env.sql
         sha256: 82d4a12b97fb2c08a98aa0b71292b68e75554fbfbad31a65ac82845cef3ea5b2
+      - id: 5
+        file: sandbox/0005_project_references_live.sql
+        sha256: 16bbed0b4bf2710220d786921718d1bfa256fa97b77744a0151102799e5bafca
   - name: workspace
     migrations:
       - id: 1

@@ -112,6 +112,36 @@ async fn create(
         )
         .await?)
 }
+/// Supervisor's project DELETE reads `sandbox.project_references`: a live session
+/// (and its billing binding) blocks deletion, a deleted session does not.
+#[tokio::test]
+async fn only_undeleted_sessions_reference_their_project() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let project = project(&pool).await?;
+        let store = store(&pool);
+        let created = create(&store, &actor, project, Uuid::now_v7(), "refs", "refs", &profile()).await?;
+        let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
+        let references = || async {
+            sqlx::query_as::<_, (Uuid, String)>("SELECT object_id,kind FROM sandbox.project_references WHERE project_id=$1 ORDER BY kind")
+                .bind(project)
+                .fetch_all(&pool)
+                .await
+        };
+        assert_eq!(
+            references().await?,
+            vec![(id, "billing_sandbox".to_owned()), (id, "sandbox".to_owned())]
+        );
+        store.mutate(&actor, id, "refs-delete", "deleteSandbox", &Value::Null).await?;
+        assert_eq!(references().await?.len(), 2, "a deleting session still holds its Resource");
+        // The worker's observed-deletion checkpoint (Resource cleanup is cluster-tested).
+        sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
+        assert!(references().await?.is_empty());
+        Ok(())
+    })
+    .await
+}
 #[tokio::test]
 async fn binding_reuse_mismatch_deleting_generation_and_old_key() -> TestResult {
     support::run(|pool|async move{
