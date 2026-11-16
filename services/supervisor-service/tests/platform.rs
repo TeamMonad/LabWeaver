@@ -188,6 +188,75 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         Ok(())
     }).await
 }
+/// Resource state is written at its persistence boundary (resource-service is
+/// not part of this binary); Supervisor reads it only through the shared view.
+#[tokio::test]
+async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> TestResult {
+    support::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let project = f.create("soft-delete", "soft-create").await?;
+        let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
+        let revision = project["revision"].as_u64().ok_or("revision missing")?;
+        let path = format!("/api/v1/projects/{id}");
+        let (status, _) = f
+            .request(&f.a, "POST", &format!("{path}/members"), Some("soft-member"), None,
+                json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"viewer"}))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (cluster, container) = (Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,lifecycle) VALUES($1,$2,$2,$3,'project',$2,'container','ready')").bind(container).bind(id).bind(cluster).execute(&pool).await?;
+        sqlx::query("INSERT INTO resource.usage_intervals(id,resource_id,project_id,billing_project_id,incarnation,sequence,meter,resource_class,quantity,starts_at,ends_at,measurement_status,allocated,settled) VALUES($1,$2,$3,$3,'1',1,'vcpu_hour','container',1,now()-interval '1 hour',now(),'known',1,true)").bind(Uuid::now_v7()).bind(container).bind(id).execute(&pool).await?;
+        let (status, problem) = f
+            .request(&f.a, "DELETE", &path, Some("soft-delete-live"), Some(revision), Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        let kinds: BTreeSet<&str> = problem["references"]
+            .as_array()
+            .ok_or("references missing")?
+            .iter()
+            .filter(|r| r["objectId"] == container.to_string())
+            .filter_map(|r| r["kind"].as_str())
+            .collect();
+        assert_eq!(kinds, BTreeSet::from(["container", "billing_resource"]), "{problem}");
+        sqlx::query("UPDATE resource.resource_locations SET lifecycle='deleted' WHERE resource_id=$1").bind(container).execute(&pool).await?;
+        let (status, body) = f
+            .request(&f.a, "DELETE", &path, Some("soft-delete-empty"), Some(revision), Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for token in [&f.a, &f.b, &f.admin] {
+            let (status, _) = f.request(token, "GET", &path, None, None, Value::Null).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, _) = f
+            .request(&f.b, "GET", &format!("{path}/members"), None, None, Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = f
+            .request(&f.a, "PATCH", &path, Some("soft-patch"), Some(revision + 1),
+                json!({"name":"revived","description":null}))
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        for token in [&f.a, &f.admin] {
+            let (status, page) = f
+                .request(token, "GET", "/api/v1/projects?limit=100", None, None, Value::Null)
+                .await?;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                !page["items"].as_array().ok_or("items")?.iter().any(|p| p["id"] == id.to_string()),
+                "{page}"
+            );
+        }
+        let history: (bool, i64, i64) = sqlx::query_as("SELECT (SELECT deleted_at IS NOT NULL FROM platform.projects WHERE id=$1),(SELECT count(*) FROM resource.resource_locations WHERE resource_id=$2),(SELECT count(*) FROM resource.usage_intervals WHERE resource_id=$2)").bind(id).bind(container).fetch_one(&pool).await?;
+        assert_eq!(history, (true, 1, 1));
+        let memberships: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.memberships WHERE project_id=$1").bind(id).fetch_one(&pool).await?;
+        assert_eq!(memberships, 0);
+        let reused = f.create("soft-delete", "soft-reuse").await?;
+        assert_ne!(reused["id"], project["id"]);
+        Ok(())
+    })
+    .await
+}
 #[tokio::test]
 async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
     support::run(|pool| async move {

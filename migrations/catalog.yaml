@@ -13,6 +13,9 @@ domains:
       - id: 2
         file: platform/0002_credential_delivery.sql
         sha256: 9294344d971478614d10fed52f43d072244fadbf2fb7faaf262b4b50593fe202
+      - id: 3
+        file: platform/0003_project_soft_delete.sql
+        sha256: 70d88c09a6e157e77a98748695f92c335e3e76acd75ac33c024491c80e84ca2b
   - name: resource
     migrations:
       - id: 1
@@ -51,6 +54,9 @@ domains:
       - id: 12
         file: resource/0012_queue_quotas.sql
         sha256: 7985e83c8972a2b9a825c1b472d3032a4d50da2791052dcad6bc04da8fac9814
+      - id: 13
+        file: resource/0013_project_references_live.sql
+        sha256: c1cf72ac79667cec162ba5a51a52f3ea2b069a3af1ef7dab29d1947c534a6f79
   - name: sandbox
     migrations:
       - id: 1

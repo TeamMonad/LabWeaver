@@ -148,7 +148,7 @@ impl Store {
         if actor.consumer_id.is_some() {
             return Err(Error::forbidden());
         }
-        let owner: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.memberships m JOIN platform.projects p ON p.id=m.project_id WHERE m.issuer=$1 AND m.subject_id=$2 AND m.role='owner')")
+        let owner: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.memberships m JOIN platform.projects p ON p.id=m.project_id WHERE m.issuer=$1 AND m.subject_id=$2 AND m.role='owner' AND p.deleted_at IS NULL)")
             .bind(&actor.issuer).bind(&actor.subject).fetch_one(&self.pool).await?;
         if owner {
             Ok(())
@@ -232,7 +232,7 @@ impl Store {
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
         let mut tx = self.pool.begin().await?;
         authorize(&mut tx, actor, id, false).await?;
-        let row = sqlx::query("SELECT p.*,CASE WHEN $2 THEN 'platform_admin' WHEN p.id=$5 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) END AS effective_role FROM platform.projects p WHERE p.id=$1")
+        let row = sqlx::query("SELECT p.*,CASE WHEN $2 THEN 'platform_admin' WHEN p.id=$5 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) END AS effective_role FROM platform.projects p WHERE p.id=$1 AND p.deleted_at IS NULL")
             .bind(id).bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project)
             .fetch_one(&mut *tx).await?;
         tx.commit().await?;
@@ -252,7 +252,7 @@ impl Store {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        let rows=sqlx::query("SELECT p.*,CASE WHEN $1 THEN 'platform_admin' WHEN p.id=$4 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3) END AS effective_role FROM platform.projects p WHERE ($1 OR p.id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3)) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7")
+        let rows=sqlx::query("SELECT p.*,CASE WHEN $1 THEN 'platform_admin' WHEN p.id=$4 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3) END AS effective_role FROM platform.projects p WHERE p.deleted_at IS NULL AND ($1 OR p.id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3)) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7")
             .bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
         let mut items = rows
             .iter()
@@ -369,11 +369,12 @@ impl Store {
             .ok_or_else(Error::not_found)?;
         let project_id: Option<Uuid> = row.try_get("project_id")?;
         if let Some(project_id) = project_id {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1)")
-                    .bind(project_id)
-                    .fetch_one(&self.pool)
-                    .await?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL)",
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
             if exists {
                 self.get_project(actor, project_id).await?;
             } else if !(actor.admin
@@ -442,7 +443,7 @@ impl Store {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        let rows=sqlx::query("SELECT u.* FROM platform.user_operations u WHERE ($1 OR u.project_id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=u.project_id AND m.issuer=$2 AND m.subject_id=$3) OR (u.actor_issuer=$2 AND u.actor=$3 AND u.client_id=$5 AND NOT EXISTS(SELECT 1 FROM platform.projects p WHERE p.id=u.project_id))) AND ($6::timestamptz IS NULL OR (u.created_at,u.source_operation_id)<($6,$7)) ORDER BY u.created_at DESC,u.source_operation_id DESC LIMIT $8")
+        let rows=sqlx::query("SELECT u.* FROM platform.user_operations u WHERE ($1 OR u.project_id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=u.project_id AND m.issuer=$2 AND m.subject_id=$3) OR (u.actor_issuer=$2 AND u.actor=$3 AND u.client_id=$5 AND NOT EXISTS(SELECT 1 FROM platform.projects p WHERE p.id=u.project_id AND p.deleted_at IS NULL))) AND ($6::timestamptz IS NULL OR (u.created_at,u.source_operation_id)<($6,$7)) ORDER BY u.created_at DESC,u.source_operation_id DESC LIMIT $8")
             .bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(&actor.client_id).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
         let mut items = rows
             .iter()
@@ -492,7 +493,7 @@ pub async fn authorize(
     id: Uuid,
     owner: bool,
 ) -> Result<(), Error> {
-    if sqlx::query("SELECT id FROM platform.projects WHERE id=$1 FOR UPDATE")
+    if sqlx::query("SELECT id FROM platform.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut **tx)
         .await?
@@ -539,7 +540,7 @@ pub(crate) async fn validate_billing(
     id: Uuid,
 ) -> Result<(), Error> {
     let binding: Option<Uuid> = sqlx::query_scalar(
-        "SELECT billing_project_id FROM platform.projects WHERE id=$1 FOR UPDATE",
+        "SELECT billing_project_id FROM platform.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -573,7 +574,7 @@ pub(crate) async fn project_references(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<Vec<ProjectReference>, Error> {
-    let rows=sqlx::query("SELECT 'resource' AS service,object_id,kind FROM resource.project_references WHERE project_id=$1 UNION ALL SELECT 'sandbox',object_id,kind FROM sandbox.project_references WHERE project_id=$1 UNION ALL SELECT 'workspace',object_id,kind FROM workspace.project_references WHERE project_id=$1 UNION ALL SELECT 'experiment',object_id,kind FROM experiment.project_references WHERE project_id=$1 UNION ALL SELECT 'supervisor',consumer_id,'consumer' FROM platform.service_clients WHERE billing_project_id=$1 UNION ALL SELECT 'supervisor',id,'billing_project' FROM platform.projects WHERE billing_project_id=$1 AND id<>$1 UNION ALL SELECT 'supervisor',id,'external_subject' FROM platform.external_subjects WHERE project_id=$1").bind(id).fetch_all(&mut **tx).await?;
+    let rows=sqlx::query("SELECT 'resource' AS service,object_id,kind FROM resource.project_references WHERE project_id=$1 UNION ALL SELECT 'sandbox',object_id,kind FROM sandbox.project_references WHERE project_id=$1 UNION ALL SELECT 'workspace',object_id,kind FROM workspace.project_references WHERE project_id=$1 UNION ALL SELECT 'experiment',object_id,kind FROM experiment.project_references WHERE project_id=$1 UNION ALL SELECT 'supervisor',consumer_id,'consumer' FROM platform.service_clients WHERE billing_project_id=$1 UNION ALL SELECT 'supervisor',id,'billing_project' FROM platform.projects WHERE billing_project_id=$1 AND id<>$1 AND deleted_at IS NULL UNION ALL SELECT 'supervisor',id,'external_subject' FROM platform.external_subjects WHERE project_id=$1").bind(id).fetch_all(&mut **tx).await?;
     rows.iter()
         .map(|r| {
             Ok(ProjectReference {

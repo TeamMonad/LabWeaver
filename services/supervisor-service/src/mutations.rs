@@ -75,12 +75,12 @@ pub(crate) async fn authorize_replay(
     Ok(())
 }
 async fn project_exists(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool, Error> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1)")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL)",
     )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub(crate) async fn apply(
@@ -177,7 +177,9 @@ async fn delete_project(
         .bind(id)
         .execute(&mut **tx)
         .await?;
-    sqlx::query("DELETE FROM platform.projects WHERE id=$1")
+    // The row stays (soft delete): Resource tombstones and billing history keep
+    // referencing it; every Supervisor read treats `deleted_at` as absent.
+    sqlx::query("UPDATE platform.projects SET deleted_at=now(),revision=revision+1,updated_at=now() WHERE id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
@@ -246,7 +248,7 @@ async fn set_billing(
         store::authorize(tx, actor, account, true).await?;
     }
     store::validate_billing(tx, billing.as_uuid()).await?;
-    if id!=billing.as_uuid() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE billing_project_id=$1 AND id<>$1) OR EXISTS(SELECT 1 FROM platform.service_clients WHERE billing_project_id=$1) OR EXISTS(SELECT 1 FROM experiment.project_references WHERE project_id=$1 AND kind='course')").bind(id).fetch_one(&mut **tx).await?{return Err(Error::conflict("Billing bindings must remain one hop"))}
+    if id!=billing.as_uuid() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE billing_project_id=$1 AND id<>$1 AND deleted_at IS NULL) OR EXISTS(SELECT 1 FROM platform.service_clients WHERE billing_project_id=$1) OR EXISTS(SELECT 1 FROM experiment.project_references WHERE project_id=$1 AND kind='course')").bind(id).fetch_one(&mut **tx).await?{return Err(Error::conflict("Billing bindings must remain one hop"))}
     let row=sqlx::query("UPDATE platform.projects SET billing_project_id=$2,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$3 RETURNING *").bind(id).bind(billing.as_uuid()).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
         id,
