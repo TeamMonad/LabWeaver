@@ -145,6 +145,14 @@ impl From<container::CoreError> for Error {
             CoreError::Invalid(message) => Self::invalid(message),
             CoreError::Conflict => Self::conflict("Native configuration changed"),
             CoreError::IdentityChanged => Self::conflict("Native object identity changed"),
+            // Kept retryable, but the operation detail names the API answer
+            // (status, reason, message; never request bodies or credentials).
+            CoreError::Kubernetes(kube::Error::Api(e)) => Self::unavailable(format!(
+                "Kubernetes operation unavailable: {} {}: {}",
+                e.code,
+                e.reason,
+                e.message.chars().take(300).collect::<String>()
+            )),
             _ => Self::unavailable("Kubernetes operation unavailable"),
         }
     }

@@ -415,6 +415,7 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
             url: signed.url,
             size: input.size,
             sha256: input.sha256.clone(),
+            redirect_hosts: vec![],
         });
     }
     let mut outputs = Vec::with_capacity(plan.spec.output_paths.len());

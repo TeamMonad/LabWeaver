@@ -40,8 +40,9 @@ use uuid::Uuid;
 
 const LXC_BASE: &str = "https://images.linuxcontainers.org/";
 const LXC_HOST: &str = "images.linuxcontainers.org";
-/// Redirect hops accepted from the index host to a regional mirror.
-const LXC_REDIRECTS: usize = 3;
+/// The index host redirects to a regional mirror chosen per client address, so
+/// the fetch Pod (on a direct-egress node) follows it itself, only to these hosts.
+const LXC_REDIRECT_HOSTS: [&str; 2] = [LXC_HOST, "*.images.linuxcontainers.org"];
 const LXC_INDEX_BYTES: usize = 32 * 1024 * 1024;
 const LXC_CACHE: Duration = Duration::from_hours(1);
 const TRANSFER_CA: &str = "lw-transfer-ca";
@@ -261,68 +262,6 @@ fn lxc_client() -> reqwest::Result<reqwest::Client> {
         .timeout(Duration::from_mins(1))
         .build()
 }
-/// The index host or one of its mirrors (`*.images.linuxcontainers.org`), over
-/// HTTPS on 443 without userinfo; the only hosts the import egress policy allows.
-fn lxc_mirror_allowed(url: &reqwest::Url) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port_or_known_default() == Some(443)
-        && matches!(url.host(), Some(url::Host::Domain(host)) if host == LXC_HOST
-            || host
-                .strip_suffix(LXC_HOST)
-                .and_then(|prefix| prefix.strip_suffix('.'))
-                .is_some_and(|label| !label.is_empty()))
-}
-/// Resolves the index host's redirect to a regional mirror before the URL is
-/// handed to task-io, which never follows redirects. Size and sha256 still come
-/// from the signed index and are verified by task-io.
-async fn lxc_download_url(path: &str) -> Result<String, Error> {
-    let unavailable = || Error::unavailable("Linux Containers image host unavailable");
-    let rejected = |detail: String| Error::unprocessable("resource_creation_failed", detail);
-    let client = lxc_client().map_err(|_| unavailable())?;
-    let mut url = reqwest::Url::parse(LXC_BASE)
-        .and_then(|base| base.join(path))
-        .map_err(|_| rejected("Linux Containers image path is invalid".into()))?;
-    for _ in 0..=LXC_REDIRECTS {
-        let response = client
-            .head(url.clone())
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(url.into());
-        }
-        if status.is_server_error() {
-            return Err(unavailable());
-        }
-        if !status.is_redirection() {
-            return Err(rejected(format!(
-                "Linux Containers image download answered HTTP {}",
-                status.as_u16()
-            )));
-        }
-        let next = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|l| l.to_str().ok())
-            .and_then(|l| url.join(l).ok())
-            .ok_or_else(|| {
-                rejected("Linux Containers image redirect has no valid Location".into())
-            })?;
-        if !lxc_mirror_allowed(&next) {
-            return Err(rejected(format!(
-                "Linux Containers image redirect to a non-allowed mirror: {}",
-                truncate(next.as_str(), 200)
-            )));
-        }
-        url = next;
-    }
-    Err(rejected(format!(
-        "Linux Containers image download exceeded {LXC_REDIRECTS} redirects"
-    )))
-}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LxcQuery {
@@ -538,6 +477,9 @@ pub struct Download {
     pub url: String,
     pub size: u64,
     pub sha256: String,
+    /// Hosts task-io may follow a redirect to; empty for signed capabilities.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirect_hosts: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -784,7 +726,7 @@ async fn start_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Er
     let source: ImageSource = serde_json::from_value(row.try_get("source")?)?;
     let at = now()?;
     let lifetime = MAX_TRANSFER_LIFETIME_SECONDS;
-    let (url, size, sha256) = match &source {
+    let (url, size, sha256, redirect_hosts) = match &source {
         ImageSource::Upload(upload) => {
             let key = state["key"]
                 .as_str()
@@ -797,11 +739,24 @@ async fn start_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Er
                 .presign_transfer_download(key, version, lifetime, at)
                 .await
                 .map_err(store_error)?;
-            (signed.url, upload.size_bytes, upload.sha256.clone())
+            (signed.url, upload.size_bytes, upload.sha256.clone(), vec![])
         }
         ImageSource::Lxc(_) => {
             let item: LxcItem = serde_json::from_value(state["lxc"].clone())?;
-            (lxc_download_url(&item.path).await?, item.size, item.sha256)
+            let url = reqwest::Url::parse(LXC_BASE)
+                .and_then(|base| base.join(&item.path))
+                .map_err(|_| {
+                    Error::unprocessable(
+                        "resource_creation_failed",
+                        "Linux Containers image path is invalid",
+                    )
+                })?;
+            (
+                url.into(),
+                item.size,
+                item.sha256,
+                LXC_REDIRECT_HOSTS.map(str::to_owned).to_vec(),
+            )
         }
         _ => return Err(Error::invalid("Source has no import Job")),
     };
@@ -844,6 +799,7 @@ async fn start_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Er
             url,
             size,
             sha256: sha256.clone(),
+            redirect_hosts,
         },
         command: command(kind, &source, &sha256)?,
         outputs,
@@ -873,27 +829,67 @@ fn receipts(terminated: Option<&Value>) -> Result<Vec<Receipt>, Error> {
     serde_json::from_str(message)
         .map_err(|_| Error::unprocessable("protocol_failed", "Import receipt is malformed"))
 }
-/// Maps a failed import Pod to a readable failure using only task-io's fixed
-/// rejection strings and Kubernetes reasons.
+/// task-io's structured termination message (`diagnosticCode`, `detail`), which
+/// never carries URLs; `None` for other output.
+fn task_io_message<'c>(terminated: &Value, codes: &[&'c str]) -> Option<(&'c str, String)> {
+    let value: Value = serde_json::from_str(terminated["message"].as_str()?).ok()?;
+    let code = codes
+        .iter()
+        .find(|c| value["diagnosticCode"] == **c)
+        .copied()?;
+    Some((code, truncate(value["detail"].as_str()?, 300)))
+}
+/// Exit code and Kubernetes reason (e.g. `OOMKilled`) of a failed container.
+fn exit_reason(terminated: &Value) -> String {
+    format!(
+        "exit {} ({})",
+        terminated["exitCode"],
+        terminated["reason"].as_str().unwrap_or("Error")
+    )
+}
+/// Maps a failed import Pod to a readable failure using only task-io's fixed,
+/// URL-free termination messages and Kubernetes reasons.
 #[must_use]
 pub fn job_failure(job: &Value, pod: Option<&Value>) -> (String, String) {
-    if let Some(pod) = pod {
-        if terminated(pod, "initContainerStatuses", "fetch").is_some_and(|t| t["exitCode"] != 0) {
-            return (
-                "invalid_argument".into(),
-                "Source download failed or did not match its declared size and SHA256".into(),
-            );
+    const TRANSFER: [&str; 2] = ["task_io_transfer_failed", "task_io_integrity_failed"];
+    let failed = |list: &str, name: &str| {
+        pod.and_then(|pod| terminated(pod, list, name))
+            .filter(|t| t["exitCode"] != 0)
+    };
+    let code = |c: &str| {
+        if c == "task_io_integrity_failed" {
+            "invalid_argument"
+        } else {
+            "resource_creation_failed"
         }
-        if let Some(t) = terminated(pod, "containerStatuses", "convert")
-            && let Some(message) = t["message"].as_str()
-            && let Ok(value) = serde_json::from_str::<Value>(message)
-            && value["diagnosticCode"] == "task_io_rejected"
-        {
-            return (
-                "invalid_argument".into(),
-                truncate(value["detail"].as_str().unwrap_or("Image rejected"), 300),
-            );
+        .to_owned()
+    };
+    if let Some(t) = failed("initContainerStatuses", "fetch") {
+        return match task_io_message(t, &TRANSFER) {
+            Some((c, detail)) => (code(c), format!("Source download failed: {detail}")),
+            None => (
+                "resource_creation_failed".into(),
+                format!("Source download failed: {}", exit_reason(t)),
+            ),
+        };
+    }
+    if let Some(t) = failed("containerStatuses", "convert") {
+        if let Some((_, detail)) = task_io_message(t, &["task_io_rejected"]) {
+            return ("invalid_argument".into(), detail);
         }
+        return (
+            "resource_creation_failed".into(),
+            format!("Image conversion failed: {}", exit_reason(t)),
+        );
+    }
+    if let Some(t) = failed("containerStatuses", "results") {
+        return match task_io_message(t, &TRANSFER) {
+            Some((c, detail)) => (code(c), format!("Staging upload failed: {detail}")),
+            None => (
+                "resource_creation_failed".into(),
+                format!("Staging upload failed: {}", exit_reason(t)),
+            ),
+        };
     }
     let reason = job["status"]["conditions"]
         .as_array()
@@ -1195,32 +1191,6 @@ mod tests {
                 "1":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("f"),"size":1,"path":"images/../etc/passwd"}}}}}}})
     }
     #[test]
-    fn lxc_mirror_allowlist_accepts_only_https_linuxcontainers_hosts() {
-        let allowed = |s: &str| reqwest::Url::parse(s).is_ok_and(|u| lxc_mirror_allowed(&u));
-        for ok in [
-            "https://images.linuxcontainers.org/images/x/disk.qcow2",
-            "https://sgp1mirror01.do.images.linuxcontainers.org/images/x/disk.qcow2",
-            "https://IMAGES.linuxcontainers.org:443/x",
-        ] {
-            assert!(allowed(ok), "{ok}");
-        }
-        for bad in [
-            "http://images.linuxcontainers.org/x",
-            "http://mirror.images.linuxcontainers.org/x",
-            "https://user@images.linuxcontainers.org/x",
-            "https://user:pw@mirror.images.linuxcontainers.org/x",
-            "https://images.linuxcontainers.org:8443/x",
-            "https://images.linuxcontainers.org.evil.example/x",
-            "https://evilimages.linuxcontainers.org/x",
-            "https://.images.linuxcontainers.org/x",
-            "https://linuxcontainers.org/x",
-            "https://example.com/images.linuxcontainers.org",
-            "https://1.2.3.4/x",
-        ] {
-            assert!(!allowed(bad), "{bad}");
-        }
-    }
-    #[test]
     fn lxc_catalog_lists_amd64_latest_items_per_kind() {
         let index = parse_lxc(&sample());
         let containers = lxc_entries(&index, ImageKind::Container);
@@ -1261,6 +1231,7 @@ mod tests {
                 url: "https://minio.svc/a?X-Amz-Signature=secret".into(),
                 size: 10,
                 sha256: "a".repeat(64),
+                redirect_hosts: vec![],
             },
             command: vec![
                 "lw-task-io".into(),
@@ -1355,7 +1326,29 @@ mod tests {
             job_failure(&job, Some(&pod)),
             ("invalid_argument".into(), "not a qcow2 v2/v3 image".into())
         );
-        let fetch = json!({"status":{"initContainerStatuses":[{"name":"fetch","state":{"terminated":{"exitCode":1}}}]}});
-        assert_eq!(job_failure(&job, Some(&fetch)).0, "invalid_argument");
+        let fetch = |terminated: Value| json!({"status":{"initContainerStatuses":[{"name":"fetch","state":{"terminated":terminated}}]}});
+        let transfer = fetch(json!({"exitCode":1,"message":
+            "{\"diagnosticCode\":\"task_io_transfer_failed\",\"detail\":\"GET images.linuxcontainers.org: HTTP 301 redirect not followed\"}"}));
+        assert_eq!(
+            job_failure(&job, Some(&transfer)),
+            (
+                "resource_creation_failed".into(),
+                "Source download failed: GET images.linuxcontainers.org: HTTP 301 redirect not followed".into()
+            )
+        );
+        let digest = fetch(json!({"exitCode":1,"message":
+            "{\"diagnosticCode\":\"task_io_integrity_failed\",\"detail\":\"GET m: SHA256 differs from the declared digest\"}"}));
+        assert_eq!(job_failure(&job, Some(&digest)).0, "invalid_argument");
+        let killed = fetch(json!({"exitCode":137,"reason":"OOMKilled"}));
+        assert_eq!(
+            job_failure(&job, Some(&killed)).1,
+            "Source download failed: exit 137 (OOMKilled)"
+        );
+        let results = json!({"status":{"containerStatuses":[{"name":"results","state":{"terminated":{"exitCode":1,
+            "message":"{\"diagnosticCode\":\"task_io_transfer_failed\",\"detail\":\"PUT minio.lw-dev.svc: HTTP 403\"}"}}}]}});
+        assert_eq!(
+            job_failure(&job, Some(&results)).1,
+            "Staging upload failed: PUT minio.lw-dev.svc: HTTP 403"
+        );
     }
 }
