@@ -164,8 +164,8 @@ cargo xtask cluster bootstrap --stage dev
 `exception-<action>.json`，终端只显示 Ansible task 名，不输出 Secret。
 
 共享组件有新建和保留对象 UID 接管路径；没有归属证据的同名对象会失败，不捏造
-installation-id。旧系统角色/playbook 中仍被基础设施维护消费者引用的配置清单保留，
-它们不是 v3 业务部署入口，不得用旧 `site.yml`/wipe/playbook 恢复已清退业务。
+installation-id。`deploy/ansible` 只保留 v3 bootstrap 引用的 playbook、`gpu_device_plugin`
+role 与 v3 文件；旧 v1 安装/wipe playbook、角色和 inventory 已删除。
 
 Web 的功能开关由 profile/apply 的 `features: sandbox|full` 生成 `web-runtime-config`
 ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`，内容为

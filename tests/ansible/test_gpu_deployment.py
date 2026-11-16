@@ -184,59 +184,6 @@ class GpuDeploymentTests(unittest.TestCase):
             {"op": "remove", "path": "/metadata/annotations/labweaver.io~1gpu-plugin-installation-id"},
         ])
 
-    def test_kubevirt_mdev_configuration_renders_node_scoped_api_shape(self) -> None:
-        defaults = load_yaml(ROOT / "deploy/ansible/roles/kubevirt/defaults/main.yml")
-        tasks = load_yaml(ROOT / "deploy/ansible/roles/kubevirt/tasks/main.yml")
-        baseline = task_named(tasks, "Forbid software emulation for KubeVirt workloads")
-        configure = task_named(tasks, "Configure explicitly selected KubeVirt mediated devices")
-        self.assertNotIn("apply", baseline["kubernetes.core.k8s"])
-        definition = configure["kubernetes.core.k8s"]["definition"]
-        payload = render_definition(
-            definition,
-            labweaver_installation_id=INSTALLATION,
-            kubevirt_permitted_mediated_devices=[
-                {
-                    "mdevNameSelector": "nvidia-195",
-                    "resourceName": "nvidia.com/grid-v100dx-2q",
-                    "externalResourceProvider": True,
-                }
-            ],
-            kubevirt_mediated_device_types=[],
-            kubevirt_mediated_devices_configuration=[
-                {
-                    "nodeSelector": {"labweaver.io/gpu-vgpu": "v100"},
-                    "mediatedDeviceTypes": ["nvidia-195"],
-                }
-            ],
-        )
-        self.assertEqual(payload['metadata']['annotations']['labweaver.io/installation-id'], INSTALLATION)
-        configuration = payload["spec"]["configuration"]
-
-        self.assertEqual(defaults["kubevirt_permitted_mediated_devices"], [])
-        self.assertEqual(defaults["kubevirt_mediated_device_types"], [])
-        self.assertEqual(
-            configuration["permittedHostDevices"]["mediatedDevices"][0]["resourceName"],
-            "nvidia.com/grid-v100dx-2q",
-        )
-        self.assertEqual(
-            configuration["mediatedDevicesConfiguration"],
-            {
-                "mediatedDeviceTypes": [],
-                "nodeMediatedDeviceTypes": [
-                    {
-                        "nodeSelector": {"labweaver.io/gpu-vgpu": "v100"},
-                        "mediatedDeviceTypes": ["nvidia-195"],
-                    }
-                ]
-            },
-        )
-        self.assertNotIn("apply", configure["kubernetes.core.k8s"])
-        self.assertIn(
-            "kubevirt_permitted_mediated_devices | length > 0",
-            configure["when"],
-        )
-
-
 
 if __name__ == "__main__":
     unittest.main()

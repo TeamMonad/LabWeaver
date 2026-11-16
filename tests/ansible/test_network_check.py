@@ -10,8 +10,8 @@ SPEC = importlib.util.spec_from_file_location("netcheck", ROOT / "deploy/ansible
 NETCHECK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NETCHECK)
 
-OLD = {"metadata": {"name": "cilium-old", "uid": "old"}, "spec": {"nodeName": "v1-worker-158"}, "status": {}}
-NEW = {"metadata": {"name": "cilium-new", "uid": "new"}, "spec": {"nodeName": "v1-worker-158"},
+OLD = {"metadata": {"name": "cilium-old", "uid": "old"}, "spec": {"nodeName": "worker-b"}, "status": {}}
+NEW = {"metadata": {"name": "cilium-new", "uid": "new"}, "spec": {"nodeName": "worker-b"},
        "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
 
 
@@ -35,7 +35,7 @@ class RestartAgentSettleTests(unittest.TestCase):
                 mock.patch.object(NETCHECK, "agents", agents), \
                 mock.patch.object(NETCHECK.time, "monotonic", clock.monotonic), \
                 mock.patch.object(NETCHECK.time, "sleep", clock.sleep):
-            return NETCHECK.restart_agent("v1-worker-158"), clock.now
+            return NETCHECK.restart_agent("worker-b"), clock.now
 
     def test_transient_non_ok_settles_to_pass(self):
         calls = []
@@ -44,7 +44,7 @@ class RestartAgentSettleTests(unittest.TestCase):
             calls.append(1)
             if len(calls) < 4:
                 raise RuntimeError("Cilium agents not all OK: DoFunc is nil")
-            return {"v1-worker-158": {"status": "OK"}}
+            return {"worker-b": {"status": "OK"}}
         result, elapsed = self.run_restart(agents)
         self.assertEqual(result["newUid"], "new")
         self.assertLess(elapsed, 300)
