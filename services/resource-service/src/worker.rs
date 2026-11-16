@@ -559,25 +559,30 @@ impl Worker {
             .await?;
         Ok(())
     }
+    /// A volume is deletable only when no live container or VM plan mounts it.
+    async fn ensure_volume_unbound(&self, id: Uuid) -> Result<(), Error> {
+        let refs=sqlx::query("SELECT resource_id,kind,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind IN ('container','vm')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
+        for row in refs {
+            let plan: Value = row.try_get("plan")?;
+            let bound = if row.try_get::<String, _>("kind")? == "vm" {
+                let record: crate::vm::VmRecord = serde_json::from_value(plan)?;
+                record.plan.bindings.claims.contains_key(&id)
+            } else {
+                let plan: ContainerPlan = serde_json::from_value(plan)?;
+                plan.mounts.iter().any(|m| m.resource_id == id)
+            };
+            if bound {
+                return Err(Error::conflict(
+                    "Volume is still bound to a container or VM",
+                ));
+            }
+        }
+        Ok(())
+    }
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
-            let refs=sqlx::query("SELECT resource_id,kind,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind IN ('container','vm')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
-            for row in refs {
-                let plan: Value = row.try_get("plan")?;
-                let bound = if row.try_get::<String, _>("kind")? == "vm" {
-                    let record: crate::vm::VmRecord = serde_json::from_value(plan)?;
-                    record.plan.bindings.claims.contains_key(&id)
-                } else {
-                    let plan: ContainerPlan = serde_json::from_value(plan)?;
-                    plan.mounts.iter().any(|m| m.resource_id == id)
-                };
-                if bound {
-                    return Err(Error::conflict(
-                        "Volume is still bound to a container or VM",
-                    ));
-                }
-            }
+            self.ensure_volume_unbound(id).await?;
         }
         sqlx::query("UPDATE resource.executions SET cancel_requested=true,cancel_reason=COALESCE(cancel_reason,$2),status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE resource_id=$1 AND status IN ('queued','running')").bind(id).bind(request["cancelReason"].as_str().unwrap_or("session_deleted")).execute(&self.store.pool).await?;
         let client = ContainerClient::new(self.kube.clone());
@@ -599,6 +604,9 @@ impl Worker {
             } else {
                 Ok(())
             };
+        }
+        if !self.project_namespace_exists(resource.project_id).await? {
+            return self.finish_delete(operation, id).await;
         }
         if self
             .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
@@ -657,6 +665,17 @@ impl Worker {
             }
         }
         self.finish_delete(operation, id).await
+    }
+    /// Worker RBAC is granted per project namespace, so any read inside a namespace that
+    /// does not exist is 403, not 404. Without the namespace no namespaced object of the
+    /// project can exist (e.g. a delete accepted before create provisioned it).
+    async fn project_namespace_exists(&self, project: Uuid) -> Result<bool, Error> {
+        let namespaces: Api<Namespace> = Api::all(self.kube.clone());
+        Ok(namespaces
+            .get_opt(&network::namespace_name(self.stage, project))
+            .await
+            .map_err(container::CoreError::from)?
+            .is_some())
     }
     async fn finish_delete(&self, operation: Uuid, id: Uuid) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;

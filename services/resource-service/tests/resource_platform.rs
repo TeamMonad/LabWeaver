@@ -465,7 +465,11 @@ impl RuntimeFixture {
             }
             if resource.status == ResourceStatus::Failed || tokio::time::Instant::now() >= deadline
             {
-                return Err(format!("Resource did not become ready: {resource:?}").into());
+                return Err(format!(
+                    "Resource did not become ready: {resource:?}; {}",
+                    self.diagnostics(id).await
+                )
+                .into());
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -498,7 +502,11 @@ impl RuntimeFixture {
                 return Ok(e);
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("Execution remained active".into());
+                return Err(format!(
+                    "Execution {eid} remained active: {}",
+                    self.diagnostics(id).await
+                )
+                .into());
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
@@ -514,16 +522,8 @@ impl RuntimeFixture {
             )
             .await?;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(3);
-        loop {
-            if self.state.store.resource(id).await?.status == ResourceStatus::Deleted {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err("Compute/PVC cleanup did not finish".into());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
+        self.wait_deleted(id, "Compute/PVC cleanup did not finish")
+            .await?;
         let ns = resource_service::network::namespace_name(self.state.worker.stage, self.project);
         let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> =
             kube::Api::all(self.state.worker.kube.clone());
@@ -539,11 +539,87 @@ impl RuntimeFixture {
         }
         Ok(())
     }
+    async fn wait_deleted(&self, id: Uuid, failure: &str) -> TestResult {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(3);
+        while self.state.store.resource(id).await?.status != ResourceStatus::Deleted {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("{failure}: {}", self.diagnostics(id).await).into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        Ok(())
+    }
+    /// Everything needed to explain a stuck resource from one cluster run: durable
+    /// lifecycle/projection, every operation and execution row, whether the in-process
+    /// worker is still alive, and a live `lw-runtime` exec probe of the runtime container.
+    async fn diagnostics(&self, id: Uuid) -> String {
+        let pool = &self.state.store.pool;
+        let text =
+            |result: Result<Value, sqlx::Error>| result.unwrap_or_else(|e| json!(e.to_string()));
+        let resource = text(sqlx::query_scalar("SELECT json_build_object('lifecycle',l.lifecycle,'diagnosticCode',l.diagnostic_code,'observedStatus',p.status,'conditions',p.conditions,'lastObservedAt',p.last_observed_at,'refs',l.refs) FROM resource.resource_locations l LEFT JOIN resource.resource_projection p USING(resource_id) WHERE l.resource_id=$1").bind(id).fetch_one(pool).await);
+        let operations = text(sqlx::query_scalar("SELECT coalesce(json_agg(json_build_object('operationId',operation_id,'action',action,'status',status,'diagnosticCode',diagnostic_code,'detail',detail,'claimOwner',claim_owner,'claimUntil',claim_until,'createdAt',created_at) ORDER BY created_at,operation_id),'[]') FROM resource.operations WHERE object_id=$1").bind(id).fetch_one(pool).await);
+        let executions = text(sqlx::query_scalar("SELECT coalesce(json_agg(json_build_object('executionId',id,'status',status,'cancelRequested',cancel_requested,'cancelReason',cancel_reason,'diagnosticCode',diagnostic_code,'target',target,'record',receipt->'record','startedAt',started_at,'finishedAt',finished_at) ORDER BY created_at,id),'[]') FROM resource.executions WHERE resource_id=$1").bind(id).fetch_one(pool).await);
+        let runtime = match self.state.worker.target(id).await {
+            Err(error) => json!({"target": format!("{error:?}")}),
+            Ok(target) => {
+                // An unknown execution ID: a working exec answers with a 404 envelope.
+                let probe = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    self.state.worker.transport.request::<Value>(
+                        &target,
+                        &sandbox_runtime::protocol::Request::Status {
+                            execution_id: Uuid::now_v7(),
+                        },
+                    ),
+                )
+                .await;
+                let probe = match probe {
+                    Ok(Ok(response)) => {
+                        serde_json::to_value(response).unwrap_or_else(|e| json!(e.to_string()))
+                    }
+                    Ok(Err(error)) => json!(format!("exec failed: {error}")),
+                    Err(_) => json!("exec probe timed out after 30 s"),
+                };
+                json!({"target": target, "statusProbe": probe})
+            }
+        };
+        json!({
+            "resource": resource,
+            "operations": operations,
+            "executions": executions,
+            "workerTaskFinished": self.worker.is_finished(),
+            "runtime": runtime,
+        })
+        .to_string()
+    }
 }
 impl Drop for RuntimeFixture {
     fn drop(&mut self) {
         self.worker.abort();
         self.supervisor.abort();
+    }
+}
+/// Cleanup always runs. A passing cleanup re-raises the body's own outcome; a failing
+/// cleanup reports itself together with the body's earlier failure instead of hiding it.
+fn outcome(
+    body: Result<TestResult, Box<dyn std::any::Any + Send>>,
+    cleanup: TestResult,
+) -> TestResult {
+    match (body, cleanup) {
+        (Ok(result), Ok(())) => result,
+        (Err(panic), Ok(())) => std::panic::resume_unwind(panic),
+        (Ok(Ok(())), Err(cleanup)) => Err(cleanup),
+        (Ok(Err(error)), Err(cleanup)) => {
+            Err(format!("{cleanup}; test body failed first: {error}").into())
+        }
+        (Err(panic), Err(cleanup)) => {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("non-string panic payload");
+            Err(format!("{cleanup}; test body panicked first: {message}").into())
+        }
     }
 }
 fn protected(path: &std::path::Path) -> TestResult<String> {
@@ -574,7 +650,7 @@ async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestRes
             runtime_files_and_artifacts(&f,id).await?;Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
         }).catch_unwind().await;
         let cleanup=f.cleanup(id).await;
-        cleanup?;match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+        outcome(result,cleanup)
     }).await
 }
 async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult {
@@ -664,8 +740,8 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
             Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
         }).catch_unwind().await;
         let(status,_,body)=f.call(&service,"DELETE",&format!("/api/v1/resources/{id}"),Some("scene-cleanup"),&[("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::empty()).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&body));
-        let deadline=tokio::time::Instant::now()+std::time::Duration::from_mins(3);while f.state.store.resource(id).await?.status!=ResourceStatus::Deleted{if tokio::time::Instant::now()>=deadline{return Err("Scenario resource cleanup timed out".into());}tokio::time::sleep(std::time::Duration::from_millis(250)).await;}
-        match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+        let cleanup=f.wait_deleted(id,"Scenario resource cleanup timed out").await;
+        outcome(result,cleanup)
     }).await
 }
 
@@ -686,7 +762,8 @@ async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
             let e=f.execute(id,"test $(cat retained.txt) = retained","persisted-workspace",120).await?;assert_eq!(e.state,ExecutionState::Succeeded);
             Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
         }).catch_unwind().await;
-        f.cleanup(id).await?;match result{Ok(result)=>result,Err(panic)=>std::panic::resume_unwind(panic)}
+        let cleanup=f.cleanup(id).await;
+        outcome(result,cleanup)
     }).await
 }
 

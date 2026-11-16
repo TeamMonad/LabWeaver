@@ -698,7 +698,8 @@ async fn bridge_terminal(
         .exec(
             &target.pod_name,
             [
-                "lw-runtime",
+                // The runtime reports `lw-runtime`; the toolbox mount is not on PATH.
+                crate::container::RUNTIME_BINARY,
                 "terminal-attach",
                 &terminal.terminal_id.to_string(),
             ],

@@ -18,6 +18,9 @@ const MAX_REQUEST_LINE: usize = 65_536;
 // A 1MiB text view can expand sixfold when JSON-escaping control characters.
 const MAX_RESPONSE_LINE: usize = 8 * 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
+/// Workload images do not carry lw-runtime and their PATH does not include the
+/// read-only toolbox mount, so the toolbox binary is exec'd by absolute path.
+const REQUEST_ARGV: [&str; 2] = [crate::container::RUNTIME_BINARY, "request"];
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionTarget {
@@ -205,7 +208,7 @@ impl ExecutionTransport {
             .stderr(true);
         let mut process = self
             .pods(target)
-            .exec(&target.pod_name, ["lw-runtime", "request"], &params)
+            .exec(&target.pod_name, REQUEST_ARGV, &params)
             .await
             .map_err(|error| {
                 if matches!(&error, kube::Error::Api(response) if response.code == 404) {
