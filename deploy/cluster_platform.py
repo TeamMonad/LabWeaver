@@ -166,7 +166,9 @@ def images_namespace(apply, stage):
         'egress': [
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}], 'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}], 'rules': {'dns': [{'matchPattern': '*'}]}}]},
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'lw-' + stage, 'app': 'minio'}}], 'toPorts': [{'ports': [{'port': '9000', 'protocol': 'TCP'}]}]},
-            {'toFQDNs': [{'matchName': 'images.linuxcontainers.org'}], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}]}})
+            # images.linuxcontainers.org answers file downloads with a redirect to a regional
+            # mirror (e.g. sgp1mirror01.do.images.linuxcontainers.org); allow those mirrors only.
+            {'toFQDNs': [{'matchName': 'images.linuxcontainers.org'}, {'matchPattern': '*.images.linuxcontainers.org'}], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}]}})
     # NetworkPolicies are additive and selecting MinIO isolates it, so this policy is
     # self-contained (a stage may not yet have the chart's stage-services default-deny):
     # the stage namespace and lw-ingress as before, plus the image namespace on S3 only.
