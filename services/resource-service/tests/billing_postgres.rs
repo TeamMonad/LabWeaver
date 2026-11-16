@@ -123,8 +123,9 @@ async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResul
             let observation=observation(id,at+Duration::seconds(i*30));
             store.observe(&observation).await?;
             store.observe(&observation).await?;
-            // A later sample inside the same stored millisecond does not advance the cursor.
-            store.observe(&self::observation(id,observation.observed_at+Duration::microseconds(300))).await?;
+            // A later sample inside the same stored (rounded) millisecond does not advance
+            // the cursor: .400 ms and .450 ms both store as the same timestamptz(3) value.
+            store.observe(&self::observation(id,observation.observed_at+Duration::microseconds(50))).await?;
             if i>1 {store.observe(&self::observation(id,at+Duration::seconds((i-2)*30))).await?;}
         }
         let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM resource.usage_intervals WHERE resource_id=$1 ORDER BY sequence DESC").bind(id).fetch_all(&pool).await?;

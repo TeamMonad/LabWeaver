@@ -43,14 +43,16 @@ impl BillingStore {
         if keys.windows(2).any(|w| w[0] == w[1]) {
             return Err(BillingError::Invalid);
         }
-        // The cursor column is timestamptz(3): compare and store the same millisecond
-        // value, so a repeat within one stored millisecond is a no-op, never a
-        // zero-length interval.
-        let observed_at = observation
-            .observed_at
-            .replace_nanosecond(observation.observed_at.nanosecond() / 1_000_000 * 1_000_000)
-            .map_err(|_| BillingError::Invalid)?;
         let mut tx = self.pool.begin().await?;
+        // Cursors, interval ends and rate boundaries are all timestamptz(3), which
+        // PostgreSQL *rounds*. Use that exact stored value for comparison and for both
+        // interval ends: a repeat within one stored millisecond is a no-op (never a
+        // zero-length interval), and slices split at a stored rate boundary keep their
+        // exact durations (a client-side truncation shifted them by up to 1 ms).
+        let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT $1::timestamptz(3)")
+            .bind(observation.observed_at)
+            .fetch_one(&mut *tx)
+            .await?;
         let location=sqlx::query("SELECT project_id,billing_project_id FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE").bind(observation.resource_id).fetch_optional(&mut *tx).await?.ok_or(BillingError::NotFound)?;
         let project: Uuid = location.try_get("project_id")?;
         let payer: Uuid = location.try_get("billing_project_id")?;
