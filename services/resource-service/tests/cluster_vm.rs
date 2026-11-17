@@ -30,7 +30,8 @@ async fn vm_from_catalog_disk_console_stop_delete() -> TestResult {
                 .is_some_and(|url| url.starts_with("/connect/consoles/")),
             "{console}"
         );
-        c.action(vm, "stop").await?;
+        let stop = c.action(vm, "stop").await?;
+        c.wait_operation(stop, Duration::from_mins(5)).await?;
         c.wait_status(vm, "stopped", Duration::from_mins(5)).await?;
         c.delete_and_wait(vm).await?;
         Ok(())
