@@ -249,6 +249,38 @@ impl Cluster {
         Ok((status, value))
     }
 
+    /// User A request with a raw body; `chunked` streams it without Content-Length
+    /// (as the CLI does through the proxies). Returns status and raw response bytes.
+    pub async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        chunked: bool,
+    ) -> TestResult<(u16, Vec<u8>)> {
+        let method = reqwest::Method::from_bytes(method.as_bytes())?;
+        let mut request = self
+            .http
+            .request(method.clone(), self.resource.join(path)?)
+            .bearer_auth(self.token(Principal::UserA).await?);
+        if method != reqwest::Method::GET {
+            request = request
+                .header("Idempotency-Key", Uuid::now_v7().to_string())
+                .header("Content-Type", "application/octet-stream");
+            request = if chunked {
+                let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                    body.chunks(7).map(|c| Ok(c.to_vec())).collect();
+                request.body(reqwest::Body::wrap_stream(futures_util::stream::iter(
+                    chunks,
+                )))
+            } else {
+                request.body(body)
+            };
+        }
+        let response = request.send().await?;
+        Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
+    }
+
     /// User A request with an optional JSON body.
     pub async fn json(
         &self,

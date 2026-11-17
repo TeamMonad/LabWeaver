@@ -112,3 +112,44 @@ async fn subnets_interfaces_links_and_delete_fences() -> TestResult {
     })
     .await
 }
+
+/// Uploads are accepted by the API Pod and executed by the worker Pod. A chunked
+/// body (no Content-Length, as from the CLI through the proxies), an empty file and
+/// an artifact publication must all cross that boundary and finish promptly.
+#[tokio::test]
+async fn chunked_file_write_and_publish_cross_the_api_worker_boundary() -> TestResult {
+    common::run("network", |c| async move {
+        let image = c.image("container", Some("ubuntu-24.04")).await?;
+        let id = c
+            .create(
+                "container",
+                Cluster::container_spec(image, &json!([]), None, None),
+            )
+            .await?;
+        c.wait_status(id, "ready", READY).await?;
+        let body: Vec<u8> = (0..=255_u8).cycle().take(64 * 1024 + 3).collect();
+        let put = format!("/api/v1/resources/{id}/files?path=input.csv");
+        let (status, written) = c.raw("PUT", &put, body.clone(), true).await?;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&written));
+        let (status, read) = c
+            .raw("GET", &format!("{put}&view=content"), vec![], false)
+            .await?;
+        assert_eq!(status, 200);
+        assert_eq!(read, body, "chunked upload round-trips byte for byte");
+        let empty = format!("/api/v1/resources/{id}/files?path=empty.txt");
+        let (status, written) = c.raw("PUT", &empty, vec![], true).await?;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&written));
+        let (status, published) = c
+            .json(
+                "POST",
+                &format!("/api/v1/resources/{id}/artifacts"),
+                Some(json!({"paths":["input.csv"],"retentionSeconds":600})),
+            )
+            .await?;
+        assert_eq!(status, 201, "{published}");
+        assert_eq!(published["items"][0]["size"], body.len());
+        c.delete_and_wait(id).await?;
+        Ok(())
+    })
+    .await
+}

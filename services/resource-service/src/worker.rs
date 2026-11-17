@@ -25,6 +25,11 @@ use sqlx::Row;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
+/// Runtime data operations (accepted by the API, executed by the worker). They
+/// queue ahead of later operations of the same resource, including its delete.
+pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
+/// A data operation whose retryable failure persists this long becomes terminal.
+const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
 #[derive(Clone)]
 pub struct Worker {
     pub store: Store,
@@ -339,7 +344,25 @@ impl Worker {
                 .advance(operation, id, &action, &request, namespaces)
                 .await;
             if let Err(error) = result {
-                if error.status.is_server_error() {
+                tracing::warn!(
+                    event = "resource.operation.attempt_failed",
+                    operation = %operation,
+                    action = %action,
+                    diagnostic_code = %error.code,
+                    detail = %error.detail
+                );
+                let created: time::OffsetDateTime = sqlx::query_scalar(
+                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
+                )
+                .bind(operation)
+                .fetch_one(&self.store.pool)
+                .await?;
+                // Runtime data operations (file writes, publications, terminals, pi)
+                // block every later operation of the resource, including its delete:
+                // a cause that persists past the deadline is terminal, not retried.
+                let expired = DATA_ACTIONS.contains(&action.as_str())
+                    && time::OffsetDateTime::now_utc() - created > DATA_OPERATION_DEADLINE;
+                if error.status.is_server_error() && !expired {
                     sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
                 } else {
                     self.fail(operation, id, &action, &error).await?;

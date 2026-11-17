@@ -325,6 +325,9 @@ impl Store {
         }
         if action == "delete" {
             sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE object_id=$1 AND action='create' AND status IN ('accepted','running')").bind(resource_id).execute(&mut *tx).await?;
+            // Runtime data operations queue ahead of the delete; it supersedes them
+            // (their staged objects are removed by the failed/cancelled cleanup).
+            sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true,detail=COALESCE(detail,'Superseded by resource deletion') WHERE object_id=$1 AND action = ANY($2) AND status IN ('accepted','running')").bind(resource_id).bind(&crate::worker::DATA_ACTIONS[..]).execute(&mut *tx).await?;
             sqlx::query(
                 "UPDATE resource.resource_locations SET lifecycle='deleting' WHERE resource_id=$1",
             )
