@@ -184,9 +184,11 @@ def images_namespace(apply, stage):
             {'toFQDNs': [{'matchName': 'images.linuxcontainers.org'}, {'matchPattern': '*.images.linuxcontainers.org'}, {'matchPattern': '*.*.images.linuxcontainers.org'}], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}]}})
     # NetworkPolicies are additive and selecting MinIO isolates it, so this policy is
     # self-contained (a stage may not yet have the chart's stage-services default-deny):
-    # the stage namespace and lw-ingress as before, plus the image namespace on S3 only.
+    # the stage namespace and lw-ingress as before, plus the image namespace and this
+    # stage's Resource-created project namespaces (task-io presigned input/output) on S3 only.
     apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'metadata': {'name': 'image-imports-to-minio', 'namespace': 'lw-' + stage}, 'spec': {
         'podSelector': {'matchLabels': {'app': 'minio'}}, 'policyTypes': ['Ingress'],
         'ingress': [{'from': [{'podSelector': {}}]},
                     {'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'lw-ingress'}}}]},
-                    {'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': ns}}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]}]}})
+                    {'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': ns}}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]},
+                    {'from': [{'namespaceSelector': {'matchLabels': {'labweaver.io/stage': stage}, 'matchExpressions': [{'key': 'labweaver.io/project-id', 'operator': 'Exists'}]}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]}]}})
