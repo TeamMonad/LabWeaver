@@ -20,6 +20,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = ('dev', 'test', 'prod')
+# Stage artifact store layout: Resource's s3 settings and the public S3 proxy (its
+# browser-upload location and body limit) both render from this one definition.
+ARTIFACT_STORE = {'bucket': 'artifacts', 'objectPrefix': 'resources/', 'maxObjectBytes': 1073741824}
 ROLES = ('control-plane', 'worker', 'gpu', 'vfio-gpu', 'data-disk', 'attached-network-central')
 HOSTNAME = re.compile(r'^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
 NODE_NAME = re.compile(r'^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$')
@@ -201,7 +204,8 @@ class Site:
     def chart_values(self, stage):
         """Helm values for both charts; profiles hold only non-site settings."""
         return {'portalHostname': self.portal(stage), 'runtimeBaseHostname': self.runtime_base(stage),
-                'issuer': self.issuer(stage), 'registryHost': self.registry, 'minio': {'publicHostname': self.s3(stage)}}
+                'issuer': self.issuer(stage), 'registryHost': self.registry,
+                'minio': {'publicHostname': self.s3(stage), 'artifacts': dict(ARTIFACT_STORE)}}
 
     def stage_values(self, profile, stage):
         values = copy.deepcopy(profile)

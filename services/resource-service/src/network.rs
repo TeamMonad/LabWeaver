@@ -245,6 +245,34 @@ fn tcp(ports: &[u16]) -> serde_json::Value {
     json!([{"ports":ports.iter().map(|p| json!({"port":p.to_string(),"protocol":"TCP"})).collect::<Vec<_>>()}])
 }
 
+/// Egress to the stage's internal S3 transfer endpoint (`<svc>.<ns>.svc[...]`), the
+/// only platform service a task's own input/output transfer containers reach.
+/// Those containers share the Pod's identity with user code, which holds no S3
+/// credential: only the attempt's presigned capabilities are usable there.
+pub fn transfer_egress(endpoint: &url::Url) -> Result<serde_json::Value, CoreError> {
+    let host = endpoint
+        .host_str()
+        .ok_or(CoreError::Invalid("transfer endpoint has no host"))?;
+    let labels: Vec<&str> = host.split('.').collect();
+    let (service, namespace) = match labels.as_slice() {
+        [service, namespace, "svc"] | [service, namespace, "svc", "cluster", "local"] => {
+            (*service, *namespace)
+        }
+        _ => {
+            return Err(CoreError::Invalid(
+                "transfer endpoint must be an in-cluster Service DNS name",
+            ));
+        }
+    };
+    let port = endpoint
+        .port_or_known_default()
+        .ok_or(CoreError::Invalid("transfer endpoint has no port"))?;
+    Ok(
+        json!({"toServices":[{"k8sService":{"namespace":namespace,"serviceName":service}}],
+        "toPorts":tcp(&[port])}),
+    )
+}
+
 /// Per-resource selector prevents one resource's egress leaking to another
 /// session in the same project namespace. DNS and platform endpoints come from
 /// trusted deployment configuration; everything else from the named policy, which
@@ -334,6 +362,21 @@ mod tests {
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
         }
+    }
+    #[test]
+    fn transfer_egress_targets_only_the_in_cluster_s3_service() -> Result<(), CoreError> {
+        let url = |s: &str| s.parse::<url::Url>().map_err(|_| CoreError::Invalid("url"));
+        assert_eq!(
+            transfer_egress(&url("https://minio.lw-dev.svc:9000")?)?,
+            json!({"toServices":[{"k8sService":{"namespace":"lw-dev","serviceName":"minio"}}],
+                "toPorts":[{"ports":[{"port":"9000","protocol":"TCP"}]}]})
+        );
+        let full = transfer_egress(&url("https://minio.lw-dev.svc.cluster.local/")?)?;
+        assert_eq!(full["toPorts"][0]["ports"][0]["port"], "443");
+        for outside in ["https://s3.example.com:9000", "https://10.0.0.1:9000"] {
+            assert!(transfer_egress(&url(outside)?).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn api_resource_uses_crd_plurals() {

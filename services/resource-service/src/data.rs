@@ -180,6 +180,8 @@ async fn wait_operation(s: &ApiState, id: Uuid) -> Result<Value, Error> {
         }
     }
 }
+/// Largest workspace file accepted by `PUT /files`.
+const MAX_FILE: u64 = 1024 * 1024 * 1024;
 pub async fn write_file(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -190,17 +192,28 @@ pub async fn write_file(
 ) -> Result<Response, Error> {
     let resource = authorized(&s, &a, id, true, false).await?;
     checked_path(&q.path)?;
-    let length = h
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .ok_or_else(|| Error::invalid("Content-Length required"))?;
-    if length > 1024 * 1024 * 1024 {
-        return Err(Error::new(
+    let too_large = || {
+        Error::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "invalid_argument",
             "File exceeds 1 GiB",
-        ));
+        )
+    };
+    // The contract is a plain octet-stream body: proxies (gateway, Sandbox) and
+    // streaming clients send it chunked. A declared length is checked exactly; the
+    // 1 GiB cap is enforced while streaming either way.
+    let length = match h.get(http::header::CONTENT_LENGTH) {
+        Some(value) => Some(
+            value
+                .to_str()
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .ok_or_else(|| Error::invalid("Invalid Content-Length"))?,
+        ),
+        None => None,
+    };
+    if length.is_some_and(|length| length > MAX_FILE) {
+        return Err(too_large());
     }
     let temp = tempfile::NamedTempFile::new_in(&s.worker.staging)?.into_temp_path();
     let mut file = tokio::fs::File::create(&temp).await?;
@@ -212,13 +225,16 @@ pub async fn write_file(
         size = size
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| Error::invalid("Upload length overflow"))?;
-        if size > length {
+        if size > MAX_FILE {
+            return Err(too_large());
+        }
+        if length.is_some_and(|length| size > length) {
             return Err(Error::invalid("Upload exceeds Content-Length"));
         }
         file.write_all(&chunk).await?;
         hash.update(&chunk);
     }
-    if size != length {
+    if length.is_some_and(|length| size != length) {
         return Err(Error::invalid("Upload shorter than Content-Length"));
     }
     file.sync_all().await?;

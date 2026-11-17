@@ -15,6 +15,9 @@ minio:
   storageClass: nfs-rwx
   size: 100Gi
   publicHostname: ""
+  # {bucket, objectPrefix, maxObjectBytes} from cluster_site.ARTIFACT_STORE, the same
+  # definition Resource's s3 settings use; the public upload location requires it.
+  artifacts: {}
   publicProxyImage: ""
 identity:
   enabled: false

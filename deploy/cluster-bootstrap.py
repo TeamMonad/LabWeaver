@@ -58,7 +58,7 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import Site
+from cluster_site import ARTIFACT_STORE, Site
 
 # Every hostname, address and node role below comes from the deployment-site file.
 SITE = Site(config)
@@ -667,8 +667,8 @@ elif args.action == 's3-cors':
     hostname = SITE.s3(STAGE)
     origin = SITE.portal_url(STAGE)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-    def probe(method, path, request_origin):
-        request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': 'GET'})
+    def probe(method, path, request_origin, requested='GET'):
+        request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': requested})
         try:
             response = opener.open(request, timeout=30)
         except urllib.error.HTTPError as response:
@@ -683,10 +683,18 @@ elif args.action == 's3-cors':
     if any(key.lower() == 'access-control-allow-origin' for key in foreign):
         raise ValueError('public S3 unexpectedly permits a foreign origin')
     if probe('PUT', '/artifacts/_verification_probe', origin)[0] != 405:
-        raise ValueError('public S3 unexpectedly accepts uploads')
+        raise ValueError('public S3 unexpectedly accepts uploads outside the browser-upload keys')
+    # Resource-issued browser upload keys accept a PUT preflight from the portal only.
+    upload = '/' + ARTIFACT_STORE['bucket'] + '/' + ARTIFACT_STORE['objectPrefix'] + 'images/' + '0' * 32 + '/upload'
+    upload_status, upload_headers = probe('OPTIONS', upload, origin, 'PUT')
+    upload_headers = {key.lower(): value for key, value in upload_headers.items()}
+    if upload_status != 204 or upload_headers.get('access-control-allow-origin') != origin or upload_headers.get('access-control-allow-methods') != 'PUT':
+        raise ValueError('public S3 browser-upload PUT preflight verification failed')
+    if probe('GET', upload, origin)[0] != 405:
+        raise ValueError('public S3 browser-upload location unexpectedly serves reads')
     if probe('GET', '/minio/admin/v3/info', origin)[0] != 404:
         raise ValueError('public S3 unexpectedly exposes MinIO administration')
-    save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': hostname, 'portalOrigin': origin, 'methods': ['GET', 'HEAD'], 'preflightStatus': status, 'foreignOriginDenied': True, 'putStatus': 405, 'adminStatus': 404})
+    save(private / ('s3-public-cors-' + STAGE + '.json'), {'hostname': hostname, 'portalOrigin': origin, 'methods': ['GET', 'HEAD'], 'preflightStatus': status, 'foreignOriginDenied': True, 'putStatus': 405, 'uploadPreflightStatus': upload_status, 'adminStatus': 404})
 
 elif args.action == 'stage-template':
     from cluster_stage_bootstrap import migrate_template
@@ -759,18 +767,19 @@ elif args.action == 'stage':
                 if time.monotonic() >= until:
                     raise
                 time.sleep(1)
-        run([*mc_args, 'mb', '--ignore-existing', 'stage/artifacts'])
-        run([*mc_args, 'version', 'enable', 'stage/artifacts'])
-        save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/artifacts'])))
+        bucket = ARTIFACT_STORE['bucket']
+        run([*mc_args, 'mb', '--ignore-existing', 'stage/' + bucket])
+        run([*mc_args, 'version', 'enable', 'stage/' + bucket])
+        save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + bucket])))
         run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
         policy_path = private / ('s3-policy-' + STAGE + '.json')
-        save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::artifacts']}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::artifacts/*']}]})
+        save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + bucket + '/*']}]})
         run([*mc_args, 'admin', 'policy', 'create', 'stage', 'artifacts-only', str(policy_path)])
         run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'artifacts-only', '--user', account['s3Access']])
     finally:
         forward.terminate()
         forward.wait(timeout=10)
-    secret('lw-artifact-store', NS, {'access-key': account['s3Access'], 'secret-key': account['s3Secret'], 'bucket': 'artifacts', 'endpoint': 'https://minio.' + NS + '.svc:9000'})
+    secret('lw-artifact-store', NS, {'access-key': account['s3Access'], 'secret-key': account['s3Secret'], 'bucket': ARTIFACT_STORE['bucket'], 'endpoint': 'https://minio.' + NS + '.svc:9000'})
     run([sys.executable, '-I', str(ROOT / 'deploy/cluster-bootstrap.py'), 's3-cors', '--stage', STAGE, '--config', str(args.config)])
     robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
     secret('harbor-pull', NS, {'.dockerconfigjson': json.dumps({'auths': {REGISTRY: {'auth': base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()}}})}, 'kubernetes.io/dockerconfigjson')

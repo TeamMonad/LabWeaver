@@ -109,6 +109,8 @@ pub struct Platform {
     pub prometheus_base: url::Url,
     /// PEM trusted by Jobs and CDI importers for the internal S3 endpoint.
     pub transfer_ca_file: Option<PathBuf>,
+    /// Internal S3 endpoint that task/import transfer containers GET/PUT presigns at.
+    pub transfer_endpoint: url::Url,
 }
 /// Reads a protected (owner-only) secret file without its trailing newline.
 pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
@@ -170,6 +172,7 @@ impl Config {
             harbor: self.harbor.clone(),
             prometheus_base: self.prometheus_base.clone(),
             transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),
+            transfer_endpoint: self.s3.endpoint.clone(),
         })
     }
     /// Loads the secretEnv keyring and idempotency HMAC key from their protected files.

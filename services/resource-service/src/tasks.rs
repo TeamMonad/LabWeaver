@@ -352,7 +352,9 @@ fn output_key(worker: &Worker, id: Uuid, index: usize) -> Result<String, Error> 
         .artifacts
         .scoped_key(&format!("tasks/{}/{index}", id.simple()))?)
 }
-/// Build tasks also reach the stage Docker Hub mirror.
+/// Build tasks also reach the stage Docker Hub mirror. Every task reaches the S3
+/// transfer endpoint: its `inputs`/`results` containers move the attempt's
+/// artifacts through presigned URLs, whatever the user egress policy is.
 pub fn policy(
     worker: &Worker,
     record: &TaskRecord,
@@ -368,6 +370,12 @@ pub fn policy(
         egress,
         record.class == TaskClass::Build,
     )?;
+    policy.data["spec"]["egress"]
+        .as_array_mut()
+        .ok_or_else(|| Error::invalid("Task policy has no egress list"))?
+        .push(network::transfer_egress(
+            &worker.platform.transfer_endpoint,
+        )?);
     policy.metadata.labels = Some(context.labels());
     Ok(policy)
 }
