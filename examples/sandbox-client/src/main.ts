@@ -49,8 +49,8 @@ async function request(method: 'get' | 'post' | 'delete' | 'put', url: string, b
 // Commands that own stdout (tunnel bytes, ssh) return this instead of a JSON result.
 const streamed = Symbol('streamed');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Gateway close codes for /connect/tunnels; 1006 is a failed upgrade or dropped connection, 1008 a rejected control message.
-const CLOSE_CODES: Record<number, string> = { 4401: 'tunnel_unauthenticated', 4403: 'tunnel_forbidden', 4404: 'tunnel_gone', 1006: 'tunnel_connect_failed', 1008: 'tunnel_protocol_error' };
+// Gateway close codes for /connect/tunnels; 1006 is a failed upgrade or dropped connection, 1008 a rejected control message, 1011 the VM's tunnel port unreachable upstream.
+const CLOSE_CODES: Record<number, string> = { 4401: 'tunnel_unauthenticated', 4403: 'tunnel_forbidden', 4404: 'tunnel_gone', 1006: 'tunnel_connect_failed', 1008: 'tunnel_protocol_error', 1011: 'tunnel_upstream_unavailable' };
 const HIGH_WATER = 1 << 20;
 class TunnelError extends Error { constructor(readonly diagnosticCode: string, message: string, readonly closeCode?: number) { super(message); } }
 const closed = (code: number) => new TunnelError(CLOSE_CODES[code] ?? 'tunnel_closed', `Tunnel closed with WebSocket code ${code}`, code);
