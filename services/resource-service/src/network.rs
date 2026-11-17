@@ -350,10 +350,65 @@ pub fn sandbox_policy(
     )
 }
 
+/// `KubeVirt` namespace and virt-api Pod label (virt-operator managed).
+const KUBEVIRT_NAMESPACE: &str = "kubevirt";
+const VIRT_API_LABEL: &str = "virt-api";
+
+/// A VM's CNP: the egress of `sandbox_policy` and exactly one ingress rule.
+/// virt-api serves the VMI `portforward/22/tcp` subresource (SSH tunnels) by
+/// dialing the virt-launcher Pod IP itself, so only virt-api may reach TCP 22.
+/// Same-namespace and world ingress stay denied; containers and tasks keep none.
+pub fn vm_policy(
+    stage: Stage,
+    project_id: Uuid,
+    resource_id: Uuid,
+    facts: &ClusterNetworkFacts,
+    platform_endpoints: &[PlatformEndpoint],
+    egress_policy: &EgressDefinition,
+) -> Result<DynamicObject, CoreError> {
+    let mut policy = sandbox_policy(
+        stage,
+        project_id,
+        resource_id,
+        facts,
+        platform_endpoints,
+        egress_policy,
+        false,
+    )?;
+    policy.data["spec"]["ingress"] = json!([{"fromEndpoints":[{"matchLabels":{
+            "k8s:io.kubernetes.pod.namespace":KUBEVIRT_NAMESPACE,
+            "kubevirt.io":VIRT_API_LABEL}}],
+        "toPorts":tcp(&[crate::console::TUNNEL_PORT])}]);
+    Ok(policy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use contracts::resource::{EgressMode, EgressRule};
+    #[test]
+    fn only_vm_policies_admit_virt_api_tunnel_ingress() -> Result<(), CoreError> {
+        let egress = EgressDefinition::none();
+        let container = sandbox_policy(
+            Stage::Dev,
+            Uuid::nil(),
+            Uuid::nil(),
+            &facts(),
+            &[],
+            &egress,
+            false,
+        )?;
+        assert_eq!(container.data["spec"]["ingress"], json!([]));
+        let vm = vm_policy(Stage::Dev, Uuid::nil(), Uuid::nil(), &facts(), &[], &egress)?;
+        assert_eq!(
+            vm.data["spec"]["ingress"],
+            json!([{"fromEndpoints":[{"matchLabels":{
+                    "k8s:io.kubernetes.pod.namespace":"kubevirt","kubevirt.io":"virt-api"}}],
+                "toPorts":[{"ports":[{"port":"22","protocol":"TCP"}]}]}])
+        );
+        assert_eq!(vm.data["spec"]["egress"], container.data["spec"]["egress"]);
+        Ok(())
+    }
     fn facts() -> ClusterNetworkFacts {
         ClusterNetworkFacts {
             pod_cidrs: vec!["10.244.0.0/16".into(), "10.0.0.0/8".into()],

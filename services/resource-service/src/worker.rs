@@ -237,6 +237,9 @@ impl Worker {
             let mut timer = tokio::time::interval(Duration::from_millis(500));
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut next_egress = tokio::time::Instant::now();
+            // Live VM CNPs are re-rendered once per leadership term, so rule changes
+            // shipped with a new worker (e.g. tunnel ingress) reach existing VMs.
+            let mut vm_policies_converged = false;
             loop {
                 timer.tick().await;
                 if let Err(e) = self.operation_tick(&namespaces).await {
@@ -253,7 +256,7 @@ impl Worker {
                 }
                 if tokio::time::Instant::now() >= next_egress {
                     next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
-                    self.governance_tick().await;
+                    self.governance_tick(&mut vm_policies_converged).await;
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1173,8 +1176,18 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
-    /// Five-second governance convergence: egress recompilation and project limits.
-    async fn governance_tick(&self) {
+    /// Five-second governance convergence: egress recompilation and project limits;
+    /// once per leadership term (until `vm_policies_converged`), every VM's CNP.
+    async fn governance_tick(&self, vm_policies_converged: &mut bool) {
+        if !*vm_policies_converged {
+            match self.converge_vm_policies().await {
+                Ok(()) => *vm_policies_converged = true,
+                Err(e) => tracing::error!(
+                    event = "resource.vm.policy_converge.failed",
+                    diagnostic_code = e.code
+                ),
+            }
+        }
         if let Err(e) = self.recompile_egress().await {
             tracing::error!(
                 event = "resource.egress.recompile.failed",
@@ -1244,6 +1257,45 @@ impl Worker {
                 .bind(revision)
                 .execute(&self.store.pool)
                 .await?;
+        }
+        Ok(())
+    }
+    /// Re-applies every live VM's CNP from its current egress policy. Server-side
+    /// apply of the CNP alone: the running VMI and its disks are untouched. One VM's
+    /// failure (e.g. deleted concurrently) is logged and does not block the others.
+    async fn converge_vm_policies(&self) -> Result<(), Error> {
+        let rows = sqlx::query("SELECT l.resource_id,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='vm' AND l.lifecycle IN ('creating','ready','stopped') ORDER BY l.resource_id")
+            .bind(self.cluster_id)
+            .bind(self.project_scope)
+            .fetch_all(&self.store.pool)
+            .await?;
+        for row in rows {
+            let id: Uuid = row.try_get("resource_id")?;
+            let applied = async {
+                let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+                if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+                    return Ok(());
+                }
+                let (definition, revision) = crate::egress::definition_row(&row)?;
+                let resource = self.scoped_resource(id).await?;
+                let context = crate::vm::context(self.stage, &resource);
+                let policy = crate::vm::policy(self, &context, &definition)?;
+                crate::vm::reapply_owned(self, &context, policy).await?;
+                sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1 AND egress_policy_revision<$2")
+                    .bind(id)
+                    .bind(revision)
+                    .execute(&self.store.pool)
+                    .await?;
+                Ok::<(), Error>(())
+            }
+            .await;
+            if let Err(e) = applied {
+                tracing::error!(
+                    event = "resource.vm.policy_reapply.failed",
+                    resource_id = %id,
+                    diagnostic_code = e.code
+                );
+            }
         }
         Ok(())
     }
