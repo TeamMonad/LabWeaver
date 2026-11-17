@@ -632,6 +632,61 @@ async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() ->
     })
     .await
 }
+/// HTTP/2 requests carry the host only as `:authority` (the URI authority, no `Host`
+/// header); isolation must accept the portal's and still 404 any other or none.
+#[tokio::test]
+async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
+    support::run(|pool| async move {
+        let app = fixture(pool).await?;
+        let guarded = axum::Router::new()
+            .route("/probe", axum::routing::get(|| async { "isolated" }))
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                browser::isolate_host,
+            ))
+            .with_state(app.clone());
+        let portal = app.config.portal_origin.clone();
+        let host = portal.host_str().unwrap_or_default().to_owned();
+        let authority = match portal.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.clone(),
+        };
+        for (uri, expected) in [
+            (format!("https://{authority}/probe"), StatusCode::OK),
+            (
+                format!("https://{}/probe", authority.to_ascii_uppercase()),
+                StatusCode::OK,
+            ),
+            (
+                "https://attacker.invalid/probe".to_owned(),
+                StatusCode::NOT_FOUND,
+            ),
+            (format!("https://{host}:8443/probe"), StatusCode::NOT_FOUND),
+            ("/probe".to_owned(), StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::builder()
+                .version(http::Version::HTTP_2)
+                .uri(&uri)
+                .body(Body::empty())?;
+            assert!(!request.headers().contains_key(header::HOST));
+            let response = guarded.clone().oneshot(request).await?;
+            assert_eq!(response.status(), expected, "{uri}");
+        }
+        // HTTP/1.1 shape (origin-form URI plus Host) keeps working.
+        let response = guarded
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/probe")
+                    .header(header::HOST, &authority)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(())
+    })
+    .await
+}
 
 mod oidc_navigation;
 mod relays;

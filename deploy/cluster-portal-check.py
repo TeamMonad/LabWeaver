@@ -37,6 +37,12 @@ def get(path):
 status, _, page = get('/')
 if status != 200 or b'<html' not in page.lower():
     raise RuntimeError('valid-TLS portal did not return the real application document')
+# Browsers negotiate HTTP/2, where the host arrives as :authority, not Host; urllib
+# only speaks HTTP/1.1, so curl (system CA, no proxy) proves the h2 path separately.
+for path in ('/', '/runtime-config.json'):
+    h2 = subprocess.run(['curl', '--http2', '--fail', '-sS', '--noproxy', '*', '--max-time', '30', '-o', '/dev/null', '-w', '%{http_version} %{http_code}', base + path], capture_output=True, text=True)
+    if h2.returncode != 0 or h2.stdout.strip() != '2 200':
+        raise RuntimeError('portal ' + path + ' over HTTP/2 returned ' + (h2.stdout.strip() or 'no response') + ': ' + h2.stderr.strip()[:200])
 status, headers, body = get('/runtime-config.json')
 if status != 200 or json.loads(body).get('features') != 'sandbox':
     raise RuntimeError('runtime config is not the deployed sandbox feature set')
