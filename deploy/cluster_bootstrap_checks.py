@@ -74,7 +74,7 @@ def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, site
     if not rawfile_sc or rawfile_sc['provisioner'] != 'rawfile.csi.openebs.io' or rawfile_sc['volumeBindingMode'] != 'WaitForFirstConsumer' or rawfile_sc['parameters'] != {'csi.storage.k8s.io/fstype': 'ext4', 'thinProvision': 'true', 'formatOptions': '-m 0'}:
         raise ValueError('lw-rawfile StorageClass differs from the plan')
     nfs_sc = get('storageclass', 'lw-nfs-data')
-    if not nfs_sc or nfs_sc['provisioner'] != 'nfs.csi.k8s.io' or nfs_sc['parameters'] != {'server': data_node['address'], 'share': '/var/lib/labweaver/data/nfs'}:
+    if not nfs_sc or nfs_sc['provisioner'] != 'nfs.csi.k8s.io' or nfs_sc['parameters'] != {'server': data_node['address'], 'share': '/var/lib/labweaver/data/nfs', 'mountPermissions': '0777'}:
         raise ValueError('lw-nfs-data StorageClass differs from the plan')
     plugins = json.loads(kubectl('-n', 'openebs', 'get', 'pods', '-l', 'app.kubernetes.io/name=rawfile-localpv,component=node', '-o', 'json'))['items']
     running = sorted(p['spec']['nodeName'] for p in plugins if p['status'].get('phase') == 'Running' and all(c.get('ready') for c in p['status'].get('containerStatuses', [])))

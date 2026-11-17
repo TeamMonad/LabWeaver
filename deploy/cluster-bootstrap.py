@@ -459,7 +459,7 @@ elif args.action == 'runtimeclass':
 
 elif args.action == 'data-disk':
     from cluster_platform import data_disk
-    data_disk(apply, SITE)
+    data_disk(apply, SITE, get, kubectl)
 
 elif args.action == 'rawfile':
     from cluster_platform import rawfile

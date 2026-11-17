@@ -46,9 +46,18 @@ def node_labels(kubectl, receipt, facts):
     return applied
 
 
-def data_disk(apply, site):
+def data_disk(apply, site, get, kubectl):
     node = site.data_disk_node
-    apply({'apiVersion': 'storage.k8s.io/v1', 'kind': 'StorageClass', 'metadata': {'name': 'lw-nfs-data'}, 'provisioner': 'nfs.csi.k8s.io', 'parameters': {'server': node['address'], 'share': '/var/lib/labweaver/data/nfs'}, 'mountOptions': NFS_MOUNT_OPTIONS, 'reclaimPolicy': 'Delete', 'allowVolumeExpansion': True, 'volumeBindingMode': 'Immediate'})
+    # The CSI driver creates each volume directory root-owned 0755 and NFS ignores fsGroup,
+    # so non-root writers (CDI importer uid 107, user-namespace Pods) got EACCES on the
+    # volume root. mountPermissions makes the driver chmod the per-volume directory.
+    parameters = {'server': node['address'], 'share': '/var/lib/labweaver/data/nfs', 'mountPermissions': '0777'}
+    existing = get('storageclass', 'lw-nfs-data')
+    if existing and existing.get('parameters') != parameters:
+        # StorageClass parameters are immutable. Replacing the class leaves bound PVs untouched.
+        body = json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': existing['metadata']['uid']}})
+        kubectl('delete', '--raw=/apis/storage.k8s.io/v1/storageclasses/lw-nfs-data', '-f', '-', data=body.encode())
+    apply({'apiVersion': 'storage.k8s.io/v1', 'kind': 'StorageClass', 'metadata': {'name': 'lw-nfs-data'}, 'provisioner': 'nfs.csi.k8s.io', 'parameters': parameters, 'mountOptions': NFS_MOUNT_OPTIONS, 'reclaimPolicy': 'Delete', 'allowVolumeExpansion': True, 'volumeBindingMode': 'Immediate'})
     disk = 'instance="' + node['address'] + ':9100",mountpoint="/var/lib/labweaver/data"'
     ratio = 'node_filesystem_avail_bytes{' + disk + '} / node_filesystem_size_bytes{' + disk + '}'
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'PrometheusRule', 'metadata': {'name': 'lw-data-disk', 'namespace': 'lw-monitoring', 'labels': MONITORING}, 'spec': {'groups': [{'name': 'lw-data-disk', 'rules': [
