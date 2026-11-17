@@ -384,19 +384,27 @@ pub async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<R
         .insert(header::SET_COOKIE, cookie(SESSION_COOKIE, "", 0)?);
     Ok(response)
 }
+/// The request's target authority: HTTP/2 carries it as `:authority`, which hyper
+/// exposes only as the URI authority (no `Host` header); HTTP/1.1 uses `Host`.
+#[must_use]
+pub fn request_authority(request: &Request<Body>) -> Option<http::uri::Authority> {
+    request.uri().authority().cloned().or_else(|| {
+        request
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<http::uri::Authority>().ok())
+    })
+}
 pub async fn isolate_host(
     State(app): State<Arc<App>>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
     let expected = app.config.portal_origin.host_str().unwrap_or("");
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<http::uri::Authority>().ok());
+    let host = request_authority(&request);
     if host.as_ref().is_none_or(|h| {
-        h.host() != expected
+        !h.host().eq_ignore_ascii_case(expected)
             || h.port_u16().unwrap_or(443)
                 != app
                     .config
@@ -414,4 +422,32 @@ pub async fn isolate_host(
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authority_comes_from_h2_uri_or_http1_host() -> Result<(), http::Error> {
+        let h2 = Request::builder()
+            .version(http::Version::HTTP_2)
+            .uri("https://dev.example.org/runtime-config.json")
+            .body(Body::empty())?;
+        assert_eq!(
+            request_authority(&h2).map(|a| a.to_string()),
+            Some("dev.example.org".into())
+        );
+        let h1 = Request::builder()
+            .uri("/runtime-config.json")
+            .header(header::HOST, "dev.example.org:8443")
+            .body(Body::empty())?;
+        assert_eq!(
+            request_authority(&h1).map(|a| a.to_string()),
+            Some("dev.example.org:8443".into())
+        );
+        let none = Request::builder().uri("/x").body(Body::empty())?;
+        assert!(request_authority(&none).is_none());
+        Ok(())
+    }
 }
