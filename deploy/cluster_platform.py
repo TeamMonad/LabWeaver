@@ -175,6 +175,9 @@ def images_namespace(apply, stage):
         'egress': [
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}], 'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}], 'rules': {'dns': [{'matchPattern': '*'}]}}]},
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'lw-' + stage, 'app': 'minio'}}], 'toPorts': [{'ports': [{'port': '9000', 'protocol': 'TCP'}]}]},
+            # CDI host-assisted clone of a catalog disk into a VM: its clone-source Pod here
+            # streams to the cdi-upload-server Pod CDI creates here for the temporary target.
+            {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': ns, 'cdi.kubevirt.io': 'cdi-upload-server'}}], 'toPorts': [{'ports': [{'port': '8443', 'protocol': 'TCP'}]}]},
             # images.linuxcontainers.org answers file downloads with a redirect to a regional
             # mirror (e.g. sgp1mirror01.do.images.linuxcontainers.org). A Cilium matchPattern
             # '*' matches within one DNS label, so name the one- and two-label mirror forms.
