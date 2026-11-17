@@ -323,19 +323,12 @@ pub fn observe_task(
             .iter()
             .find(|c| (c["type"] == "Failed" || c["type"] == "Complete") && c["status"] == "True")
     });
-    let runtime_failure = pods
+    // The first failed container (init containers first): its name, exit code and
+    // task-io's URL-free reason. The user's own `task` container contributes only
+    // its exit code and reason — its termination message is user-controlled.
+    let failure = pods
         .iter()
-        .filter_map(|pod| {
-            pod.data
-                .pointer("/status/containerStatuses")
-                .and_then(Value::as_array)
-        })
-        .flatten()
-        .find_map(|status| {
-            status
-                .pointer("/state/terminated")
-                .filter(|state| state["exitCode"].as_i64().is_some_and(|code| code != 0))
-        });
+        .find_map(|pod| crate::diagnostics::failed_container(&pod.data, &["task"]));
     let condition = terminal.or(queue_condition);
     let phase = if cancel_requested {
         TaskPhase::Cancelling
@@ -356,13 +349,20 @@ pub fn observe_task(
     } else {
         TaskPhase::Queued
     };
-    let reason = runtime_failure
-        .and_then(|v| v["reason"].as_str())
-        .or_else(|| condition.and_then(|v| v["reason"].as_str()))
-        .map(str::to_owned);
-    let message = condition
-        .and_then(|v| v["message"].as_str())
-        .map(str::to_owned);
+    let reason = failure
+        .as_ref()
+        .map(|(_, reason, _)| reason.clone())
+        .or_else(|| {
+            condition
+                .and_then(|v| v["reason"].as_str())
+                .map(str::to_owned)
+        });
+    let message = match (&phase, failure) {
+        (TaskPhase::Failed, Some((_, _, detail))) => Some(detail),
+        _ => condition
+            .and_then(|v| v["message"].as_str())
+            .map(crate::diagnostics::redact_urls),
+    };
     let mut all = conditions;
     all.extend(job_conditions.cloned().unwrap_or_default());
     TaskObservation {

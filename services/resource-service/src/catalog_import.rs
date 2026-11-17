@@ -7,6 +7,7 @@ use crate::{
     api::ApiState,
     catalog::{self, STEP_DEADLINE, image_error, images_namespace, truncate},
     container::{CoreError, Stage},
+    diagnostics::{TASK_IO_FAILURES, exit_reason, redact_urls, task_io_message},
     identity::Actor,
     images::{self, RegistryLocation},
     network,
@@ -620,23 +621,6 @@ pub fn render_import_job(
     )?;
     Ok((secret, job))
 }
-/// Replaces every URL-like token with `<url>`: CDI/Go transport errors quote the
-/// request URL, which here is a presigned capability.
-fn without_urls(text: &str) -> String {
-    text.split_inclusive(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-        .map(|token| {
-            if token.contains("://") {
-                let end = token
-                    .chars()
-                    .last()
-                    .filter(|c| c.is_whitespace() || *c == '"' || *c == '\'');
-                format!("<url>{}", end.map(String::from).unwrap_or_default())
-            } else {
-                token.to_owned()
-            }
-        })
-        .collect()
-}
 /// Non-empty `DataVolume` condition messages (`Running` first), URL-free.
 fn cdi_reason(volume: &Value) -> String {
     let mut conditions: Vec<&Value> = volume["status"]["conditions"]
@@ -651,7 +635,7 @@ fn cdi_reason(volume: &Value) -> String {
             Some(format!(
                 "{}: {}",
                 c["type"].as_str().unwrap_or("?"),
-                without_urls(message)
+                redact_urls(message)
             ))
         })
         .collect();
@@ -871,40 +855,11 @@ fn receipts(terminated: Option<&Value>) -> Result<Vec<Receipt>, Error> {
     serde_json::from_str(message)
         .map_err(|_| Error::unprocessable("protocol_failed", "Import receipt is malformed"))
 }
-/// task-io's failure report, which never carries URLs: the JSON termination file
-/// (`diagnosticCode`, `detail`) or, under `FallbackToLogsOnError`, its last stderr
-/// line `<code>: <detail>`. `None` for anything else.
-fn task_io_message<'c>(terminated: &Value, codes: &[&'c str]) -> Option<(&'c str, String)> {
-    let message = terminated["message"].as_str()?.trim();
-    let (code, detail) = if let Ok(value) = serde_json::from_str::<Value>(message) {
-        (
-            value["diagnosticCode"].as_str()?.to_owned(),
-            value["detail"].as_str()?.to_owned(),
-        )
-    } else {
-        let (code, detail) = message.lines().last()?.split_once(": ")?;
-        (code.to_owned(), detail.to_owned())
-    };
-    let code = codes.iter().find(|c| **c == code).copied()?;
-    Some((code, truncate(&detail, 300)))
-}
-/// Exit code and Kubernetes reason (e.g. `OOMKilled`) of a failed container.
-fn exit_reason(terminated: &Value) -> String {
-    format!(
-        "exit {} ({})",
-        terminated["exitCode"],
-        terminated["reason"].as_str().unwrap_or("Error")
-    )
-}
 /// Maps a failed import Pod to a readable failure using only task-io's fixed,
 /// URL-free termination messages and Kubernetes reasons.
 #[must_use]
 pub fn job_failure(job: &Value, pod: Option<&Value>) -> (String, String) {
-    const TRANSFER: [&str; 3] = [
-        "task_io_transfer_failed",
-        "task_io_integrity_failed",
-        "task_io_failed",
-    ];
+    const TRANSFER: [&str; 3] = TASK_IO_FAILURES;
     let failed = |list: &str, name: &str| {
         pod.and_then(|pod| terminated(pod, list, name))
             .filter(|t| t["exitCode"] != 0)
@@ -1180,7 +1135,7 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
                 pvc.metadata
                     .annotations?
                     .get("cdi.kubevirt.io/storage.condition.running.message")
-                    .map(|message| without_urls(message))
+                    .map(|message| redact_urls(message))
             })
             .unwrap_or_default();
     }
@@ -1456,7 +1411,7 @@ mod tests {
         let reason = cdi_reason(&volume);
         assert_eq!(
             reason,
-            "Running: Unable to connect to http data source: Get \"<url>\": dial tcp: refused; Bound: PVC img-x Bound"
+            "Running: Unable to connect to http data source: Get \"https://minio.lw-dev.svc:9000/b/k\": dial tcp: refused; Bound: PVC img-x Bound"
         );
         assert!(!reason.contains("Signature"));
         assert_eq!(cdi_reason(&json!({"status":{}})), "");

@@ -10,6 +10,7 @@ pub mod console;
 pub mod container;
 pub mod controllers;
 pub mod data;
+pub mod diagnostics;
 pub mod egress;
 pub mod execution;
 pub mod gpu;
