@@ -374,7 +374,8 @@ impl Cluster {
         }
     }
 
-    /// Raw delete: returns status and body so callers can assert refusals.
+    /// Raw delete: returns status and body (a 202 body carries `operationId`) so
+    /// callers can assert refusals.
     pub async fn try_delete(&self, id: Uuid) -> TestResult<(u16, Value)> {
         self.json(
             "DELETE",
@@ -384,13 +385,29 @@ impl Cluster {
         .await
     }
 
+    /// Deletes and waits for the delete *operation* to succeed: only its commit sets
+    /// the lifecycle the project and network delete fences read. 404 means already
+    /// gone. A repeated delete queues behind the first one; if that later operation
+    /// does not succeed, it is accepted only when the resource really is gone.
     pub async fn delete_and_wait(&self, id: Uuid) -> TestResult {
         let (status, body) = self.try_delete(id).await?;
-        if status != 202 && status != 404 {
-            return Err(format!("Delete {id} returned {status}: {body}").into());
+        match status {
+            404 => return Ok(()),
+            202 => {}
+            _ => return Err(format!("Delete {id} returned {status}: {body}").into()),
         }
-        self.wait_status(id, "deleted", Duration::from_mins(10))
-            .await?;
+        let operation: Uuid = body["operationId"]
+            .as_str()
+            .ok_or_else(|| format!("Delete {id}: missing operationId: {body}"))?
+            .parse()?;
+        if let Err(error) = self
+            .wait_operation(operation, Duration::from_mins(10))
+            .await
+        {
+            self.wait_status(id, "deleted", Duration::from_secs(1))
+                .await
+                .map_err(|_| error)?;
+        }
         Ok(())
     }
 
