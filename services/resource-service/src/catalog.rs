@@ -910,6 +910,9 @@ pub(crate) mod tests {
                 .parse()
                 .unwrap_or_else(|_| unreachable!()),
             transfer_ca_file: None,
+            transfer_endpoint: "https://minio.lw-test.svc:9000"
+                .parse()
+                .unwrap_or_else(|_| unreachable!()),
         }
     }
     #[test]
