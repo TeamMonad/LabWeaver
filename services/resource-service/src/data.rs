@@ -4,7 +4,7 @@ use crate::{
     api::{ApiState, MutationJson, authorized, key, response},
     identity::Actor,
     now,
-    store::finish,
+    store::{Accepted, finish},
     timestamp,
     worker::Worker,
 };
@@ -29,12 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{
-    collections::VecDeque,
-    path::{Path as FsPath, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::VecDeque, path::Path as FsPath, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 pub fn runtime_result<T>(response: protocol::Response<T>) -> Result<T, Error> {
@@ -182,6 +177,8 @@ async fn wait_operation(s: &ApiState, id: Uuid) -> Result<Value, Error> {
 }
 /// Largest workspace file accepted by `PUT /files`.
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
+/// How long a data request waits for its operation before answering 202.
+const OPERATION_WAIT: Duration = Duration::from_mins(2);
 pub async fn write_file(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -253,28 +250,72 @@ pub async fn write_file(
         &identity,
         resource.owner.owner_id,
     )?;
-    let stage_path = temp
-        .keep()
-        .map_err(|_| Error::unavailable("Cannot retain staged file"))?;
-    let result=s.store.accept(&a,key(&h)?,"PUT","/api/v1/resources/{id}/files",&json!({"id":id,"path":q.path}),&identity,id,resource.project_id,"fileWrite",&json!({"stagePath":stage_path,"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size,"byteSha256":sha256}),200,json!({"path":q.path,"size":size,"sha256":sha256})).await;
+    // The fileWrite operation runs in the worker Pod, which cannot see this Pod's
+    // /tmp: stage the frozen bytes in the shared object store (empty files need none).
+    let stage = if size == 0 {
+        None
+    } else {
+        let key = staging_key(&s.artifact_prefix);
+        let staged = s
+            .worker
+            .artifacts
+            .put_versioned_file(&key, &temp, size, "application/octet-stream")
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(event = "resource.file.stage_failed", error = ?error);
+            })?;
+        Some((key, staged.object_version))
+    };
+    drop(temp);
+    let (stage_key, stage_version) = stage.clone().unzip();
+    let result=s.store.accept(&a,key(&h)?,"PUT","/api/v1/resources/{id}/files",&json!({"id":id,"path":q.path}),&identity,id,resource.project_id,"fileWrite",&json!({"stageKey":stage_key,"stageVersion":stage_version,"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size,"byteSha256":sha256}),200,json!({"path":q.path,"size":size,"sha256":sha256})).await;
     let accepted = match result {
         Ok(a) => a,
         Err(error) => {
-            tokio::fs::remove_file(stage_path).await?;
+            if let Some((key, _)) = &stage {
+                s.worker.artifacts.delete_all_versions(key).await?;
+            }
             return Err(error);
         }
     };
-    // Replays do not retain a second staged copy.
+    // Replays keep the first staged copy only.
     let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
         .bind(accepted.operation_id)
         .fetch_one(&s.store.pool)
         .await?
         .try_get::<Value, _>("request")?;
-    if operation["stagePath"].as_str() != stage_path.to_str() {
-        tokio::fs::remove_file(stage_path).await?;
+    if let Some((key, _)) = &stage
+        && operation["stageKey"].as_str() != Some(key.as_str())
+    {
+        s.worker.artifacts.delete_all_versions(key).await?;
     }
-    wait_operation(&s, accepted.operation_id).await?;
-    response(accepted)
+    bounded_response(&s, accepted).await
+}
+/// `<prefix>/staging/<uuid>`: one private object per accepted upload.
+fn staging_key(prefix: &str) -> String {
+    format!(
+        "{}/staging/{}",
+        prefix.trim_end_matches('/'),
+        Uuid::now_v7()
+    )
+}
+/// Waits a bounded time for the accepted operation: its stored result once it
+/// finishes, its failure, or (still running) 202 with the operation to poll.
+async fn bounded_response(s: &ApiState, accepted: Accepted) -> Result<Response, Error> {
+    match tokio::time::timeout(OPERATION_WAIT, wait_operation(s, accepted.operation_id)).await {
+        Ok(finished) => {
+            finished?;
+            response(accepted)
+        }
+        Err(_) => Ok((
+            StatusCode::ACCEPTED,
+            Json(
+                json!({"operationId":accepted.operation_id,"status":"running",
+                "statusUrl":format!("/api/v1/resources/operations/{}",accepted.operation_id)}),
+            ),
+        )
+            .into_response()),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -433,32 +474,16 @@ pub async fn publish(
         )
         .await?
     {
-        wait_operation(&s, replay.operation_id).await?;
-        return response(replay);
+        return bounded_response(&s, replay).await;
     }
     let retention = body.retention_seconds.unwrap_or(7 * 86400);
     if retention == 0 || retention > 365 * 86400 {
         return Err(Error::invalid("Retention must be 1 second to 365 days"));
     }
     let target = s.worker.target(id).await?;
-    let mut staged = Vec::new();
-    let mut guards = Vec::new();
-    let mut items = Vec::new();
-    for path in body.paths {
-        let (artifact, temp) = freeze_artifact(&s, &target, &r, path, retention).await?;
-        staged.push(json!({"artifact":artifact,"stagePath":temp.to_path_buf(),"objectKey":format!("{}/{}",s.artifact_prefix.trim_end_matches('/'),artifact.artifact_id)}));
-        guards.push(temp);
-        items.push(artifact);
-    }
+    let (staged, keys, items) = freeze_and_upload(&s, &target, &r, body.paths, retention).await?;
+    let discard = |keys: Vec<String>| async { discard_objects(&s, keys).await };
     let published = PublishedArtifacts { items };
-    // Shared durable staging is handed to the worker only after files are synced.
-    let paths = guards
-        .into_iter()
-        .map(|p| {
-            p.keep()
-                .map_err(|_| Error::unavailable("Cannot retain artifact staging"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let accepted = s
         .store
         .accept(
@@ -479,28 +504,79 @@ pub async fn publish(
     let accepted = match accepted {
         Ok(accepted) => accepted,
         Err(error) => {
-            for path in paths {
-                tokio::fs::remove_file(path).await?;
-            }
+            discard(keys).await?;
             return Err(error);
         }
     };
+    // A replay keeps the first request's objects; this attempt's copies are discarded.
     let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
         .bind(accepted.operation_id)
         .fetch_one(&s.store.pool)
         .await?
         .try_get::<Value, _>("request")?;
+    let kept: Vec<&str> = operation["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["objectKey"].as_str())
+        .collect();
+    discard(
+        keys.iter()
+            .filter(|key| !kept.contains(&key.as_str()))
+            .cloned()
+            .collect(),
+    )
+    .await?;
+    bounded_response(&s, accepted).await
+}
+type Frozen = (Vec<Value>, Vec<String>, Vec<Artifact>);
+/// Freezes each path and uploads it to its final immutable artifact key from this
+/// Pod (the worker Pod cannot see its /tmp); on failure removes what it uploaded.
+async fn freeze_and_upload(
+    s: &ApiState,
+    target: &crate::execution::ExecutionTarget,
+    resource: &Resource,
+    paths: Vec<String>,
+    retention: u64,
+) -> Result<Frozen, Error> {
+    let (mut staged, mut keys, mut items) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
-        if !operation["files"].as_array().is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file["stagePath"].as_str() == path.to_str())
-        }) {
-            tokio::fs::remove_file(path).await?;
+        let uploaded = async {
+            let (artifact, temp) = freeze_artifact(s, target, resource, path, retention).await?;
+            let key = format!(
+                "{}/{}",
+                s.artifact_prefix.trim_end_matches('/'),
+                artifact.artifact_id
+            );
+            keys.push(key.clone());
+            s.worker
+                .artifacts
+                .put_versioned_file(&key, &temp, artifact.size, &artifact.media_type)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(event = "resource.artifact.stage_failed", error = ?error);
+                })?;
+            Ok::<_, Error>((artifact, key))
+        }
+        .await;
+        match uploaded {
+            Ok((artifact, key)) => {
+                staged.push(json!({"artifact":artifact,"objectKey":key}));
+                items.push(artifact);
+            }
+            Err(error) => {
+                discard_objects(s, keys).await?;
+                return Err(error);
+            }
         }
     }
-    wait_operation(&s, accepted.operation_id).await?;
-    response(accepted)
+    Ok((staged, keys, items))
+}
+async fn discard_objects(s: &ApiState, keys: Vec<String>) -> Result<(), Error> {
+    for key in keys {
+        s.worker.artifacts.delete_all_versions(&key).await?;
+    }
+    Ok(())
 }
 pub async fn artifacts(
     State(s): State<Arc<ApiState>>,
@@ -1085,32 +1161,12 @@ pub async fn advance(
     }
     finish(&mut tx, operation, &result).await?;
     tx.commit().await?;
-    if action == "fileWrite" {
-        tokio::fs::remove_file(stage_path(worker, &request["stagePath"])?).await?;
-    }
-    if action == "artifactPublish" {
-        for file in request["files"]
-            .as_array()
-            .ok_or_else(|| Error::invalid("Staging missing"))?
-        {
-            let path = stage_path(worker, &file["stagePath"])?;
-            if tokio::fs::try_exists(&path).await? {
-                tokio::fs::remove_file(path).await?;
-            }
-        }
+    if action == "fileWrite"
+        && let Some(key) = request["stageKey"].as_str()
+    {
+        worker.artifacts.delete_all_versions(key).await?;
     }
     Ok(())
-}
-fn stage_path(worker: &Worker, value: &Value) -> Result<PathBuf, Error> {
-    let path = PathBuf::from(
-        value
-            .as_str()
-            .ok_or_else(|| Error::invalid("Staging path missing"))?,
-    );
-    if path.parent() != Some(worker.staging.as_path()) || path.file_name().is_none() {
-        return Err(Error::forbidden());
-    }
-    Ok(path)
 }
 
 async fn runtime_file_hash(
@@ -1133,25 +1189,25 @@ async fn runtime_file_hash(
     Ok(Some(hash_file(&temp).await?.1))
 }
 
+/// Removes the staged objects of failed/cancelled data operations: a publication's
+/// never-ready artifact versions and rows, a file write's staged upload.
 pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
-    let rows=sqlx::query("SELECT o.operation_id,o.request FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.action='artifactPublish' AND o.status='failed' AND NOT COALESCE((o.progress->>'cleanupComplete')::boolean,false) LIMIT 20").bind(worker.cluster_id).fetch_all(&worker.store.pool).await?;
+    let rows=sqlx::query("SELECT o.operation_id,o.action,o.request FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.action IN ('artifactPublish','fileWrite') AND o.status IN ('failed','cancelled') AND NOT COALESCE((o.progress->>'cleanupComplete')::boolean,false) LIMIT 20").bind(worker.cluster_id).fetch_all(&worker.store.pool).await?;
     for row in rows {
         let operation: Uuid = row.try_get("operation_id")?;
         let request: Value = row.try_get("request")?;
-        let files = request["files"]
-            .as_array()
-            .ok_or_else(|| Error::invalid("Publication staging manifest missing"))?;
-        for file in files {
-            let key = file["objectKey"]
-                .as_str()
-                .ok_or_else(|| Error::invalid("Publication object key missing"))?;
-            for version in worker.artifacts.list_key_versions(key).await? {
-                worker.artifacts.delete_orphan(key, &version).await?;
-            }
-            let path = stage_path(worker, &file["stagePath"])?;
-            if tokio::fs::try_exists(&path).await? {
-                tokio::fs::remove_file(path).await?;
-            }
+        let keys: Vec<&str> = if row.try_get::<String, _>("action")? == "fileWrite" {
+            request["stageKey"].as_str().into_iter().collect()
+        } else {
+            request["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["objectKey"].as_str())
+                .collect()
+        };
+        for key in keys {
+            worker.artifacts.delete_all_versions(key).await?;
         }
         let mut tx = worker.store.pool.begin().await?;
         sqlx::query("DELETE FROM resource.artifacts WHERE operation_id=$1 AND state='staging'")
@@ -1163,26 +1219,20 @@ pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
+/// Local staging only holds request-scoped temporaries (uploads before they reach
+/// the object store, runtime reads); anything older than an hour is abandoned.
 pub async fn clean_orphan_staging(worker: &Worker) -> Result<(), Error> {
     let mut entries = tokio::fs::read_dir(&worker.staging).await?;
     while let Some(entry) = entries.next_entry().await? {
         let metadata = entry.metadata().await?;
-        if !metadata.is_file()
-            || metadata
+        if metadata.is_file()
+            && metadata
                 .modified()?
                 .elapsed()
                 .ok()
-                .is_none_or(|age| age < Duration::from_hours(1))
+                .is_some_and(|age| age >= Duration::from_hours(1))
         {
-            continue;
-        }
-        let path = entry.path();
-        let name = path
-            .to_str()
-            .ok_or_else(|| Error::invalid("Invalid staging filename"))?;
-        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.operations o WHERE (o.status IN ('accepted','running') OR (o.status='failed' AND o.updated_at>now()-interval '7 days')) AND (o.request->>'stagePath'=$1 OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.request->'files','[]'::jsonb)) f WHERE f->>'stagePath'=$1)))").bind(name).fetch_one(&worker.store.pool).await?;
-        if !active {
-            tokio::fs::remove_file(path).await?;
+            tokio::fs::remove_file(entry.path()).await?;
         }
     }
     Ok(())
@@ -1195,7 +1245,6 @@ async fn write_runtime_file(
     request: &Value,
     target: &crate::execution::ExecutionTarget,
 ) -> Result<Value, Error> {
-    let path = stage_path(worker, &request["stagePath"])?;
     let progress: Value =
         sqlx::query_scalar("SELECT progress FROM resource.operations WHERE operation_id=$1")
             .bind(operation)
@@ -1230,7 +1279,8 @@ async fn write_runtime_file(
     let result = if already_written {
         json!({"path":logical,"size":request["size"],"sha256":request["sha256"]})
     } else {
-        let mut file = tokio::fs::File::open(&path).await?;
+        let staged = staged_upload(worker, request).await?;
+        let mut file = tokio::fs::File::open(staged.path()).await?;
         let result = runtime_result(
             worker
                 .transport
@@ -1255,6 +1305,56 @@ async fn write_runtime_file(
     worker.store.activity(resource.resource_id).await?;
     Ok(result)
 }
+/// The frozen upload the API Pod staged in the object store, verified against the
+/// accepted size and digest; an empty file needs no object.
+async fn staged_upload(
+    worker: &Worker,
+    request: &Value,
+) -> Result<artifact_store::VerifiedObjectFile, Error> {
+    let size = request["size"]
+        .as_u64()
+        .ok_or_else(|| Error::invalid("File size missing"))?;
+    let digest = request["sha256"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("File digest missing"))?;
+    let reference = |version: String| contracts::ArtifactRef {
+        artifact_id: contracts::ArtifactId::new(),
+        store_binding: worker.artifacts.binding().into(),
+        object_version: version,
+        size_bytes: size,
+        media_type: "application/octet-stream".into(),
+    };
+    if size == 0 {
+        return Ok(artifact_store::VerifiedObjectFile::from_bytes(
+            reference("empty".into()),
+            &[],
+        )?);
+    }
+    let (Some(key), Some(version)) = (
+        request["stageKey"].as_str(),
+        request["stageVersion"].as_str(),
+    ) else {
+        // Accepted before uploads were staged in the object store: its bytes lived
+        // only in the accepting API Pod and cannot be recovered. Fail, never loop.
+        return Err(Error::unprocessable(
+            "resource_creation_failed",
+            "Staged upload is no longer available; upload the file again",
+        ));
+    };
+    let staged = worker
+        .artifacts
+        .read_verified_file(key, &reference(version.to_owned()))
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(event = "resource.file.staged_read_failed", error = ?error);
+        })?;
+    if staged.sha256() != digest {
+        return Err(Error::conflict(
+            "Staged upload differs from the accepted digest",
+        ));
+    }
+    Ok(staged)
+}
 async fn upload_artifact_batch(
     worker: &Worker,
     operation: Uuid,
@@ -1266,7 +1366,7 @@ async fn upload_artifact_batch(
     let mut items = Vec::with_capacity(files.len());
     for file in files {
         let artifact = Artifact::deserialize(&file["artifact"])?;
-        let path = stage_path(worker, &file["stagePath"])?;
+        // Uploaded to this exact key by the API Pod before acceptance.
         let key = file["objectKey"]
             .as_str()
             .ok_or_else(|| Error::invalid("Artifact object key missing"))?;
@@ -1278,12 +1378,9 @@ async fn upload_artifact_batch(
                 }
                 version
             }
-            Err(_) => {
-                worker
-                    .artifacts
-                    .put_versioned_file(key, &path, artifact.size, &artifact.media_type)
-                    .await?
-                    .object_version
+            Err(error) => {
+                tracing::warn!(event = "resource.artifact.frozen_object_missing", error = ?error);
+                return Err(error.into());
             }
         };
         let reference = contracts::ArtifactRef {

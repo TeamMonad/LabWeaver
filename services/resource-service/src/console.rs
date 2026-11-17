@@ -316,7 +316,16 @@ pub async fn tunnel_stream(
             .ok_or_else(Error::not_found)?;
     let resource = operated(&s, &a, resource_id).await?;
     let port = consume(&s, id, &ticket, &TicketActor::of(&a)).await?;
-    let upstream = connect_vmi(&s, &resource, &format!("portforward/{port}/tcp")).await?;
+    let upstream = match connect_vmi(&s, &resource, &format!("portforward/{port}/tcp")).await {
+        Ok(upstream) => upstream,
+        // Authorized, but KubeVirt could not reach the VM (virt-api dials the Pod
+        // IP). A pre-upgrade HTTP status is invisible to WebSocket clients (they
+        // only see 1006), so upgrade and close with the transient-upstream code.
+        Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE => {
+            return Ok(ws.on_upgrade(|socket| refuse_upstream(socket, TUNNEL_UPSTREAM_UNAVAILABLE)));
+        }
+        Err(error) => return Err(error),
+    };
     Ok(relay(
         s,
         ws,
@@ -327,6 +336,25 @@ pub async fn tunnel_stream(
             endpoint: Endpoint::Tunnel(id),
         },
     ))
+}
+
+/// Close reason when `KubeVirt` cannot reach the VM's tunnel port.
+const TUNNEL_UPSTREAM_UNAVAILABLE: &str = "tunnel_upstream_unavailable";
+
+async fn refuse_upstream(mut socket: WebSocket, reason: &'static str) {
+    tracing::info!(
+        event = "resource.console.closed",
+        close_code = CLOSE_UPSTREAM,
+        reason
+    );
+    send(
+        &mut socket,
+        Message::Close(Some(CloseFrame {
+            code: CLOSE_UPSTREAM,
+            reason: reason.into(),
+        })),
+    )
+    .await;
 }
 
 /// Atomic one-use consume: the row lock serialises concurrent presentations.

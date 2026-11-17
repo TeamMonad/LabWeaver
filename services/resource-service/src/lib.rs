@@ -164,8 +164,12 @@ impl From<execution::TransportError> for Error {
     }
 }
 impl From<std::io::Error> for Error {
-    fn from(_: std::io::Error) -> Self {
-        Self::unavailable("Streaming storage unavailable")
+    fn from(error: std::io::Error) -> Self {
+        // Kind and OS errno only: io::Error's message may carry a host path.
+        let kind = error.kind();
+        let os = error.raw_os_error();
+        tracing::warn!(event = "resource.io.failed", kind = ?kind, os_error = ?os);
+        Self::unavailable(format!("Streaming storage unavailable ({kind:?})"))
     }
 }
 impl From<reqwest::Error> for Error {
@@ -174,8 +178,10 @@ impl From<reqwest::Error> for Error {
     }
 }
 impl From<artifact_store::ObjectStoreError> for Error {
-    fn from(_: artifact_store::ObjectStoreError) -> Self {
-        Self::unavailable("Artifact storage unavailable")
+    fn from(error: artifact_store::ObjectStoreError) -> Self {
+        // Display is a fixed LW_OBJECT_* code; never a key, URL or credential.
+        tracing::warn!(event = "resource.object_store.failed", code = %error);
+        Self::unavailable(format!("Artifact storage unavailable ({error})"))
     }
 }
 impl IntoResponse for Error {

@@ -559,20 +559,19 @@ pub fn context(stage: container::Stage, resource: &Resource) -> ResourceContext 
         },
     }
 }
-/// The resource's egress CNP, labelled as an owned object of `context`.
+/// The resource's CNP (`network::vm_policy`), labelled as an owned object of `context`.
 pub fn policy(
     worker: &Worker,
     context: &ResourceContext,
     egress: &EgressDefinition,
 ) -> Result<DynamicObject, Error> {
-    let mut policy = network::sandbox_policy(
+    let mut policy = network::vm_policy(
         context.stage,
         context.owner.project_id,
         context.resource_id,
         &worker.facts,
         &worker.endpoints,
         egress,
-        false,
     )?;
     policy.metadata.labels = Some(context.labels());
     Ok(policy)
