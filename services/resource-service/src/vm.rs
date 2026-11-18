@@ -440,6 +440,19 @@ fn interfaces(requested: &[VmInterfaceRequest]) -> Vec<VmInterface> {
         .collect()
 }
 
+/// Refuses VM disks imported from Linux Containers: they ship no
+/// `openssh-server` and are UEFI-only GPT, so the VM has no usable access.
+/// Uses the recorded import source (`{"lxc":{…}}`), never the image name.
+fn check_image_source(source: &Value) -> Result<(), Error> {
+    if source.get("lxc").is_some() {
+        return Err(Error::unprocessable(
+            "capability_unavailable",
+            "LXC VM images ship no SSH server and need UEFI; import the official Ubuntu cloud image instead",
+        ));
+    }
+    Ok(())
+}
+
 /// Authorizes a VM create and returns `(plan, storage)` for acceptance.
 #[allow(clippy::too_many_lines, reason = "one linear authorization sequence")]
 pub async fn authorize_create(
@@ -466,7 +479,7 @@ pub async fn authorize_create(
     let pool = &s.store.pool;
     let stage = s.worker.stage;
     let image = sqlx::query(
-        "SELECT kind,status,project_id,data_source,size_bytes FROM resource.images WHERE id=$1",
+        "SELECT kind,status,project_id,source,data_source,size_bytes FROM resource.images WHERE id=$1",
     )
     .bind(spec.image_id)
     .fetch_optional(pool)
@@ -486,6 +499,7 @@ pub async fn authorize_create(
     {
         return Err(unusable());
     }
+    check_image_source(&image.try_get::<Value, _>("source")?)?;
     let source: Value = image
         .try_get::<Option<Value>, _>("data_source")?
         .ok_or_else(unusable)?;
@@ -1291,6 +1305,31 @@ mod tests {
             Some(&json!("nvidia.com/Tesla_V100"))
         );
         Ok(())
+    }
+    #[test]
+    fn lxc_vm_disk_is_capability_unavailable() -> Result<(), Error> {
+        use contracts::resource::{
+            BuiltinImageSource, ImageSource, LxcImageSource, UploadFormat, UploadImageSource,
+        };
+        let lxc = serde_json::to_value(ImageSource::Lxc(LxcImageSource {
+            product: "ubuntu:noble:amd64:cloud".into(),
+            version: Some("20261101_07:42".into()),
+        }))?;
+        let refused = check_image_source(&lxc);
+        assert!(refused.is_err_and(|e| e.code == "capability_unavailable"
+            && e.status == 422
+            && e.detail.contains("official Ubuntu cloud image")));
+        let upload = serde_json::to_value(ImageSource::Upload(UploadImageSource {
+            format: UploadFormat::Qcow2,
+            sha256: "0".repeat(64),
+            size_bytes: 600 << 20,
+        }))?;
+        check_image_source(&upload)?;
+        check_image_source(&serde_json::to_value(ImageSource::Builtin(
+            BuiltinImageSource {
+                name: "ubuntu-24.04-cloudimg".into(),
+            },
+        ))?)
     }
     #[test]
     fn vm_count_and_gpu_quota_are_409() {

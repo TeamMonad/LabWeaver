@@ -782,6 +782,111 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
     }).await
 }
 
+/// Browser terminal path: open a terminal, then attach through the forwarded-caller
+/// `/internal/v1/terminals/{id}/stream` WebSocket exactly as the access gateway does.
+#[tokio::test]
+async fn real_container_terminal_stream_runs_shell_input() -> TestResult {
+    support::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let run = std::panic::AssertUnwindSafe(async {
+            let id = f.create().await?;
+            let result = std::panic::AssertUnwindSafe(terminal_stream_round_trip(&f, id))
+                .catch_unwind()
+                .await;
+            let cleanup = f.cleanup(id).await;
+            outcome(result, cleanup)
+        })
+        .catch_unwind()
+        .await;
+        outcome(run, f.release_lease().await)
+    })
+    .await
+}
+async fn terminal_stream_round_trip(f: &RuntimeFixture, id: Uuid) -> TestResult {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
+    f.ready(id).await?;
+    let (status, terminal) = f
+        .json(
+            &f.user_a,
+            "POST",
+            &format!("/api/v1/resources/{id}/terminals"),
+            Some("terminal"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{terminal}");
+    let terminal_id: Uuid = terminal["terminalId"]
+        .as_str()
+        .ok_or("Terminal identity missing")?
+        .parse()?;
+    // WebSocket upgrades need a real connection; serve the same router on loopback.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = f.app.clone();
+    let _server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        axum::serve(listener, app).await
+    }));
+    // The gateway forwards the verified caller token under a registered service client.
+    let service = protected(std::path::Path::new(&std::env::var(
+        "LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE",
+    )?))?;
+    let mut request = format!("ws://{address}/internal/v1/terminals/{terminal_id}/stream")
+        .into_client_request()?;
+    let mut credential = HeaderValue::from_str(&format!("Bearer {service}"))?;
+    credential.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, credential);
+    let mut caller = HeaderValue::from_str(&f.user_a)?;
+    caller.set_sensitive(true);
+    request
+        .headers_mut()
+        .insert(auth::caller::CALLER_TOKEN, caller);
+    let connection = tokio::net::TcpStream::connect(address).await?;
+    let mut socket = match tokio_tungstenite::client_async(request, connection).await {
+        Ok((socket, _)) => socket,
+        Err(WsError::Http(response)) => {
+            return Err(format!(
+                "Terminal stream refused: {} {}",
+                response.status(),
+                String::from_utf8_lossy(response.body().as_deref().unwrap_or_default())
+            )
+            .into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    socket
+        .send(Message::text(r#"{"type":"resize","cols":120,"rows":40}"#))
+        .await?;
+    // The tty echoes typed input; printf keeps the marker out of it, so only the
+    // shell's executed output can contain `lw-terminal-ok`.
+    socket
+        .send(Message::binary(b"printf 'lw-terminal-%s\\n' ok\n".to_vec()))
+        .await?;
+    let mut output = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
+    while !String::from_utf8_lossy(&output).contains("lw-terminal-ok") {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Err(_) => {
+                return Err(format!(
+                    "Terminal output lacked lw-terminal-ok: {}",
+                    String::from_utf8_lossy(&output)
+                )
+                .into());
+            }
+            Ok(Some(Ok(Message::Binary(bytes)))) => output.extend_from_slice(&bytes),
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                return Err(format!("Terminal stream closed before output: {frame:?}").into());
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(error))) => return Err(error.into()),
+            Ok(None) => return Err("Terminal stream ended before output".into()),
+        }
+    }
+    socket.close(None).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
     support::run(|pool|async move{
