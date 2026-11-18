@@ -295,7 +295,9 @@ async fn caller_verifier_separates_unknown_key_from_unreachable_jwks()
     drop(authority);
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert!(matches!(
-        verifier.authenticate(&headers(&foreign("rotated-away")?)?).await,
+        verifier
+            .authenticate(&headers(&foreign("rotated-away")?)?)
+            .await,
         Err(ServiceAuthError::JwksUnavailable)
     ));
     Ok(())

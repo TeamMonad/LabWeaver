@@ -648,7 +648,8 @@ mod tests {
             TransportSecurityMode::InsecureTestOnly,
         )?;
         let http = no_redirect_http_client(None, TransportSecurityMode::InsecureTestOnly)?;
-        let provider = super::OidcProvider::discover_with_http_client(&config, http.clone()).await?;
+        let provider =
+            super::OidcProvider::discover_with_http_client(&config, http.clone()).await?;
 
         for (refresh, expected) in [
             ("expired-400", OidcProviderError::RefreshRejected),
