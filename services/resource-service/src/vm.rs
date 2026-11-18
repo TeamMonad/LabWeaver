@@ -266,12 +266,20 @@ fn format_millis(millis: u64) -> String {
         format!("{millis}m")
     }
 }
+/// Exact binary units when possible; otherwise whole Mi rounded down, so an
+/// "available" amount is never overstated.
 fn format_bytes(bytes: u64) -> String {
     [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
         .iter()
         .find(|(_, shift)| bytes != 0 && bytes.is_multiple_of(1_u64 << shift))
         .map_or_else(
-            || bytes.to_string(),
+            || {
+                if bytes < 1 << 20 {
+                    bytes.to_string()
+                } else {
+                    format!("{}Mi", bytes >> 20)
+                }
+            },
             |(suffix, shift)| format!("{}{suffix}", bytes >> shift),
         )
 }
@@ -1056,8 +1064,30 @@ pub fn disk_observation(disk: &DynamicObject) -> Option<ResourceObservation> {
         },
     ))
 }
-/// Why a VM without a VMI cannot start (e.g. the launcher Pod is refused by
-/// the Namespace quota); takes precedence over system disk progress.
+/// The launcher Pod refused by the Namespace quota: `KubeVirt` reports it on the
+/// VMI (and VM) as `Synchronized=False`/`FailedCreate` while the VMI stays Pending.
+#[must_use]
+pub fn quota_observation(object: &Value) -> Option<ResourceObservation> {
+    let blocked = object["status"]["conditions"]
+        .as_array()?
+        .iter()
+        .find(|c| {
+            c["type"] == "Synchronized"
+                && c["status"] == "False"
+                && c["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("exceeded quota"))
+        })?;
+    Some(ResourceObservation {
+        phase: Some("Pending".into()),
+        reason: Some("quota_exceeded".into()),
+        message: blocked["message"].as_str().map(str::to_owned),
+        node_name: None,
+        ip_addresses: Vec::new(),
+    })
+}
+/// Why a VM without a VMI cannot start (`KubeVirt`'s `Failure` condition, set when
+/// the VMI cannot be created); takes precedence over system disk progress.
 #[must_use]
 pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
     let failure = vm["status"]["conditions"]
@@ -1154,7 +1184,14 @@ pub async fn project(
     };
     let vm_value = serde_json::to_value(&vm)?;
     let vmi = client.vmi(vm_ref).await?;
-    let observation = if let Some(vmi) = &vmi {
+    // A quota-refused launcher Pod outranks the (Pending) VMI's own facts.
+    let quota = vmi
+        .as_ref()
+        .and_then(|vmi| quota_observation(&vmi.data))
+        .or_else(|| quota_observation(&vm_value));
+    let observation = if quota.is_some() {
+        quota
+    } else if let Some(vmi) = &vmi {
         Some(vmi_observation(vmi))
     } else if let Some(failure) = failure_observation(&vm_value) {
         Some(failure)
@@ -1299,24 +1336,51 @@ mod tests {
         assert!(check_namespace_quota(&partial, 2, "64Gi", 4096).is_ok());
         assert!(check_namespace_quota(&partial, 3, "1Gi", 1).is_err());
         assert!(check_namespace_quota(&ResourceQuota::default(), 64, "64Gi", 4096).is_ok());
+        // Dev capture: 8Gi limit, 6905104129 bytes used; a 2Gi VM cannot fit.
+        let sample: Value = serde_json::from_str(include_str!("vm_quota_sample.json"))?;
+        let captured: ResourceQuota = serde_json::from_value(sample["resourceQuota"].clone())?;
+        let refused = check_namespace_quota(&captured, 1, "2Gi", 20);
+        assert!(refused.is_err_and(|e| e.status == 409
+            && e.code == "quota_exceeded"
+            && e.detail == "Project memory quota exceeded: requested 2Gi, available 1606Mi"));
+        assert!(check_namespace_quota(&captured, 1, "1536Mi", 20).is_ok());
         Ok(())
     }
     #[test]
     fn quota_blocked_vm_and_disk_report_quota_exceeded() -> Result<(), CoreError> {
-        let message = "failed to create virtual machine pod: pods \"virt-launcher-x\" is forbidden: exceeded quota: project, requested: requests.memory=2262Mi, used: requests.memory=6Gi, limited: requests.memory=8Gi";
-        let vm = json!({"status":{"printableStatus":"Starting","conditions":[
-            {"type":"Ready","status":"False","reason":"VMINotExists"},
-            {"type":"Failure","status":"True","reason":"FailedCreate","message":message}]}});
-        let observed = failure_observation(&vm);
+        // Dev capture: the VMI exists (Pending) and VM/VMI carry Synchronized=False.
+        let sample: Value = serde_json::from_str(include_str!("vm_quota_sample.json"))?;
+        for object in [&sample["vmi"], &sample["vm"]] {
+            let observed = quota_observation(object);
+            assert_eq!(
+                observed.as_ref().and_then(|o| o.phase.as_deref()),
+                Some("Pending")
+            );
+            assert_eq!(
+                observed.as_ref().and_then(|o| o.reason.as_deref()),
+                Some("quota_exceeded")
+            );
+            assert!(
+                observed
+                    .and_then(|o| o.message)
+                    .is_some_and(|m| m.contains("exceeded quota: project"))
+            );
+            // The captured Pending VMI is not reported as a generic failure.
+            assert!(failure_observation(object).is_none());
+        }
+        let healthy = json!({"status":{"conditions":[{"type":"Synchronized","status":"True"},
+            {"type":"Ready","status":"True"}]}});
+        assert!(quota_observation(&healthy).is_none());
+        let other = json!({"status":{"conditions":[{"type":"Synchronized","status":"False","reason":"FailedCreate","message":"admission webhook denied"}]}});
+        assert!(quota_observation(&other).is_none());
+        let message = "failed to create virtual machine instance: exceeded quota: project";
+        let failed = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":message}]}});
         assert_eq!(
-            observed.as_ref().and_then(|o| o.phase.as_deref()),
-            Some("Pending")
-        );
-        assert_eq!(
-            observed.as_ref().and_then(|o| o.reason.as_deref()),
+            failure_observation(&failed)
+                .and_then(|o| o.reason)
+                .as_deref(),
             Some("quota_exceeded")
         );
-        assert_eq!(observed.and_then(|o| o.message).as_deref(), Some(message));
         let other = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":"node affinity mismatch"}]}});
         assert_eq!(
             failure_observation(&other)
@@ -1324,8 +1388,6 @@ mod tests {
                 .as_deref(),
             Some("FailedCreate")
         );
-        let cleared = json!({"status":{"conditions":[{"type":"Failure","status":"False","message":message}]}});
-        assert!(failure_observation(&cleared).is_none());
         let disk = |status: Value| {
             network::dynamic(
                 "cdi.kubevirt.io/v1beta1",
