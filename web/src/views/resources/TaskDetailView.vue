@@ -8,8 +8,8 @@
             <h1>任务 <code>{{ shortId(data.resourceId) }}</code></h1>
             <p class="subtitle"><GcpStatusPill :state="data.status" :label="taskPhaseLabel(data.observation?.phase)" size="sm" data-testid="task-phase" /></p>
           </div>
-          <div v-if="canWrite" class="actions">
-            <button type="button" class="outlined-button small danger-button" :disabled="busy || !taskCancellable(data.observation?.phase)" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
+          <div v-if="canWrite && taskCancellable(data.observation?.phase)" class="actions">
+            <button type="button" class="outlined-button small danger-button" :disabled="busy" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
           </div>
         </header>
         <OperationTracker v-if="operation" :status-url="operation" label="取消" @done="onCancelled" />
@@ -20,7 +20,7 @@
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId }}</code></dd></div>
             <div><dt>类型</dt><dd>{{ taskClassLabel(data) }}</dd></div>
             <div><dt>阶段</dt><dd>{{ taskPhaseLabel(data.observation?.phase) }}</dd></div>
-            <div data-testid="task-reason"><dt>排队原因</dt><dd>{{ data.observation?.reason || '—' }}</dd></div>
+            <div v-if="data.observation?.phase === 'queued'" data-testid="task-reason"><dt>排队原因</dt><dd>{{ data.observation.reason || '—' }}</dd></div>
             <div v-if="data.observation?.message"><dt>说明</dt><dd>{{ data.observation.message }}</dd></div>
             <div><dt>节点</dt><dd>{{ data.observation?.nodeName ?? '—' }}</dd></div>
             <div><dt>规格</dt><dd>{{ spec ? `${spec.cpu} CPU · ${spec.memory} · 时限 ${spec.timeoutSeconds} 秒` : '—' }}</dd></div>
