@@ -278,10 +278,9 @@ impl VmPlan {
             volumes.push(json!({"name":disk.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&disk.resource_id],"readOnly":disk.read_only}}));
         }
         let cloud = cloud_init(self)?;
-        volumes.push(
-            json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud,
-            "metaData":format!("instance-id: {}\nlocal-hostname: {}\n",context.resource_id,name)}}),
-        );
+        // KubeVirt's CloudInitNoCloudSource has no metaData field (server-side apply
+        // rejects it); KubeVirt generates instance-id/local-hostname from the VMI.
+        volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud}}));
         let mut devices =
             json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
         if !self.spec.shared_directories.is_empty() {
