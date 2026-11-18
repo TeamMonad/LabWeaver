@@ -565,7 +565,11 @@ pub(crate) async fn protect_last_owner(
     }
     let last:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.memberships WHERE project_id=$1 AND issuer=$2 AND subject_id=$3 AND role='owner') AND (SELECT count(*) FROM platform.memberships WHERE project_id=$1 AND role='owner')=1").bind(id).bind(issuer).bind(subject).fetch_one(&mut **tx).await?;
     if last {
-        Err(Error::conflict("Project must retain an owner"))
+        Err(Error::new(
+            http::StatusCode::CONFLICT,
+            "last_owner_required",
+            "Project must keep at least one owner",
+        ))
     } else {
         Ok(())
     }

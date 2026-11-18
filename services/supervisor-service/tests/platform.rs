@@ -258,6 +258,49 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
     .await
 }
 #[tokio::test]
+async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
+    support::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let project = f.create("last-owner", "last-owner-create").await?;
+        let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
+        let (issuer, owner): (String, String) = sqlx::query_as(
+            "SELECT issuer,subject_id FROM platform.memberships WHERE project_id=$1 AND role='owner'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        let members = format!("/api/v1/projects/{id}/members");
+        let member = format!("{members}/{owner}");
+        let (status, problem) = f
+            .request(&f.a, "PATCH", &member, Some("last-owner-demote"), None,
+                json!({"issuer":issuer,"subjectId":owner,"role":"viewer"}))
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "last_owner_required");
+        assert_eq!(problem["detail"], "Project must keep at least one owner");
+        let (status, problem) = f
+            .request(&f.a, "DELETE", &format!("{member}?issuer={issuer}"), Some("last-owner-remove"), None, Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "last_owner_required");
+        let owners: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.memberships WHERE project_id=$1 AND role='owner'").bind(id).fetch_one(&pool).await?;
+        assert_eq!(owners, 1);
+        // A second owner lifts the guard for the first one.
+        let (status, _) = f
+            .request(&f.a, "POST", &members, Some("last-owner-second"), None,
+                json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"owner"}))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, problem) = f
+            .request(&f.a, "PATCH", &member, Some("last-owner-demote-allowed"), None,
+                json!({"issuer":issuer,"subjectId":owner,"role":"viewer"}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{problem}");
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
 async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
     support::run(|pool| async move {
         let f = Fixture::new(pool).await?;
