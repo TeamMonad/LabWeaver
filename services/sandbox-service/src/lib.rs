@@ -15,7 +15,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use contracts::{DiagnosticCode, ProblemDetails, diagnostic::Violation};
+use contracts::{DiagnosticCode, ProblemDetails, Violation};
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {detail}")]
 pub struct Error {
