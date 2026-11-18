@@ -108,7 +108,13 @@ impl CallerTokenVerifier {
             .authorizer
             .check_auth(token)
             .await
-            .map_err(|_| ServiceAuthError::TokenRejected)?
+            .map_err(|error| match error {
+                // The signing keys could not be fetched: not a verdict on the token.
+                jwt_authorizer::error::AuthError::JwksRefreshError(_) => {
+                    ServiceAuthError::JwksUnavailable
+                }
+                _ => ServiceAuthError::TokenRejected,
+            })?
             .claims;
         if claims.exp <= time::OffsetDateTime::now_utc().unix_timestamp() {
             return Err(ServiceAuthError::TokenExpired);

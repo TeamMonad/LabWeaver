@@ -228,6 +228,10 @@ impl OidcProvider {
     }
 
     /// Uses the discovered HTTPS token endpoint to rotate a server-side refresh credential.
+    ///
+    /// Only an OAuth `invalid_grant` answer (HTTP 400/401) means the refresh credential is
+    /// definitively dead ([`OidcProviderError::RefreshRejected`]); transport failures,
+    /// server errors and unreadable responses stay [`OidcProviderError::TokenExchange`].
     pub async fn refresh_browser_tokens(
         &self,
         refresh_token: &str,
@@ -245,10 +249,28 @@ impl OidcProvider {
         if let Some(secret) = &self.client_secret {
             request = request.basic_auth(&self.client_id, Some(secret));
         }
-        request
+        let response = request
             .send()
             .await
-            .map_err(|_| OidcProviderError::TokenExchange)?
+            .map_err(|_| OidcProviderError::TokenExchange)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::UNAUTHORIZED
+        {
+            #[derive(Deserialize)]
+            struct OAuthErrorBody {
+                error: String,
+            }
+            let rejected = response
+                .json::<OAuthErrorBody>()
+                .await
+                .is_ok_and(|body| body.error == "invalid_grant");
+            return Err(if rejected {
+                OidcProviderError::RefreshRejected
+            } else {
+                OidcProviderError::TokenExchange
+            });
+        }
+        response
             .error_for_status()
             .map_err(|_| OidcProviderError::TokenExchange)?
             .json()
@@ -459,6 +481,9 @@ pub enum OidcProviderError {
     /// The authorization server did not complete the code exchange.
     #[error("LW_AUTH_OIDC_TOKEN_EXCHANGE_FAILED")]
     TokenExchange,
+    /// The authorization server answered `invalid_grant`: the refresh credential is revoked or expired.
+    #[error("LW_AUTH_OIDC_REFRESH_REJECTED")]
+    RefreshRejected,
     /// The provider did not return a signed ID token.
     #[error("LW_AUTH_OIDC_TOKEN_INVALID")]
     IdTokenMissing,
@@ -557,6 +582,87 @@ mod tests {
 
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
         assert_eq!(cache.generation, 1);
+        server.abort();
+        Ok(())
+    }
+
+    /// Only `invalid_grant` on 400/401 is a definitive refusal; every other failure
+    /// (other OAuth errors, 5xx, unreadable bodies) stays a transient token-exchange error.
+    #[tokio::test]
+    async fn refresh_classifies_only_invalid_grant_as_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use axum::{Form, http::StatusCode, response::IntoResponse, routing::post};
+        use std::collections::HashMap;
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let issuer = format!("http://{}/realms/test", listener.local_addr()?);
+        let metadata = serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/auth"),
+            "token_endpoint": format!("{issuer}/token"),
+            "jwks_uri": format!("{issuer}/certs"),
+            "end_session_endpoint": format!("{issuer}/logout"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        });
+        let app = Router::new()
+            .route(
+                "/realms/test/.well-known/openid-configuration",
+                get(move || async move { Json(metadata) }),
+            )
+            .route(
+                "/realms/test/certs",
+                get(|| async { Json(serde_json::json!({"keys": []})) }),
+            )
+            .route(
+                "/realms/test/token",
+                post(|Form(form): Form<HashMap<String, String>>| async move {
+                    let error = |status, code| {
+                        (status, Json(serde_json::json!({"error": code}))).into_response()
+                    };
+                    match form.get("refresh_token").map(String::as_str) {
+                        Some("expired-400") => error(StatusCode::BAD_REQUEST, "invalid_grant"),
+                        Some("expired-401") => error(StatusCode::UNAUTHORIZED, "invalid_grant"),
+                        Some("bad-client") => error(StatusCode::UNAUTHORIZED, "invalid_client"),
+                        Some("unreadable") => (StatusCode::BAD_REQUEST, "<html>").into_response(),
+                        Some("ok") => Json(serde_json::json!({
+                            "access_token": "new-access",
+                            "refresh_token": "new-refresh",
+                            "token_type": "Bearer",
+                        }))
+                        .into_response(),
+                        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let config = crate::AuthConfig::new_with_transport_security(
+            &issuer,
+            "browser".into(),
+            "http://127.0.0.1:8080/auth/callback",
+            "http://127.0.0.1:8080/",
+            "labweaver-api".into(),
+            std::collections::BTreeSet::from(["http://127.0.0.1:8080".into()]),
+            300,
+            TransportSecurityMode::InsecureTestOnly,
+        )?;
+        let http = no_redirect_http_client(None, TransportSecurityMode::InsecureTestOnly)?;
+        let provider = super::OidcProvider::discover_with_http_client(&config, http.clone()).await?;
+
+        for (refresh, expected) in [
+            ("expired-400", OidcProviderError::RefreshRejected),
+            ("expired-401", OidcProviderError::RefreshRejected),
+            ("bad-client", OidcProviderError::TokenExchange),
+            ("unreadable", OidcProviderError::TokenExchange),
+            ("unavailable", OidcProviderError::TokenExchange),
+        ] {
+            let outcome = provider.refresh_browser_tokens(refresh, &http).await;
+            assert_eq!(outcome.err(), Some(expected), "{refresh}");
+        }
+        let tokens = provider.refresh_browser_tokens("ok", &http).await?;
+        assert_eq!(tokens.access_token, "new-access");
+        assert_eq!(tokens.refresh_token.as_deref(), Some("new-refresh"));
         server.abort();
         Ok(())
     }
