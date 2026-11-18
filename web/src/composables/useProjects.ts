@@ -216,6 +216,10 @@ export function useProjects() {
       outcome.value = { kind: 'error', diagnostic: makeDiagnostic('PROJECT_NAME_REQUIRED', '项目名称不能为空。', false) }
       return null
     }
+    if ([...trimmedName].length > 120) {
+      outcome.value = { kind: 'error', diagnostic: makeDiagnostic('PROJECT_NAME_TOO_LONG', '项目名称最多 120 个字符。', false) }
+      return null
+    }
     acting.value = 'create'
     outcome.value = null
     try {

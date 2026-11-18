@@ -7,10 +7,11 @@ import { resetProjectCatalog } from './projectCatalog'
 const listProjectMemberships = vi.hoisted(() => vi.fn())
 const searchDirectoryUsers = vi.hoisted(() => vi.fn())
 const listProjects = vi.hoisted(() => vi.fn())
+const createProject = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listPlatformMembers: listProjectMemberships, searchDirectoryUsers, listPlatformProjects: listProjects }
+  return { ...actual, listPlatformMembers: listProjectMemberships, searchDirectoryUsers, listPlatformProjects: listProjects, createPlatformProject: createProject }
 })
 
 function result(items: unknown[], nextCursor: string | null = null) {
@@ -25,6 +26,7 @@ afterEach(() => {
   listProjectMemberships.mockReset()
   searchDirectoryUsers.mockReset()
   listProjects.mockReset()
+  createProject.mockReset()
 })
 
 describe('useProjects shared catalog', () => {
@@ -72,6 +74,14 @@ describe('useProjects shared catalog', () => {
     expect(useProjects().projects).toEqual({ kind: 'success', data: [project] })
     first.unmount()
     second.unmount()
+  })
+
+  it('rejects a project name longer than 120 characters before calling the API', async () => {
+    const projects = useProjects()
+    expect(await projects.create('名'.repeat(121))).toBeNull()
+    expect(createProject).not.toHaveBeenCalled()
+    expect(projects.outcome).toMatchObject({ kind: 'error', diagnostic: { code: 'PROJECT_NAME_TOO_LONG', message: '项目名称最多 120 个字符。' } })
+    projects.outcome = null
   })
 })
 
