@@ -95,11 +95,11 @@
         <div v-if="editor.state.kind === 'conflict'" class="editor-conflict" role="alert" data-testid="sandbox-editor-conflict">
           <p>文件在打开后已被修改（可能来自命令或终端），这次保存没有写入。你的草稿仍保留在上面。</p>
           <div class="editor-buttons">
-            <button type="button" class="filled-button small" @click="editor.overwrite()">用我的草稿覆盖当前文件</button>
+            <button type="button" class="filled-button small" @click="overwriteEditor">用我的草稿覆盖当前文件</button>
             <button type="button" class="outlined-button small" @click="editor.reload()">放弃草稿，载入当前文件</button>
           </div>
         </div>
-        <DiagnosticBanner v-else-if="editor.state.kind === 'error'" :diagnostic="editor.state.diagnostic" @retry="editor.save()" />
+        <DiagnosticBanner v-else-if="editor.state.kind === 'error'" :diagnostic="editor.state.diagnostic" @retry="saveEditor" />
         <div class="editor-buttons">
           <button type="button" class="filled-button small" :disabled="!writable || editor.state.kind === 'saving' || editor.state.kind === 'conflict'" data-testid="sandbox-editor-save" @click="saveEditor">
             {{ editor.state.kind === 'saving' ? '保存中…' : '保存' }}
@@ -130,7 +130,8 @@ const props = defineProps<{
   writable: boolean
 }>()
 
-defineEmits<{ publish: [path: string] }>()
+/** `activity`: a write changed the session's last-activity time; the page reloads the session. */
+const emit = defineEmits<{ publish: [path: string]; activity: [] }>()
 
 const TEXT_LIMIT = 1024 * 1024
 
@@ -245,6 +246,7 @@ async function onFileChosen(event: Event) {
     return
   }
   upload.value = { kind: 'done', path: result.data.path, size: result.data.size, sha256: result.data.sha256 }
+  emit('activity')
   void load()
 }
 
@@ -273,8 +275,19 @@ function openNewFile() {
   newFileName.value = ''
 }
 
+/** A saved file moves the session's last activity; the listing shows the new size and time. */
+function afterWrite(saved: boolean) {
+  if (!saved) return
+  emit('activity')
+  void load()
+}
+
 async function saveEditor() {
-  if (await editor.save()) void load()
+  afterWrite(await editor.save())
+}
+
+async function overwriteEditor() {
+  afterWrite(await editor.overwrite())
 }
 
 function closeEditor() {

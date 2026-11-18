@@ -7,6 +7,7 @@ import SandboxArtifactsPanel from '@/components/sandbox/SandboxArtifactsPanel.vu
 const sdk = vi.hoisted(() => ({
   listSandboxArtifacts: vi.fn(),
   deleteArtifact: vi.fn(),
+  publishSandboxArtifacts: vi.fn(),
 }))
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
@@ -61,6 +62,8 @@ describe('SandboxArtifactsPanel delete', () => {
     expect(sdk.deleteArtifact).toHaveBeenCalledWith({ path: { artifactId: ARTIFACT }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(sdk.listSandboxArtifacts).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('还没有发布的产物。')
+    // The session page reloads the session so 最近活动 follows the write.
+    expect(wrapper.emitted('activity')).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -92,6 +95,23 @@ describe('SandboxArtifactsPanel delete', () => {
     expect(sdk.listSandboxArtifacts).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('产物还没有发布完成，不能删除。（Artifact is not published）')
     expect(wrapper.text()).toContain('刷新产物列表，等发布完成后再删除。')
+    expect(wrapper.text()).toContain('summary.csv')
+    expect(wrapper.emitted('activity')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('reports activity after publishing so the session page reloads', async () => {
+    sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
+    sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [artifact], nextCursor: null }, error: undefined })
+    sdk.publishSandboxArtifacts.mockResolvedValue({ data: { items: [artifact] }, error: undefined })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: true }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="sandbox-publish-paths"]').setValue('summary.csv')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(sdk.publishSandboxArtifacts).toHaveBeenCalledWith({ path: { id: SANDBOX }, headers: { 'Idempotency-Key': expect.any(String) }, body: { paths: ['summary.csv'] } })
+    expect(wrapper.emitted('activity')).toHaveLength(1)
     expect(wrapper.text()).toContain('summary.csv')
     wrapper.unmount()
   })

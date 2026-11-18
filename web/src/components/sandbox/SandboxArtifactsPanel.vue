@@ -86,6 +86,9 @@ const props = defineProps<{
   writable: boolean
 }>()
 
+/** `activity`: publishing or deleting changed the session; the page reloads it (last activity). */
+const emit = defineEmits<{ activity: [] }>()
+
 const PREVIEW_TEXT_BYTES = 256 * 1024
 const PREVIEW_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -190,6 +193,7 @@ async function publish() {
       return
     }
     pathsText.value = ''
+    emit('activity')
     await load()
   } finally {
     publishing.value = false
@@ -247,6 +251,7 @@ async function runDelete() {
       return
     }
     if (preview.value?.name === artifact.name) closePreview()
+    emit('activity')
     await load()
   } finally {
     deleting.value = false
