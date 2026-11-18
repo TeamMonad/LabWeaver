@@ -7755,6 +7755,57 @@ export type CreateSandboxProfileResponses = {
 
 export type CreateSandboxProfileResponse = CreateSandboxProfileResponses[keyof CreateSandboxProfileResponses];
 
+export type DeleteSandboxProfileData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+        'If-Match': string;
+    };
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/sandbox-profiles/{name}';
+};
+
+export type DeleteSandboxProfileErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteSandboxProfileError = DeleteSandboxProfileErrors[keyof DeleteSandboxProfileErrors];
+
+export type DeleteSandboxProfileResponses = {
+    /**
+     * Profile deleted; existing sessions keep their snapshot
+     */
+    204: void;
+};
+
+export type DeleteSandboxProfileResponse = DeleteSandboxProfileResponses[keyof DeleteSandboxProfileResponses];
+
 export type GetSandboxProfileData = {
     body?: never;
     path: {
