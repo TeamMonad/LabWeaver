@@ -314,6 +314,16 @@ impl Store {
         if !profile.enabled {
             return Err(Error::forbidden());
         }
+        // Shares the row lock profile deletion takes: a profile deleted after the caller read
+        // it is not found here, and a delete waits until this session is visible to its check.
+        let deleted: Option<Option<time::OffsetDateTime>> =
+            sqlx::query_scalar("SELECT deleted_at FROM sandbox.profiles WHERE name=$1 FOR SHARE")
+                .bind(&profile.name)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if matches!(deleted, Some(Some(_))) {
+            return Err(Error::not_found());
+        }
         if let Some(consumer) = &actor.consumer {
             if !consumer.settings.allowed_profiles.contains(&profile.name) {
                 return Err(Error::forbidden());

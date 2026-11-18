@@ -90,6 +90,7 @@ impl BuiltinProfile {
 }
 /// Builtins whose name is absent. Existing profiles, including administrator revisions of a
 /// builtin, are never overwritten, so seeding is idempotent across restarts and replicas.
+/// `existing` holds every stored name, deleted ones included, so a deleted builtin stays deleted.
 #[must_use]
 pub fn pending<'a>(
     builtins: &'a [BuiltinProfile],
@@ -101,6 +102,7 @@ pub fn pending<'a>(
         .collect()
 }
 impl Profiles {
+    /// Every stored profile name, including soft-deleted ones.
     pub async fn names(&self) -> Result<BTreeSet<String>, Error> {
         Ok(sqlx::query_scalar("SELECT name FROM sandbox.profiles")
             .fetch_all(&self.pool)
@@ -160,7 +162,7 @@ impl Profiles {
         Ok(pending(builtins, &self.names().await?).is_empty())
     }
     pub async fn get(&self, name: &str) -> Result<SandboxProfile, Error> {
-        let row = sqlx::query("SELECT v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.name=$1").bind(name).fetch_optional(&self.pool).await?.ok_or_else(Error::not_found)?;
+        let row = sqlx::query("SELECT v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.name=$1 AND p.deleted_at IS NULL").bind(name).fetch_optional(&self.pool).await?.ok_or_else(Error::not_found)?;
         Ok(serde_json::from_value(row.try_get("snapshot")?)?)
     }
     pub async fn list(&self, query: &ListQuery) -> Result<Page<SandboxProfile>, Error> {
@@ -172,7 +174,7 @@ impl Profiles {
             .transpose()?;
         // Profiles use immutable creation time and a stable UUID cursor, independent
         // of revision updates. The UUID is stored, not reconstructed from a name.
-        let rows = sqlx::query("SELECT p.id,p.created_at,v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE ($1::timestamptz IS NULL OR (p.created_at,p.id)<($1,$2)) ORDER BY p.created_at DESC,p.id DESC LIMIT $3")
+        let rows = sqlx::query("SELECT p.id,p.created_at,v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.deleted_at IS NULL AND ($1::timestamptz IS NULL OR (p.created_at,p.id)<($1,$2)) ORDER BY p.created_at DESC,p.id DESC LIMIT $3")
             .bind(position.as_ref().map(|p| p.created_at.get())).bind(position.as_ref().map(|p| p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
         let mut items = Vec::with_capacity(usize::from(limit));
         for row in rows.iter().take(usize::from(limit)) {
@@ -249,6 +251,22 @@ impl Profiles {
             }
             MutationDecision::Reserved => {}
         }
+        // A deleted name is a tombstone: 404 for revisions, 409 for re-creation; checked before
+        // Resource validation so the outcome does not depend on the body's catalog facts.
+        let deleted: Option<bool> =
+            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM sandbox.profiles WHERE name=$1")
+                .bind(&profile.name)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match (name.is_some(), deleted) {
+            (true, None | Some(true)) => return Err(Error::not_found()),
+            (false, Some(true)) => {
+                return Err(Error::conflict(
+                    "Profile name was used by a deleted profile",
+                ));
+            }
+            _ => {}
+        }
         validate(&profile).await?;
         write_revision(&mut tx, &mut profile, name.is_some(), expected).await?;
         let object_id: Uuid = sqlx::query_scalar("SELECT id FROM sandbox.profiles WHERE name=$1")
@@ -275,6 +293,94 @@ impl Profiles {
         tx.commit().await?;
         Ok(response)
     }
+    /// Soft delete at revision `expected`: refused with `profile_in_use` while any session
+    /// that is not `deleted` snapshots the profile. Revisions stay immutable; the name stays
+    /// reserved so it is neither recreated nor re-seeded.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn delete(
+        &self,
+        scope: &MutationScope,
+        actor: &str,
+        issuer: &str,
+        client: &str,
+        key: &str,
+        name: &str,
+        expected: u64,
+    ) -> Result<MutationResponse, Error> {
+        const OPERATION: &str = "deleteSandboxProfile";
+        let digest = MutationRequest {
+            method: "DELETE",
+            route_template: "/api/v1/sandbox-profiles/{name}",
+            path_parameters: &json!({"name":name}),
+            body: &json!({"ifMatch":expected}),
+            byte_sha256: None,
+        }
+        .digest()?;
+        let mut tx = self.pool.begin().await?;
+        match mutation::reserve_mutation(&mut tx, Domain::Sandbox, scope, OPERATION, key, digest)
+            .await?
+        {
+            MutationDecision::Replay(response) => return Ok(response),
+            MutationDecision::Conflict => {
+                return Err(Error::new(
+                    http::StatusCode::CONFLICT,
+                    "idempotency_conflict",
+                    "Key has a different request",
+                ));
+            }
+            MutationDecision::Reserved => {}
+        }
+        // Session creation takes FOR SHARE on this row, so no session can start between the
+        // reference check and the tombstone.
+        let row = sqlx::query("SELECT id,current_revision FROM sandbox.profiles WHERE name=$1 AND deleted_at IS NULL FOR UPDATE")
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(Error::not_found)?;
+        if u64::try_from(row.try_get::<i64, _>("current_revision")?).ok() != Some(expected) {
+            return Err(Error::conflict("Profile revision changed"));
+        }
+        let object_id: Uuid = row.try_get("id")?;
+        let sessions: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM sandbox.sessions WHERE profile_snapshot->>'name'=$1 AND status<>'deleted' ORDER BY id LIMIT 50")
+            .bind(name)
+            .fetch_all(&mut *tx)
+            .await?;
+        if !sessions.is_empty() {
+            return Err(Error::new(
+                http::StatusCode::CONFLICT,
+                "profile_in_use",
+                "Sandbox sessions that are not deleted use this profile",
+            )
+            .with_references(
+                sessions
+                    .into_iter()
+                    .map(|id| ("sandboxId".to_owned(), id.to_string())),
+            ));
+        }
+        sqlx::query("UPDATE sandbox.profiles SET deleted_at=now(),enabled=false WHERE name=$1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        let operation_id = Uuid::now_v7();
+        let response = MutationResponse {
+            status: 204,
+            body: Value::Null,
+        };
+        sqlx::query("INSERT INTO sandbox.operations(operation_id,actor,actor_issuer,client_id,object_id,action,status) VALUES($1,$2,$3,$4,$5,$6,'succeeded')").bind(operation_id).bind(actor).bind(issuer).bind(client).bind(object_id).bind(OPERATION).execute(&mut *tx).await?;
+        mutation::complete_mutation(
+            &mut tx,
+            Domain::Sandbox,
+            scope,
+            OPERATION,
+            key,
+            object_id,
+            operation_id,
+            &response,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
 }
 
 async fn write_revision(
@@ -285,7 +391,7 @@ async fn write_revision(
 ) -> Result<(), Error> {
     if update {
         let row =
-            sqlx::query("SELECT current_revision FROM sandbox.profiles WHERE name=$1 FOR UPDATE")
+            sqlx::query("SELECT current_revision FROM sandbox.profiles WHERE name=$1 AND deleted_at IS NULL FOR UPDATE")
                 .bind(&profile.name)
                 .fetch_optional(&mut **tx)
                 .await?
