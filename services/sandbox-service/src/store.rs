@@ -399,10 +399,18 @@ impl Store {
         tx.commit().await?;
         Ok(response)
     }
+    /// Records a user interaction with the session's Resource; this row is the only idle
+    /// record the reclaim decision reads.
     pub async fn activity(&self, id: Uuid) -> Result<(), Error> {
-        sqlx::query("UPDATE sandbox.sessions SET last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+idle_timeout_seconds*interval '1 second') WHERE id=$1 AND status IN ('creating','ready')").bind(id).execute(&self.pool).await?;
-        Ok(())
+        touch(&self.pool, id).await
     }
+}
+/// Restarts the idle window of a `creating`/`ready` session.
+pub(crate) async fn touch<'e>(executor: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<(), Error> {
+    sqlx::query("UPDATE sandbox.sessions SET last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+idle_timeout_seconds*interval '1 second') WHERE id=$1 AND status IN ('creating','ready')").bind(id).execute(executor).await?;
+    Ok(())
+}
+impl Store {
     pub async fn operation(&self, id: Uuid) -> Result<Value, Error> {
         let row = sqlx::query("SELECT o.*,s.billing_project_id FROM sandbox.operations o LEFT JOIN sandbox.sessions s ON s.id=o.object_id WHERE o.operation_id=$1")
             .bind(id)

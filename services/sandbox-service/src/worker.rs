@@ -146,6 +146,16 @@ impl Worker {
         if sandbox.resource_id.is_some() {
             return Ok(true);
         }
+        // Never replay a refused create to delete it: Resource rejects the failed operation's
+        // continuation, which used to keep such sessions `deleting` forever.
+        if sandbox.status == SandboxStatus::Deleting
+            && self
+                .store
+                .complete_unprovisioned_deletion(sandbox.sandbox_id)
+                .await?
+        {
+            return Ok(false);
+        }
         let body = match self
             .continuation_body(sandbox.sandbox_id, &intent["create"])
             .await
@@ -153,7 +163,9 @@ impl Worker {
             Ok(body) => body,
             Err(error) if error.status.is_client_error() => {
                 if sandbox.status == SandboxStatus::Deleting {
-                    self.complete_deletion(sandbox).await?;
+                    self.store
+                        .complete_deletion(sandbox.sandbox_id, sandbox.operation_id)
+                        .await?;
                 } else {
                     self.creation_failed(sandbox.sandbox_id, create_id, &error)
                         .await?;
@@ -184,7 +196,9 @@ impl Worker {
                     ]
                     .contains(&error.code)
                 {
-                    self.complete_deletion(sandbox).await?;
+                    self.store
+                        .complete_deletion(sandbox.sandbox_id, sandbox.operation_id)
+                        .await?;
                     return Ok(false);
                 }
                 if error.status.is_client_error() && sandbox.status != SandboxStatus::Deleting {
@@ -521,26 +535,9 @@ impl Worker {
             };
             sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||$2::jsonb WHERE execution_id=$1").bind(execution).bind(&value).execute(&self.store.pool).await?;
         }
-        self.complete_deletion(sandbox).await?;
-        Ok(())
-    }
-    async fn complete_deletion(&self, sandbox: &contracts::sandbox::Sandbox) -> Result<(), Error> {
-        let mut tx = self.store.pool.begin().await?;
-        sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) WHERE id=$1 AND status='deleting'").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM sandbox.secret_env WHERE sandbox_id=$1")
-            .bind(sandbox.sandbox_id)
-            .execute(&mut *tx)
+        self.store
+            .complete_deletion(sandbox.sandbox_id, sandbox.operation_id)
             .await?;
-        sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||'{\"outputAvailable\":false}'::jsonb WHERE sandbox_id=$1").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE sandbox.operations SET status=CASE WHEN action='executeSandbox' THEN 'cancelled' ELSE 'succeeded' END,result=e.result,sync_pending=true FROM sandbox.execution_bindings e WHERE sandbox.operations.operation_id=e.operation_id AND e.sandbox_id=$1 AND sandbox.operations.status IN ('accepted','running')").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE sandbox.mutation_receipts SET object_deleted_at=clock_timestamp() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(sandbox.sandbox_id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        self.finish(
-            sandbox.operation_id,
-            "succeeded",
-            &json!({"sandboxId":sandbox.sandbox_id,"status":"deleted"}),
-        )
-        .await?;
         Ok(())
     }
     async fn authorize(

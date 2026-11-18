@@ -795,9 +795,11 @@ async fn proxy(
     let response = upstream.send().await?;
     let status = response.status();
     let headers = response.headers().clone();
-    if method == Method::PUT
-        && uri.path().ends_with("/files")
-        && status.is_success()
+    // Every user interaction proxied to the sandbox's Resource restarts the idle window:
+    // file reads/writes, artifact publishing and terminal opening. Execution event streams
+    // follow output automatically and do not count.
+    if status.is_success()
+        && (mutation || uri.path().ends_with("/files"))
         && let Some(id) = sandbox_id
     {
         s.store.activity(id).await?;
