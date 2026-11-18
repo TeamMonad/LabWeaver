@@ -16,6 +16,7 @@ const sdk = vi.hoisted(() => ({
   getResourceLogs: vi.fn(),
   listResourceArtifacts: vi.fn(),
   downloadArtifact: vi.fn(),
+  deleteArtifact: vi.fn(),
   listImages: vi.fn(),
   listNodeGroups: vi.fn(),
   listEgressPolicySummaries: vi.fn(),
@@ -226,5 +227,37 @@ describe('TaskDetailView', () => {
     expect(wrapper.text()).not.toContain('CompletionsReached')
     expect(wrapper.text()).toContain('Task Pod not found')
     wrapper.unmount()
+  })
+
+  it('deletes a task artifact after confirmation and hides delete from viewers', async () => {
+    routeState.params = { resourceId: TASK_ID }
+    const row = { artifactId: ARTIFACT, name: 'result.txt', mediaType: 'text/plain', size: 4, sha256: 'a'.repeat(64), projectId: PROJECT, resourceId: TASK_ID, createdAt: '2026-11-14T08:10:00.000Z', expiresAt: '2000-01-01T00:00:00.000Z', downloadUrl: `/api/v1/artifacts/${ARTIFACT}/download` }
+    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'stopped', observation: { phase: 'succeeded' } }, error: undefined })
+    sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [row], nextCursor: null }, error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
+    sdk.deleteArtifact.mockResolvedValue({ data: undefined, error: undefined })
+    const wrapper = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+
+    // Expired artifacts cannot be downloaded but can still be deleted.
+    expect(wrapper.get(`[data-testid="task-artifact-download-${ARTIFACT}"]`).attributes('disabled')).toBeDefined()
+    await wrapper.get(`[data-testid="task-artifact-delete-${ARTIFACT}"]`).trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('删除后不可恢复；产物不再占用项目，可以删除项目。')
+    ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除').at(-1)?.click()
+    await flushPromises()
+    expect(sdk.deleteArtifact).toHaveBeenCalledWith({ path: { artifactId: ARTIFACT }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.listResourceArtifacts).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('还没有产物。')
+    wrapper.unmount()
+
+    projectState.role = 'viewer'
+    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [row], nextCursor: null }, error: undefined })
+    const readOnly = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(readOnly.text()).toContain('result.txt')
+    expect(readOnly.find(`[data-testid="task-artifact-delete-${ARTIFACT}"]`).exists()).toBe(false)
+    readOnly.unmount()
   })
 })
