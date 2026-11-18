@@ -1,0 +1,127 @@
+{
+  "_source": "dev capture m7-baseline-browser-1118-1436 (quota-rq-before-vm2, quota-vm2-vm-status, quota-vm2-vmi-status)",
+  "resourceQuota": {
+    "metadata": {
+      "name": "project"
+    },
+    "status": {
+      "hard": {
+        "count/virtualmachines.kubevirt.io": "2",
+        "limits.cpu": "8",
+        "limits.memory": "8Gi",
+        "requests.cpu": "8",
+        "requests.ephemeral-storage": "100Gi",
+        "requests.memory": "8Gi",
+        "requests.nvidia.com/gpu": "0",
+        "requests.nvidia.com/gpu.shared": "0",
+        "requests.storage": "100Gi"
+      },
+      "used": {
+        "count/virtualmachines.kubevirt.io": "1",
+        "limits.cpu": "3015m",
+        "limits.memory": "6905104129",
+        "requests.cpu": "3015m",
+        "requests.ephemeral-storage": "11861160064",
+        "requests.memory": "6905104129",
+        "requests.nvidia.com/gpu": "0",
+        "requests.nvidia.com/gpu.shared": "0",
+        "requests.storage": "28132035789"
+      }
+    }
+  },
+  "vm": {
+    "status": {
+      "conditions": [
+        {
+          "lastProbeTime": "2026-11-18T07:30:45Z",
+          "lastTransitionTime": "2026-11-18T07:30:45Z",
+          "message": "virt-launcher pod has not yet been scheduled",
+          "reason": "PodNotExists",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": null,
+          "message": "All of the VMI's DVs are bound and ready",
+          "reason": "AllDVsReady",
+          "status": "True",
+          "type": "DataVolumesReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-11-18T07:31:59Z",
+          "message": "failed to create virtual machine pod: pods \"virt-launcher-r-01a1ed90a9257e61a5321dc79e678ef7-8njhg\" is forbidden: exceeded quota: project, requested: limits.memory=2597553920,requests.memory=2597553920, used: limits.memory=6905104129,requests.memory=6905104129, limited: limits.memory=8Gi,requests.memory=8Gi",
+          "reason": "FailedCreate",
+          "status": "False",
+          "type": "Synchronized"
+        }
+      ],
+      "created": true,
+      "desiredGeneration": 2,
+      "observedGeneration": 2,
+      "printableStatus": "Starting",
+      "runStrategy": "RerunOnFailure",
+      "volumeSnapshotStatuses": [
+        {
+          "enabled": false,
+          "name": "system",
+          "reason": "No VolumeSnapshotClass: Volume snapshots are not configured for this StorageClass [lw-nfs-data] [system]"
+        },
+        {
+          "enabled": false,
+          "name": "cloudinit",
+          "reason": "Snapshot is not supported for this volumeSource type [cloudinit]"
+        }
+      ]
+    }
+  },
+  "vmi": {
+    "status": {
+      "conditions": [
+        {
+          "lastProbeTime": "2026-11-18T07:30:45Z",
+          "lastTransitionTime": "2026-11-18T07:30:45Z",
+          "message": "virt-launcher pod has not yet been scheduled",
+          "reason": "PodNotExists",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": null,
+          "message": "All of the VMI's DVs are bound and ready",
+          "reason": "AllDVsReady",
+          "status": "True",
+          "type": "DataVolumesReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-11-18T07:31:59Z",
+          "message": "failed to create virtual machine pod: pods \"virt-launcher-r-01a1ed90a9257e61a5321dc79e678ef7-8njhg\" is forbidden: exceeded quota: project, requested: limits.memory=2597553920,requests.memory=2597553920, used: limits.memory=6905104129,requests.memory=6905104129, limited: limits.memory=8Gi,requests.memory=8Gi",
+          "reason": "FailedCreate",
+          "status": "False",
+          "type": "Synchronized"
+        }
+      ],
+      "currentCPUTopology": {
+        "cores": 1
+      },
+      "guestOSInfo": {},
+      "memory": {
+        "guestAtBoot": "2Gi",
+        "guestCurrent": "2Gi",
+        "guestRequested": "2Gi"
+      },
+      "phase": "Pending",
+      "phaseTransitionTimestamps": [
+        {
+          "phase": "Pending",
+          "phaseTransitionTimestamp": "2026-11-18T07:30:45Z"
+        }
+      ],
+      "runtimeUser": 107,
+      "virtualMachineRevisionName": "revision-start-vm-f84029cd-8668-4f2b-b55c-42345d1bfd38-2"
+    }
+  }
+}

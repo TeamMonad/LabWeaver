@@ -87,7 +87,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/api/v1/resources/{id}/artifacts",
             get(data::artifacts).post(data::publish),
         )
-        .route("/api/v1/artifacts/{artifactId}", get(data::artifact))
+        .route(
+            "/api/v1/artifacts/{artifactId}",
+            get(data::artifact).delete(data::delete_artifact),
+        )
         .route(
             "/api/v1/artifacts/{artifactId}/download",
             get(data::download),

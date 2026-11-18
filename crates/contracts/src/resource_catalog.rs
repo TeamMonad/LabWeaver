@@ -290,6 +290,17 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false
     ),
     route!(
+        "deleteArtifact",
+        "delete",
+        "/api/v1/artifacts/{artifactId}",
+        None,
+        "Artifact",
+        204,
+        false,
+        false,
+        false
+    ),
+    route!(
         "downloadArtifact",
         "get",
         "/api/v1/artifacts/{artifactId}/download",

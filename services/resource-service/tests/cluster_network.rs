@@ -148,6 +148,27 @@ async fn chunked_file_write_and_publish_cross_the_api_worker_boundary() -> TestR
             .await?;
         assert_eq!(status, 201, "{published}");
         assert_eq!(published["items"][0]["size"], body.len());
+        // A published artifact blocks project deletion until it is deleted; the
+        // harness cleanup then requires the project DELETE to succeed.
+        let artifact = format!(
+            "/api/v1/artifacts/{}",
+            published["items"][0]["artifactId"]
+                .as_str()
+                .ok_or_else(|| format!("artifactId missing: {published}"))?
+        );
+        let (status, got) = c.json("GET", &artifact, None).await?;
+        assert_eq!(status, 200, "{got}");
+        let (status, deleted) = c.json("DELETE", &artifact, None).await?;
+        assert_eq!(status, 204, "{deleted}");
+        let (status, gone) = c.json("GET", &artifact, None).await?;
+        assert_eq!(status, 404, "{gone}");
+        let (status, again) = c.json("DELETE", &artifact, None).await?;
+        assert_eq!(status, 404, "{again}");
+        let (status, listed) = c
+            .json("GET", &format!("/api/v1/resources/{id}/artifacts"), None)
+            .await?;
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["items"], json!([]), "deleted artifact is not listed");
         c.delete_and_wait(id).await?;
         Ok(())
     })

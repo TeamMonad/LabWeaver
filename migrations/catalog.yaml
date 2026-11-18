@@ -16,6 +16,9 @@ domains:
       - id: 3
         file: platform/0003_project_soft_delete.sql
         sha256: 70d88c09a6e157e77a98748695f92c335e3e76acd75ac33c024491c80e84ca2b
+      - id: 4
+        file: platform/0004_deleted_projects.sql
+        sha256: 8acf64eb60df2a2b911f619f816dc550716dcf505fec0fc08be051893a77fb0c
   - name: resource
     migrations:
       - id: 1
@@ -60,6 +63,9 @@ domains:
       - id: 14
         file: resource/0014_cluster_catalog.sql
         sha256: 132d155a3bc4ee7d86d0c06f89b3f1984cffb8e32aa54395e8b14ea5c0ee1bfd
+      - id: 15
+        file: resource/0015_artifact_delete.sql
+        sha256: 6df3679dec606e74debaffe22d289f09ceae477d790719f0b967f9d02c40c8da
   - name: sandbox
     migrations:
       - id: 1
