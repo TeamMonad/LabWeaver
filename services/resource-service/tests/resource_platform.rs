@@ -549,6 +549,32 @@ impl RuntimeFixture {
         }
         Ok(())
     }
+    /// Stops the in-process worker, then deletes its own `test-resource-*` Lease
+    /// (UID precondition) so no run leaves a Lease behind in `lw-<stage>`.
+    async fn release_lease(&self) -> TestResult {
+        self.worker.abort();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !self.worker.is_finished() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Worker task did not stop before Lease cleanup".into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let worker = &self.state.worker;
+        let leases: kube::Api<k8s_openapi::api::coordination::v1::Lease> =
+            kube::Api::namespaced(worker.kube.clone(), &worker.namespace);
+        if let Some(lease) = leases.get_opt(&worker.lease_name).await? {
+            let params = kube::api::DeleteParams {
+                preconditions: Some(kube::api::Preconditions {
+                    uid: lease.uid(),
+                    resource_version: None,
+                }),
+                ..kube::api::DeleteParams::default()
+            };
+            leases.delete(&worker.lease_name, &params).await?;
+        }
+        Ok(())
+    }
     /// Everything needed to explain a stuck resource from one cluster run: durable
     /// lifecycle/projection, every operation and execution row, whether the in-process
     /// worker is still alive, and a live `lw-runtime` exec probe of the runtime container.
@@ -637,7 +663,9 @@ fn protected(path: &std::path::Path) -> TestResult<String> {
 async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
-        let f=Box::pin(RuntimeFixture::new(pool)).await?;let id=f.create().await?;
+        let f=Box::pin(RuntimeFixture::new(pool)).await?;
+        let run=std::panic::AssertUnwindSafe(async{
+        let id=f.create().await?;
         let result=std::panic::AssertUnwindSafe(async{
             let(status,_)=f.json(&f.user_b,"GET",&format!("/api/v1/resources/{id}"),None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
             // Queued cancellation must not create a command process even during provisioning.
@@ -651,6 +679,8 @@ async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestRes
         }).catch_unwind().await;
         let cleanup=f.cleanup(id).await;
         outcome(result,cleanup)
+        }).catch_unwind().await;
+        outcome(run,f.release_lease().await)
     }).await
 }
 async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult {
@@ -729,6 +759,7 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
         let f=Box::pin(RuntimeFixture::new(pool)).await?;
+        let run=std::panic::AssertUnwindSafe(async{
         let service=protected(std::path::Path::new(&std::env::var("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?))?;
         let owner=Uuid::now_v7();let expiry=resource_service::timestamp(time::OffsetDateTime::now_utc()+time::Duration::hours(1))?;
         let body=json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":f.project,"ownerService":"sandbox","ownerId":owner},"kind":"container","spec":f.spec(json!({"maxExpiresAt":expiry}))});
@@ -742,6 +773,8 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
         let(status,_,body)=f.call(&service,"DELETE",&format!("/api/v1/resources/{id}"),Some("scene-cleanup"),&[("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::empty()).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&body));
         let cleanup=f.wait_deleted(id,"Scenario resource cleanup timed out").await;
         outcome(result,cleanup)
+        }).catch_unwind().await;
+        outcome(run,f.release_lease().await)
     }).await
 }
 
@@ -749,7 +782,9 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
 async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
     support::run(|pool|async move{
         use futures_util::FutureExt;
-        let f=Box::pin(RuntimeFixture::new(pool)).await?;let id=f.create().await?;
+        let f=Box::pin(RuntimeFixture::new(pool)).await?;
+        let run=std::panic::AssertUnwindSafe(async{
+        let id=f.create().await?;
         let result=std::panic::AssertUnwindSafe(async{
             f.ready(id).await?;
             let(status,execution)=f.json(&f.user_a,"POST",&format!("/api/v1/resources/{id}/executions?waitSeconds=1"),Some("tree"),json!({"argv":null,"shell":"trap '' TERM; (trap '' TERM; while :; do echo tick >> /workspace/tree.log; sleep 1; done) & wait","cwd":"/workspace","timeoutSeconds":120})).await?;assert_eq!(status,StatusCode::ACCEPTED,"{execution}");let eid:Uuid=execution["executionId"].as_str().ok_or("Execution identity missing")?.parse()?;
@@ -764,6 +799,8 @@ async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
         }).catch_unwind().await;
         let cleanup=f.cleanup(id).await;
         outcome(result,cleanup)
+        }).catch_unwind().await;
+        outcome(run,f.release_lease().await)
     }).await
 }
 

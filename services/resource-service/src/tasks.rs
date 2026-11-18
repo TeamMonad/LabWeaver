@@ -83,20 +83,6 @@ fn relative(path: &str) -> bool {
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
-fn cpu_millis(value: &str) -> Option<u64> {
-    if let Some(millis) = value.strip_suffix('m') {
-        millis.parse().ok()
-    } else {
-        value.parse::<u64>().ok()?.checked_mul(1000)
-    }
-}
-fn memory_bytes(value: &str) -> Option<u64> {
-    let (digits, shift) = [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
-        .iter()
-        .find_map(|(suffix, shift)| value.strip_suffix(suffix).map(|d| (d, *shift)))
-        .unwrap_or((value, 0));
-    digits.parse::<u64>().ok()?.checked_mul(1_u64 << shift)
-}
 
 /// Pure request checks. GPU is refused first, whatever else the spec says.
 pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
@@ -242,9 +228,13 @@ pub async fn authorize_create(
     let (limits, _) =
         crate::limits::effective(pool, &s.platform.project_defaults, body.project_id).await?;
     let exceeds = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a > b);
-    if exceeds(cpu_millis(&spec.cpu), cpu_millis(&limits.cpu))
-        || exceeds(memory_bytes(&spec.memory), memory_bytes(&limits.memory))
-    {
+    if exceeds(
+        profile::cpu_millis(&spec.cpu),
+        profile::cpu_millis(&limits.cpu),
+    ) || exceeds(
+        profile::memory_bytes(&spec.memory),
+        profile::memory_bytes(&limits.memory),
+    ) {
         return Err(Error::new(
             StatusCode::CONFLICT,
             "quota_exceeded",
@@ -1125,8 +1115,5 @@ mod tests {
         assert_eq!(task_status(&TaskPhase::Queued), "creating");
         assert_eq!(task_status(&TaskPhase::Cancelled), "stopped");
         assert_eq!(task_status(&TaskPhase::Failed), "failed");
-        assert_eq!(cpu_millis("500m"), Some(500));
-        assert_eq!(cpu_millis("2"), Some(2000));
-        assert_eq!(memory_bytes("2Gi"), Some(2 << 30));
     }
 }
