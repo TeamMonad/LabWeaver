@@ -1,5 +1,5 @@
 import type { DockerMode, GpuShareMode, Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
-import { validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
+import { parseQuantity, validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
 
 /** Editable profile fields as typed in the form; numbers stay strings until validated. */
 export interface ProfileForm {
@@ -25,6 +25,11 @@ export interface ProfileForm {
 }
 
 export const MAX_EXECUTION_TIMEOUT_SECONDS = 3600
+/** Lower and upper bounds Resource (`check_profile`) and sandbox-service (`SandboxProfile::validate`) enforce. */
+export const MIN_PROFILE_CPU_CORES = 0.1
+export const MIN_PROFILE_MEMORY_BYTES = 256 * 2 ** 20
+export const MAX_LIFETIME_SECONDS = 86400
+export const MAX_ACTIVE_PER_SUBJECT = 100
 
 export const DOCKER_MODE_LABEL: Record<DockerMode, string> = {
   none: '不提供 Docker',
@@ -102,7 +107,9 @@ export function validateProfileForm(form: ProfileForm, revision: number, image: 
   if (!/^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/.test(name)) errors.name = '名称为 1–63 个小写字母、数字、点或连字符，首尾为字母或数字。'
   if (!form.imageId) errors.imageId = '请选择一个可用的容器镜像。'
   if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 为正整数核或毫核，例如 1 或 500m。'
+  else if ((parseQuantity(form.cpu) ?? 0) < MIN_PROFILE_CPU_CORES) errors.cpu = 'CPU 至少为 0.1 核（100m）。'
   if (!validMemoryQuantity(form.memory)) errors.memory = '内存为正整数，可带 Ki/Mi/Gi/Ti，例如 2Gi。'
+  else if ((parseQuantity(form.memory) ?? 0) < MIN_PROFILE_MEMORY_BYTES) errors.memory = '内存至少为 256Mi。'
   const disk = positiveInteger(form.diskGiB)
   if (disk === null || disk > 1024) errors.diskGiB = '磁盘为 1–1024 的整数 GiB。'
   if (form.sudo && image && image.capabilities?.sudo !== 'ok') errors.sudo = '所选镜像的自检没有报告 sudo 可用。'
@@ -115,16 +122,18 @@ export function validateProfileForm(form: ProfileForm, revision: number, image: 
   if (maxTimeout === null || maxTimeout > MAX_EXECUTION_TIMEOUT_SECONDS) errors.maxTimeoutSeconds = `命令时限上限必须在 1 到 ${MAX_EXECUTION_TIMEOUT_SECONDS} 秒之间。`
   const idleDefault = positiveInteger(form.idleDefaultSeconds)
   const idleMax = positiveInteger(form.idleMaxSeconds)
-  if (idleMax === null) errors.idleMaxSeconds = '空闲上限必须是正整数秒。'
-  if (idleDefault === null) errors.idleDefaultSeconds = '空闲默认值必须是正整数秒。'
-  else if (idleMax !== null && idleDefault > idleMax) errors.idleDefaultSeconds = '空闲默认值不能超过空闲上限。'
   const lifetimeDefault = positiveInteger(form.lifetimeDefaultSeconds)
   const lifetimeMax = positiveInteger(form.lifetimeMaxSeconds)
+  if (idleMax === null) errors.idleMaxSeconds = '空闲上限必须是正整数秒。'
+  else if (lifetimeMax !== null && idleMax > lifetimeMax) errors.idleMaxSeconds = '空闲上限不能超过存活上限。'
+  if (idleDefault === null) errors.idleDefaultSeconds = '空闲默认值必须是正整数秒。'
+  else if (idleMax !== null && idleDefault > idleMax) errors.idleDefaultSeconds = '空闲默认值不能超过空闲上限。'
   if (lifetimeMax === null) errors.lifetimeMaxSeconds = '存活上限必须是正整数秒。'
+  else if (lifetimeMax > MAX_LIFETIME_SECONDS) errors.lifetimeMaxSeconds = `存活上限最多 ${MAX_LIFETIME_SECONDS} 秒（24 小时）。`
   if (lifetimeDefault === null) errors.lifetimeDefaultSeconds = '存活默认值必须是正整数秒。'
   else if (lifetimeMax !== null && lifetimeDefault > lifetimeMax) errors.lifetimeDefaultSeconds = '存活默认值不能超过存活上限。'
   const maxActive = positiveInteger(form.maxActivePerSubject)
-  if (maxActive === null) errors.maxActivePerSubject = '每个用户的并发会话数必须是正整数。'
+  if (maxActive === null || maxActive > MAX_ACTIVE_PER_SUBJECT) errors.maxActivePerSubject = `每个用户的并发会话数为 1–${MAX_ACTIVE_PER_SUBJECT}。`
   if (Object.keys(errors).length > 0) return { errors }
   return {
     profile: {
@@ -166,6 +175,7 @@ export function profileProblemField(code: string, detail: string): keyof Profile
       return 'egressPolicy'
     case 'invalid_argument':
       if (/egress policy/i.test(detail)) return 'egressPolicy'
+      if (/^cpu must be at least/i.test(detail)) return 'cpu'
       return /image/i.test(detail) ? 'imageId' : null
     default:
       return null

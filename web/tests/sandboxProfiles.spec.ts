@@ -61,6 +61,19 @@ describe('profile helpers', () => {
       .toMatchObject({ profile: { gpu: { mode: 'time_slice', count: 1 }, nodeGroup: null, dockerMode: 'none' } })
   })
 
+  it('applies the server bounds on cpu, memory, lifetime, idle and concurrency', () => {
+    const base = { ...emptyProfileForm(), name: 'p', imageId: IMAGE_ID, egressPolicy: 'public-web' }
+    expect(validateProfileForm({ ...base, cpu: '50m', memory: '128Mi' }, 1, ubuntu)).toMatchObject({
+      errors: { cpu: 'CPU 至少为 0.1 核（100m）。', memory: '内存至少为 256Mi。' },
+    })
+    expect(validateProfileForm({ ...base, cpu: '100m', memory: '256Mi' }, 1, ubuntu)).toHaveProperty('profile')
+    expect(validateProfileForm({ ...base, lifetimeMaxSeconds: '90000' }, 1, ubuntu)).toMatchObject({ errors: { lifetimeMaxSeconds: expect.stringContaining('86400') } })
+    expect(validateProfileForm({ ...base, idleMaxSeconds: '7200', idleDefaultSeconds: '600', lifetimeDefaultSeconds: '1800', lifetimeMaxSeconds: '3600' }, 1, ubuntu))
+      .toMatchObject({ errors: { idleMaxSeconds: '空闲上限不能超过存活上限。' } })
+    expect(validateProfileForm({ ...base, maxActivePerSubject: '101' }, 1, ubuntu)).toMatchObject({ errors: { maxActivePerSubject: '每个用户的并发会话数为 1–100。' } })
+    expect(validateProfileForm({ ...base, diskGiB: '1025' }, 1, ubuntu)).toMatchObject({ errors: { diskGiB: expect.stringContaining('1024') } })
+  })
+
   it('lists node groups by GPU mode and maps relayed problems to fields', () => {
     expect(gpuGroups(groups, 'time_slice', '')).toEqual(['gpu-p40'])
     expect(gpuGroups(groups, 'exclusive', '')).toEqual([])
@@ -138,6 +151,25 @@ describe('SandboxSettingsView (运行规格)', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('If-Match revision is stale')
     expect(wrapper.text()).toContain('数据已被其他操作更新')
+    wrapper.unmount()
+  })
+
+  it('shows the server detail of a 422 placement rejection', async () => {
+    mockOptions()
+    updateSandboxProfile.mockResolvedValueOnce({
+      data: undefined,
+      error: { status: 422, retryable: false, diagnosticCode: 'invalid_argument', detail: 'No ready node in the node group can fit the requested cpu and memory' },
+    })
+    const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text().startsWith('ubuntu-24.04'))?.trigger('click')
+    await wrapper.get('[data-testid="profile-cpu"]').setValue('200')
+    await wrapper.get('[data-testid="profile-save"]').trigger('click')
+    await flushPromises()
+
+    expect(updateSandboxProfile).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ cpu: '200' }) }))
+    expect(wrapper.text()).toContain('No ready node in the node group can fit the requested cpu and memory')
+    expect(profileProblemField('invalid_argument', 'cpu must be at least 100m and memory at least 256Mi')).toBe('cpu')
     wrapper.unmount()
   })
 })
