@@ -260,7 +260,7 @@ pub fn check_quota(
 /// Name of the per-project Namespace `ResourceQuota`.
 const PROJECT_QUOTA: &str = "project";
 fn format_millis(millis: u64) -> String {
-    if millis % 1000 == 0 {
+    if millis.is_multiple_of(1000) {
         (millis / 1000).to_string()
     } else {
         format!("{millis}m")
@@ -269,14 +269,14 @@ fn format_millis(millis: u64) -> String {
 fn format_bytes(bytes: u64) -> String {
     [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
         .iter()
-        .find(|(_, shift)| bytes != 0 && bytes % (1_u64 << shift) == 0)
+        .find(|(_, shift)| bytes != 0 && bytes.is_multiple_of(1_u64 << shift))
         .map_or_else(
             || bytes.to_string(),
             |(suffix, shift)| format!("{}{suffix}", bytes >> shift),
         )
 }
 /// Rejects a VM whose declared cpu, memory or system disk certainly cannot fit
-/// the remaining Namespace `ResourceQuota`; KubeVirt overhead is not counted.
+/// the remaining Namespace `ResourceQuota`; `KubeVirt` overhead is not counted.
 /// Items the quota does not limit, or reports in unparsed units, are skipped.
 pub fn check_namespace_quota(
     quota: &ResourceQuota,
