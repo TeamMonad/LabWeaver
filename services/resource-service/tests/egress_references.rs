@@ -16,7 +16,8 @@ async fn policy(pool: &PgPool, name: &str) -> TestResult {
     Ok(())
 }
 async fn revision(pool: &PgPool, profile: &str, revision: i64, policy: &str) -> TestResult {
-    let snapshot = json!({"name":profile,"revision":revision,"imageId":Uuid::now_v7(),"egressPolicy":policy});
+    let snapshot =
+        json!({"name":profile,"revision":revision,"imageId":Uuid::now_v7(),"egressPolicy":policy});
     if revision == 1 {
         sqlx::query(
             "INSERT INTO sandbox.profiles(name,current_revision,enabled,id) VALUES($1,1,true,$2)",
