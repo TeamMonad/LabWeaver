@@ -167,6 +167,13 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         document["paths"][path][method] = operation;
     }
+    // Soft delete: no body; 409 `profile_in_use` lists live sessions as `sandboxId`
+    // violations, 409 `conflict` when If-Match is stale, 404 once deleted.
+    document["paths"]["/api/v1/sandbox-profiles/{name}"]["delete"] = json!({"operationId":"deleteSandboxProfile","tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":[
+        {"name":"name","in":"path","required":true,"schema":{"type":"string"}},
+        {"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}},
+        {"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}
+    ],"responses":{"204":{"description":"Profile deleted; existing sessions keep their snapshot"},"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
     for (id, path, admin) in [
         ("getAdminSandboxUsage", "/api/v1/admin/sandbox-usage", true),
         ("getSandboxUsage", "/api/v1/sandbox-usage", false),

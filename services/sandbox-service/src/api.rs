@@ -65,7 +65,9 @@ fn rest_routes(state: Arc<ApiState>) -> Router<Arc<ApiState>> {
         )
         .route(
             "/api/v1/sandbox-profiles/{name}",
-            get(get_profile).patch(update_profile),
+            get(get_profile)
+                .patch(update_profile)
+                .delete(delete_profile),
         )
         .route(
             "/api/v1/sandboxes",
@@ -285,11 +287,18 @@ pub fn key(headers: &HeaderMap) -> Result<&str, Error> {
         .ok_or_else(|| Error::invalid("Invalid Idempotency-Key"))
 }
 fn response(value: MutationResponse) -> Result<Response, Error> {
-    Ok((
-        StatusCode::from_u16(value.status).map_err(|_| Error::invalid("Invalid stored status"))?,
-        Json(value.body),
-    )
-        .into_response())
+    let status =
+        StatusCode::from_u16(value.status).map_err(|_| Error::invalid("Invalid stored status"))?;
+    if status == StatusCode::NO_CONTENT {
+        return Ok(status.into_response());
+    }
+    Ok((status, Json(value.body)).into_response())
+}
+fn if_match(h: &HeaderMap) -> Result<u64, Error> {
+    h.get("If-Match")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim_matches('"').parse().ok())
+        .ok_or_else(|| Error::invalid("If-Match revision is required"))
 }
 async fn list_profiles(
     State(s): State<Arc<ApiState>>,
@@ -340,11 +349,7 @@ async fn update_profile(
     if !c.actor.admin {
         return Err(Error::forbidden());
     }
-    let revision = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
-        .ok_or_else(|| Error::invalid("If-Match revision is required"))?;
+    let revision = if_match(&h)?;
     response(
         s.profiles
             .change(
@@ -359,6 +364,30 @@ async fn update_profile(
                 async |profile| {
                     crate::profiles::validate_with_resource(&s.resource_internal, profile).await
                 },
+            )
+            .await?,
+    )
+}
+async fn delete_profile(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<Context>,
+    Path(name): Path<String>,
+    h: HeaderMap,
+) -> Result<Response, Error> {
+    if !c.actor.admin {
+        return Err(Error::forbidden());
+    }
+    let revision = if_match(&h)?;
+    response(
+        s.profiles
+            .delete(
+                &c.actor.scope,
+                &c.actor.subject,
+                &c.actor.issuer,
+                &c.actor.client_id,
+                key(&h)?,
+                &name,
+                revision,
             )
             .await?,
     )

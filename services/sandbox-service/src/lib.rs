@@ -15,13 +15,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use contracts::{DiagnosticCode, ProblemDetails};
+use contracts::{DiagnosticCode, ProblemDetails, diagnostic::Violation};
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {detail}")]
 pub struct Error {
     pub status: StatusCode,
     pub code: &'static str,
     pub detail: String,
+    pub violations: Vec<Violation>,
 }
 impl Error {
     pub fn new(status: StatusCode, code: &'static str, detail: impl Into<String>) -> Self {
@@ -29,7 +30,25 @@ impl Error {
             status,
             code,
             detail: detail.into(),
+            violations: Vec::new(),
         }
+    }
+    /// Attach `field -> message` references under this error's diagnostic code.
+    #[must_use]
+    pub fn with_references(
+        mut self,
+        references: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let code = DiagnosticCode::registered(self.code);
+        self.violations = references
+            .into_iter()
+            .map(|(field, message)| Violation {
+                field,
+                code: code.clone(),
+                message,
+            })
+            .collect();
+        self
     }
     pub fn invalid(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_argument", detail)
@@ -137,7 +156,7 @@ impl IntoResponse for Error {
             request_id,
             trace_id: None,
             retryable: self.status.is_server_error(),
-            violations: Vec::new(),
+            violations: self.violations,
         };
         (
             self.status,
