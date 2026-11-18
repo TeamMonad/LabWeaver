@@ -10,10 +10,11 @@ const updateSandboxProfile = vi.hoisted(() => vi.fn())
 const listImages = vi.hoisted(() => vi.fn())
 const listNodeGroups = vi.hoisted(() => vi.fn())
 const listEgressPolicySummaries = vi.hoisted(() => vi.fn())
+const deleteSandboxProfile = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries }
+  return { ...actual, listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries, deleteSandboxProfile }
 })
 
 const IMAGE_ID = '0198f3a4-0000-7000-8000-0000000000e1'
@@ -48,7 +49,7 @@ function mockOptions() {
 }
 
 afterEach(() => {
-  for (const mock of [listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries]) mock.mockReset()
+  for (const mock of [listSandboxProfiles, createSandboxProfile, updateSandboxProfile, listImages, listNodeGroups, listEgressPolicySummaries, deleteSandboxProfile]) mock.mockReset()
   document.body.innerHTML = ''
 })
 
@@ -170,6 +171,41 @@ describe('SandboxSettingsView (运行规格)', () => {
     expect(updateSandboxProfile).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ cpu: '200' }) }))
     expect(wrapper.text()).toContain('No ready node in the node group can fit the requested cpu and memory')
     expect(profileProblemField('invalid_argument', 'cpu must be at least 100m and memory at least 256Mi')).toBe('cpu')
+    wrapper.unmount()
+  })
+
+  it('deletes a profile after confirmation and lists the sessions that still use it on 409 profile_in_use', async () => {
+    mockOptions()
+    const SESSION = '0198f3a4-0000-7000-8000-0000000000f1'
+    deleteSandboxProfile
+      .mockResolvedValueOnce({
+        data: undefined,
+        error: { status: 409, retryable: false, diagnosticCode: 'profile_in_use', detail: 'Profile is used by active sessions', violations: [{ field: 'sandboxId', message: SESSION }] },
+      })
+      .mockResolvedValueOnce({ data: undefined, error: undefined })
+    const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text().startsWith('ubuntu-24.04'))?.trigger('click')
+    await wrapper.get('[data-testid="profile-delete"]').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('已有会话保留快照；仍有活动会话时不能删除')
+    ;[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === '删除')?.click()
+    await flushPromises()
+
+    expect(deleteSandboxProfile).toHaveBeenCalledWith({ path: { name: 'ubuntu-24.04' }, headers: expect.objectContaining({ 'If-Match': '"2"' }) })
+    const failure = wrapper.get('[data-testid="profile-delete-failure"]')
+    expect(failure.text()).toContain('仍有活动会话使用该运行规格，不能删除。')
+    expect(failure.text()).toContain(`会话 ${SESSION}`)
+
+    listSandboxProfiles.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    await wrapper.get('[data-testid="profile-delete"]').trigger('click')
+    await flushPromises()
+    ;[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === '删除')?.click()
+    await flushPromises()
+    expect(deleteSandboxProfile).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="profile-deleted"]').text()).toContain('规格 ubuntu-24.04 已删除')
+    expect(wrapper.find('[data-testid="profile-save"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('还没有规格。')
     wrapper.unmount()
   })
 })
