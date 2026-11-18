@@ -168,6 +168,11 @@ fn set(name: &str) -> TestResult<BTreeSet<String>> {
         .map(str::to_owned)
         .collect())
 }
+async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
+    let cluster = Uuid::now_v7();
+    sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(pool).await?;
+    Ok(cluster)
+}
 
 #[tokio::test]
 async fn project_create_replay_scope_and_reference_protected_delete() -> TestResult {
@@ -179,7 +184,8 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         let(status,_)=f.request(&f.b,"GET",&path,None,None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
         let(status,_)=f.request(&f.a,"POST",&format!("{path}/members"),Some("member-b"),None,json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"viewer"})).await?;assert_eq!(status,StatusCode::OK);
         let(status,_)=f.request(&f.b,"PATCH",&path,Some("viewer-write"),Some(1),json!({"name":"forbidden","description":null})).await?;assert_eq!(status,StatusCode::FORBIDDEN);
-        let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
+        let cluster = register_cluster(&pool).await?;
+        let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
         let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["references"].as_array().is_some_and(|r|r.iter().any(|r|r["kind"]=="consumer")));
         let empty=f.create("empty","empty-create").await?;let empty_path=format!("/api/v1/projects/{}",empty["id"].as_str().ok_or("empty ID missing")?);
         let(status,_)=f.request(&f.a,"DELETE",&empty_path,Some("empty-delete"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::OK);
@@ -203,8 +209,7 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
                 json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"viewer"}))
             .await?;
         assert_eq!(status, StatusCode::OK);
-        let (cluster, container) = (Uuid::now_v7(), Uuid::now_v7());
-        sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(&pool).await?;
+        let (cluster, container) = (register_cluster(&pool).await?, Uuid::now_v7());
         sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,lifecycle) VALUES($1,$2,$2,$3,'project',$2,'container','ready')").bind(container).bind(id).bind(cluster).execute(&pool).await?;
         sqlx::query("INSERT INTO resource.usage_intervals(id,resource_id,project_id,billing_project_id,incarnation,sequence,meter,resource_class,quantity,starts_at,ends_at,measurement_status,allocated,settled) VALUES($1,$2,$3,$3,'1',1,'vcpu_hour','container',1,now()-interval '1 hour',now(),'known',1,true)").bind(Uuid::now_v7()).bind(container).bind(id).execute(&pool).await?;
         let (status, problem) = f
@@ -296,6 +301,48 @@ async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
                 json!({"issuer":issuer,"subjectId":owner,"role":"viewer"}))
             .await?;
         assert_eq!(status, StatusCode::OK, "{problem}");
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
+async fn consumer_default_cluster_must_be_registered() -> TestResult {
+    support::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let project = f.create("cluster-catalog", "cluster-catalog-project").await?;
+        let settings = |cluster: Uuid| json!({"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true});
+        let client_id = format!("verification-{}", Uuid::now_v7().simple());
+        let create = |cluster: Uuid| {
+            let mut body = settings(cluster);
+            body["clientId"] = json!(client_id);
+            body
+        };
+        let (status, problem) = f
+            .request(&f.admin, "POST", "/api/v1/admin/clients", Some("cluster-unknown-create"), None, create(Uuid::now_v7()))
+            .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "cluster_not_found");
+        assert_eq!(problem["detail"], "defaultClusterId is not a registered cluster");
+        let cluster = register_cluster(&pool).await?;
+        let (status, problem) = f
+            .request(&f.admin, "POST", "/api/v1/admin/clients", Some("cluster-known-create"), None, create(cluster))
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{problem}");
+        // Provisioning needs Keycloak; mark the stored client settled so an update is admissible.
+        let consumer: Uuid = sqlx::query_scalar("UPDATE platform.service_clients SET provisioning_state='ready' WHERE client_id=$1 RETURNING consumer_id")
+            .bind(&client_id)
+            .fetch_one(&pool)
+            .await?;
+        let path = format!("/api/v1/admin/clients/{consumer}");
+        let (status, problem) = f
+            .request(&f.admin, "PATCH", &path, Some("cluster-unknown-update"), Some(1), settings(Uuid::now_v7()))
+            .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "cluster_not_found");
+        let (status, problem) = f
+            .request(&f.admin, "PATCH", &path, Some("cluster-known-update"), Some(1), settings(cluster))
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{problem}");
         Ok(())
     })
     .await
@@ -461,7 +508,7 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         admin.validate()?;
         let project = f.create("secret-delivery", "secret-project").await?;
         let (status, accepted) = f.request(&f.admin, "POST", "/api/v1/admin/clients", Some("secret-client"), None,
-            json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":Uuid::now_v7(),"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true})).await?;
+            json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":register_cluster(&pool).await?,"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true})).await?;
         assert_eq!(status, StatusCode::ACCEPTED);
         let path = accepted["statusUrl"].as_str().ok_or("status URL")?;
         let (_, pending) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;

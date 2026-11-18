@@ -57,6 +57,9 @@ domains:
       - id: 13
         file: resource/0013_project_references_live.sql
         sha256: c1cf72ac79667cec162ba5a51a52f3ea2b069a3af1ef7dab29d1947c534a6f79
+      - id: 14
+        file: resource/0014_cluster_catalog.sql
+        sha256: 132d155a3bc4ee7d86d0c06f89b3f1984cffb8e32aa54395e8b14ea5c0ee1bfd
   - name: sandbox
     migrations:
       - id: 1
