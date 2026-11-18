@@ -109,10 +109,18 @@ export function vmGpuLabel(resource: Resource): string {
   return gpu ? `VM 直通 ×${gpu.count}` : '无'
 }
 
+export const VM_QUOTA_HINT = '项目配额不足：停止或删除其他资源，或请管理员调整项目配额。'
+
+/** A VM Kubernetes keeps from starting because the project Namespace quota cannot admit it. */
+export function vmWaitingForQuota(resource: Resource): boolean {
+  return resource.status === 'creating' && resource.observation?.reason === 'quota_exceeded'
+}
+
 /** VMI phase when the VM runs, else the resource status. */
 export function vmStateLabel(resource: Resource): string {
   const phase = resource.observation?.phase
   if (resource.status === 'ready' && phase) return phase === 'Running' ? '运行中' : phase
+  if (vmWaitingForQuota(resource)) return '等待配额'
   switch (resource.status) {
     case 'creating': return '创建中'
     case 'ready': return '运行中'

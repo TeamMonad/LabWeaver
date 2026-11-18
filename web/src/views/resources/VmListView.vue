@@ -100,7 +100,10 @@
               <RouterLink :to="detailLink(row)" @click.stop><code>{{ shortId(row.resourceId) }}</code></RouterLink>
             </template>
             <template #status="{ row }">
-              <GcpStatusPill :state="row.status" :label="vmStateLabel(row)" size="sm" />
+              <span class="state-cell">
+                <GcpStatusPill :state="row.status" :label="vmStateLabel(row)" size="sm" />
+                <span v-if="vmWaitingForQuota(row)" class="hint" data-testid="vm-quota-reason">{{ row.observation?.message ? `${row.observation.message} ` : '' }}{{ VM_QUOTA_HINT }}</span>
+              </span>
             </template>
             <template #spec="{ row }">{{ specLabel(row) }}</template>
             <template #node="{ row }">{{ row.observation?.nodeName ?? '—' }}</template>
@@ -136,7 +139,7 @@ import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, emptyVmForm, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, type VmErrors, type VmForm } from '@/utils/vms'
+import { canOperateVm, emptyVmForm, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, VM_QUOTA_HINT, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
 
 const router = useRouter()
@@ -308,6 +311,12 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
 .hint {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
+}
+
+.state-cell {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
 }
 
 .form-card {
