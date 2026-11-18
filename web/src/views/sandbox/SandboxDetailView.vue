@@ -88,14 +88,14 @@
         </template>
         <template v-if="data.status === 'ready'">
           <section class="md-card section-card">
-            <SandboxFilesPanel :sandbox-id="data.sandboxId" :writable="canWrite" @publish="(path) => artifactsPanel?.addPath(path)" />
+            <SandboxFilesPanel :sandbox-id="data.sandboxId" :writable="canWrite" @publish="(path) => artifactsPanel?.addPath(path)" @activity="load" />
           </section>
           <section class="md-card section-card">
             <SandboxTerminalPanel :sandbox-id="data.sandboxId" :actor-id="actorId ?? ''" :can-open="canWrite" />
           </section>
         </template>
         <section v-if="data.status !== 'creating'" class="md-card section-card">
-          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :writable="canWrite && data.status === 'ready'" />
+          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :writable="canWrite && data.status === 'ready'" @activity="load" />
         </section>
 
         <ConfirmDialog

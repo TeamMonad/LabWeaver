@@ -57,7 +57,10 @@
                 <template #size="{ row }">{{ formatBytes(row.size) }}</template>
                 <template #expiresAt="{ row }">{{ formatTimestamp(row.expiresAt) }}{{ isExpired(row) ? '（已到期）' : '' }}</template>
                 <template #actions="{ row }">
-                  <button type="button" class="text-button small" :disabled="isExpired(row)" :data-testid="`task-artifact-download-${row.artifactId}`" @click="download(row)">下载</button>
+                  <span class="row-actions">
+                    <button type="button" class="text-button small" :disabled="isExpired(row)" :data-testid="`task-artifact-download-${row.artifactId}`" @click="download(row)">下载</button>
+                    <button v-if="canWrite" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
+                  </span>
                 </template>
               </DataTable>
               <div v-if="artifactCursor" class="load-more">
@@ -80,6 +83,15 @@
       @confirm="runCancel"
       @cancel="confirmCancel = false"
     />
+    <ConfirmDialog
+      :open="pendingArtifactDelete !== null"
+      :title="`删除产物 ${pendingArtifactDelete?.name ?? ''}？`"
+      :description="ARTIFACT_DELETE_DESCRIPTION"
+      confirm-text="删除"
+      severity="error"
+      @confirm="runArtifactDelete"
+      @cancel="pendingArtifactDelete = null"
+    />
   </div>
 </template>
 
@@ -99,6 +111,7 @@ import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
+import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { taskCancellable, taskPhaseLabel } from '@/utils/queues'
@@ -123,6 +136,8 @@ const logsDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifacts = ref<AsyncState<Artifact[]>>({ kind: 'idle' })
 const artifactCursor = ref<string | null>(null)
 const artifactDiagnostic = ref<DiagnosticViewModel | null>(null)
+const pendingArtifactDelete = ref<Artifact | null>(null)
+const artifactDeleting = ref(false)
 let artifactSeen = new Set<string>()
 
 const artifactColumns: DataTableColumn[] = [
@@ -217,6 +232,24 @@ async function download(artifact: Artifact) {
     return
   }
   downloadBlob(result.data, artifact.name)
+}
+
+async function runArtifactDelete() {
+  const artifact = pendingArtifactDelete.value
+  pendingArtifactDelete.value = null
+  if (!artifact) return
+  artifactDiagnostic.value = null
+  artifactDeleting.value = true
+  try {
+    const failure = await removeArtifact(artifact.artifactId)
+    if (failure) {
+      artifactDiagnostic.value = failure
+      return
+    }
+    await loadArtifacts()
+  } finally {
+    artifactDeleting.value = false
+  }
 }
 
 async function runCancel() {

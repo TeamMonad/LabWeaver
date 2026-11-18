@@ -34,6 +34,7 @@
             <span class="row-actions">
               <button type="button" class="text-button small" :disabled="isExpired(row)" @click="download(row)">下载</button>
               <button v-if="previewable(row)" type="button" class="text-button small" :disabled="isExpired(row)" @click="openPreview(row)">预览</button>
+              <button v-if="writable" type="button" class="text-button small error" :disabled="deleting" :data-testid="`sandbox-artifact-delete-${row.artifactId}`" @click="pendingDelete = row">删除</button>
             </span>
           </template>
         </DataTable>
@@ -53,6 +54,16 @@
       <pre v-else class="preview-text">{{ preview.text }}</pre>
       <p v-if="preview.kind === 'text' && preview.truncated" class="panel-note">只预览前 256 KiB。</p>
     </section>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      :title="`删除产物 ${pendingDelete?.name ?? ''}？`"
+      :description="ARTIFACT_DELETE_DESCRIPTION"
+      confirm-text="删除"
+      severity="error"
+      @confirm="runDelete"
+      @cancel="pendingDelete = null"
+    />
   </section>
 </template>
 
@@ -61,9 +72,11 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { downloadArtifact, listSandboxArtifacts, publishSandboxArtifacts } from '@labweaver/client-sdk'
 import type { Artifact } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
 import { downloadBlob } from '@/utils/sandbox'
@@ -72,6 +85,9 @@ const props = defineProps<{
   sandboxId: string
   writable: boolean
 }>()
+
+/** `activity`: publishing or deleting changed the session; the page reloads it (last activity). */
+const emit = defineEmits<{ activity: [] }>()
 
 const PREVIEW_TEXT_BYTES = 256 * 1024
 const PREVIEW_IMAGE_BYTES = 20 * 1024 * 1024
@@ -89,6 +105,8 @@ const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifacts = ref<AsyncState<Artifact[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const preview = ref<Preview | null>(null)
+const pendingDelete = ref<Artifact | null>(null)
+const deleting = ref(false)
 let seen = new Set<string>()
 let generation = 0
 
@@ -175,6 +193,7 @@ async function publish() {
       return
     }
     pathsText.value = ''
+    emit('activity')
     await load()
   } finally {
     publishing.value = false
@@ -217,6 +236,26 @@ async function openPreview(artifact: Artifact) {
 function closePreview() {
   if (preview.value?.kind === 'image') URL.revokeObjectURL(preview.value.url)
   preview.value = null
+}
+
+async function runDelete() {
+  const artifact = pendingDelete.value
+  pendingDelete.value = null
+  if (!artifact) return
+  actionDiagnostic.value = null
+  deleting.value = true
+  try {
+    const failure = await removeArtifact(artifact.artifactId)
+    if (failure) {
+      actionDiagnostic.value = failure
+      return
+    }
+    if (preview.value?.name === artifact.name) closePreview()
+    emit('activity')
+    await load()
+  } finally {
+    deleting.value = false
+  }
 }
 
 watch(() => props.sandboxId, () => { void load() }, { immediate: true })
