@@ -790,7 +790,7 @@ async fn bridge_terminal(
         .exec(
             &target.pod_name,
             [
-                // The runtime reports `lw-runtime`; the toolbox mount is not on PATH.
+                // The runtime reports `RUNTIME_BINARY`; the toolbox mount is not on PATH.
                 crate::container::RUNTIME_BINARY,
                 "terminal-attach",
                 &terminal.terminal_id.to_string(),
@@ -1489,7 +1489,7 @@ fn validate_terminal_attach(runtime: &Value, id: Uuid) -> Result<(), Error> {
         .as_array()
         .ok_or_else(|| Error::unavailable("Runtime terminal attach command missing"))?;
     if argv.len() != 3
-        || argv[0] != "lw-runtime"
+        || argv[0] != crate::container::RUNTIME_BINARY
         || argv[1] != "terminal-attach"
         || argv[2]
             .as_str()
@@ -1526,4 +1526,30 @@ async fn record_pi_terminal(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_terminal_attach;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn terminal_attach_accepts_only_the_runtime_binary_for_this_terminal() {
+        let id = Uuid::now_v7();
+        let argv = |program: &str, verb: &str, terminal: String| json!({"attachArgv": [program, verb, terminal]});
+        let runtime = crate::container::RUNTIME_BINARY;
+        assert!(
+            validate_terminal_attach(&argv(runtime, "terminal-attach", id.to_string()), id).is_ok()
+        );
+        for rejected in [
+            argv("lw-runtime", "terminal-attach", id.to_string()),
+            argv(runtime, "terminal-attach", Uuid::now_v7().to_string()),
+            argv(runtime, "exec", id.to_string()),
+            json!({"attachArgv": [runtime, "terminal-attach"]}),
+            json!({}),
+        ] {
+            assert!(validate_terminal_attach(&rejected, id).is_err());
+        }
+    }
 }
