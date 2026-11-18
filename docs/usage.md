@@ -137,7 +137,7 @@ docker compose up -d
 
 在“创建 VM”中填写：
 
-- 镜像：只列出状态为“可用”的 VM 磁盘镜像。没有可选镜像时请联系平台管理员导入。
+- 镜像：只列出状态为“可用”的 VM 磁盘镜像。没有可选镜像时请联系平台管理员导入。从 lxc-images 目录导入的 VM 磁盘不能用来创建 VM（返回 `capability_unavailable`）：这类镜像不带 SSH 服务且只能 UEFI 启动，请改用上传的官方 Ubuntu cloud image。
 - vCPU（1–64）、内存（如 `4Gi`）、系统盘（1–4096 GiB，且不小于镜像的虚拟大小）。
 - 节点分组（可不限）和出网策略。第一块网卡接入 Pod 网络，出网按所选策略控制。
 - SSH 公钥：每行一个，最多 32 个，支持 `ssh-ed25519`、`ssh-rsa`、`ecdsa-sha2-nistp256/384/521` 及对应的安全密钥类型。公钥在创建时由 cloud-init 写入镜像的默认用户，之后修改需要重建 VM。
@@ -291,7 +291,7 @@ GPU 选项显示为禁用：本部署的 GPU 在 gVisor 下不可用，带 GPU �
 
 - Harbor 引用（只用于容器镜像）：本平台 Harbor 中的镜像，必须用 `@sha256:` 摘要固定，只取 linux/amd64。
 - 上传文件：容器镜像接受 `docker save` 归档或 OCI 归档，VM 磁盘接受 qcow2 或 raw。浏览器先计算文件的 SHA-256，再直接上传到对象存储并显示进度，导入时平台按该摘要和大小校验。本部署单个对象最大 1 GiB，更大的文件会被拒绝。上传地址有效 300 秒：过期时用同一个请求标识（Idempotency-Key）重新提交同样的创建请求，平台返回原镜像和新的上传地址。
-- lxc-images 目录：浏览 images.linuxcontainers.org 的 amd64 镜像（VM 磁盘只列出含 `disk.qcow2` 的版本），选择后固定为当前显示的版本。
+- lxc-images 目录：浏览 images.linuxcontainers.org 的 amd64 镜像（VM 磁盘只列出含 `disk.qcow2` 的版本），选择后固定为当前显示的版本。lxc 的 VM 磁盘不带 `openssh-server` 且只能 UEFI 启动，平台拒绝用它创建 VM（`capability_unavailable`）；VM 磁盘请上传官方 Ubuntu cloud image（如 `noble-server-cloudimg-amd64.img`，用同目录 `SHA256SUMS` 校验）。
 
 容器镜像导入后，平台在隔离环境中运行一次自检，记录 sudo、Docker、shell 来源（镜像自带 bash 或平台工具箱）和默认用户，运行规格据此校验 sudo 和 Docker。VM 磁盘以导入成功为准。
 
