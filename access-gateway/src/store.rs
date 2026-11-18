@@ -157,6 +157,14 @@ pub async fn save_tokens(pool: &PgPool, keys: &KeyRing, session: &Session) -> Re
 pub async fn claim_refresh(pool: &PgPool, session: &Session) -> Result<bool, Error> {
     Ok(sqlx::query("UPDATE access.browser_sessions SET refresh_until=now()+interval '20 seconds' WHERE id=$1 AND encrypted_tokens=$2 AND revoked_at IS NULL AND (refresh_until IS NULL OR refresh_until<now())").bind(session.id).bind(&session.ciphertext).execute(pool).await?.rows_affected()==1)
 }
+/// Drops a refresh claim after a transient provider failure so the next request may retry.
+pub async fn release_refresh(pool: &PgPool, id: Uuid) -> Result<(), Error> {
+    sqlx::query("UPDATE access.browser_sessions SET refresh_until=NULL WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
 #[derive(Serialize, Deserialize)]
 pub struct TicketCredentials {
     pub token: String,

@@ -690,3 +690,4 @@ async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
 
 mod oidc_navigation;
 mod relays;
+mod session_refresh;

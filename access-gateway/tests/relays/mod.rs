@@ -165,7 +165,7 @@ async fn echo(resource: Arc<Resource>, mut socket: WebSocket, close_after_first:
     }
 }
 
-async fn serve_tls(listener: TcpListener, router: Router, config: Arc<ServerConfig>) {
+pub(super) async fn serve_tls(listener: TcpListener, router: Router, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
     while let Ok((stream, _)) = listener.accept().await {
         let acceptor = acceptor.clone();
@@ -183,7 +183,7 @@ async fn serve_tls(listener: TcpListener, router: Router, config: Arc<ServerConf
         });
     }
 }
-fn tls_material() -> TestResult<(String, Arc<ServerConfig>)> {
+pub(super) fn tls_material() -> TestResult<(String, Arc<ServerConfig>)> {
     let mut authority = CertificateParams::new(Vec::<String>::new())?;
     authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     authority.key_usages = vec![
@@ -209,7 +209,7 @@ fn tls_material() -> TestResult<(String, Arc<ServerConfig>)> {
     Ok((ca.pem(), Arc::new(config)))
 }
 
-struct Abort(tokio::task::JoinHandle<()>);
+pub(super) struct Abort(pub(super) tokio::task::JoinHandle<()>);
 impl Drop for Abort {
     fn drop(&mut self) {
         self.0.abort();
