@@ -438,7 +438,6 @@ elif args.action in ('prepare', 'prepare-stage'):
             namespace(ns)
 
 elif args.action == 'runtimeclass':
-    apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': 'labweaver-sandbox'}, 'handler': 'labweaver-sandbox', 'scheduling': {'nodeSelector': {'labweaver.io/runsc-verified': 'true'}}})
     # Keep all other KubeVirt configuration, adopting only the recorded KubeVirt UID.
     virt = json.loads(kubectl('get', 'kubevirt', '-A', '-o', 'json'))['items']
     if len(virt) != 1:

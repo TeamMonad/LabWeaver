@@ -1070,7 +1070,7 @@ python3 deploy/cluster-cli-verify.py --stage dev
 **清理检查**（三条命令都应满足）：
 - `rg -n 'python[-_]data|egress_?[eE]xtra' services crates web/src deploy xtask runtime-images containers` 无结果。
 - `rg -n 'runtime_class|runtimeClass|RUNTIME_CLASS' crates/contracts web/src` 无结果。
-- `rg -n 'labweaver-sandbox' services crates web/src deploy xtask` 只剩两类引用：containerd handler 名称和 Keycloak client id。
+- `rg -n 'labweaver-sandbox' services crates web/src deploy xtask` 只剩 Keycloak client id（及其 audience）。
 
 ## Assumptions & contingencies
 

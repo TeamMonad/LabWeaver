@@ -44,8 +44,8 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
   管理员/robot、Keycloak 管理员、分环境 DB/S3/用户密码只保存于这里和 Kubernetes Secret。
 - `cleanupReceipt`：维护完成后保存的 JSON，含 `clusterUid`（kube-system UID）、
   `oldBusinessCleared: true`、`retainedObjects: [{kind,namespace?,name,uid}]`。
-  必须包括现有 `labweaver-public-entry` ConfigMap/DaemonSet、`labweaver-sandbox`
-  RuntimeClass、KubeVirt，以及需要接管的既有 operator/Helm 对象。没有该证据即拒绝接管。
+  必须包括现有 `labweaver-public-entry` ConfigMap/DaemonSet、KubeVirt，以及需要接管的既有
+  operator/Helm 对象。没有该证据即拒绝接管。
   本工具不会制造清理凭证，也不会把 Terminating 当作已删除。
 - `cloudflareTokenFile`：保留的 DNS-01 凭据文件，支持纯 token 或
   `CLOUDFLARE_API_TOKEN=...` dotenv；不执行文件中的 shell。
@@ -190,7 +190,7 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
 2. **`v3-user-runtime.yml`（两 worker，逐台）**：`v3-node-config.py runtime` 是
    `/etc/containerd/labweaver-v3.toml` 的唯一写者，写 `labweaver-user`、
    `labweaver-privileged`（runc v2、SystemdCgroup、后者 `privileged_without_host_devices`）和
-   带 `TypeUrl/ConfigPath` 的 `labweaver-sandbox`；`/etc/containerd/runsc-labweaver.toml` 只在
+   带 `TypeUrl/ConfigPath` 的 runsc handler `labweaver-task`；`/etc/containerd/runsc-labweaver.toml` 只在
    有宿主驱动 GPU 的节点写 `nvproxy = "true"`。配置有变化时才经两分钟 `cri-restart` 门重启。
    Localhost seccomp `labweaver/user-nested.json` 由锁定的 moby profile 生成（追加
    unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 以及嵌套 runc
@@ -201,8 +201,8 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
    打标签：`labweaver.io/user-runtime=true`；`gpu-node=true` 只给 `.158`（检测结果与清单不符即
    STOP）；直连 `https://pypi.org/simple/pip/` 返回 200 才保留 `egress-direct=true`；
    `node-group` 只在缺失时设为 `general`。RuntimeClass：`labweaver-user`、
-   `labweaver-privileged`（选 `user-runtime`）、`labweaver-task`（handler `labweaver-sandbox`，
-   选 `runsc-verified`）；旧 `labweaver-sandbox` 与 `nvidia` 保留到 M7。
+   `labweaver-privileged`（选 `user-runtime`）、`labweaver-task`（handler `labweaver-task`，
+   选 `runsc-verified`）；保留 `nvidia`。旧 handler/RuntimeClass `labweaver-sandbox` 已在 M7 删除。
 3. **`v3-rawfile.yml`**：OpenEBS chart 4.6.2（sha256 与全部 `helm.sh/images` 摘要在
    `platform_foundation.openebs`）只启用 Rawfile；lvm/zfs/hostpath/mayastor、loki、alloy
    与快照全部关闭。安装前先 `helm template`，渲染出任何非 Rawfile 对象或未锁定镜像即
@@ -573,7 +573,7 @@ Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootst
 只授予本 stage Namespace 的 Lease get/create/update/patch，测试的独立 clusterId
 不会争抢业务 leader。旧固定 `resource-worker` Lease 已不被服务消费，协调时仅在
 归属校验后按实际 UID precondition 删除。RuntimeClass 权限为只读 GET 且限定
-`labweaver-sandbox`，不是开放任意 RuntimeClass 修改。
+`labweaver-user`、`labweaver-privileged`、`labweaver-task`，不是开放任意 RuntimeClass 修改。
 测试 SA 的 Lease 必须为 `test-resource-<runUuidSimple>`，不能抢占生产 worker 的
 `resource-<clusterUuidSimple>`；VAP 同时检查 Namespace 与各自前缀。项目 RoleBinding
 也只允许调用者绑定自己的 SA，不能借测试身份授权 resource-worker 或其他主体。

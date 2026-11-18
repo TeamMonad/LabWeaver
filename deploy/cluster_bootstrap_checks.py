@@ -34,7 +34,7 @@ def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, site
     evidence = {'stage': stage}
     expected = {'labweaver-user': ('labweaver-user', {'labweaver.io/user-runtime': 'true'}),
                 'labweaver-privileged': ('labweaver-privileged', {'labweaver.io/user-runtime': 'true'}),
-                'labweaver-task': ('labweaver-sandbox', {'labweaver.io/runsc-verified': 'true'})}
+                'labweaver-task': ('labweaver-task', {'labweaver.io/runsc-verified': 'true'})}
     evidence['runtimeClasses'] = {}
     for name, (handler, selector) in expected.items():
         runtime = get('runtimeclass', name)
@@ -232,7 +232,7 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
         for worker in [node['name'] for node in site.workers][:2]:
             name = 'bootstrap-runsc-' + uuid.uuid4().hex[:12]
             probes.append(name)
-            apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'runtimeClassName': 'labweaver-sandbox', 'nodeSelector': {'kubernetes.io/hostname': worker}, 'automountServiceAccountToken': False, 'restartPolicy': 'Never', 'activeDeadlineSeconds': 300, 'containers': [{'name': 'probe', 'image': image, 'command': ['sh', '-c', 'mkdir -p /tmp/www; echo connected >/tmp/www/index.html; httpd -f -p 8080 -h /tmp/www'], 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}}, 'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '200m', 'memory': '128Mi'}}}]}})
+            apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {'runtimeClassName': 'labweaver-task', 'nodeSelector': {'kubernetes.io/hostname': worker}, 'automountServiceAccountToken': False, 'restartPolicy': 'Never', 'activeDeadlineSeconds': 300, 'containers': [{'name': 'probe', 'image': image, 'command': ['sh', '-c', 'mkdir -p /tmp/www; echo connected >/tmp/www/index.html; httpd -f -p 8080 -h /tmp/www'], 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}}, 'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '200m', 'memory': '128Mi'}}}]}})
             wait('pod', name, ns, timeout='3m')
             pod = get('pod', name, ns)
             dmesg = kubectl('-n', ns, 'exec', name, '--', 'dmesg').decode()
@@ -378,7 +378,7 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
     finally:
         forward.terminate()
         forward.wait(timeout=10)
-    evidence['runtimeClass'] = get('runtimeclass', 'labweaver-sandbox')
+    evidence['runtimeClass'] = get('runtimeclass', 'labweaver-task')
     if vfio is not None:
         v100 = get('node', vfio['name'])['status']['allocatable'].get('nvidia.com/Tesla_V100')
         if not v100 or int(v100) < 1:
