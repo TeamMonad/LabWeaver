@@ -185,6 +185,22 @@ metadata: {name: resource-leader, namespace: lw-{{ stage }}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: resource-leader}
 subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}, {kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
 ---
+# Integration tests delete their own test-resource-<run> Lease; lw-<stage>-worker-leases
+# limits test-runner to that name pattern. resource-worker never deletes Leases.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: test-runner-lease-cleanup, namespace: lw-{{ stage }}}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: test-runner-lease-cleanup, namespace: lw-{{ stage }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: test-runner-lease-cleanup}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: lw-{{ stage }}-worker-leases}

@@ -488,15 +488,15 @@ test name，返回首个真实非零退出码，不因第一个失败而伪称�
 手动 CLI 验收：
 
 ```sh
-export LABWEAVER_BOOTSTRAP_VARS=<受保护站点文件>        # 脚本从 site.stages.dev.portal 校验 BASE_URL
-export LABWEAVER_BASE_URL=https://<site.stages.dev.portal>
-export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-dev.json   # cluster-verification.py --seed-profile 写出，0600
+export LABWEAVER_BOOTSTRAP_VARS=<受保护站点文件>        # 脚本从 site.stages.<stage>.portal 校验 BASE_URL
+export LABWEAVER_BASE_URL=https://<site.stages.<stage>.portal>
+export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-<stage>.json   # cluster-verification.py --seed-profile 写出，0600
 export PATH=$HOME/.local/share/labweaver/pi-acceptance/<node 目录>/node-v22.19.0-linux-x64/bin:$PATH
-python3 -I deploy/cluster-cli-verify.py --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
+python3 -I deploy/cluster-cli-verify.py --stage <dev|test> --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
   --vm-image <ready vm_disk 镜像 UUID> [--project <项目 UUID>]
 ```
 
-仅接受 dev portal 和受保护的真实 consumer 凭据文件（`issuer,clientId,clientSecret`，
+仅接受 dev 或 test portal（`--stage`，缺省 dev）和受保护的真实 consumer 凭据文件（`issuer,clientId,clientSecret`，
 client-credentials）。consumer 不带委托头时由 Supervisor 映射到自己的技术项目并为
 editor，因此同一凭据即可创建 task/VM 与申请 tunnel；`--project` 缺省取 sandbox
 create 返回的映射项目，显式给出时必须就是该项目（否则 Sandbox 403）。前提：
