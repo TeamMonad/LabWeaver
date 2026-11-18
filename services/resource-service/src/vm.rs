@@ -21,7 +21,7 @@ use contracts::resource::{
     VolumeResourceSpec,
 };
 use http::StatusCode;
-use k8s_openapi::api::core::v1::{Node, PersistentVolume, PersistentVolumeClaim};
+use k8s_openapi::api::core::v1::{Node, PersistentVolume, PersistentVolumeClaim, ResourceQuota};
 use kube::{Api, ResourceExt, core::DynamicObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -257,6 +257,86 @@ pub fn check_quota(
     }
     Ok(())
 }
+/// Name of the per-project Namespace `ResourceQuota`.
+const PROJECT_QUOTA: &str = "project";
+fn format_millis(millis: u64) -> String {
+    if millis % 1000 == 0 {
+        (millis / 1000).to_string()
+    } else {
+        format!("{millis}m")
+    }
+}
+fn format_bytes(bytes: u64) -> String {
+    [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
+        .iter()
+        .find(|(_, shift)| bytes != 0 && bytes % (1_u64 << shift) == 0)
+        .map_or_else(
+            || bytes.to_string(),
+            |(suffix, shift)| format!("{}{suffix}", bytes >> shift),
+        )
+}
+/// Rejects a VM whose declared cpu, memory or system disk certainly cannot fit
+/// the remaining Namespace `ResourceQuota`; KubeVirt overhead is not counted.
+/// Items the quota does not limit, or reports in unparsed units, are skipped.
+pub fn check_namespace_quota(
+    quota: &ResourceQuota,
+    cpu: u32,
+    memory: &str,
+    system_disk_gib: u32,
+) -> Result<(), Error> {
+    let Some(status) = quota.status.as_ref() else {
+        return Ok(());
+    };
+    let (Some(hard), used) = (status.hard.as_ref(), status.used.as_ref()) else {
+        return Ok(());
+    };
+    let items: [(&str, &str, fn(&str) -> Option<u64>, fn(u64) -> String, Option<u64>); 3] = [
+        (
+            "requests.cpu",
+            "cpu",
+            crate::profile::cpu_millis,
+            format_millis,
+            u64::from(cpu).checked_mul(1000),
+        ),
+        (
+            "requests.memory",
+            "memory",
+            crate::profile::memory_bytes,
+            format_bytes,
+            crate::profile::memory_bytes(memory),
+        ),
+        (
+            "requests.storage",
+            "storage",
+            crate::profile::memory_bytes,
+            format_bytes,
+            u64::from(system_disk_gib).checked_mul(1 << 30),
+        ),
+    ];
+    for (key, item, parse, format, requested) in items {
+        let Some((hard, requested)) = hard.get(key).and_then(|q| parse(&q.0)).zip(requested)
+        else {
+            continue;
+        };
+        let used = used
+            .and_then(|u| u.get(key))
+            .and_then(|q| parse(&q.0))
+            .unwrap_or(0);
+        let available = hard.saturating_sub(used);
+        if requested > available {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "quota_exceeded",
+                format!(
+                    "Project {item} quota exceeded: requested {}, available {}",
+                    format(requested),
+                    format(available)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
 #[must_use]
 pub fn valid_ssh_key(key: &str) -> bool {
     let mut parts = key.split(' ');
@@ -430,6 +510,14 @@ pub async fn authorize_create(
         count(&live, "gpus")?,
         spec.gpu.map_or(0, |g| g.count),
     )?;
+    let namespace = network::namespace_name(stage, body.project_id);
+    if let Some(quota) = Api::<ResourceQuota>::namespaced(s.worker.kube.clone(), &namespace)
+        .get_opt(PROJECT_QUOTA)
+        .await
+        .map_err(CoreError::from)?
+    {
+        check_namespace_quota(&quota, spec.cpu, &spec.memory, spec.system_disk_gib)?;
+    }
     let node_list: Api<Node> = Api::all(s.worker.kube.clone());
     let nodes: Vec<VmNode> = node_list
         .list(&kube::api::ListParams::default())
@@ -440,7 +528,6 @@ pub async fn authorize_create(
         .map(VmNode::from_node)
         .collect();
     let names: BTreeSet<String> = nodes.iter().map(|n| n.name.clone()).collect();
-    let namespace = network::namespace_name(stage, body.project_id);
     let mut claims = BTreeMap::new();
     let mut pins = Vec::new();
     let volumes = spec
@@ -932,12 +1019,56 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
 pub fn disk_observation(disk: &DynamicObject) -> Option<ResourceObservation> {
     let status = &disk.data["status"];
     let phase = status["phase"].as_str().unwrap_or("Pending");
-    (phase != "Succeeded").then(|| ResourceObservation {
-        phase: Some("Provisioning".into()),
-        reason: Some(phase.into()),
-        message: status["progress"]
-            .as_str()
-            .map(|p| format!("System disk {phase} {p}")),
+    if phase == "Succeeded" {
+        return None;
+    }
+    let quota = status["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| {
+            c["status"] == "False"
+                && c["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("exceeded quota"))
+        });
+    Some(quota.map_or_else(
+        || ResourceObservation {
+            phase: Some("Provisioning".into()),
+            reason: Some(phase.into()),
+            message: status["progress"]
+                .as_str()
+                .map(|p| format!("System disk {phase} {p}")),
+            node_name: None,
+            ip_addresses: Vec::new(),
+        },
+        |c| ResourceObservation {
+            phase: Some("Pending".into()),
+            reason: Some("quota_exceeded".into()),
+            message: c["message"].as_str().map(str::to_owned),
+            node_name: None,
+            ip_addresses: Vec::new(),
+        },
+    ))
+}
+/// Why a VM without a VMI cannot start (e.g. the launcher Pod is refused by
+/// the Namespace quota); takes precedence over system disk progress.
+#[must_use]
+pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
+    let failure = vm["status"]["conditions"]
+        .as_array()?
+        .iter()
+        .find(|c| c["type"] == "Failure" && c["status"] == "True")?;
+    let message = failure["message"].as_str();
+    let reason = if message.is_some_and(|m| m.contains("exceeded quota")) {
+        Some("quota_exceeded".to_owned())
+    } else {
+        failure["reason"].as_str().map(str::to_owned)
+    };
+    Some(ResourceObservation {
+        phase: Some("Pending".into()),
+        reason,
+        message: message.map(str::to_owned),
         node_name: None,
         ip_addresses: Vec::new(),
     })
@@ -1020,6 +1151,8 @@ pub async fn project(
     let vmi = client.vmi(vm_ref).await?;
     let observation = if let Some(vmi) = &vmi {
         Some(vmi_observation(vmi))
+    } else if let Some(failure) = failure_observation(&vm_value) {
+        Some(failure)
     } else if let Some(disk) = refs.iter().find(|r| r.kind == "DataVolume") {
         client
             .observe(disk)
@@ -1132,6 +1265,86 @@ mod tests {
         assert!(full.is_err_and(|e| e.status == 409 && e.code == "quota_exceeded"));
         let gpu = check_quota(&limits, 0, 1, 1);
         assert!(gpu.is_err_and(|e| e.status == 409 && e.code == "quota_exceeded"));
+    }
+    #[test]
+    fn namespace_quota_rejects_only_certain_overflow() -> Result<(), serde_json::Error> {
+        let quota: ResourceQuota = serde_json::from_value(json!({
+            "metadata": {"name": "project"},
+            "status": {
+                "hard": {"requests.cpu": "8", "requests.memory": "4Gi", "requests.storage": "50Gi"},
+                "used": {"requests.cpu": "2500m", "requests.memory": "2560Mi", "requests.storage": "30Gi"}
+            }
+        }))?;
+        assert!(check_namespace_quota(&quota, 5, "1536Mi", 20).is_ok());
+        let memory = check_namespace_quota(&quota, 1, "2Gi", 10);
+        assert!(memory.is_err_and(|e| e.status == 409
+            && e.code == "quota_exceeded"
+            && e.detail == "Project memory quota exceeded: requested 2Gi, available 1536Mi"));
+        let cpu = check_namespace_quota(&quota, 6, "1Gi", 10);
+        assert!(cpu.is_err_and(|e| e.code == "quota_exceeded"
+            && e.detail == "Project cpu quota exceeded: requested 6, available 5500m"));
+        let storage = check_namespace_quota(&quota, 1, "1Gi", 21);
+        assert!(storage.is_err_and(|e| e.code == "quota_exceeded"
+            && e.detail == "Project storage quota exceeded: requested 21Gi, available 20Gi"));
+        // Unlimited items, missing usage and unparsed units never reject.
+        let partial: ResourceQuota = serde_json::from_value(json!({
+            "metadata": {"name": "project"},
+            "status": {"hard": {"requests.memory": "4G", "requests.cpu": "2"}}
+        }))?;
+        assert!(check_namespace_quota(&partial, 2, "64Gi", 4096).is_ok());
+        assert!(check_namespace_quota(&partial, 3, "1Gi", 1).is_err());
+        assert!(check_namespace_quota(&ResourceQuota::default(), 64, "64Gi", 4096).is_ok());
+        Ok(())
+    }
+    #[test]
+    fn quota_blocked_vm_and_disk_report_quota_exceeded() -> Result<(), CoreError> {
+        let message = "failed to create virtual machine pod: pods \"virt-launcher-x\" is forbidden: exceeded quota: project, requested: requests.memory=2262Mi, used: requests.memory=6Gi, limited: requests.memory=8Gi";
+        let vm = json!({"status":{"printableStatus":"Starting","conditions":[
+            {"type":"Ready","status":"False","reason":"VMINotExists"},
+            {"type":"Failure","status":"True","reason":"FailedCreate","message":message}]}});
+        let observed = failure_observation(&vm);
+        assert_eq!(
+            observed.as_ref().and_then(|o| o.phase.as_deref()),
+            Some("Pending")
+        );
+        assert_eq!(
+            observed.as_ref().and_then(|o| o.reason.as_deref()),
+            Some("quota_exceeded")
+        );
+        assert_eq!(observed.and_then(|o| o.message).as_deref(), Some(message));
+        let other = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":"node affinity mismatch"}]}});
+        assert_eq!(
+            failure_observation(&other).and_then(|o| o.reason).as_deref(),
+            Some("FailedCreate")
+        );
+        let cleared = json!({"status":{"conditions":[{"type":"Failure","status":"False","message":message}]}});
+        assert!(failure_observation(&cleared).is_none());
+        let disk = |status: Value| {
+            network::dynamic(
+                "cdi.kubevirt.io/v1beta1",
+                "DataVolume",
+                json!({"metadata":{},"status":status}),
+            )
+        };
+        let blocked = disk(json!({"phase":"Pending","conditions":[
+            {"type":"Bound","status":"False","reason":"ErrClaimNotValid","message":"persistentvolumeclaims \"r-x-system\" is forbidden: exceeded quota: project, requested: requests.storage=20Gi"}]}))?;
+        let observed = disk_observation(&blocked);
+        assert_eq!(
+            observed.as_ref().and_then(|o| o.reason.as_deref()),
+            Some("quota_exceeded")
+        );
+        assert_eq!(
+            observed.as_ref().and_then(|o| o.phase.as_deref()),
+            Some("Pending")
+        );
+        let cloning = disk(json!({"phase":"CloneInProgress","progress":"40.0%"}))?;
+        let observed = disk_observation(&cloning);
+        assert_eq!(
+            observed.as_ref().and_then(|o| o.reason.as_deref()),
+            Some("CloneInProgress")
+        );
+        assert!(disk_observation(&disk(json!({"phase":"Succeeded"}))?).is_none());
+        Ok(())
     }
     #[test]
     fn pv_node_reads_single_known_affinity() -> Result<(), serde_json::Error> {
