@@ -182,6 +182,41 @@ describe('BFF browser session', () => {
   })
 })
 
+// useAuth reads the auth mode when the module is evaluated, so each test imports it after stubbing the env.
+describe('BFF sign-in after the session ended', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_API_AUTH_MODE', 'bff')
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    sessionStorage.clear()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('sends the user to the BFF login with the current page as return_to', async () => {
+    window.history.replaceState(null, '', '/sandboxes/s-1?projectId=p1#terminal')
+    const navigate = vi.fn()
+    const { useAuth } = await import('@/composables/useAuth')
+
+    await useAuth(navigate).login()
+
+    expect(navigate).toHaveBeenCalledWith(`/auth/login?return_to=${encodeURIComponent('/sandboxes/s-1?projectId=p1#terminal')}`)
+  })
+
+  it('prefers the protected page the router remembered before it sent the user away', async () => {
+    sessionStorage.setItem('auth-return-to', '/resources/vms?projectId=p1')
+    const navigate = vi.fn()
+    const { useAuth } = await import('@/composables/useAuth')
+
+    await useAuth(navigate).login()
+
+    expect(navigate).toHaveBeenCalledWith(`/auth/login?return_to=${encodeURIComponent('/resources/vms?projectId=p1')}`)
+  })
+})
+
 function sessionOf(actorId: string, expiresAt = '2099-01-01T00:00:00.000Z') {
   return new Response(JSON.stringify({
     actor: { actorId, roles: ['student'], expiresAt },

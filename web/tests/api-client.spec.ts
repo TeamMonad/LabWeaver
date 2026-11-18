@@ -782,6 +782,32 @@ describe('browser session changes (#198)', () => {
     expect(confirm).toHaveBeenCalledOnce()
   })
 
+  it('keeps the session on a 503 cluster_unavailable and reports it as a retryable diagnostic', async () => {
+    const { session, client } = await freshTransport()
+    session.recordSessionActor('actor-a')
+    const confirm = vi.fn(async () => undefined)
+    session.registerSessionConfirmation(confirm)
+    const api = client.createLabWeaverApiClient({ baseUrl: '/', authentication: { mode: 'bff' } })
+    const epoch = session.sessionEpoch.value
+    api.instance.defaults.adapter = vi.fn(async (config) => {
+      // The gateway could not refresh the browser session right now (identity provider timeout or 5xx).
+      const body = { data: { diagnosticCode: 'cluster_unavailable', detail: 'Session refresh is temporarily unavailable', status: 503, retryable: true }, status: 503, statusText: 'Service Unavailable', headers: new AxiosHeaders(), config }
+      throw new AxiosError('Request failed with status code 503', AxiosError.ERR_BAD_RESPONSE, config, null, body as never)
+    })
+
+    const result = await api.get({ url: '/api/v1/projects' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // No identity re-read, no new epoch, no change of actor: the user stays signed in.
+    expect(confirm).not.toHaveBeenCalled()
+    expect(session.sessionEpoch.value).toBe(epoch)
+    expect(session.sessionActor()).toBe('actor-a')
+    expect(session.sessionActorInDoubt.value).toBe(false)
+    const diagnostic = diagnosticFromError(result.error, 'PROJECTS_LIST_FAILED', '加载项目失败')
+    expect(diagnostic).toMatchObject({ code: 'cluster_unavailable', retryable: true, status: 503 })
+    expect(diagnostic.nextStep).toBeTruthy()
+  })
+
   describe.each([
     { rejection: '401', status: 401, data: { diagnosticCode: 'LW_AUTH_SESSION_REJECTED' } },
     { rejection: 'CSRF 403', status: 403, data: csrfRejected },

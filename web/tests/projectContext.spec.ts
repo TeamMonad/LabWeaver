@@ -286,6 +286,29 @@ describe('AppShell project context', () => {
       expect(commands.readPendingCommand(actorA, scope)).toEqual(command)
     })
 
+    it('closes the page behind the sign-in gate once the re-read confirms a 401, and signs in again to this page', async () => {
+      window.history.replaceState(null, '', '/project-page?projectId=project-a')
+      try {
+        const { wrapper, auth, fetch, session } = await openPage()
+        fetch.mockResolvedValueOnce(sessionResponse(false))
+
+        session.reportSessionRejected()
+        await flushPromises()
+
+        expect(auth.isAuthenticated.value).toBe(false)
+        expect(auth.user.value).toBeNull()
+        expect(wrapper.find('.scoped-page').exists()).toBe(false)
+        const gate = wrapper.get('[data-testid="project-context-signed-out"]')
+        // Nothing leaves the page on its own; the user signs in again from the gate.
+        expect(navigateTopLevel).not.toHaveBeenCalled()
+        await gate.get('button').trigger('click')
+        expect(navigateTopLevel).toHaveBeenCalledOnce()
+        expect(navigateTopLevel).toHaveBeenCalledWith(`/auth/login?return_to=${encodeURIComponent('/project-page?projectId=project-a')}`)
+      } finally {
+        window.history.replaceState(null, '', '/')
+      }
+    })
+
     it('offers a read-only recheck and an actor-bound session end while the session read keeps failing', async () => {
       const { wrapper, fetch, session, commands } = await openPage()
       const posts: string[] = []
