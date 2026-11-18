@@ -60,6 +60,9 @@ domains:
       - id: 14
         file: resource/0014_cluster_catalog.sql
         sha256: 132d155a3bc4ee7d86d0c06f89b3f1984cffb8e32aa54395e8b14ea5c0ee1bfd
+      - id: 15
+        file: resource/0015_artifact_delete.sql
+        sha256: 6df3679dec606e74debaffe22d289f09ceae477d790719f0b967f9d02c40c8da
   - name: sandbox
     migrations:
       - id: 1

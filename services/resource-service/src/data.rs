@@ -618,7 +618,7 @@ async fn artifact_authorized(
     a: &Actor,
     id: Uuid,
 ) -> Result<(Artifact, String, String), Error> {
-    let row = sqlx::query("SELECT * FROM resource.artifacts WHERE id=$1")
+    let row = sqlx::query("SELECT * FROM resource.artifacts WHERE id=$1 AND state<>'deleted'")
         .bind(id)
         .fetch_optional(&s.store.pool)
         .await?
@@ -660,6 +660,158 @@ pub async fn download(
         .presign_browser_download(&key, &version, artifact.size, &artifact.media_type, now()?)
         .await?;
     Ok((StatusCode::FOUND, [(http::header::LOCATION, signed.url)]).into_response())
+}
+const ARTIFACT_ROUTE: &str = "/api/v1/artifacts/{artifactId}";
+const ARTIFACT_DELETE: &str = "artifactDelete";
+/// Deletes a published (or expired) artifact for a project editor: the row becomes
+/// `deleted` (absent from reads and project references) in the same transaction as
+/// its receipt, then the S3 object is removed. A failed removal keeps
+/// `object_version` so the worker's artifact sweep retries it.
+pub async fn delete_artifact(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+) -> Result<Response, Error> {
+    let idempotency = key(&h)?;
+    let params = json!({"artifactId":id});
+    let row =
+        sqlx::query("SELECT project_id,source_resource_id FROM resource.artifacts WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&s.store.pool)
+            .await?
+            .ok_or_else(Error::not_found)?;
+    let resource: Uuid = row.try_get("source_resource_id")?;
+    let project: Uuid = row.try_get("project_id")?;
+    let r = authorized(&s, &a, resource, true, false).await?;
+    if r.project_id != project {
+        return Err(Error::not_found());
+    }
+    s.identity.continuation_request(
+        &a,
+        "DELETE",
+        ARTIFACT_ROUTE,
+        &params,
+        &Value::Null,
+        r.owner.owner_id,
+    )?;
+    if let Some(replay) = s
+        .store
+        .replay(
+            &a,
+            idempotency,
+            "DELETE",
+            ARTIFACT_ROUTE,
+            &params,
+            &Value::Null,
+            ARTIFACT_DELETE,
+        )
+        .await?
+    {
+        return deleted_response(replay.response.status);
+    }
+    let digest = persistence::mutation::MutationRequest {
+        method: "DELETE",
+        route_template: ARTIFACT_ROUTE,
+        path_parameters: &params,
+        body: &Value::Null,
+        byte_sha256: None,
+    }
+    .digest()?;
+    let mut tx = s.store.pool.begin().await?;
+    match persistence::mutation::reserve_mutation(
+        &mut tx,
+        persistence::Domain::Resource,
+        &a.scope,
+        ARTIFACT_DELETE,
+        idempotency,
+        digest,
+    )
+    .await?
+    {
+        persistence::mutation::MutationDecision::Conflict => {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "Key was already used for a different request",
+            ));
+        }
+        persistence::mutation::MutationDecision::Replay(response) => {
+            tx.commit().await?;
+            return deleted_response(response.status);
+        }
+        persistence::mutation::MutationDecision::Reserved => {}
+    }
+    let object_key = mark_artifact_deleted(&mut tx, &a, id, project, idempotency).await?;
+    tx.commit().await?;
+    remove_deleted_object(&s.worker, id, &object_key).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+/// Marks a published/expired artifact `deleted` with its operation and receipt in
+/// the reserving transaction; returns the object key to remove after commit.
+async fn mark_artifact_deleted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    a: &Actor,
+    id: Uuid,
+    project: Uuid,
+    idempotency: &str,
+) -> Result<String, Error> {
+    let row = sqlx::query("SELECT state,object_key FROM resource.artifacts WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    match row.try_get::<String, _>("state")?.as_str() {
+        "ready" | "expired" => {}
+        "deleted" => return Err(Error::not_found()),
+        _ => return Err(Error::conflict("Artifact is not published")),
+    }
+    sqlx::query("UPDATE resource.artifacts SET state='deleted' WHERE id=$1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    let operation = Uuid::now_v7();
+    sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status) VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded')")
+        .bind(operation)
+        .bind(project)
+        .bind(&a.subject)
+        .bind(&a.issuer)
+        .bind(&a.client_id)
+        .bind(id)
+        .bind(ARTIFACT_DELETE)
+        .execute(&mut **tx)
+        .await?;
+    persistence::mutation::complete_mutation(
+        tx,
+        persistence::Domain::Resource,
+        &a.scope,
+        ARTIFACT_DELETE,
+        idempotency,
+        id,
+        operation,
+        &persistence::mutation::MutationResponse {
+            status: StatusCode::NO_CONTENT.as_u16(),
+            body: Value::Null,
+        },
+    )
+    .await?;
+    Ok(row.try_get("object_key")?)
+}
+fn deleted_response(status: u16) -> Result<Response, Error> {
+    Ok(StatusCode::from_u16(status)
+        .map_err(|_| Error::invalid("Invalid stored status"))?
+        .into_response())
+}
+/// Removes every version of a deleted artifact's object (absent is success), then
+/// clears `object_version` so the worker sweep stops retrying it.
+pub async fn remove_deleted_object(worker: &Worker, id: Uuid, key: &str) -> Result<(), Error> {
+    worker.artifacts.delete_all_versions(key).await?;
+    sqlx::query(
+        "UPDATE resource.artifacts SET object_version=NULL WHERE id=$1 AND state='deleted'",
+    )
+    .bind(id)
+    .execute(&worker.store.pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn terminal(

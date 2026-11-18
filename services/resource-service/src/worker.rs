@@ -926,10 +926,12 @@ impl Worker {
         use artifact_store::ImmutableObjectStore;
         let rows=sqlx::query("SELECT a.id,a.object_key,a.object_version FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND a.expires_at<=now() AND (a.state='ready' OR (a.state='expired' AND a.object_version IS NOT NULL)) LIMIT 20").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?;
         for row in rows {
-            sqlx::query("UPDATE resource.artifacts SET state='expired' WHERE id=$1")
-                .bind(row.try_get::<Uuid, _>("id")?)
-                .execute(&self.store.pool)
-                .await?;
+            sqlx::query(
+                "UPDATE resource.artifacts SET state='expired' WHERE id=$1 AND state<>'deleted'",
+            )
+            .bind(row.try_get::<Uuid, _>("id")?)
+            .execute(&self.store.pool)
+            .await?;
             let version: Option<String> = row.try_get("object_version")?;
             if let Some(version) = version {
                 self.artifacts
@@ -940,6 +942,16 @@ impl Worker {
                 .bind(row.try_get::<Uuid, _>("id")?)
                 .execute(&self.store.pool)
                 .await?;
+        }
+        // Deleted artifacts whose object removal failed after the delete committed.
+        let deleted=sqlx::query("SELECT a.id,a.object_key FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND a.state='deleted' AND a.object_version IS NOT NULL LIMIT 20").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?;
+        for row in deleted {
+            crate::data::remove_deleted_object(
+                self,
+                row.try_get("id")?,
+                &row.try_get::<String, _>("object_key")?,
+            )
+            .await?;
         }
         Ok(())
     }

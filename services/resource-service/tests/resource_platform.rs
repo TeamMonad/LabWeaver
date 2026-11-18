@@ -936,6 +936,64 @@ async fn runtime_artifacts(f: &RuntimeFixture, id: Uuid, bytes: &[u8]) -> TestRe
         )
         .await?;
     assert_eq!(status, StatusCode::GONE);
+    runtime_artifact_delete(f, artifact).await
+}
+/// Deletion: a non-member cannot see it; an editor deletes an expired artifact,
+/// the same key replays 204, and it is then absent from every read and reference.
+async fn runtime_artifact_delete(f: &RuntimeFixture, artifact: &str) -> TestResult {
+    let path = format!("/api/v1/artifacts/{artifact}");
+    let (status, _) = f
+        .json(
+            &f.user_b,
+            "DELETE",
+            &path,
+            Some("foreign-delete"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for _ in 0..2 {
+        let (status, body) = f
+            .json(
+                &f.user_a,
+                "DELETE",
+                &path,
+                Some("artifact-delete"),
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let (status, _) = f
+        .json(
+            &f.user_a,
+            "DELETE",
+            &path,
+            Some("artifact-delete-again"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for read in [path.clone(), format!("{path}/download")] {
+        let (status, _) = f.json(&f.user_a, "GET", &read, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{read}");
+    }
+    let (state, version): (String, Option<String>) =
+        sqlx::query_as("SELECT state,object_version FROM resource.artifacts WHERE id=$1")
+            .bind(artifact.parse::<Uuid>()?)
+            .fetch_one(&f.state.store.pool)
+            .await?;
+    assert_eq!(state, "deleted");
+    assert_eq!(version, None);
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM resource.project_references WHERE object_id=$1")
+            .bind(artifact.parse::<Uuid>()?)
+            .fetch_one(&f.state.store.pool)
+            .await?;
+    assert_eq!(
+        live, 0,
+        "deleted artifact no longer blocks project deletion"
+    );
     Ok(())
 }
 
