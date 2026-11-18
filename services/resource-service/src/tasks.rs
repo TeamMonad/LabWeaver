@@ -228,12 +228,13 @@ pub async fn authorize_create(
     let (limits, _) =
         crate::limits::effective(pool, &s.platform.project_defaults, body.project_id).await?;
     let exceeds = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a > b);
-    if exceeds(profile::cpu_millis(&spec.cpu), profile::cpu_millis(&limits.cpu))
-        || exceeds(
-            profile::memory_bytes(&spec.memory),
-            profile::memory_bytes(&limits.memory),
-        )
-    {
+    if exceeds(
+        profile::cpu_millis(&spec.cpu),
+        profile::cpu_millis(&limits.cpu),
+    ) || exceeds(
+        profile::memory_bytes(&spec.memory),
+        profile::memory_bytes(&limits.memory),
+    ) {
         return Err(Error::new(
             StatusCode::CONFLICT,
             "quota_exceeded",

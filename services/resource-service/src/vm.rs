@@ -290,33 +290,14 @@ pub fn check_namespace_quota(
     let (Some(hard), used) = (status.hard.as_ref(), status.used.as_ref()) else {
         return Ok(());
     };
-    let items: [(&str, &str, fn(&str) -> Option<u64>, fn(u64) -> String, Option<u64>); 3] = [
-        (
-            "requests.cpu",
-            "cpu",
-            crate::profile::cpu_millis,
-            format_millis,
-            u64::from(cpu).checked_mul(1000),
-        ),
-        (
-            "requests.memory",
-            "memory",
-            crate::profile::memory_bytes,
-            format_bytes,
-            crate::profile::memory_bytes(memory),
-        ),
-        (
-            "requests.storage",
-            "storage",
-            crate::profile::memory_bytes,
-            format_bytes,
-            u64::from(system_disk_gib).checked_mul(1 << 30),
-        ),
-    ];
-    for (key, item, parse, format, requested) in items {
-        let Some((hard, requested)) = hard.get(key).and_then(|q| parse(&q.0)).zip(requested)
-        else {
-            continue;
+    let check = |key: &str,
+                 item: &str,
+                 parse: fn(&str) -> Option<u64>,
+                 format: fn(u64) -> String,
+                 requested: Option<u64>|
+     -> Result<(), Error> {
+        let Some((hard, requested)) = hard.get(key).and_then(|q| parse(&q.0)).zip(requested) else {
+            return Ok(());
         };
         let used = used
             .and_then(|u| u.get(key))
@@ -334,8 +315,30 @@ pub fn check_namespace_quota(
                 ),
             ));
         }
-    }
-    Ok(())
+        Ok(())
+    };
+    let bytes = crate::profile::memory_bytes;
+    check(
+        "requests.cpu",
+        "cpu",
+        crate::profile::cpu_millis,
+        format_millis,
+        u64::from(cpu).checked_mul(1000),
+    )?;
+    check(
+        "requests.memory",
+        "memory",
+        bytes,
+        format_bytes,
+        bytes(memory),
+    )?;
+    check(
+        "requests.storage",
+        "storage",
+        bytes,
+        format_bytes,
+        u64::from(system_disk_gib).checked_mul(1 << 30),
+    )
 }
 #[must_use]
 pub fn valid_ssh_key(key: &str) -> bool {
@@ -1033,14 +1036,16 @@ pub fn disk_observation(disk: &DynamicObject) -> Option<ResourceObservation> {
                     .is_some_and(|m| m.contains("exceeded quota"))
         });
     Some(quota.map_or_else(
-        || ResourceObservation {
-            phase: Some("Provisioning".into()),
-            reason: Some(phase.into()),
-            message: status["progress"]
-                .as_str()
-                .map(|p| format!("System disk {phase} {p}")),
-            node_name: None,
-            ip_addresses: Vec::new(),
+        || {
+            ResourceObservation {
+                phase: Some("Provisioning".into()),
+                reason: Some(phase.into()),
+                message: status["progress"]
+                    .as_str()
+                    .map(|p| format!("System disk {phase} {p}")),
+                node_name: None,
+                ip_addresses: Vec::new(),
+            }
         },
         |c| ResourceObservation {
             phase: Some("Pending".into()),
@@ -1314,7 +1319,9 @@ mod tests {
         assert_eq!(observed.and_then(|o| o.message).as_deref(), Some(message));
         let other = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":"node affinity mismatch"}]}});
         assert_eq!(
-            failure_observation(&other).and_then(|o| o.reason).as_deref(),
+            failure_observation(&other)
+                .and_then(|o| o.reason)
+                .as_deref(),
             Some("FailedCreate")
         );
         let cleared = json!({"status":{"conditions":[{"type":"Failure","status":"False","message":message}]}});
