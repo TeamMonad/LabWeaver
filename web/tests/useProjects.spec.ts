@@ -8,10 +8,11 @@ const listProjectMemberships = vi.hoisted(() => vi.fn())
 const searchDirectoryUsers = vi.hoisted(() => vi.fn())
 const listProjects = vi.hoisted(() => vi.fn())
 const createProject = vi.hoisted(() => vi.fn())
+const deleteProject = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listPlatformMembers: listProjectMemberships, searchDirectoryUsers, listPlatformProjects: listProjects, createPlatformProject: createProject }
+  return { ...actual, listPlatformMembers: listProjectMemberships, searchDirectoryUsers, listPlatformProjects: listProjects, createPlatformProject: createProject, deletePlatformProject: deleteProject }
 })
 
 function result(items: unknown[], nextCursor: string | null = null) {
@@ -27,6 +28,7 @@ afterEach(() => {
   searchDirectoryUsers.mockReset()
   listProjects.mockReset()
   createProject.mockReset()
+  deleteProject.mockReset()
 })
 
 describe('useProjects shared catalog', () => {
@@ -81,6 +83,23 @@ describe('useProjects shared catalog', () => {
     expect(await projects.create('名'.repeat(121))).toBeNull()
     expect(createProject).not.toHaveBeenCalled()
     expect(projects.outcome).toMatchObject({ kind: 'error', diagnostic: { code: 'PROJECT_NAME_TOO_LONG', message: '项目名称最多 120 个字符。' } })
+    projects.outcome = null
+  })
+
+  it('explains a refused delete by the listed references instead of a concurrent update', async () => {
+    const reference = { service: 'resource', kind: 'artifact', objectId: '0198f3a4-0000-7000-8000-0000000000a9' }
+    deleteProject.mockResolvedValueOnce({
+      data: undefined,
+      error: { status: 409, retryable: false, diagnosticCode: 'conflict', detail: 'Project still has references', references: [reference] },
+    })
+    const projects = useProjects()
+
+    expect(await projects.remove(project as never)).toBe(false)
+    expect(projects.outcome).toMatchObject({
+      kind: 'error',
+      references: [reference],
+      diagnostic: { nextStep: '项目中仍有资源或数据，请先删除下列对象。' },
+    })
     projects.outcome = null
   })
 })
