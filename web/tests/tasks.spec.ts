@@ -93,6 +93,8 @@ describe('task helpers', () => {
     const errors = 'errors' in result ? result.errors : {}
     expect(Object.keys(errors).sort()).toEqual(['argv', 'cpu', 'inputs', 'outputPaths', 'timeoutSeconds'])
     expect(errors.inputs?.[input.key]).toContain('UUID')
+    // The Resource service takes integer cores or millicores only; 0.5 core is written 500m.
+    expect(errors.cpu).toBe('CPU 使用整数或 m 单位，例如 1 或 500m（0.5 核写作 500m）。')
   })
 
   it('builds batch and build specs without GPU', () => {
@@ -212,14 +214,16 @@ describe('TaskDetailView', () => {
     wrapper.unmount()
   })
 
-  it('disables cancel for a finished task and explains a log failure', async () => {
+  it('hides cancel and the queue reason for a finished task and explains a log failure', async () => {
     routeState.params = { resourceId: TASK_ID }
-    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'stopped', observation: { phase: 'succeeded' } }, error: undefined })
+    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'stopped', observation: { phase: 'succeeded', reason: 'CompletionsReached' } }, error: undefined })
     sdk.getResourceLogs.mockResolvedValue({ data: undefined, error: problem(404, 'not_found', 'Task Pod not found') })
     sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
     const wrapper = mount(TaskDetailView, { attachTo: document.body })
     await flushPromises()
-    expect((wrapper.get('[data-testid="task-cancel"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-reason"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('CompletionsReached')
     expect(wrapper.text()).toContain('Task Pod not found')
     wrapper.unmount()
   })

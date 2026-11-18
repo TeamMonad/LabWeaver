@@ -44,4 +44,15 @@ describe('diagnostic messages', () => {
     expect(diagnostic.message).toBe('项目已被其他操作修改。')
     expect(diagnostic.nextStep).toBe('数据已被其他操作更新。请刷新后确认最新状态，再决定是否重试。')
   })
+
+  it('explains a refused change to the last project owner with a concrete next step', () => {
+    const diagnostic = diagnosticFromError(
+      { diagnosticCode: 'last_owner_required', detail: 'Project must keep at least one owner', status: 409, retryable: false },
+      'PROJECT_MEMBER_UPDATE_FAILED',
+      'fallback',
+    )
+
+    expect(diagnostic.message).toBe('项目至少需要保留一名 owner。')
+    expect(diagnostic.nextStep).toBe('请先把另一名成员设为 owner，再降级或移除这名成员。')
+  })
 })

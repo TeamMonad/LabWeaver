@@ -31,6 +31,7 @@
             <div><dt>节点</dt><dd>{{ data.observation?.nodeName ?? '—' }}</dd></div>
             <div><dt>IP</dt><dd><code>{{ data.observation?.ipAddresses?.join(', ') || '—' }}</code></dd></div>
             <div v-if="data.observation?.message"><dt>观察</dt><dd>{{ data.observation.message }}</dd></div>
+            <div v-if="vmWaitingForQuota(data)" data-testid="vm-quota-reason"><dt>等待配额</dt><dd>{{ VM_QUOTA_HINT }}</dd></div>
             <div v-if="data.diagnosticCode"><dt>诊断码</dt><dd><code>{{ data.diagnosticCode }}</code></dd></div>
           </dl>
           <div class="ssh-hint" data-testid="vm-ssh-hint">
@@ -83,7 +84,7 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, sshHint, vmGpuLabel, vmSpecOf, vmStateLabel } from '@/utils/vms'
+import { canOperateVm, sshHint, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForQuota, VM_QUOTA_HINT } from '@/utils/vms'
 
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [

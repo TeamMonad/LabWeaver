@@ -11,6 +11,7 @@
           <h2 id="profiles-title">规格列表</h2>
           <button type="button" class="tonal-button small" @click="startCreate">新建规格</button>
         </div>
+        <p v-if="deletedNotice" class="saved" role="status" data-testid="profile-deleted">{{ deletedNotice }}</p>
         <AsyncStateView :state="profiles" empty-text="还没有规格。" @retry="load">
           <template #success="{ data }">
             <ul class="profile-list">
@@ -163,26 +164,53 @@
             <span>启用（停用后不能用此规格创建新会话，已有会话不受影响）</span>
           </label>
           <div class="form-actions">
-            <button type="submit" class="filled-button" :disabled="saving" data-testid="profile-save">{{ saving ? '保存中…' : '保存' }}</button>
+            <button type="submit" class="filled-button" :disabled="saving || deleting" data-testid="profile-save">{{ saving ? '保存中…' : '保存' }}</button>
             <button type="button" class="text-button" @click="editing = null">取消</button>
+            <button
+              v-if="editing"
+              type="button"
+              class="outlined-button danger-button"
+              :disabled="saving || deleting"
+              data-testid="profile-delete"
+              @click="confirmDelete = true"
+            >
+              {{ deleting ? '删除中…' : '删除规格' }}
+            </button>
           </div>
           <DiagnosticBanner v-if="saveDiagnostic" :diagnostic="saveDiagnostic" />
+          <div v-if="deleteFailure" class="delete-failure" data-testid="profile-delete-failure">
+            <DiagnosticBanner :diagnostic="deleteFailure.diagnostic" />
+            <ul v-if="deleteFailure.references.length" class="references" aria-label="仍在使用该规格的会话">
+              <li v-for="reference in deleteFailure.references" :key="`${reference.field}:${reference.message}`"><code>{{ referenceLabel(reference) }}</code></li>
+            </ul>
+          </div>
           <p v-if="saved" class="saved" role="status">已保存为 v{{ revision }}。</p>
         </form>
       </section>
     </div>
+
+    <ConfirmDialog
+      :open="confirmDelete"
+      :title="`删除规格 ${editing ?? ''}？`"
+      description="删除后不能再用此规格创建会话，规格名称也不能再次使用。已有会话保留快照；仍有活动会话时不能删除，页面会列出这些会话。"
+      confirm-text="删除"
+      severity="error"
+      @confirm="removeProfile"
+      @cancel="confirmDelete = false"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { createSandboxProfile, listEgressPolicySummaries, listImages, listNodeGroups, listSandboxProfiles, updateSandboxProfile } from '@labweaver/client-sdk'
+import { createSandboxProfile, deleteSandboxProfile, listEgressPolicySummaries, listImages, listNodeGroups, listSandboxProfiles, updateSandboxProfile } from '@labweaver/client-sdk'
 import type { EgressPolicySummary, Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
-import { adminFailure } from '@/utils/adminDiagnostics'
+import { adminFailure, referenceLabel, type AdminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { idempotencyKey, ifMatch } from '@/utils/format'
@@ -213,6 +241,12 @@ const egressPolicies = ref<EgressPolicySummary[]>([])
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
 /** Key of the save whose outcome is unknown, reused when the same profile is saved again. */
 let pendingSave: { key: string; body: string } | null = null
+const confirmDelete = ref(false)
+const deleting = ref(false)
+const deleteFailure = ref<AdminFailure | null>(null)
+const deletedNotice = ref('')
+/** Key of the delete whose outcome is unknown, reused when the same profile revision is deleted again. */
+let pendingDelete: { key: string; target: string } | null = null
 
 const selectedImage = computed(() => images.value.find((image) => image.imageId === form.value.imageId) ?? null)
 const exclusiveGroups = computed(() => gpuGroups(nodeGroups.value, 'exclusive', form.value.nodeGroup))
@@ -253,7 +287,10 @@ function reset() {
   errors.value = {}
   saved.value = false
   saveDiagnostic.value = null
+  deleteFailure.value = null
+  deletedNotice.value = ''
   pendingSave = null
+  pendingDelete = null
 }
 
 function startCreate() {
@@ -282,6 +319,7 @@ function showSaveFailure(error: unknown) {
 async function save() {
   saved.value = false
   saveDiagnostic.value = null
+  deleteFailure.value = null
   const validated = validateProfileForm(form.value, revision.value, selectedImage.value)
   if ('errors' in validated) {
     errors.value = validated.errors
@@ -311,6 +349,32 @@ async function save() {
     await load()
   } finally {
     saving.value = false
+  }
+}
+
+async function removeProfile() {
+  confirmDelete.value = false
+  const name = editing.value
+  if (!name) return
+  deleteFailure.value = null
+  const target = `${name}@${revision.value}`
+  const key = pendingDelete?.target === target ? pendingDelete.key : idempotencyKey()
+  pendingDelete = { key, target }
+  deleting.value = true
+  try {
+    const result = await deleteSandboxProfile({ path: { name }, headers: { 'Idempotency-Key': key, 'If-Match': ifMatch(revision.value) } })
+    if (result.error) {
+      const status = extractProblemDetails(result.error)?.status
+      if (typeof status === 'number' && status < 500) pendingDelete = null
+      deleteFailure.value = adminFailure(result.error, 'SANDBOX_PROFILE_DELETE_FAILED', '删除规格失败。')
+      return
+    }
+    reset()
+    editing.value = null
+    deletedNotice.value = `规格 ${name} 已删除；已有会话保留创建时的规格快照。`
+    await load()
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -450,6 +514,20 @@ void loadOptions()
 .form-actions {
   display: flex;
   gap: var(--space-2);
+}
+
+.form-actions .danger-button {
+  margin-left: auto;
+}
+
+.delete-failure {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.references {
+  padding-left: var(--space-5);
+  font: var(--md-sys-body-small);
 }
 
 .saved {

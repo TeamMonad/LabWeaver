@@ -8,10 +8,12 @@ const listSandboxProfiles = vi.hoisted(() => vi.fn())
 const rotateConsumer = vi.hoisted(() => vi.fn())
 const getPlatformOperation = vi.hoisted(() => vi.fn())
 const getConsumer = vi.hoisted(() => vi.fn())
+const listClusters = vi.hoisted(() => vi.fn())
+const updateConsumer = vi.hoisted(() => vi.fn())
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@labweaver/client-sdk')>()
-  return { ...actual, listConsumers, listSandboxProfiles, rotateConsumer, getPlatformOperation, getConsumer }
+  return { ...actual, listConsumers, listSandboxProfiles, rotateConsumer, getPlatformOperation, getConsumer, listClusters, updateConsumer }
 })
 
 vi.mock('@/composables/useProjects', () => ({
@@ -34,7 +36,7 @@ const consumer = {
 }
 
 afterEach(() => {
-  for (const mock of [listConsumers, listSandboxProfiles, rotateConsumer, getPlatformOperation, getConsumer]) mock.mockReset()
+  for (const mock of [listConsumers, listSandboxProfiles, rotateConsumer, getPlatformOperation, getConsumer, listClusters, updateConsumer]) mock.mockReset()
 })
 
 describe('consumerCredentialOf', () => {
@@ -72,6 +74,44 @@ describe('ClientAdminView rotation', () => {
     await card.findAll('button').find((button) => button.text().includes('关闭'))?.trigger('click')
     expect(wrapper.find('[data-testid="client-credential"]').exists()).toBe(false)
     expect(wrapper.html()).not.toContain('one-time-secret')
+    wrapper.unmount()
+  })
+})
+
+describe('ClientAdminView settings', () => {
+  const CLUSTER = '0198f3a4-0000-7000-8000-0000000000d1'
+
+  it('picks the default cluster from registered clusters, marks deleted profiles and explains cluster_not_found', async () => {
+    listConsumers.mockResolvedValue({ data: { items: [consumer], nextCursor: null }, error: undefined })
+    listSandboxProfiles.mockResolvedValue({ data: { items: [{ name: 'ubuntu-24.04' }], nextCursor: null }, error: undefined })
+    listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: 'v1-cp-63', accessBaseUrl: '', apiServer: '', kubeSystemUid: '', labels: {}, createdAt: '' }], nextCursor: null }, error: undefined })
+    updateConsumer.mockResolvedValue({
+      data: undefined,
+      error: { status: 422, retryable: false, diagnosticCode: 'cluster_not_found', detail: 'defaultClusterId is not a registered cluster' },
+    })
+
+    const wrapper = mount(ClientAdminView, { attachTo: document.body, global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(listClusters).toHaveBeenCalledWith({ query: { limit: 50 } })
+    // The consumer still allows a profile that is no longer in the catalog.
+    expect(wrapper.text()).toContain('python-data（已删除）')
+
+    await wrapper.findAll('button').find((button) => button.text() === '修改')?.trigger('click')
+    await flushPromises()
+    const profileLabels = wrapper.findAll('.checks .checkbox').map((label) => label.text())
+    expect(profileLabels).toEqual(['ubuntu-24.04', 'python-data（已删除）'])
+    // The stored cluster is not registered: it stays visible as such instead of a blank select.
+    const clusterSelect = wrapper.get<HTMLSelectElement>('[data-testid="client-cluster"]')
+    expect(clusterSelect.findAll('option').map((option) => option.text())).toEqual(['选择集群', 'v1-cp-63（0198f3a4-000…）', 'c1（未登记）'])
+
+    await clusterSelect.setValue(CLUSTER)
+    await flushPromises()
+    expect(clusterSelect.findAll('option').map((option) => option.text())).toEqual(['选择集群', 'v1-cp-63（0198f3a4-000…）'])
+    await wrapper.get('[data-testid="client-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(updateConsumer).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ defaultClusterId: CLUSTER }) }))
+    expect(wrapper.text()).toContain('所选集群未在平台登记。')
     wrapper.unmount()
   })
 })

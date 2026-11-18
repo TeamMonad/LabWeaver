@@ -6,7 +6,7 @@ import type { NodeGroup, Resource } from '@labweaver/client-sdk'
 import VmListView from '@/views/resources/VmListView.vue'
 import VmDetailView from '@/views/resources/VmDetailView.vue'
 import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
-import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, type VmForm } from '@/utils/vms'
+import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmStateLabel, type VmForm } from '@/utils/vms'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -65,6 +65,8 @@ const vm: Resource = {
   spec: { imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', gpu: { mode: 'vm_passthrough', count: 1 } },
   observation: { phase: 'Running', nodeName: 'dase-97', ipAddresses: ['10.0.1.5'] },
 }
+const QUOTA_MESSAGE = 'exceeded quota: project, requested: requests.memory=4Gi, used: requests.memory=6Gi, limited: requests.memory=8Gi'
+const waitingVm: Resource = { ...vm, status: 'creating', observation: { phase: 'Pending', reason: 'quota_exceeded', message: QUOTA_MESSAGE } }
 const groups: NodeGroup[] = [
   { name: 'general', nodes: ['dase-158'], gpu: [] },
   { name: 'gpu-v100', nodes: ['dase-97'], gpu: [{ model: 'Tesla V100', mode: 'vm_passthrough', allocatable: 1 }] },
@@ -111,6 +113,12 @@ describe('vm helpers', () => {
     expect(passthroughGroups(groups, '')).toEqual(['gpu-v100'])
     expect(passthroughGroups(groups, 'general')).toEqual([])
   })
+
+  it('labels a creating VM held by the project quota as waiting for quota', () => {
+    expect(vmStateLabel(waitingVm)).toBe('等待配额')
+    expect(vmStateLabel({ ...waitingVm, observation: { phase: 'Pending' } })).toBe('创建中')
+    expect(vmStateLabel(vm)).toBe('运行中')
+  })
 })
 
 describe('VmListView', () => {
@@ -131,6 +139,18 @@ describe('VmListView', () => {
     await flushPromises()
     expect(withoutGpu.find('[data-testid="vm-gpu-row"]').exists()).toBe(false)
     withoutGpu.unmount()
+  })
+
+  it('shows why a VM waits for quota and what to do', async () => {
+    mockOptions()
+    sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [waitingVm] : [], nextCursor: null }, error: undefined }))
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.text()).toContain('等待配额')
+    const reason = wrapper.get('[data-testid="vm-quota-reason"]').text()
+    expect(reason).toContain(QUOTA_MESSAGE)
+    expect(reason).toContain('项目配额不足：停止或删除其他资源，或请管理员调整项目配额。')
+    wrapper.unmount()
   })
 
   it('offers only ready subnets as extra interfaces, never links', async () => {
@@ -211,6 +231,19 @@ describe('VmDetailView', () => {
     expect(sdk.createResourceConsole).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) }, body: { kind: 'vnc' } })
     expect(sdk.connectConsole).toHaveBeenCalledWith({ path: { consoleId: 'c-1' }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(wrapper.findComponent(NoVncConsole).props('target')).toEqual({ connectUrl: '/connect/consoles/c-1' })
+    wrapper.unmount()
+  })
+
+  it('explains a quota wait and shows no CPU or memory metrics', async () => {
+    routeState.params = { resourceId: VM_ID }
+    sdk.getResource.mockResolvedValue({ data: waitingVm, error: undefined })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="vm-state"]').text()).toContain('等待配额')
+    expect(wrapper.text()).toContain(QUOTA_MESSAGE)
+    expect(wrapper.get('[data-testid="vm-quota-reason"]').text()).toContain('请管理员调整项目配额')
+    expect(wrapper.text()).not.toMatch(/CPU 使用|内存使用|不可用/)
     wrapper.unmount()
   })
 

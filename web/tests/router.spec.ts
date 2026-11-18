@@ -19,18 +19,22 @@ vi.mock('@/config', () => ({
   APP_TITLE: 'LabWeaver',
 }))
 
+const auth = vi.hoisted(() => ({ login: vi.fn(), loadUser: vi.fn() }))
+
 vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({
     user: { value: null },
     isLoading: { value: false },
     error: { value: null },
     isAuthenticated: { value: false },
-    login: vi.fn(),
+    login: auth.login,
     logout: vi.fn(),
     handleCallback: vi.fn(),
-    loadUser: vi.fn(),
+    loadUser: auth.loadUser,
   }),
 }))
+
+vi.mock('@/config/runtime', () => ({ runtimeConfig: { value: { kind: 'ready', features: 'sandbox' } } }))
 
 describe('router', () => {
   beforeEach(async () => {
@@ -75,5 +79,19 @@ describe('router', () => {
     for (const path of ['/supervisor/sandboxes', '/supervisor/sandbox-profiles', '/supervisor/projects', '/supervisor/clients', '/supervisor/nodes', '/supervisor/images', '/supervisor/network', '/supervisor/usage', '/supervisor/vms', '/supervisor/queues']) {
       expect(router.resolve(path).meta.requiresPlatformAdmin).toBe(true)
     }
+  })
+
+  it('sends a visitor whose session ended to the BFF login and remembers the protected page', async () => {
+    auth.login.mockReset()
+    sessionStorage.clear()
+    const path = '/sandboxes/0198f3a4-0000-7000-8000-000000000001?projectId=p1'
+
+    await router.push(path)
+
+    expect(auth.loadUser).toHaveBeenCalled()
+    expect(auth.login).toHaveBeenCalledOnce()
+    // `useAuth().login()` sends this remembered page as `return_to` (see useAuth.bff.spec).
+    expect(sessionStorage.getItem('auth-return-to')).toBe(path)
+    expect(router.currentRoute.value.name).toBe('home')
   })
 })

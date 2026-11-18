@@ -147,7 +147,7 @@
             <template #phase="{ row }">
               <GcpStatusPill :state="row.status" :label="taskPhaseLabel(row.observation?.phase)" size="sm" />
             </template>
-            <template #reason="{ row }">{{ row.observation?.reason || '—' }}</template>
+            <template #reason="{ row }">{{ (row.observation?.phase === 'queued' && row.observation.reason) || '—' }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">

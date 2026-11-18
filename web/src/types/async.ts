@@ -39,6 +39,8 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '登录账号已变化，这次操作属于之前的账号，没有执行或结果已丢弃。'
     case 'LW_SDK_IDENTITY_UNCONFIRMED':
       return '暂时无法确认当前登录账号，这次操作没有执行。'
+    case 'last_owner_required':
+      return '项目至少需要保留一名 owner。'
     default:
       return message
   }
@@ -52,6 +54,8 @@ function codeNextStep(code: string): string | undefined {
       return '平台会重新确认当前登录账号。请核对页面上的账号和内容，再手动重新提交；平台不会自动重试。'
     case 'LW_SDK_IDENTITY_UNCONFIRMED':
       return '请刷新页面或重新登录，确认账号后核对页面内容，再手动重新提交；平台不会自动重试，未确认的提交仍会保留。'
+    case 'last_owner_required':
+      return '请先把另一名成员设为 owner，再降级或移除这名成员。'
     default:
       return undefined
   }

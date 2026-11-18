@@ -21,8 +21,12 @@
             </AppSelect>
           </label>
           <label class="field">
-            <span class="field-label">默认集群 ID</span>
-            <input v-model.trim="form.defaultClusterId" class="text-input mono" data-testid="client-cluster" />
+            <span class="field-label">默认集群</span>
+            <AppSelect v-model="form.defaultClusterId" aria-label="默认集群" data-testid="client-cluster">
+              <option value="" disabled>选择集群</option>
+              <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}（{{ shortId(cluster.id) }}）</option>
+              <option v-if="unregisteredCluster" :value="form.defaultClusterId">{{ shortId(form.defaultClusterId) }}（未登记）</option>
+            </AppSelect>
           </label>
           <label class="field">
             <span class="field-label">最多同时运行的会话数</span>
@@ -36,11 +40,11 @@
         <fieldset class="field">
           <legend class="field-label">允许的规格</legend>
           <div class="checks">
-            <label v-for="profile in profileNames" :key="profile" class="checkbox">
+            <label v-for="profile in profileChoices" :key="profile" class="checkbox">
               <input v-model="form.allowedProfiles" type="checkbox" :value="profile" />
-              <span>{{ profile }}</span>
+              <span>{{ profileLabel(profile) }}</span>
             </label>
-            <span v-if="profileNames.length === 0" class="hint">没有可选规格。</span>
+            <span v-if="profileChoices.length === 0" class="hint">没有可选规格。</span>
           </div>
         </fieldset>
         <label class="checkbox">
@@ -101,7 +105,7 @@
               <GcpStatusPill :state="row.enabled ? 'active' : 'disabled'" :label="row.enabled ? '启用' : '停用'" size="sm" />
             </template>
             <template #billingProjectId="{ row }">{{ projectName(row.billingProjectId) }}</template>
-            <template #allowedProfiles="{ row }">{{ row.allowedProfiles.join(', ') }}</template>
+            <template #allowedProfiles="{ row }">{{ row.allowedProfiles.map(profileLabel).join(', ') }}</template>
             <template #maxActiveSandboxes="{ row }">{{ row.maxActiveSandboxes ?? '—' }}</template>
             <template #actions="{ row }">
               <OperationTracker
@@ -141,8 +145,8 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
-import { createConsumer, disableConsumer, getConsumer, listConsumers, listSandboxProfiles, rotateConsumer, updateConsumer } from '@labweaver/client-sdk'
-import type { Consumer, ConsumerSettings } from '@labweaver/client-sdk'
+import { createConsumer, disableConsumer, getConsumer, listClusters, listConsumers, listSandboxProfiles, rotateConsumer, updateConsumer } from '@labweaver/client-sdk'
+import type { Cluster, Consumer, ConsumerSettings } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CopyButton from '@/components/common/CopyButton.vue'
@@ -153,6 +157,7 @@ import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { useProjects } from '@/composables/useProjects'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { consumerCredentialOf } from '@/utils/consumerCredential'
@@ -176,7 +181,9 @@ function emptyForm(): ClientForm {
 const projects = useProjects()
 const clients = ref<AsyncState<Consumer[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
-const profileNames = ref<string[]>([])
+/** Names of the profiles in the catalog; null until the catalog was read, so nothing is marked deleted by a failed read. */
+const profileNames = ref<string[] | null>(null)
+const clusters = ref<Cluster[]>([])
 const form = ref<ClientForm>(emptyForm())
 const editing = shallowRef<Consumer | null>(null)
 const formError = ref('')
@@ -205,6 +212,19 @@ const projectOptions = computed(() => (projects.projects.kind === 'success' ? pr
 function projectName(id: string) {
   return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
 }
+
+/** Catalog profiles plus any the form still allows that were deleted since, so they can be unticked. */
+const profileChoices = computed(() => {
+  const names = profileNames.value ?? []
+  return [...names, ...form.value.allowedProfiles.filter((name) => !names.includes(name))]
+})
+
+function profileLabel(name: string): string {
+  return profileNames.value && !profileNames.value.includes(name) ? `${name}（已删除）` : name
+}
+
+/** A consumer may point at a cluster that is no longer registered; keep it visible instead of blanking the select. */
+const unregisteredCluster = computed(() => Boolean(form.value.defaultClusterId) && !clusters.value.some((cluster) => cluster.id === form.value.defaultClusterId))
 
 async function load() {
   seen = new Set<string>()
@@ -240,6 +260,15 @@ async function loadProfiles() {
   }
 }
 
+async function loadClusters() {
+  try {
+    const page = await collectCursorPages((cursor) => listClusters({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }))
+    clusters.value = page.items
+  } catch (error) {
+    submitDiagnostic.value = diagnosticFromError(error, 'CLUSTERS_LIST_FAILED', '加载集群失败，无法选择默认集群。')
+  }
+}
+
 function startCreate() {
   editing.value = null
   form.value = emptyForm()
@@ -271,7 +300,7 @@ function settingsFromForm(): ConsumerSettings | null {
   const max = Number(value.maxActiveSandboxes)
   if (!editing.value && !/^[A-Za-z0-9._-]{1,128}$/.test(value.clientId)) formError.value = '客户端 ID 只能包含字母、数字、点、下划线和连字符，最长 128 个字符。'
   else if (!value.billingProjectId) formError.value = '请选择计费项目。'
-  else if (!UUID.test(value.defaultClusterId)) formError.value = '默认集群 ID 必须是 UUIDv7。'
+  else if (!UUID.test(value.defaultClusterId)) formError.value = '请选择默认集群。'
   else if (!Number.isInteger(max) || max <= 0) formError.value = '最多同时运行的会话数必须是正整数。'
   else if (tenants.length === 0) formError.value = '至少填写一个允许的租户。'
   else if (value.allowedProfiles.length === 0) formError.value = '至少选择一个允许的规格。'
@@ -303,7 +332,7 @@ async function submit() {
       ? await updateConsumer({ path: { id: current.consumerId }, headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(current.revision) }, body: settings })
       : await createConsumer({ headers: { 'Idempotency-Key': idempotencyKey() }, body: { ...settings, clientId: form.value.clientId } })
     if (result.error) {
-      submitDiagnostic.value = diagnosticFromError(result.error, 'CLIENT_SAVE_FAILED', '保存应用接入失败；表单内容已保留。')
+      submitDiagnostic.value = adminFailure(result.error, 'CLIENT_SAVE_FAILED', '保存应用接入失败；表单内容已保留。').diagnostic
       return
     }
     if (current) track(current.consumerId, current.clientId, result.data.statusUrl, '修改')
@@ -358,6 +387,7 @@ async function onOperationDone(consumer: Consumer, snapshot: StatusSnapshot) {
 
 void load()
 void loadProfiles()
+void loadClusters()
 </script>
 
 <style scoped>

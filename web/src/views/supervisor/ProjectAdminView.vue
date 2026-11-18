@@ -5,12 +5,24 @@
       <p>项目角色：owner 管理成员与项目设置；editor 可以创建、修改、执行和发布产物；viewer 只能查看和下载有权访问的文件。成员变更在成员的下一次请求时生效。</p>
     </header>
 
+    <div v-if="projects.outcome" class="outcome" data-testid="project-outcome">
+      <DiagnosticBanner
+        :diagnostic="projects.outcome.diagnostic"
+        :severity="projects.outcome.kind === 'success' ? 'info' : 'error'"
+      />
+      <ul v-if="projects.outcome.references?.length" class="references" data-testid="project-references">
+        <li v-for="reference in projects.outcome.references" :key="`${reference.service}:${reference.objectId}`">
+          {{ reference.service }} · {{ reference.kind }} · <code>{{ reference.objectId }}</code>
+        </li>
+      </ul>
+    </div>
+
     <div class="layout">
       <section class="md-card list-card" aria-labelledby="admin-projects-title">
         <h2 id="admin-projects-title">项目</h2>
         <form class="create-form" @submit.prevent="createProject">
-          <input v-model.trim="newProject.name" class="text-input" placeholder="项目名称" aria-label="项目名称" data-testid="project-new-name" />
-          <input v-model.trim="newProject.description" class="text-input" placeholder="说明（可选）" aria-label="项目说明" />
+          <input v-model.trim="newProject.name" class="text-input" maxlength="120" placeholder="项目名称" aria-label="项目名称" data-testid="project-new-name" />
+          <input v-model.trim="newProject.description" class="text-input" maxlength="2000" placeholder="说明（可选）" aria-label="项目说明" />
           <button type="submit" class="filled-button small" :disabled="!newProject.name || Boolean(projects.acting)">创建项目</button>
         </form>
         <AsyncStateView :state="projects.projects" empty-text="还没有项目。" @retry="projects.load()">
@@ -34,28 +46,17 @@
         <form class="edit-form" @submit.prevent="saveProject">
           <label class="field">
             <span class="field-label">名称</span>
-            <input v-model.trim="edit.name" class="text-input" />
+            <input v-model.trim="edit.name" class="text-input" maxlength="120" />
           </label>
           <label class="field">
             <span class="field-label">说明</span>
-            <input v-model.trim="edit.description" class="text-input" />
+            <input v-model.trim="edit.description" class="text-input" maxlength="2000" />
           </label>
           <div class="actions">
             <button type="submit" class="tonal-button small" :disabled="!edit.name || Boolean(projects.acting)">保存</button>
             <button type="button" class="outlined-button small danger-button" :disabled="Boolean(projects.acting)" @click="confirmDelete = true">删除项目</button>
           </div>
         </form>
-        <div v-if="projects.outcome" class="outcome">
-          <DiagnosticBanner
-            :diagnostic="projects.outcome.diagnostic"
-            :severity="projects.outcome.kind === 'success' ? 'info' : 'error'"
-          />
-          <ul v-if="projects.outcome.references?.length" class="references" data-testid="project-references">
-            <li v-for="reference in projects.outcome.references" :key="`${reference.service}:${reference.objectId}`">
-              {{ reference.service }} · {{ reference.kind }} · <code>{{ reference.objectId }}</code>
-            </li>
-          </ul>
-        </div>
 
         <div class="tabs" role="tablist" aria-label="项目设置">
           <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'members' }" :aria-selected="detailTab === 'members'" @click="detailTab = 'members'">成员</button>

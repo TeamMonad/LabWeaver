@@ -5,6 +5,7 @@
       <p>{{ message }}</p>
       <div class="error-actions">
         <button v-if="canLogin" type="button" class="primary-button" @click="login">登录</button>
+        <button v-else-if="auth.isAuthenticated.value" type="button" class="primary-button" data-testid="auth-error-back" @click="goBack">返回上一页</button>
         <RouterLink to="/" class="secondary-button">返回首页</RouterLink>
       </div>
     </section>
@@ -13,7 +14,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { OIDC_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
 
@@ -22,8 +23,10 @@ const props = defineProps<{
 }>()
 
 const auth = useAuth()
+const router = useRouter()
 
-const canLogin = computed(() => OIDC_ENABLED)
+// A signed-in actor refused a page (role_denied) needs a way back, not another sign-in.
+const canLogin = computed(() => OIDC_ENABLED && !auth.isAuthenticated.value)
 
 const title = computed(() => {
   switch (props.reason) {
@@ -57,6 +60,12 @@ const message = computed(() => {
 
 async function login() {
   await auth.login()
+}
+
+/** Back to the page the user came from; the home page when this one was opened directly. */
+function goBack() {
+  if (window.history.state?.back) router.back()
+  else void router.push('/')
 }
 </script>
 
