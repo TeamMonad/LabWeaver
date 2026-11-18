@@ -646,3 +646,29 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
     })
     .await
 }
+
+/// Submitting an execution is user activity: it restarts the idle window at request time,
+/// not only once Resource dispatches the run.
+#[tokio::test]
+async fn execution_request_restarts_the_idle_window() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let project = project(&pool).await?;
+        let store = store(&pool);
+        let created = create(&store, &actor, project, Uuid::now_v7(), "create", "idle", &profile()).await?;
+        let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
+        sqlx::query("UPDATE sandbox.sessions SET last_activity_at=last_activity_at-interval '20 minutes',idle_expires_at=idle_expires_at-interval '20 minutes' WHERE id=$1").bind(id).execute(&pool).await?;
+        let before = store.get(id).await?;
+        let command = json!({"argv":["true"],"cwd":"/workspace","timeoutSeconds":60});
+        store.mutate(&actor, id, "execute", "executeSandbox", &command).await?;
+        let after = store.get(id).await?;
+        assert!(after.last_activity_at.get() > before.last_activity_at.get() + time::Duration::minutes(19));
+        assert_eq!(
+            after.idle_expires_at.get() - after.last_activity_at.get(),
+            time::Duration::seconds(i64::from(after.idle_timeout_seconds))
+        );
+        Ok(())
+    })
+    .await
+}

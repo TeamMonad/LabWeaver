@@ -76,6 +76,7 @@ impl Store {
             "deleteSandbox" => delete_session(&mut tx, &sandbox, operation).await?,
             "renewSandbox" => renew_session(&mut tx, &sandbox, body).await?,
             "executeSandbox" => {
+                crate::store::touch(&mut *tx, id).await?;
                 enqueue_execution(&mut tx, actor, &sandbox, operation, body).await?
             }
             _ => return Err(Error::invalid("Unknown action")),
