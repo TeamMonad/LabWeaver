@@ -77,13 +77,14 @@ elif action in ('runtime', 'verify-runtime'):
     if effective.get('version') != 4:
         raise SystemExit('expected existing containerd v2 config version 4; do not replace CRI')
     plugin = effective['plugins']['io.containerd.cri.v1.runtime']['containerd']
-    if plugin['default_runtime_name'] in ('labweaver-sandbox', 'labweaver-user', 'labweaver-privileged'):
+    if plugin['default_runtime_name'] in ('labweaver-task', 'labweaver-sandbox', 'labweaver-user', 'labweaver-privileged'):
         raise SystemExit('LabWeaver handlers must not become the default host runtime')
     if action == 'verify-runtime':
         runtimes = plugin['runtimes']
-        sandbox = runtimes['labweaver-sandbox']
-        if sandbox['runtime_type'] != 'io.containerd.runsc.v1' or sandbox.get('options', {}).get('TypeUrl') != 'io.containerd.runsc.v1.options' or sandbox.get('options', {}).get('ConfigPath') != runsc_config:
-            raise SystemExit('labweaver-sandbox handler mismatch')
+        for name in ('labweaver-task', 'labweaver-sandbox'):
+            handler = runtimes[name]
+            if handler['runtime_type'] != 'io.containerd.runsc.v1' or handler.get('options', {}).get('TypeUrl') != 'io.containerd.runsc.v1.options' or handler.get('options', {}).get('ConfigPath') != runsc_config:
+                raise SystemExit(name + ' handler mismatch')
         for name, privileged in (('labweaver-user', False), ('labweaver-privileged', True)):
             handler = runtimes[name]
             if handler['runtime_type'] != 'io.containerd.runc.v2' or handler.get('options', {}).get('SystemdCgroup') is not True or handler.get('privileged_without_host_devices') is not privileged:
@@ -112,8 +113,9 @@ elif action in ('runtime', 'verify-runtime'):
         changed |= write(config_file, text, 0o644)
     runc = "runtime_type = 'io.containerd.runc.v2'\nsandboxer = 'podsandbox'\n"
     prefix = "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."
-    override = (prefix + "labweaver-sandbox]\nruntime_type = 'io.containerd.runsc.v1'\nsandboxer = 'podsandbox'\n"
-                + prefix + "labweaver-sandbox.options]\nTypeUrl = 'io.containerd.runsc.v1.options'\nConfigPath = '" + runsc_config + "'\n"
+    runsc = lambda name: (prefix + name + "]\nruntime_type = 'io.containerd.runsc.v1'\nsandboxer = 'podsandbox'\n"
+                          + prefix + name + ".options]\nTypeUrl = 'io.containerd.runsc.v1.options'\nConfigPath = '" + runsc_config + "'\n")
+    override = (runsc('labweaver-task') + runsc('labweaver-sandbox')
                 + prefix + "labweaver-user]\n" + runc + "privileged_without_host_devices = false\n"
                 + prefix + "labweaver-user.options]\nSystemdCgroup = true\n"
                 + prefix + "labweaver-privileged]\n" + runc + "privileged_without_host_devices = true\n"
