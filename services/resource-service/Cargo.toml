@@ -64,6 +64,10 @@ name = "network_clusters"
 path = "tests/network_clusters.rs"
 
 [[test]]
+name = "egress_references"
+path = "tests/egress_references.rs"
+
+[[test]]
 name = "cluster_network"
 path = "tests/cluster_network.rs"
 

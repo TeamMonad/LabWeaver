@@ -499,6 +499,80 @@ async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult
     .await
 }
 
+/// Soft delete: refused while a session that is not deleted snapshots the profile, then the
+/// name leaves reads, revisions and new sessions but stays reserved and is never re-seeded.
+#[tokio::test]
+async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let profiles = Profiles { pool: pool.clone() };
+        let profile = profile();
+        let body = serde_json::to_value(&profile)?;
+        let accept = async |_: &SandboxProfile| Ok(());
+        profiles
+            .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "create",
+                None, None, &body, accept)
+            .await?;
+        let delete = |key: &'static str, revision: u64| {
+            profiles.delete(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, key,
+                "ubuntu-24.04", revision)
+        };
+        let project = project(&pool).await?;
+        let store = store(&pool);
+        let created = create(&store, &actor, project, Uuid::now_v7(), "session", "live", &profile).await?;
+        let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
+
+        let busy = delete("busy", 1).await.err().ok_or("expected profile_in_use")?;
+        assert_eq!((busy.status, busy.code), (http::StatusCode::CONFLICT, "profile_in_use"));
+        assert_eq!(
+            busy.violations.iter().map(|v| (v.field.clone(), v.message.clone())).collect::<Vec<_>>(),
+            vec![("sandboxId".to_owned(), id.to_string())]
+        );
+        // A deleting (not yet deleted) session still blocks.
+        store.mutate(&actor, id, "session-delete", "deleteSandbox", &Value::Null).await?;
+        let deleting = delete("deleting", 1).await.err().ok_or("expected profile_in_use")?;
+        assert_eq!(deleting.code, "profile_in_use");
+        sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
+        let stale = delete("stale", 2).await.err().ok_or("expected revision conflict")?;
+        assert_eq!((stale.status, stale.code), (http::StatusCode::CONFLICT, "conflict"));
+
+        let deleted = delete("delete", 1).await?;
+        assert_eq!(deleted.status, 204);
+        assert_eq!(delete("delete", 1).await?.status, 204, "same key replays the receipt");
+        let (status, enabled): (bool, bool) = sqlx::query_as("SELECT deleted_at IS NOT NULL,enabled FROM sandbox.profiles WHERE name='ubuntu-24.04'").fetch_one(&pool).await?;
+        assert_eq!((status, enabled), (true, false));
+        assert_eq!(delete("again", 1).await.err().ok_or("expected 404")?.status, http::StatusCode::NOT_FOUND);
+        assert_eq!(profiles.get("ubuntu-24.04").await.err().ok_or("expected 404")?.status, http::StatusCode::NOT_FOUND);
+        assert!(profiles.list(&contracts::platform::ListQuery::default()).await?.items.is_empty());
+        let patch = profiles
+            .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "patch",
+                Some("ubuntu-24.04"), Some(1), &body, accept)
+            .await.err().ok_or("expected 404")?;
+        assert_eq!(patch.status, http::StatusCode::NOT_FOUND);
+        let recreate = profiles
+            .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "recreate",
+                None, None, &body, accept)
+            .await.err().ok_or("expected conflict")?;
+        assert_eq!((recreate.status, recreate.code, recreate.detail.as_str()),
+            (http::StatusCode::CONFLICT, "conflict", "Profile name was used by a deleted profile"));
+        let session = create(&store, &actor, project, Uuid::now_v7(), "after", "after", &profile).await.err().ok_or("expected 404")?;
+        assert!(session.to_string().starts_with("not_found"));
+        // Builtin seeding counts the tombstone as existing.
+        let builtin: BuiltinProfile = serde_json::from_value(json!({
+            "name":"ubuntu-24.04","builtinImage":"ubuntu-24.04","cpu":"1","memory":"2Gi","diskGiB":5,
+            "sudo":true,"dockerMode":"none","egressPolicy":"public-web","maxTimeoutSeconds":3600,
+            "idleDefaultSeconds":1800,"idleMaxSeconds":7200,"lifetimeDefaultSeconds":14400,
+            "lifetimeMaxSeconds":86400,"maxActivePerSubject":2
+        }))?;
+        assert!(sandbox_service::profiles::pending(std::slice::from_ref(&builtin), &profiles.names().await?).is_empty());
+        assert!(!profiles.seed(&builtin.profile(Uuid::now_v7())).await?);
+        assert!(profiles.get("ubuntu-24.04").await.is_err());
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestResult {
     support::run(|pool| async move {
