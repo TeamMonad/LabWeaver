@@ -172,27 +172,88 @@ async fn authorize(
         .join(&format!("internal/v1/{}/{id}/authorize", kind.segment()))
         .map_err(|_| Error::invalid())?;
     let headers = proxy::upstream_headers(app, caller, route, context.clone()).await?;
-    let response = tokio::time::timeout(
+    let response = match tokio::time::timeout(
         Duration::from_secs(5),
         app.http.post(target).headers(headers).send(),
     )
     .await
-    .map_err(|_| Error::unavailable())?
-    .map_err(|_| Error::unavailable())?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        Err(Error(
-            response.status(),
-            if response.status() == StatusCode::FORBIDDEN {
-                "forbidden"
-            } else if response.status() == StatusCode::NOT_FOUND {
-                "not_found"
-            } else {
-                "unauthenticated"
-            },
-        ))
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => {
+            log_upstream_failure(kind, id, "authorize", "transport", None, None);
+            return Err(Error::unavailable());
+        }
+        Err(_) => {
+            log_upstream_failure(kind, id, "authorize", "timeout", None, None);
+            return Err(Error::unavailable());
+        }
+    };
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
     }
+    let body = tokio::time::timeout(Duration::from_secs(1), response.bytes())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    log_upstream_failure(
+        kind,
+        id,
+        "authorize",
+        "status",
+        Some(status),
+        body.as_deref(),
+    );
+    Err(Error(
+        status,
+        if status == StatusCode::FORBIDDEN {
+            "forbidden"
+        } else if status == StatusCode::NOT_FOUND {
+            "not_found"
+        } else {
+            "unauthenticated"
+        },
+    ))
+}
+
+/// Every failed Resource call on a relay is logged before it is folded into a
+/// generic status or close code, so a 503 or 1011 is never silent. Resource's
+/// problem `diagnosticCode`/`detail` are user-facing text; credentials never are logged.
+fn log_upstream_failure(
+    kind: Kind,
+    id: Uuid,
+    step: &'static str,
+    class: &'static str,
+    status: Option<StatusCode>,
+    body: Option<&[u8]>,
+) {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Problem {
+        diagnostic_code: Option<String>,
+        detail: Option<String>,
+    }
+    let problem: Problem = body
+        .and_then(|body| serde_json::from_slice(body).ok())
+        .unwrap_or_default();
+    let clean = |value: Option<String>| {
+        value.map(|v| {
+            v.chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect::<String>()
+        })
+    };
+    tracing::warn!(
+        event = "gateway.relay.upstream_failed",
+        kind = kind.name(),
+        endpoint_id = %id,
+        step,
+        class,
+        status = status.map(|s| s.as_u16()),
+        upstream_diagnostic_code = clean(problem.diagnostic_code).as_deref(),
+        upstream_detail = clean(problem.detail).as_deref(),
+    );
 }
 
 /// Issues the one-use, 30 second browser handoff cookie for a terminal or console.
@@ -321,13 +382,30 @@ pub async fn open_upstream(
     {
         Ok(Ok((stream, _))) => Ok(stream),
         // Pre-upgrade denials stay ordinary HTTP statuses for the client.
-        Ok(Err(UpstreamError::Http(response))) => Err(match response.status() {
-            StatusCode::UNAUTHORIZED => Error::unauthenticated(),
-            StatusCode::FORBIDDEN => Error(StatusCode::FORBIDDEN, "forbidden"),
-            status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => Error(status, "not_found"),
-            _ => Error::unavailable(),
-        }),
-        Ok(Err(_)) | Err(_) => Err(Error::unavailable()),
+        Ok(Err(UpstreamError::Http(response))) => {
+            log_upstream_failure(
+                kind,
+                id,
+                "stream",
+                "status",
+                Some(response.status()),
+                response.body().as_deref(),
+            );
+            Err(match response.status() {
+                StatusCode::UNAUTHORIZED => Error::unauthenticated(),
+                StatusCode::FORBIDDEN => Error(StatusCode::FORBIDDEN, "forbidden"),
+                status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => Error(status, "not_found"),
+                _ => Error::unavailable(),
+            })
+        }
+        Ok(Err(_)) => {
+            log_upstream_failure(kind, id, "stream", "transport", None, None);
+            Err(Error::unavailable())
+        }
+        Err(_) => {
+            log_upstream_failure(kind, id, "stream", "timeout", None, None);
+            Err(Error::unavailable())
+        }
     }
 }
 
@@ -399,15 +477,27 @@ async fn bridge(
                 let outgoing=match message {
                     Some(Ok(UpstreamMessage::Binary(bytes)))=>Message::Binary(bytes),
                     Some(Ok(UpstreamMessage::Text(text))) if kind==Kind::Terminal=>Message::Text(text.as_str().into()),
-                    Some(Ok(UpstreamMessage::Text(_))|Err(_))=>{close=Some(CLOSE_UPSTREAM);break;}
+                    Some(Ok(UpstreamMessage::Text(_))|Err(_))=>{
+                        log_upstream_failure(kind, id, "relay", "protocol", None, None);
+                        close=Some(CLOSE_UPSTREAM);break;
+                    }
                     Some(Ok(UpstreamMessage::Ping(bytes)))=>{if !send(&mut resource_sink,UpstreamMessage::Pong(bytes)).await {break;} continue;}
                     Some(Ok(UpstreamMessage::Pong(_)|UpstreamMessage::Frame(_)))=>continue,
                     Some(Ok(UpstreamMessage::Close(frame)))=> {
-                        close=Some(upstream_close(kind, frame.map(|frame| u16::from(frame.code))));
+                        let code = upstream_close(kind, frame.map(|frame| u16::from(frame.code)));
+                        if code == CLOSE_UPSTREAM {
+                            log_upstream_failure(kind, id, "relay", "upstream_close", None, None);
+                        }
+                        close=Some(code);
                         break;
                     }
                     // A tunnel transport ending without a close frame is not a deletion fact.
-                    None=>{close=Some(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE});break;}
+                    None=>{
+                        if kind==Kind::Tunnel {
+                            log_upstream_failure(kind, id, "relay", "transport_ended", None, None);
+                        }
+                        close=Some(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE});break;
+                    }
                 };
                 if !send(&mut client_sink,outgoing).await {break;}
             }
@@ -443,4 +533,83 @@ where
     tokio::time::timeout(Duration::from_secs(1), sink.send(message))
         .await
         .is_ok_and(|result| result.is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, StatusCode, Uuid, log_upstream_failure};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn upstream_failure_log_carries_resource_problem_without_control_characters()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let logs = Logs::default();
+        let id = Uuid::now_v7();
+        tracing::subscriber::with_default(
+            tracing_subscriber::fmt()
+                .json()
+                .with_writer(logs.clone())
+                .finish(),
+            || {
+                log_upstream_failure(
+                    Kind::Terminal,
+                    id,
+                    "stream",
+                    "status",
+                    Some(StatusCode::SERVICE_UNAVAILABLE),
+                    Some(
+                        br#"{"diagnosticCode":"cluster_unavailable","detail":"Runtime returned unexpected\nterminal attach command"}"#,
+                    ),
+                );
+                log_upstream_failure(Kind::Tunnel, id, "stream", "timeout", None, None);
+            },
+        );
+        let text = String::from_utf8(
+            logs.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )?;
+        let lines = text
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(lines.len(), 2);
+        let fields = &lines[0]["fields"];
+        assert_eq!(fields["event"], "gateway.relay.upstream_failed");
+        assert_eq!(fields["kind"], "terminal");
+        assert_eq!(fields["endpoint_id"], id.to_string());
+        assert_eq!(fields["step"], "stream");
+        assert_eq!(fields["status"], 503);
+        assert_eq!(fields["upstream_diagnostic_code"], "cluster_unavailable");
+        assert_eq!(
+            fields["upstream_detail"],
+            "Runtime returned unexpectedterminal attach command"
+        );
+        let timeout = &lines[1]["fields"];
+        assert_eq!(timeout["class"], "timeout");
+        assert!(timeout.get("status").is_none());
+        Ok(())
+    }
 }
