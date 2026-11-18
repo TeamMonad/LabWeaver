@@ -1,15 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { ref } from 'vue'
+import type * as VueRouter from 'vue-router'
 import AuthErrorView from '@/views/AuthErrorView.vue'
 
 const loginMock = vi.fn()
+const signedIn = vi.hoisted(() => ({ value: false }))
+const router = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn() }))
 
 vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({
     login: loginMock,
+    isAuthenticated: ref(signedIn.value),
   }),
 }))
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof VueRouter>()
+  return { ...actual, useRouter: () => router }
+})
 
 vi.mock('@/config', () => ({
   OIDC_ENABLED: true,
@@ -36,6 +46,8 @@ function createWrapper(reason?: string) {
 describe('AuthErrorView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    signedIn.value = false
+    window.history.replaceState(null, '', '/')
   })
 
   it('renders role_denied diagnostics', () => {
@@ -59,5 +71,16 @@ describe('AuthErrorView', () => {
     const wrapper = createWrapper('session_required')
     await wrapper.find('button').trigger('click')
     expect(loginMock).toHaveBeenCalled()
+  })
+
+  it('offers a way back instead of a sign-in to a signed-in user refused a page', async () => {
+    signedIn.value = true
+    window.history.replaceState({ back: '/sandboxes' }, '', '/auth/error?reason=role_denied')
+    const wrapper = createWrapper('role_denied')
+
+    expect(wrapper.text()).not.toContain('登录')
+    await wrapper.get('[data-testid="auth-error-back"]').trigger('click')
+    expect(router.back).toHaveBeenCalledOnce()
+    expect(loginMock).not.toHaveBeenCalled()
   })
 })
