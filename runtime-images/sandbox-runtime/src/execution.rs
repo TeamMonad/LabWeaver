@@ -5,6 +5,7 @@ use crate::{
         Request, Result,
     },
     security,
+    space::{self, Space},
     user::{self, Context},
 };
 use base64::Engine as _;
@@ -34,14 +35,24 @@ extern "C" fn interrupted(_: i32) {
 /// scheduler must then leave supervisor exits to that cleanup instead of exiting PID1.
 pub static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
-fn atomic(path: &Path, value: &impl Serialize) -> Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", Uuid::now_v7()));
-    let mut file = File::create(&temp)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.sync_all()?;
-    fs::rename(&temp, path)?;
-    File::open(path.parent().ok_or("no parent")?)?.sync_all()?;
+fn atomic(path: &Path, value: &impl Serialize, space: &Space) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    let parent = path.parent().ok_or("no parent")?;
+    space.run(|| {
+        let temp = path.with_extension(format!("{}.tmp", Uuid::now_v7()));
+        let result = write_new(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    })?;
+    File::open(parent)?.sync_all()?;
     Ok(())
+}
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 fn load(dir: &Path) -> Result<Record> {
     let receipt = dir.join("receipt.json");
@@ -51,25 +62,110 @@ fn load(dir: &Path) -> Result<Record> {
         dir.join("record.json")
     })?)?)
 }
-fn save(dir: &Path, record: &Record) -> Result<()> {
-    atomic(&dir.join("record.json"), record)
+fn save(dir: &Path, record: &Record, space: &Space) -> Result<()> {
+    atomic(&dir.join("record.json"), record, space)
 }
-fn finish(dir: &Path, record: &mut Record, state: &str) -> Result<()> {
+fn finish(dir: &Path, record: &mut Record, state: &str, space: &Space) -> Result<()> {
     record.state = state.into();
     record.finished_at = Some(protocol::now());
+    let bytes = serde_json::to_vec(record)?;
+    let receipt = dir.join("receipt.json");
     // Only one supervisor owns this execution; receipt uses create_new and is never overwritten.
-    let temp = dir.join(format!("receipt-{}.pending", Uuid::now_v7()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    serde_json::to_writer(&mut file, record)?;
-    file.sync_all()?;
-    fs::hard_link(&temp, dir.join("receipt.json"))?;
+    space.run(|| {
+        let temp = dir.join(format!("receipt-{}.pending", Uuid::now_v7()));
+        let result = write_new(&temp, &bytes).and_then(|()| fs::hard_link(&temp, &receipt));
+        let _ = fs::remove_file(&temp);
+        result
+    })?;
     File::open(dir)?.sync_all()?;
-    fs::remove_file(temp)?;
-    record_event(dir, "result", record)?;
+    record_event(dir, "result", record, space)?;
     Ok(())
+}
+/// ENOSPC/EDQUOT left after the reserve was spent.
+fn storage_full(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(space::is_full)
+}
+/// A non-terminal record from an earlier runtime generation cannot still be running: PID1
+/// restart replaced the PID namespace. Until its `interrupted` receipt can be persisted
+/// (full volume), report it as interrupted rather than as live.
+fn effective(mut record: Record, runtime_id: Uuid) -> Record {
+    if !record.terminal() && record.generation.runtime_id != runtime_id {
+        record.state = "interrupted".into();
+    }
+    record
+}
+/// Persist a terminal state decided by PID1 (restart recovery or lifetime expiry).
+fn conclude(dir: &Path, conclusion: &Conclusion, space: &Space) -> Result<()> {
+    let mut record = load(dir)?;
+    if record.terminal() {
+        return Ok(());
+    }
+    if let Some(reason) = &conclusion.cancel_reason {
+        record.cancel_requested = true;
+        record.cancel_reason = Some(reason.clone());
+    }
+    finish(dir, &mut record, conclusion.state, space)
+}
+/// Mark every unreceipted execution interrupted. Executions whose receipt cannot be written
+/// because the volume is full are returned for a later retry instead of failing startup.
+fn interrupt_stale(root: &Path, space: &Space) -> Result<Vec<(PathBuf, Conclusion)>> {
+    let mut deferred = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if entry.file_name().to_string_lossy().parse::<Uuid>().is_err() {
+            continue;
+        }
+        // serve is PID1: restarting it replaces the PID namespace, so no previous
+        // execution can still be alive. Never replay an unreceipted launch/queue.
+        let conclusion = Conclusion {
+            state: "interrupted",
+            cancel_reason: None,
+        };
+        match conclude(&entry.path(), &conclusion, space) {
+            Err(error) if storage_full(error.as_ref()) => {
+                eprintln!("runtime state volume full; interrupted receipt deferred");
+                deferred.push((entry.path(), conclusion));
+            }
+            result => result?,
+        }
+    }
+    Ok(deferred)
+}
+struct Conclusion {
+    state: &'static str,
+    cancel_reason: Option<CancelReason>,
+}
+/// Write the initial queued record into a private staging directory, then publish it.
+fn admit(root: &Path, record: &Record, space: &Space) -> Result<PathBuf> {
+    let id = record.request.execution_id;
+    let dir = root.join(id.to_string());
+    let staging = root.join(format!(".accept-{id}"));
+    // Staging is private to this admission; one left by a failed attempt is discarded.
+    match fs::remove_dir_all(&staging) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        result => result?,
+    }
+    let result = (|| -> Result<()> {
+        space.run(|| fs::create_dir(&staging))?;
+        for name in ["stdout", "stderr", "events.jsonl"] {
+            space.run(|| File::create(staging.join(name)).map(drop))?;
+        }
+        save(&staging, record, space)?;
+        record_event(&staging, "state", record, space)?;
+        space.run(|| fs::rename(&staging, &dir))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    File::open(root)?.sync_all()?;
+    Ok(dir)
 }
 fn stat(pid: i32) -> Option<(i32, i32, u64)> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -121,30 +217,28 @@ fn descendants(parent: i32) -> Result<Vec<Identity>> {
     }
     Ok(found)
 }
-fn record_event(dir: &Path, kind: &str, record: &Record) -> Result<()> {
+fn record_event(dir: &Path, kind: &str, record: &Record, space: &Space) -> Result<()> {
+    let path = dir.join("events.jsonl");
     let mut last = 0;
-    for line in BufReader::new(File::open(dir.join("events.jsonl"))?).lines() {
+    for line in BufReader::new(File::open(&path)?).lines() {
         let event: Event = serde_json::from_str(&line?)?;
         last = event.id;
     }
-    let mut file = OpenOptions::new()
-        .append(true)
-        .open(dir.join("events.jsonl"))?;
     let payload = json!({"state":record.state,"exitCode":record.exit_code,"diagnosticCode":record.diagnostic_code,"cancelReason":record.cancel_reason});
-    serde_json::to_writer(
-        &mut file,
-        &Event {
-            id: last + 1,
-            kind: kind.into(),
-            offset: 0,
-            length: 0,
-            payload: Some(payload),
-        },
-    )?;
-    file.write_all(b"\n")?;
-    file.sync_data()?;
+    let mut line = serde_json::to_vec(&Event {
+        id: last + 1,
+        kind: kind.into(),
+        offset: 0,
+        length: 0,
+        payload: Some(payload),
+    })?;
+    line.push(b'\n');
+    space.append(&OpenOptions::new().write(true).open(path)?, &line)?;
     Ok(())
 }
+
+/// How often PID1 retries deferred receipts and tops the reserve back up.
+const MAINTENANCE: Duration = Duration::from_secs(10);
 
 pub struct Engine {
     root: PathBuf,
@@ -157,6 +251,12 @@ pub struct Engine {
     context: Context,
     /// Mounted env.json, read once by PID1. Passed to supervisors over a pipe, never argv.
     user_env: BTreeMap<String, String>,
+    /// PID1 writes never wait for space while holding the engine lock.
+    space: Space,
+    /// Terminal states decided by PID1 that a full volume kept from being persisted.
+    deferred: Vec<(PathBuf, Conclusion)>,
+    maintained: Instant,
+    reserve_failed: bool,
 }
 impl Engine {
     pub fn load(
@@ -173,6 +273,7 @@ impl Engine {
             runtime_id: Uuid::now_v7(),
         };
         Ok(Self {
+            space: Space::new(&root, false),
             root,
             queue: VecDeque::new(),
             active: None,
@@ -182,44 +283,78 @@ impl Engine {
             expired: false,
             context,
             user_env,
+            deferred: Vec::new(),
+            maintained: Instant::now(),
+            reserve_failed: false,
         })
     }
     pub fn recover(&mut self) -> Result<()> {
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            if entry.file_name().to_string_lossy().parse::<Uuid>().is_err() {
-                continue;
-            }
-            let mut record = load(&entry.path())?;
-            if record.terminal() {
-                continue;
-            }
-            // serve is PID1: restarting it replaces the PID namespace, so no previous
-            // execution can still be alive. Never replay an unreceipted launch/queue.
-            finish(&entry.path(), &mut record, "interrupted")?;
-        }
+        self.replenish();
+        self.deferred = interrupt_stale(&self.root, &self.space)?;
         Ok(())
     }
+    fn replenish(&mut self) {
+        match self.space.replenish() {
+            Ok(()) => self.reserve_failed = false,
+            // The reserve is headroom only; without it a full volume can still delay receipts.
+            Err(error) if !self.reserve_failed => {
+                eprintln!("runtime state reserve unavailable: {error}");
+                self.reserve_failed = true;
+            }
+            Err(_) => {}
+        }
+    }
+    fn maintain(&mut self) {
+        if self.maintained.elapsed() < MAINTENANCE {
+            return;
+        }
+        self.maintained = Instant::now();
+        let space = &self.space;
+        self.deferred
+            .retain(|(dir, conclusion)| match conclude(dir, conclusion, space) {
+                Ok(()) => false,
+                Err(error) if storage_full(error.as_ref()) => true,
+                Err(error) => {
+                    eprintln!("deferred execution receipt failed: {error}");
+                    false
+                }
+            });
+        self.replenish();
+    }
+    /// The persisted record as clients must see it in this runtime generation.
+    fn current(&self, dir: &Path) -> Result<Record> {
+        Ok(effective(load(dir)?, self.generation.runtime_id))
+    }
     pub fn tick(&mut self) -> Result<()> {
+        self.maintain();
         if protocol::epoch() >= self.expiry && !self.expired {
             self.expired = true;
-            for id in self.queue.drain(..) {
+            let queued: Vec<_> = self.queue.drain(..).collect();
+            for id in queued {
                 let dir = self.root.join(id.to_string());
-                let mut record = load(&dir)?;
-                if !record.terminal() {
-                    record.cancel_requested = true;
-                    record.cancel_reason = Some(CancelReason::MaxLifetime);
-                    finish(&dir, &mut record, "cancelled")?;
+                let conclusion = Conclusion {
+                    state: "cancelled",
+                    cancel_reason: Some(CancelReason::MaxLifetime),
+                };
+                match conclude(&dir, &conclusion, &self.space) {
+                    Err(error) if storage_full(error.as_ref()) => {
+                        self.deferred.push((dir, conclusion));
+                    }
+                    result => result?,
                 }
             }
             if let Some((id, _)) = &self.active {
-                atomic(
+                // The supervisor enforces the same lifetime itself; this only names the reason.
+                match atomic(
                     &self.root.join(id.to_string()).join("cancel.json"),
                     &Some(CancelReason::MaxLifetime),
-                )?;
+                    &self.space,
+                ) {
+                    Err(error) if storage_full(error.as_ref()) => {
+                        eprintln!("runtime state volume full; lifetime cancel marker skipped");
+                    }
+                    result => result?,
+                }
             }
             // All tmux sessions are in the one dedicated socket for this resource.
             let mut command = self.user_command(user::TMUX);
@@ -230,6 +365,15 @@ impl Engine {
             let _ = command.status();
         }
         if let Some((id, child)) = &mut self.active {
+            // Observe the exit before reading the record: a receipt the supervisor wrote
+            // before exiting is then visible, so a normal finish is never taken for a loss.
+            let exited = if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                None
+            } else {
+                child
+                    .as_mut()
+                    .and_then(|child| child.try_wait().ok().flatten())
+            };
             let dir = self.root.join(id.to_string());
             let record = load(&dir)?;
             if record.terminal() {
@@ -237,14 +381,12 @@ impl Engine {
                     let _ = child.wait();
                 }
                 self.active = None;
-            } else if !SHUTTING_DOWN.load(Ordering::SeqCst)
-                && child
-                    .as_mut()
-                    .is_some_and(|child| child.try_wait().ok().flatten().is_some())
-            {
+            } else if let Some(status) = exited {
                 // Without its subreaper we cannot prove the tree is gone. Exiting PID1
                 // kills the entire namespace; the container restart reconciles interrupted.
-                eprintln!("execution supervisor lost before receipt; restarting runtime");
+                eprintln!(
+                    "execution supervisor lost before receipt ({status}); restarting runtime"
+                );
                 std::process::exit(1);
             }
         }
@@ -279,7 +421,7 @@ impl Engine {
             Request::Start { execution } => {
                 let dir = self.root.join(execution.execution_id.to_string());
                 if dir.exists() {
-                    let existing = load(&dir)?;
+                    let existing = self.current(&dir)?;
                     if existing.request != execution {
                         return Err("conflict: executionId already has another request".into());
                     }
@@ -303,10 +445,6 @@ impl Engine {
                 {
                     return Err("path_outside_workspace: cwd".into());
                 }
-                let staging = self
-                    .root
-                    .join(format!(".accept-{}", execution.execution_id));
-                fs::create_dir(&staging)?;
                 let record = Record {
                     request: execution.clone(),
                     generation: self.generation.clone(),
@@ -322,28 +460,22 @@ impl Engine {
                     diagnostic_code: None,
                     max_expires_at: self.expiry,
                 };
-                File::create(staging.join("stdout"))?;
-                File::create(staging.join("stderr"))?;
-                File::create(staging.join("events.jsonl"))?;
-                save(&staging, &record)?;
-                record_event(&staging, "state", &record)?;
-                fs::rename(&staging, &dir)?;
-                File::open(&self.root)?.sync_all()?;
+                let dir = admit(&self.root, &record, &self.space)?;
                 self.queue.push_back(execution.execution_id);
                 public_record(&dir, &record)
             }
             Request::Status { execution_id } => {
                 let dir = self.root.join(execution_id.to_string());
-                public_record(&dir, &load(&dir)?)
+                public_record(&dir, &self.current(&dir)?)
             }
             Request::Cancel {
                 execution_id,
                 cancel_reason,
             } => {
                 let dir = self.root.join(execution_id.to_string());
-                let mut record = load(&dir)?;
+                let mut record = self.current(&dir)?;
                 if !record.terminal() {
-                    atomic(&dir.join("cancel.json"), &cancel_reason)?;
+                    atomic(&dir.join("cancel.json"), &cancel_reason, &self.space)?;
                     record.cancel_requested = true;
                     record.cancel_reason = cancel_reason;
                     if self
@@ -351,8 +483,10 @@ impl Engine {
                         .as_ref()
                         .is_none_or(|(id, _)| *id != execution_id)
                     {
+                        // Dequeue only once the receipt exists; otherwise the supervisor
+                        // still reads cancel.json and writes it.
+                        finish(&dir, &mut record, "cancelled", &self.space)?;
                         self.queue.retain(|id| *id != execution_id);
-                        finish(&dir, &mut record, "cancelled")?;
                     }
                 }
                 public_record(&dir, &record)
@@ -361,7 +495,11 @@ impl Engine {
                 execution_id,
                 after,
                 limit,
-            } => output(&self.root.join(execution_id.to_string()), after, limit),
+            } => {
+                let dir = self.root.join(execution_id.to_string());
+                let state = self.current(&dir)?.state;
+                output(&dir, &state, after, limit)
+            }
             Request::TerminalOpen { terminal_id } => {
                 if protocol::epoch() >= self.expiry {
                     return Err("conflict: maxLifetime reached".into());
@@ -452,41 +590,60 @@ struct Event {
     payload: Option<Value>,
 }
 struct Capture {
+    space: Space,
     events: File,
     stdout: File,
     stderr: File,
     next: u64,
     total: u64,
     offsets: [u64; 2],
-    overflow: bool,
+    /// Read by the supervisor loop without the lock, which a writer waiting for space holds.
+    overflow: Arc<AtomicBool>,
 }
 impl Capture {
+    fn open(dir: &Path, space: Space) -> Result<Self> {
+        let next = BufReader::new(File::open(dir.join("events.jsonl"))?)
+            .lines()
+            .last()
+            .transpose()?
+            .map(|line| serde_json::from_str::<Event>(&line))
+            .transpose()?
+            .map_or(0, |event| event.id);
+        // Positional appends: a retried write after ENOSPC rewrites the same offset.
+        let open = |name: &str| OpenOptions::new().write(true).open(dir.join(name));
+        Ok(Self {
+            space,
+            events: open("events.jsonl")?,
+            stdout: open("stdout")?,
+            stderr: open("stderr")?,
+            next,
+            total: 0,
+            offsets: [0, 0],
+            overflow: Arc::default(),
+        })
+    }
     fn event(&mut self, kind: &str, offset: u64, length: usize) -> Result<()> {
         self.next += 1;
-        serde_json::to_writer(
-            &mut self.events,
-            &Event {
-                id: self.next,
-                kind: kind.into(),
-                offset,
-                length,
-                payload: None,
-            },
-        )?;
-        self.events.write_all(b"\n")?;
-        self.events.sync_data()?;
+        let mut line = serde_json::to_vec(&Event {
+            id: self.next,
+            kind: kind.into(),
+            offset,
+            length,
+            payload: None,
+        })?;
+        line.push(b'\n');
+        self.space.append(&self.events, &line)?;
         Ok(())
     }
     fn bytes(&mut self, stream: usize, bytes: &[u8]) -> Result<()> {
         let keep = (OUTPUT_CAP - self.total).min(bytes.len() as u64) as usize;
-        let file = if stream == 0 {
-            &mut self.stdout
-        } else {
-            &mut self.stderr
-        };
-        file.write_all(&bytes[..keep])?;
-        file.sync_data()?;
         if keep > 0 {
+            let file = if stream == 0 {
+                &self.stdout
+            } else {
+                &self.stderr
+            };
+            self.space.append(file, &bytes[..keep])?;
             self.event(
                 if stream == 0 { "stdout" } else { "stderr" },
                 self.offsets[stream],
@@ -496,17 +653,16 @@ impl Capture {
         self.offsets[stream] += keep as u64;
         self.total += keep as u64;
         if keep < bytes.len() {
-            self.overflow = true;
+            self.overflow.store(true, Ordering::Relaxed);
         }
         Ok(())
     }
 }
-fn output(dir: &Path, after: Option<String>, limit: usize) -> Result<Value> {
+fn output(dir: &Path, state: &str, after: Option<String>, limit: usize) -> Result<Value> {
     if !(1..=10).contains(&limit) {
         return Err("output limit must be 1..10 (bounded to 256 KiB)".into());
     }
     let after = after.map(|v| v.parse::<u64>()).transpose()?.unwrap_or(0);
-    let record = load(dir)?;
     let mut items = Vec::new();
     let mut next = after;
     let mut lines = BufReader::new(File::open(dir.join("events.jsonl"))?);
@@ -541,7 +697,7 @@ fn output(dir: &Path, after: Option<String>, limit: usize) -> Result<Value> {
         };
         items.push(value);
     }
-    Ok(json!({"events":items,"nextEventId":next.to_string(),"state":record.state}))
+    Ok(json!({"events":items,"nextEventId":next.to_string(),"state":state}))
 }
 
 pub fn supervise(dir: &Path) -> Result<()> {
@@ -573,18 +729,21 @@ pub fn supervise(dir: &Path) -> Result<()> {
     if unsafe { libc::getppid() } != parent {
         INTERRUPTED.store(true, Ordering::Relaxed);
     }
+    // Output and receipts wait for space instead of failing: losing either, or exiting
+    // here, would make PID1 restart the whole runtime over a user filling the volume.
+    let space = Space::new(dir.parent().ok_or("execution has no state root")?, true);
     let mut record = load(dir)?;
     if record.terminal() {
         return Ok(());
     }
     record.supervisor = Some(identity(std::process::id() as i32)?);
-    save(dir, &record)?;
+    save(dir, &record, &space)?;
     if dir.join("cancel.json").exists() || protocol::epoch() >= record.max_expires_at {
         record.cancel_requested = true;
         if protocol::epoch() >= record.max_expires_at {
             record.cancel_reason = Some(CancelReason::MaxLifetime);
         }
-        finish(dir, &mut record, "cancelled")?;
+        finish(dir, &mut record, "cancelled", &space)?;
         return Ok(());
     }
     // A private supervisor is single threaded until after pre_exec's privilege drop.
@@ -627,7 +786,7 @@ pub fn supervise(dir: &Path) -> Result<()> {
         Ok(child) => child,
         Err(_) => {
             record.diagnostic_code = Some("execution_start_failed".into());
-            finish(dir, &mut record, "failed")?;
+            finish(dir, &mut record, "failed", &space)?;
             return Ok(());
         }
     };
@@ -636,26 +795,11 @@ pub fn supervise(dir: &Path) -> Result<()> {
     record.process_group = identity(pid).ok();
     record.started_at = Some(protocol::now());
     record.state = "running".into();
-    save(dir, &record)?;
-    record_event(dir, "state", &record)?;
-    let last = BufReader::new(File::open(dir.join("events.jsonl"))?)
-        .lines()
-        .last()
-        .transpose()?
-        .map(|line| serde_json::from_str::<Event>(&line))
-        .transpose()?
-        .map_or(0, |event| event.id);
-    let capture = Arc::new(Mutex::new(Capture {
-        events: OpenOptions::new()
-            .append(true)
-            .open(dir.join("events.jsonl"))?,
-        stdout: OpenOptions::new().append(true).open(dir.join("stdout"))?,
-        stderr: OpenOptions::new().append(true).open(dir.join("stderr"))?,
-        next: last,
-        total: 0,
-        offsets: [0, 0],
-        overflow: false,
-    }));
+    save(dir, &record, &space)?;
+    record_event(dir, "state", &record, &space)?;
+    let capture = Capture::open(dir, space.clone())?;
+    let overflowed = Arc::clone(&capture.overflow);
+    let capture = Arc::new(Mutex::new(capture));
     let out = child.stdout.take().ok_or("stdout missing")?;
     let err = child.stderr.take().ok_or("stderr missing")?;
     let threads = [
@@ -682,7 +826,7 @@ pub fn supervise(dir: &Path) -> Result<()> {
         }
         let children = descendants(std::process::id() as i32)?;
         if stopping.is_none() {
-            let overflow = capture.lock().map_err(|_| "capture lock")?.overflow;
+            let overflow = overflowed.load(Ordering::Relaxed);
             let state =
                 if INTERRUPTED.load(Ordering::Relaxed) || dir.join("interrupt.json").exists() {
                     Some("interrupted")
@@ -703,7 +847,6 @@ pub fn supervise(dir: &Path) -> Result<()> {
                 };
             if let Some(state) = state {
                 record.cancel_requested = true;
-                save(dir, &record)?;
                 if let Some(group) = &record.process_group
                     && children.iter().any(|child| {
                         stat(child.pid)
@@ -718,6 +861,11 @@ pub fn supervise(dir: &Path) -> Result<()> {
                     signal(child, libc::SIGTERM);
                 }
                 stopping = Some((Instant::now(), state.into()));
+                // Informational until the receipt: never delay termination on a full volume.
+                match save(dir, &record, &space.fail_fast()) {
+                    Err(error) if storage_full(error.as_ref()) => {}
+                    result => result?,
+                }
             }
         }
         if let Some((when, _)) = &stopping {
@@ -743,9 +891,8 @@ pub fn supervise(dir: &Path) -> Result<()> {
     for thread in threads {
         thread.join().map_err(|_| "collector panicked")??;
     }
-    let capture = capture.lock().map_err(|_| "capture lock")?;
     record.exit_code = exit;
-    let state = if capture.overflow {
+    let state = if overflowed.load(Ordering::Relaxed) {
         record.diagnostic_code = Some("output_limit_exceeded".into());
         "failed"
     } else if let Some((_, state)) = &stopping {
@@ -755,7 +902,7 @@ pub fn supervise(dir: &Path) -> Result<()> {
     } else {
         "failed"
     };
-    finish(dir, &mut record, state)?;
+    finish(dir, &mut record, state, &space)?;
     Ok(())
 }
 fn capture_thread(
@@ -777,4 +924,162 @@ fn capture_thread(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("lw-runtime-exec-{}", Uuid::now_v7()));
+        fs::create_dir(&dir)?;
+        Ok(dir)
+    }
+    fn sample(id: Uuid) -> Record {
+        Record {
+            request: protocol::Start {
+                execution_id: id,
+                argv: None,
+                shell: Some("dd if=/dev/zero of=/workspace/f bs=1M count=6000".into()),
+                cwd: "/workspace".into(),
+                timeout_seconds: 60,
+            },
+            generation: Generation {
+                pod_uid: "pod".into(),
+                container_id: None,
+                container_start_ticks: 1,
+                runtime_id: Uuid::now_v7(),
+            },
+            accepted_at: protocol::now(),
+            state: "queued".into(),
+            started_at: None,
+            finished_at: None,
+            process_group: None,
+            supervisor: None,
+            exit_code: None,
+            cancel_requested: false,
+            cancel_reason: None,
+            diagnostic_code: None,
+            max_expires_at: i64::MAX,
+        }
+    }
+    fn event_types(page: &Value) -> Vec<&str> {
+        page["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|event| event["type"].as_str())
+            .collect()
+    }
+
+    /// V0-2: dd fills the shared volume, then its final message hits ENOSPC in the runtime.
+    #[test]
+    fn full_volume_still_records_the_childs_exit_and_stderr() -> Result<()> {
+        const MESSAGE: &str = "dd: error writing '/workspace/f': No space left on device\n";
+        let root = scratch()?;
+        let space = Space::new(&root, true);
+        space.replenish()?;
+        let mut record = sample(Uuid::now_v7());
+        let dir = admit(&root, &record, &space.fail_fast())?;
+        record.state = "running".into();
+        save(&dir, &record, &space)?;
+        let capture = Capture::open(&dir, space.clone())?;
+        let overflowed = Arc::clone(&capture.overflow);
+        let capture = Arc::new(Mutex::new(capture));
+        // Every capture write first fails like the full PVC did before the fix.
+        space.inject_full(3);
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$1\" >&2; exit 1", "sh", MESSAGE])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let threads = [
+            capture_thread(
+                child.stdout.take().ok_or("stdout")?,
+                0,
+                Arc::clone(&capture),
+            ),
+            capture_thread(
+                child.stderr.take().ok_or("stderr")?,
+                1,
+                Arc::clone(&capture),
+            ),
+        ];
+        let status = child.wait()?;
+        for thread in threads {
+            // Before the fix this was the ENOSPC that exited the supervisor and then PID1.
+            thread.join().map_err(|_| "collector panicked")??;
+        }
+        assert!(!overflowed.load(Ordering::Relaxed));
+        record.exit_code = status.code();
+        space.inject_full(2);
+        finish(&dir, &mut record, "failed", &space)?;
+
+        let receipt = load(&dir)?;
+        assert_eq!(
+            (receipt.state.as_str(), receipt.exit_code),
+            ("failed", Some(1))
+        );
+        assert_eq!(fs::read_to_string(dir.join("stderr"))?, MESSAGE);
+        let page = output(&dir, &receipt.state, None, 10)?;
+        assert_eq!(event_types(&page), ["state", "stderr", "result"]);
+        let data = page["events"][1]["data"].as_str().ok_or("stderr data")?;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(data)?,
+            MESSAGE.as_bytes()
+        );
+        assert_eq!(page["events"][2]["exitCode"], 1);
+        assert!(fs::metadata(root.join("reserve"))?.len() < space::RESERVE_BYTES);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restart_on_a_full_volume_comes_up_and_defers_the_interrupted_receipt() -> Result<()> {
+        let root = scratch()?;
+        // No reserve left at all: the volume was filled before the restart.
+        let space = Space::new(&root, false);
+        let old = sample(Uuid::now_v7());
+        let dir = admit(&root, &old, &space)?;
+        space.inject_full(1);
+        let deferred = interrupt_stale(&root, &space)?;
+        assert_eq!(deferred.len(), 1);
+        assert!(!load(&dir)?.terminal());
+        // The new generation reports it interrupted until the receipt can be written.
+        assert_eq!(effective(load(&dir)?, Uuid::now_v7()).state, "interrupted");
+        assert_eq!(
+            effective(load(&dir)?, old.generation.runtime_id).state,
+            "queued"
+        );
+        // Space is back: the maintenance retry persists the receipt and its result event.
+        let (path, conclusion) = &deferred[0];
+        conclude(path, conclusion, &space)?;
+        let receipt = load(&dir)?;
+        assert_eq!(receipt.state, "interrupted");
+        assert!(dir.join("receipt.json").exists());
+        assert_eq!(
+            event_types(&output(&dir, &receipt.state, None, 10)?),
+            ["state", "result"]
+        );
+        assert!(interrupt_stale(&root, &space)?.is_empty());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn admission_discards_a_stale_staging_directory() -> Result<()> {
+        let root = scratch()?;
+        let space = Space::new(&root, false);
+        let record = sample(Uuid::now_v7());
+        let staging = root.join(format!(".accept-{}", record.request.execution_id));
+        fs::create_dir(&staging)?;
+        fs::write(staging.join("stdout"), b"partial")?;
+        let dir = admit(&root, &record, &space)?;
+        assert!(!staging.exists());
+        assert_eq!(load(&dir)?.state, "queued");
+        assert_eq!(fs::read(dir.join("stdout"))?, b"");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

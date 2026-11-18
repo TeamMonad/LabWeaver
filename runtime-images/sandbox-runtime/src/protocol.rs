@@ -273,6 +273,8 @@ pub fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value
             Some(libc::ELOOP | libc::EXDEV) => (400, "path_outside_workspace"),
             Some(libc::EISDIR | libc::ENOTDIR | libc::EEXIST) => (409, "conflict"),
             Some(libc::EACCES | libc::EPERM) => (403, "forbidden"),
+            // The workspace PVC is full: a user condition, retryable once space is freed.
+            Some(libc::ENOSPC | libc::EDQUOT) => (507, "quota_exceeded"),
             _ => (500, "runtime_error"),
         }
     } else if message.starts_with("conflict") {
@@ -285,4 +287,16 @@ pub fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value
         (400, "invalid_argument")
     };
     serde_json::json!({"ok":false,"error":{"status":status,"diagnosticCode":code,"detail":message}})
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn full_volume_is_a_reportable_quota_error() {
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let value = super::failure(&std::io::Error::from_raw_os_error(errno));
+            assert_eq!(value["error"]["status"], 507);
+            assert_eq!(value["error"]["diagnosticCode"], "quota_exceeded");
+        }
+    }
 }

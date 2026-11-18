@@ -108,6 +108,26 @@ both output pipes reach EOF. An unkillable tree stays running/cancelRequested.
 The absolute lifetime is enforced in both PID1 and each supervisor without any API
 connection. Timeout is measured from actual process start, not FIFO admission.
 
+### Full data volume
+
+`/workspace` and `/var/lib/lw-runtime` share one PVC filesystem, and receipts/output
+must survive Pod restarts, so runtime state cannot move to an emptyDir. PID1 keeps a
+32 MiB preallocated `/var/lib/lw-runtime/reserve` (root-only, counted in the PVC) and
+tops it up every 10 seconds while space is free. A runtime-state write that fails with
+ENOSPC/EDQUOT returns 1 MiB of the reserve and retries; appends are positional, so a
+retry never duplicates output or leaves a partial event line. A user filling
+`/workspace` therefore gets the program's own ENOSPC exit and stderr in its receipt
+while the runtime keeps serving. Once the reserve is spent:
+
+* PID1 requests that must write (start, cancel) fail with 507 `quota_exceeded`;
+  user file writes on a full volume report the same.
+* An execution supervisor waits (1s retries) for space instead of dropping output or its
+  receipt; it still signals the tree on timeout/cancel. Freeing space through the file
+  API or a terminal (neither queues behind executions) lets it finish.
+* Restart recovery never blocks startup: an `interrupted` receipt that cannot be written
+  is retried every 10 seconds, and status/output already report such an execution of an
+  earlier runtime generation as `interrupted`.
+
 ## Exact request framing and JSON types
 
 This is a private transport, not the public REST DTO. Each invocation reads **one
@@ -263,7 +283,9 @@ The runner creates only uniquely labelled temporary Docker containers, uses the
 actual image/PID1/four capabilities and removes its own containers in finally blocks.
 It covers process exit, timeout, TERM/KILL, descendant/escaped-session cleanup,
 FIFO cancellation, immutable replay, restart interruption, binary offsets/files,
-atomic upload/CAS, path confinement, output cap, persistent tmux and absolute TTL.
+atomic upload/CAS, path confinement, output cap, persistent tmux, absolute TTL, and a
+full shared volume (a 64 MiB tmpfs Docker volume mounted with `volume-subpath`, Docker
+26+): dd's own ENOSPC receipt, continued service, 507 start and restart on a full volume.
 No Kubernetes objects are touched. Resource authorization, SSE HTTP behavior,
 profile policy and integration/cluster suites remain the caller's responsibility.
 

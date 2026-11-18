@@ -5,6 +5,7 @@ mod files;
 mod grade;
 use sandbox_runtime::protocol;
 mod security;
+mod space;
 mod terminal;
 mod toolbox;
 mod user;

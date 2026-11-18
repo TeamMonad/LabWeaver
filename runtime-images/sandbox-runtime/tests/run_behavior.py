@@ -34,9 +34,10 @@ def expiry(seconds):
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
 
 
-def volume(prefix):
+def volume(prefix, *options):
     name = prefix + uuid.uuid4().hex[:12]
-    command("docker", "volume", "create", "--label", "labweaver.io/test=sandbox-runtime", name, stdout=subprocess.DEVNULL)
+    command("docker", "volume", "create", "--label", "labweaver.io/test=sandbox-runtime", *options, name,
+            stdout=subprocess.DEVNULL)
     CREATED.append(("volume", name))
     return name
 
@@ -95,12 +96,67 @@ def selftest(workload, *extra):
     return report
 
 
-def runtime_request(name, body):
+def request(name, body):
     result = subprocess.run(["docker", "exec", "-i", name, RUNTIME, "request"], input=json.dumps(body).encode() + b"\n",
                             capture_output=True, check=True)
-    response = json.loads(result.stdout.split(b"\n", 1)[0])
+    return json.loads(result.stdout.split(b"\n", 1)[0])
+
+
+def runtime_request(name, body):
+    response = request(name, body)
     assert response["ok"], response
     return response["result"]
+
+
+def execute(name, shell):
+    identifier = str(uuid.uuid4())
+    runtime_request(name, {"op": "start", "executionId": identifier, "shell": shell})
+    for _ in range(600):
+        result = runtime_request(name, {"op": "status", "executionId": identifier})
+        if result["state"] not in ("queued", "running"):
+            return result
+        time.sleep(.05)
+    raise AssertionError(result)
+
+
+def full_volume():
+    """/workspace and /var/lib/lw-runtime as subPaths of one small filesystem, like the PVC."""
+    data = volume("lw-runtime-full-", "--driver", "local", "--opt", "type=tmpfs", "--opt", "device=tmpfs",
+                  "--opt", "o=size=64m")
+    # Keeps the tmpfs mounted (and its subdirectories alive) for the runtime container.
+    holder = "lw-runtime-test-" + uuid.uuid4().hex[:12]
+    command("docker", "run", "--detach", "--name", holder, "--label", "labweaver.io/test=sandbox-runtime",
+            "--mount", f"type=volume,src={data},dst=/data", "--entrypoint", "/bin/sh", image,
+            "-c", "mkdir -p /data/workspace /data/.lw-runtime && touch /data/ready && exec sleep 600",
+            stdout=subprocess.DEVNULL)
+    CREATED.append(("container", holder))
+    for _ in range(200):
+        if subprocess.run(["docker", "exec", holder, "test", "-f", "/data/ready"]).returncode == 0:
+            break
+        time.sleep(.05)
+    name = create(600, extra=(
+        "--mount", f"type=volume,src={data},dst=/workspace,volume-subpath=workspace",
+        "--mount", f"type=volume,src={data},dst=/var/lib/lw-runtime,volume-subpath=.lw-runtime"))
+    try:
+        ready(name)
+        result = execute(name, "dd if=/dev/zero of=/workspace/f bs=1M count=200")
+        assert result["state"] == "failed" and result["exitCode"] == 1, result
+        assert "No space left on device" in result["stderr"]["text"], result
+        assert execute(name, "echo serving")["stdout"]["text"] == "serving\n"
+        print("PASS full workspace: dd reports its own ENOSPC exit and stderr; runtime keeps serving", flush=True)
+        # Spend the reserve too (container root), then restart on the completely full volume.
+        subprocess.run(["docker", "exec", name, "sh", "-c", "rm -f /var/lib/lw-runtime/reserve; "
+                        "dd if=/dev/zero of=/var/lib/lw-runtime/filler bs=64k 2>/dev/null; true"], check=True)
+        refused = request(name, {"op": "start", "executionId": str(uuid.uuid4()), "shell": "true"})
+        assert refused["error"]["status"] == 507 and refused["error"]["diagnosticCode"] == "quota_exceeded", refused
+        command("docker", "restart", "--time", "0", name, stdout=subprocess.DEVNULL)
+        ready(name)
+        command("docker", "exec", name, "rm", "/var/lib/lw-runtime/filler")
+        assert execute(name, "echo freed")["state"] == "succeeded"
+        print("PASS full runtime state: start is 507 quota_exceeded, restart still serves, recovers once freed",
+              flush=True)
+    finally:
+        finish(name)
 
 
 try:
@@ -157,6 +213,7 @@ try:
         print("PASS LW_SUDO=true without setuid sudo exits with sudo_unavailable", flush=True)
     finally:
         finish(name)
+    full_volume()
 
     command(sys.executable, str(Path(__file__).with_name("run_grade_behavior.py")), image, tools)
 finally:
