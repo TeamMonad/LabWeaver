@@ -24,11 +24,7 @@ use kube::{
     api::{ListParams, Patch, PatchParams},
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
 pub const GROUP_LABEL: &str = "labweaver.io/node-group";
@@ -43,15 +39,6 @@ const GPU_CONFIGS: [&str; 6] = [
     "time-slice-10",
     "time-slice-16",
 ];
-/// Plain-HTTP client used only for the configured in-cluster Prometheus.
-static PROMETHEUS: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()
-});
 
 /// Kubernetes quantity in milli-units (CPU millicores, memory milli-bytes, counts x1000).
 #[must_use]
@@ -340,21 +327,12 @@ pub fn rawfile_by_node(response: &Value, nodes: &[(String, Vec<String>)]) -> BTr
     out
 }
 async fn rawfile(platform: &Platform, nodes: &[Node]) -> BTreeMap<String, u64> {
-    let Some(client) = PROMETHEUS.as_ref() else {
-        return BTreeMap::new();
-    };
-    let Ok(target) = platform.prometheus_base.join("api/v1/query") else {
-        return BTreeMap::new();
-    };
-    let response = client
-        .get(target)
-        .query(&[("query", "rawfile_pool_remaining_capacity_bytes")])
-        .send()
-        .await;
-    let Ok(response) = response else {
-        return BTreeMap::new();
-    };
-    let Ok(value) = response.json::<Value>().await else {
+    let Some(value) = crate::prometheus::query(
+        &platform.prometheus_base,
+        "rawfile_pool_remaining_capacity_bytes",
+    )
+    .await
+    else {
         return BTreeMap::new();
     };
     let names: Vec<(String, Vec<String>)> = nodes

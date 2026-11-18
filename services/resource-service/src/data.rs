@@ -1179,46 +1179,10 @@ pub async fn metrics(
     let memory = format!(
         "sum(container_memory_working_set_bytes{{namespace=\"{ns}\",pod=\"{pod}\",container=\"runtime\",id=~\".*pod({uid}|{cgroup_uid}).*\"}} * on(namespace,pod) group_left(uid) kube_pod_info{{uid=\"{uid}\"}})"
     );
-    let query = |query: String| {
-        let s = Arc::clone(&s);
-        async move {
-            let target = s.prometheus.join("/api/v1/query").ok()?;
-            let r = s
-                .identity
-                .http
-                .get(target)
-                .query(&[("query", query)])
-                .send()
-                .await
-                .ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let value: Value = r.json().await.ok()?;
-            if value["status"] != "success" {
-                return None;
-            }
-            let result = value["data"]["result"].as_array()?;
-            if result.len() != 1 {
-                return None;
-            }
-            let sample = &result[0]["value"];
-            let val = sample[1].as_str()?.parse::<f64>().ok()?;
-            let at = sample[0].as_f64()?;
-            if !val.is_finite()
-                || std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_secs_f64()
-                    - at
-                    > 120.0
-            {
-                return None;
-            }
-            Some(val)
-        }
-    };
-    let (cpu, memory) = tokio::join!(query(cpu), query(memory));
+    let (cpu, memory) = tokio::join!(
+        crate::prometheus::fresh_scalar(&s.prometheus, &cpu),
+        crate::prometheus::fresh_scalar(&s.prometheus, &memory)
+    );
     match (cpu, memory) {
         (Some(cpu), Some(memory)) => Ok(Json(ResourceMetrics {
             available: true,
