@@ -16,6 +16,9 @@ domains:
       - id: 3
         file: platform/0003_project_soft_delete.sql
         sha256: 70d88c09a6e157e77a98748695f92c335e3e76acd75ac33c024491c80e84ca2b
+      - id: 4
+        file: platform/0004_deleted_projects.sql
+        sha256: 8acf64eb60df2a2b911f619f816dc550716dcf505fec0fc08be051893a77fb0c
   - name: resource
     migrations:
       - id: 1

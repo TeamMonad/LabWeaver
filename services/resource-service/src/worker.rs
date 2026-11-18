@@ -270,6 +270,12 @@ impl Worker {
                             diagnostic_code = e.code
                         );
                     }
+                    if let Err(e) = crate::project_reclaim::reconcile(self).await {
+                        tracing::error!(
+                            event = "resource.project_namespace.reclaim_failed",
+                            diagnostic_code = e.code
+                        );
+                    }
                 }
                 if let Err(e) = self.sync_operations().await {
                     tracing::error!(

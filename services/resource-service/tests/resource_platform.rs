@@ -524,6 +524,10 @@ impl RuntimeFixture {
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         self.wait_deleted(id, "Compute/PVC cleanup did not finish")
             .await?;
+        self.delete_namespace().await
+    }
+    /// Deletes this project's Namespace (UID precondition) if it still exists.
+    async fn delete_namespace(&self) -> TestResult {
         let ns = resource_service::network::namespace_name(self.state.worker.stage, self.project);
         let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> =
             kube::Api::all(self.state.worker.kube.clone());
@@ -804,6 +808,84 @@ async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
     }).await
 }
 
+/// A project's Namespace outlives resource deletion while the project is live, and
+/// the worker reclaims it after the Supervisor soft-deletes the project.
+#[tokio::test]
+async fn deleted_project_namespace_is_reclaimed() -> TestResult {
+    support::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let result = std::panic::AssertUnwindSafe(project_namespace_reclaimed(&f))
+            .catch_unwind()
+            .await;
+        // After a pass the Namespace is already gone; this only cleans failed runs.
+        let namespace = f.delete_namespace().await;
+        let lease = f.release_lease().await;
+        outcome(result, namespace.and(lease))
+    })
+    .await
+}
+async fn project_namespace_reclaimed(f: &RuntimeFixture) -> TestResult {
+    let id = f.create().await?;
+    f.ready(id).await?;
+    let (status, body) = f
+        .json(
+            &f.user_a,
+            "DELETE",
+            &format!("/api/v1/resources/{id}"),
+            Some("reclaim-delete"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    f.wait_deleted(id, "Resource delete before project delete did not finish")
+        .await?;
+    let name = resource_service::network::namespace_name(f.state.worker.stage, f.project);
+    let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> =
+        kube::Api::all(f.state.worker.kube.clone());
+    assert!(
+        namespaces.get_opt(&name).await?.is_some(),
+        "a live project keeps its Namespace"
+    );
+    // The real Supervisor project DELETE (soft delete) over its HTTP API.
+    let identity = &f.state.identity;
+    let url = identity
+        .supervisor
+        .join(&format!("/api/v1/projects/{}", f.project))?;
+    let project: Value = identity
+        .http
+        .get(url.clone())
+        .bearer_auth(&f.user_a)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let revision = project["revision"]
+        .as_u64()
+        .ok_or("Project revision missing")?;
+    let response = identity
+        .http
+        .delete(url)
+        .bearer_auth(&f.user_a)
+        .header("If-Match", revision.to_string())
+        .header("Idempotency-Key", Uuid::now_v7().to_string())
+        .send()
+        .await?;
+    let status = response.status();
+    let body = response.text().await?;
+    assert!(status.is_success(), "Project delete: {status} {body}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(5);
+    while namespaces.get_opt(&name).await?.is_some() {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(
+                format!("Namespace {name} of the deleted project was not reclaimed").into(),
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    Ok(())
+}
 struct SupervisorFixture {
     http: reqwest::Client,
     callers: CallerTokenVerifier,

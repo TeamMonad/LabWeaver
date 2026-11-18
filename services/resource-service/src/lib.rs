@@ -22,6 +22,7 @@ pub mod network;
 pub mod networks;
 pub mod nodes;
 pub mod profile;
+pub mod project_reclaim;
 pub mod prometheus;
 pub mod queues;
 pub mod secret;
