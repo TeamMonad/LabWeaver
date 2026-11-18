@@ -3,7 +3,10 @@ use crate::{
     Error, State as App,
     store::{self, Session},
 };
-use auth::{CsrfToken, OidcTransaction, caller::VerifiedCaller};
+use auth::{
+    CsrfToken, OidcProviderError, OidcTransaction, ServiceAuthError, caller::VerifiedCaller,
+    provider::BrowserTokens,
+};
 use axum::{
     Json,
     body::Body,
@@ -139,49 +142,93 @@ pub async fn authenticate(
             continue;
         }
         let session_id = session.id;
-        let refreshed = async {
-            let refresh = session
-                .secrets
-                .tokens
-                .refresh_token
-                .as_deref()
-                .ok_or_else(Error::unauthenticated)?;
-            let mut tokens = tokio::time::timeout(
-                Duration::from_secs(10),
-                app.provider.refresh_browser_tokens(refresh, &app.http),
-            )
-            .await
-            .map_err(|_| Error::unavailable())?
-            .map_err(|_| Error::unauthenticated())?;
-            let caller = app
-                .callers
-                .authenticate(&bearer(&tokens.access_token)?)
-                .await
-                .map_err(|_| Error::unauthenticated())?;
-            if caller.issuer != session.issuer
-                || caller.claims.sub != session.subject
-                || caller.client_id() != session.client_id
-            {
-                return Err(Error::unauthenticated());
+        return match refresh_tokens(app, &session).await {
+            Ok((tokens, caller)) => {
+                session.secrets.tokens = tokens;
+                store::save_tokens(&app.pool, &app.keys, &session).await?;
+                Ok(Identity {
+                    token: session.secrets.tokens.access_token.clone(),
+                    caller,
+                    session: Some(session),
+                })
             }
-            if tokens.refresh_token.is_none() {
-                tokens.refresh_token = session.secrets.tokens.refresh_token.clone();
+            Err(failure) => {
+                tracing::warn!(
+                    event = "gateway.session.refresh_failed",
+                    class = failure.class()
+                );
+                if failure == RefreshFailure::Transient {
+                    store::release_refresh(&app.pool, session_id).await?;
+                    Err(Error::unavailable())
+                } else {
+                    store::revoke(&app.pool, session_id).await?;
+                    Err(Error::unauthenticated())
+                }
             }
-            session.secrets.tokens = tokens;
-            store::save_tokens(&app.pool, &app.keys, &session).await?;
-            Ok::<_, Error>(Identity {
-                token: session.secrets.tokens.access_token.clone(),
-                caller,
-                session: Some(session),
-            })
-        }
-        .await;
-        if refreshed.is_err() {
-            store::revoke(&app.pool, session_id).await?;
-        }
-        return refreshed;
+        };
     }
     Err(Error::unavailable())
+}
+
+/// Why a browser session could not be refreshed. Only a definitive provider verdict
+/// or an identity change ends the session; anything else leaves it to retry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshFailure {
+    /// The provider refused the refresh credential or issued an unacceptable token.
+    Rejected,
+    /// Provider, network or JWKS trouble; the session stays valid.
+    Transient,
+    /// The refreshed token belongs to another issuer, subject or client.
+    IdentityMismatch,
+}
+impl RefreshFailure {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Rejected => "rejected",
+            Self::Transient => "transient",
+            Self::IdentityMismatch => "identity_mismatch",
+        }
+    }
+}
+
+async fn refresh_tokens(
+    app: &App,
+    session: &Session,
+) -> Result<(BrowserTokens, VerifiedCaller), RefreshFailure> {
+    let refresh = session
+        .secrets
+        .tokens
+        .refresh_token
+        .as_deref()
+        .ok_or(RefreshFailure::Rejected)?;
+    let mut tokens = tokio::time::timeout(
+        Duration::from_secs(10),
+        app.provider.refresh_browser_tokens(refresh, &app.http),
+    )
+    .await
+    .map_err(|_| RefreshFailure::Transient)?
+    .map_err(|error| match error {
+        OidcProviderError::RefreshRejected => RefreshFailure::Rejected,
+        _ => RefreshFailure::Transient,
+    })?;
+    let caller = app
+        .callers
+        .authenticate(&bearer(&tokens.access_token).map_err(|_| RefreshFailure::Rejected)?)
+        .await
+        .map_err(|error| match error {
+            ServiceAuthError::JwksUnavailable => RefreshFailure::Transient,
+            _ => RefreshFailure::Rejected,
+        })?;
+    if caller.issuer != session.issuer
+        || caller.claims.sub != session.subject
+        || caller.client_id() != session.client_id
+    {
+        return Err(RefreshFailure::IdentityMismatch);
+    }
+    if tokens.refresh_token.is_none() {
+        tokens.refresh_token = session.secrets.tokens.refresh_token.clone();
+    }
+    Ok((tokens, caller))
 }
 
 #[derive(Deserialize)]

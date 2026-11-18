@@ -259,6 +259,50 @@ async fn verifier_refreshes_jwks_when_keycloak_rotates_signing_key()
     Ok(())
 }
 
+/// An unknown signing key is a token verdict while the issuer answers, but an
+/// unreachable JWKS endpoint is reported as unavailability, not as a rejected token.
+#[tokio::test]
+async fn caller_verifier_separates_unknown_key_from_unreachable_jwks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let authority = spawn_authority(signing_material("initial")?).await?;
+    let config = ServiceAuthConfig::new(
+        &authority.issuer,
+        "labweaver-api".to_owned(),
+        BTreeSet::from([CLIENT_ID.to_owned()]),
+        BTreeSet::new(),
+        BTreeSet::from(["ES256".to_owned()]),
+        3_600,
+        1,
+        TransportSecurityMode::InsecureTestOnly,
+    )?;
+    let http = no_redirect_http_client(None, TransportSecurityMode::InsecureTestOnly)?;
+    let verifier = auth::caller::CallerTokenVerifier::discover(&config, http).await?;
+    let issuer = authority.issuer.clone();
+    let foreign = |kid: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(signed_token(
+            &signing_material(kid)?,
+            &issuer,
+            CLIENT_ID,
+            "labweaver-api",
+            [REQUIRED_PERMISSION],
+            unix_now() + 300,
+        )?)
+    };
+    assert!(matches!(
+        verifier.authenticate(&headers(&foreign("unknown")?)?).await,
+        Err(ServiceAuthError::TokenRejected)
+    ));
+    drop(authority);
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert!(matches!(
+        verifier
+            .authenticate(&headers(&foreign("rotated-away")?)?)
+            .await,
+        Err(ServiceAuthError::JwksUnavailable)
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn client_discovers_and_exchanges_over_a_private_ca() -> Result<(), Box<dyn std::error::Error>>
 {
