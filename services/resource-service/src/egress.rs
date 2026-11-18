@@ -332,14 +332,20 @@ pub async fn admin_delete(
     Path(name): Path<String>,
 ) -> Result<StatusCode, Error> {
     admin(&a)?;
-    let mut tx = s.store.pool.begin().await?;
+    delete(&s.store.pool, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// Deletes a policy unless a live resource or the current revision of a Sandbox profile
+/// that is not deleted (`sandbox.egress_policy_references`) names it (`policy_in_use`).
+pub async fn delete(pool: &PgPool, name: &str) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
     sqlx::query("SELECT name FROM resource.egress_policies WHERE name=$1 FOR UPDATE")
-        .bind(&name)
+        .bind(name)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(Error::not_found)?;
     let users: Vec<Uuid> = sqlx::query_scalar("SELECT resource_id FROM resource.resource_locations WHERE egress_policy=$1 AND lifecycle<>'deleted' ORDER BY resource_id LIMIT 50")
-        .bind(&name)
+        .bind(name)
         .fetch_all(&mut *tx)
         .await?;
     if !users.is_empty() {
@@ -354,12 +360,28 @@ pub async fn admin_delete(
                 .map(|id| ("resourceId".to_owned(), id.to_string())),
         ));
     }
+    let profiles: Vec<String> = sqlx::query_scalar("SELECT profile_name FROM sandbox.egress_policy_references WHERE egress_policy=$1 ORDER BY profile_name LIMIT 50")
+        .bind(name)
+        .fetch_all(&mut *tx)
+        .await?;
+    if !profiles.is_empty() {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "policy_in_use",
+            "Sandbox profiles use this egress policy",
+        )
+        .with_references(
+            profiles
+                .into_iter()
+                .map(|profile| ("sandboxProfile".to_owned(), profile)),
+        ));
+    }
     sqlx::query("DELETE FROM resource.egress_policies WHERE name=$1")
-        .bind(&name)
+        .bind(name)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[cfg(test)]
