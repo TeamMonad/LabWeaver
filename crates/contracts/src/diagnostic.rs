@@ -132,6 +132,9 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "image_in_use",
     "execution_unsupported",
     "network_in_use",
+    "last_owner_required",
+    "profile_in_use",
+    "cluster_not_found",
 ];
 
 macro_rules! diagnostic_codes {
