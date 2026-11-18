@@ -32,6 +32,7 @@ dependencies = [
  "tokio-tungstenite 0.29.0",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

@@ -69,6 +69,8 @@ struct Boundary {
     texts: usize,
     /// Resource ends the stream normally after the first data frame.
     close_after_first: bool,
+    /// Resource refuses the stream before upgrading with this status and problem body.
+    stream_failure: Option<(u16, Value)>,
 }
 struct Resource {
     callers: CallerTokenVerifier,
@@ -110,7 +112,7 @@ async fn authorize(
     Path((kind, id)): Path<(String, Uuid)>,
     headers: HeaderMap,
 ) -> StatusCode {
-    if !matches!(kind.as_str(), "consoles" | "tunnels") {
+    if !matches!(kind.as_str(), "consoles" | "tunnels" | "terminals") {
         return StatusCode::NOT_FOUND;
     }
     if !resource.record(&headers, id, false).await {
@@ -128,11 +130,15 @@ async fn stream(
     if !resource.record(&headers, id, true).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if let Some((status, problem)) = resource.with(|b| b.stream_failure.clone()) {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return (status, axum::Json(problem)).into_response();
+    }
     let ticket = headers.get(TUNNEL_TICKET).and_then(|v| v.to_str().ok());
     let admitted = match kind.as_str() {
         // sha256/consumed/actor checks are Resource's; here: issued and unconsumed.
         "tunnels" => ticket.is_some_and(|t| resource.with(|b| b.tickets.remove(t))),
-        "consoles" => ticket.is_none(),
+        "consoles" | "terminals" => ticket.is_none(),
         _ => false,
     };
     if !admitted {
@@ -231,7 +237,12 @@ async fn harness(pool: sqlx::PgPool) -> TestResult<Harness> {
     let app = fixture_with(pool, ca.as_bytes(), |config| {
         let audience = config.route("/api/v1/resources")?.audience.clone();
         config.routes.push(Route {
-            prefixes: vec!["/api/v1/consoles".into(), "/api/v1/tunnels".into()],
+            prefixes: vec![
+                "/api/v1/consoles".into(),
+                "/api/v1/tunnels".into(),
+                // Same length as the stage route's terminal prefix; the last route wins ties.
+                "/api/v1/terminals".into(),
+            ],
             base_url: base,
             audience,
             enabled: true,
@@ -333,12 +344,21 @@ impl Harness {
         }
     }
     async fn console_cookie(&self, id: Uuid, user: &str) -> TestResult<String> {
+        self.handoff_cookie("consoles", "console", id, user).await
+    }
+    async fn handoff_cookie(
+        &self,
+        segment: &str,
+        name: &str,
+        id: Uuid,
+        user: &str,
+    ) -> TestResult<String> {
         let response = router(self.app.clone())
             .oneshot(
                 request(
                     &self.app,
                     Method::POST,
-                    &format!("/api/v1/consoles/{id}/connect"),
+                    &format!("/api/v1/{segment}/{id}/connect"),
                 )
                 .header(header::AUTHORIZATION, format!("Bearer {user}"))
                 .body(Body::empty())?,
@@ -353,10 +373,10 @@ impl Harness {
             .to_owned();
         assert!(set.contains("Max-Age=30") && set.contains("HttpOnly"));
         let cookie = set.split(';').next().ok_or("empty cookie")?.to_owned();
-        assert!(cookie.starts_with(&format!("__Host-labweaver_console_{}=", id.simple())));
+        assert!(cookie.starts_with(&format!("__Host-labweaver_{name}_{}=", id.simple())));
         let body: Value =
             serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 4096).await?)?;
-        assert_eq!(body["connectUrl"], format!("/connect/consoles/{id}"));
+        assert_eq!(body["connectUrl"], format!("/connect/{segment}/{id}"));
         Ok(cookie)
     }
     async fn console(&self, id: Uuid, user: &str) -> TestResult<Client> {
@@ -472,6 +492,94 @@ async fn console_reauthorization_denial_closes_4403_and_upstream_end_stays_4404(
         Ok(())
     })
     .await
+}
+
+/// Captures the gateway's structured log lines (current-thread test runtime).
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+/// Resource refusing a terminal stream before the upgrade (here the runtime-attach
+/// validation failure seen on dev) reaches the browser as 503 and is logged, not silent.
+#[tokio::test]
+async fn terminal_stream_refusal_is_503_and_logged_with_resource_problem() -> TestResult {
+    let logs = Logs::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish(),
+    );
+    let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+    let caller = user.clone();
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let id = Uuid::now_v7();
+        h.resource.with(|b| {
+            b.stream_failure = Some((
+                503,
+                json!({"status": 503, "diagnosticCode": "cluster_unavailable",
+                    "detail": "Runtime returned unexpected terminal attach command"}),
+            ));
+        });
+        let headers = [
+            (
+                "cookie",
+                h.handoff_cookie("terminals", "terminal", id, &caller)
+                    .await?,
+            ),
+            ("origin", h.origin()),
+        ];
+        let refused = h
+            .upgrade(&format!("/connect/terminals/{id}"), &headers)
+            .await?;
+        assert_eq!(refused.err(), Some(503));
+        h.resource
+            .with(|b| assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 1));
+        Ok(())
+    })
+    .await?;
+    let logs = String::from_utf8(
+        logs.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+    )?;
+    let failure = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["fields"]["event"] == "gateway.relay.upstream_failed")
+        .ok_or("upstream failure was not logged")?;
+    let fields = &failure["fields"];
+    assert_eq!(fields["kind"], "terminal");
+    assert_eq!(fields["step"], "stream");
+    assert_eq!(fields["status"], 503);
+    assert_eq!(fields["upstream_diagnostic_code"], "cluster_unavailable");
+    assert_eq!(
+        fields["upstream_detail"],
+        "Runtime returned unexpected terminal attach command"
+    );
+    // Do not let assertion diagnostics print the token itself.
+    let token_logged = logs.contains(&user);
+    assert!(!token_logged, "credentials must never be logged");
+    Ok(())
 }
 
 #[tokio::test]
