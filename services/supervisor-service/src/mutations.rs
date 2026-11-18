@@ -305,6 +305,7 @@ async fn create_client(
     store::require_admin(actor)?;
     store::validate_client_id(&body.client_id)?;
     store::validate_consumer(&body.settings)?;
+    store::validate_cluster(tx, body.settings.default_cluster_id).await?;
     store::validate_billing(tx, body.settings.billing_project_id.as_uuid()).await?;
     let id = Uuid::now_v7();
     sqlx::query("INSERT INTO platform.service_clients(consumer_id,client_id,allowed_tenants,allowed_profiles,max_active_sandboxes,default_cluster_id,billing_project_id,can_delegate_subject,enabled,provisioning_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,false,'pending')").bind(id).bind(body.client_id).bind(&body.settings.allowed_tenants).bind(&body.settings.allowed_profiles).bind(i32::try_from(body.settings.max_active_sandboxes).map_err(|_|Error::invalid("Consumer limit exceeds storage range"))?).bind(body.settings.default_cluster_id).bind(body.settings.billing_project_id.as_uuid()).bind(body.settings.can_delegate_subject).execute(&mut **tx).await?;
@@ -321,6 +322,7 @@ async fn update_client(
 ) -> Result<ChangeResult, Error> {
     store::require_admin(actor)?;
     store::validate_consumer(&settings)?;
+    store::validate_cluster(tx, settings.default_cluster_id).await?;
     // Same consumer-then-account lock order as external-subject creation.
     if sqlx::query(
         "SELECT consumer_id FROM platform.service_clients WHERE consumer_id=$1 FOR UPDATE",

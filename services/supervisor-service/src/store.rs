@@ -553,6 +553,25 @@ pub(crate) async fn validate_billing(
         None => Err(Error::not_found()),
     }
 }
+/// A consumer's default cluster must be registered in Resource's catalog.
+pub(crate) async fn validate_cluster(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), Error> {
+    let registered: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM resource.cluster_catalog WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match registered {
+        Some(_) => Ok(()),
+        None => Err(Error::new(
+            http::StatusCode::UNPROCESSABLE_ENTITY,
+            "cluster_not_found",
+            "defaultClusterId is not a registered cluster",
+        )),
+    }
+}
 pub(crate) async fn protect_last_owner(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -565,7 +584,11 @@ pub(crate) async fn protect_last_owner(
     }
     let last:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.memberships WHERE project_id=$1 AND issuer=$2 AND subject_id=$3 AND role='owner') AND (SELECT count(*) FROM platform.memberships WHERE project_id=$1 AND role='owner')=1").bind(id).bind(issuer).bind(subject).fetch_one(&mut **tx).await?;
     if last {
-        Err(Error::conflict("Project must retain an owner"))
+        Err(Error::new(
+            http::StatusCode::CONFLICT,
+            "last_owner_required",
+            "Project must keep at least one owner",
+        ))
     } else {
         Ok(())
     }
