@@ -56,6 +56,21 @@ fn profile_name(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
 }
+/// Same rule as Resource's node-group label value: `[a-z0-9-]`, 1..=32, no edge `-`.
+fn node_group(value: &str) -> bool {
+    (1..=32).contains(&value.len())
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+/// Upper bound of `lifetimeMaxSeconds` (one day).
+const PROFILE_LIFETIME_MAX_SECONDS: u32 = 86_400;
+/// Upper bound of `maxActivePerSubject`.
+const PROFILE_MAX_ACTIVE_PER_SUBJECT: u32 = 100;
+/// Upper bound of `diskGiB`, matching Resource's container profile rule.
+const PROFILE_DISK_GIB_MAX: u32 = 1024;
 impl SandboxProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !profile_name(&self.name) || self.revision == 0 {
@@ -65,12 +80,12 @@ impl SandboxProfile {
         }
         if self.cpu.is_empty()
             || self.memory.is_empty()
-            || self.disk_gib == 0
+            || !(1..=PROFILE_DISK_GIB_MAX).contains(&self.disk_gib)
             || !dns_label(&self.egress_policy)
-            || self.node_group.as_deref().is_some_and(|g| !dns_label(g))
+            || self.node_group.as_deref().is_some_and(|g| !node_group(g))
         {
             return Err(
-                "profile requires cpu, memory, diskGiB, egressPolicy and a DNS label nodeGroup",
+                "profile requires cpu, memory, diskGiB 1..=1024, egressPolicy and a nodeGroup of 1-32 [a-z0-9-] not starting or ending with '-'",
             );
         }
         if self.gpu.is_some_and(|gpu| {
@@ -82,11 +97,15 @@ impl SandboxProfile {
             || self.max_timeout_seconds > 3600
             || self.idle_default_seconds == 0
             || self.idle_default_seconds > self.idle_max_seconds
+            || self.idle_max_seconds > self.lifetime_max_seconds
             || self.lifetime_default_seconds == 0
             || self.lifetime_default_seconds > self.lifetime_max_seconds
-            || self.max_active_per_subject == 0
+            || self.lifetime_max_seconds > PROFILE_LIFETIME_MAX_SECONDS
+            || !(1..=PROFILE_MAX_ACTIVE_PER_SUBJECT).contains(&self.max_active_per_subject)
         {
-            return Err("profile time limits or concurrency are invalid");
+            return Err(
+                "profile time limits or concurrency are invalid: lifetimeMaxSeconds at most 86400, idleMaxSeconds at most lifetimeMaxSeconds, maxActivePerSubject 1..=100",
+            );
         }
         Ok(())
     }
@@ -349,4 +368,88 @@ pub struct SandboxUsageReport {
     pub to: UtcTimestamp,
     pub group_by: SandboxUsageGroup,
     pub items: Vec<SandboxUsageRow>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> SandboxProfile {
+        SandboxProfile {
+            name: "ubuntu-24.04".into(),
+            revision: 1,
+            image_id: Uuid::nil(),
+            cpu: "1".into(),
+            memory: "2Gi".into(),
+            disk_gib: 5,
+            sudo: false,
+            docker_mode: DockerMode::None,
+            gpu: None,
+            node_group: None,
+            egress_policy: "public-web".into(),
+            max_timeout_seconds: 3600,
+            idle_default_seconds: 1800,
+            idle_max_seconds: 7200,
+            lifetime_default_seconds: 14400,
+            lifetime_max_seconds: 86400,
+            max_active_per_subject: 2,
+            enabled: true,
+        }
+    }
+    fn valid(change: impl FnOnce(&mut SandboxProfile)) -> bool {
+        let mut profile = profile();
+        change(&mut profile);
+        profile.validate().is_ok()
+    }
+
+    #[test]
+    fn lifetime_max_is_at_most_one_day() {
+        assert!(valid(|p| p.lifetime_max_seconds = 86_400));
+        assert!(!valid(|p| p.lifetime_max_seconds = 86_401));
+    }
+
+    #[test]
+    fn idle_max_is_at_most_lifetime_max() {
+        assert!(valid(|p| {
+            p.idle_max_seconds = 14_400;
+            p.lifetime_max_seconds = 14_400;
+            p.lifetime_default_seconds = 14_400;
+        }));
+        assert!(!valid(|p| {
+            p.idle_max_seconds = 14_401;
+            p.lifetime_max_seconds = 14_400;
+            p.lifetime_default_seconds = 14_400;
+        }));
+    }
+
+    #[test]
+    fn concurrency_is_one_to_one_hundred() {
+        assert!(valid(|p| p.max_active_per_subject = 1));
+        assert!(valid(|p| p.max_active_per_subject = 100));
+        assert!(!valid(|p| p.max_active_per_subject = 0));
+        assert!(!valid(|p| p.max_active_per_subject = 101));
+    }
+
+    #[test]
+    fn disk_is_one_to_1024_gib() {
+        assert!(valid(|p| p.disk_gib = 1));
+        assert!(valid(|p| p.disk_gib = 1024));
+        assert!(!valid(|p| p.disk_gib = 0));
+        assert!(!valid(|p| p.disk_gib = 1025));
+    }
+
+    #[test]
+    fn node_group_matches_resource_label_rule() {
+        assert!(valid(|p| p.node_group = Some("general".into())));
+        assert!(valid(|p| p.node_group = Some("a".into())));
+        assert!(valid(|p| p.node_group = Some("gpu-v100-2".into())));
+        assert!(valid(|p| p.node_group = Some("a".repeat(32))));
+        assert!(!valid(|p| p.node_group = Some("a".repeat(33))));
+        assert!(!valid(|p| p.node_group = Some(String::new())));
+        assert!(!valid(|p| p.node_group = Some("-general".into())));
+        assert!(!valid(|p| p.node_group = Some("general-".into())));
+        assert!(!valid(|p| p.node_group = Some("General".into())));
+        assert!(!valid(|p| p.node_group = Some("gpu.v100".into())));
+        assert!(!valid(|p| p.node_group = Some("gpu_v100".into())));
+    }
 }
