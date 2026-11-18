@@ -47,7 +47,14 @@ impl NodeFacts {
             .and_then(|s| s.allocatable.as_ref())
             .map(|a| {
                 a.iter()
-                    .filter_map(|(k, v)| v.0.parse::<u64>().ok().map(|n| (k.clone(), n)))
+                    .filter_map(|(k, v)| {
+                        let n = match k.as_str() {
+                            "cpu" => cpu_millis(&v.0),
+                            "memory" => memory_bytes(&v.0),
+                            _ => v.0.parse::<u64>().ok(),
+                        };
+                        n.map(|n| (k.clone(), n))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -107,6 +114,27 @@ pub fn valid_quantity(value: &str, memory: bool) -> bool {
     };
     !digits.is_empty() && !digits.starts_with('0') && allowed.contains(&suffix)
 }
+/// Minimum profile size: anything smaller cannot start a runtime container.
+const MIN_CPU_MILLIS: u64 = 100;
+const MIN_MEMORY_BYTES: u64 = 256 << 20;
+/// Millicores of a Kubernetes CPU quantity (`2`, `500m`).
+#[must_use]
+pub fn cpu_millis(value: &str) -> Option<u64> {
+    if let Some(millis) = value.strip_suffix('m') {
+        millis.parse().ok()
+    } else {
+        value.parse::<u64>().ok()?.checked_mul(1000)
+    }
+}
+/// Bytes of a Kubernetes memory quantity with an optional binary suffix.
+#[must_use]
+pub fn memory_bytes(value: &str) -> Option<u64> {
+    let (digits, shift) = [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
+        .iter()
+        .find_map(|(suffix, shift)| value.strip_suffix(suffix).map(|d| (d, *shift)))
+        .unwrap_or((value, 0));
+    digits.parse::<u64>().ok()?.checked_mul(1_u64 << shift)
+}
 #[must_use]
 pub const fn gpu_resource(mode: GpuShareMode) -> &'static str {
     match mode {
@@ -135,6 +163,14 @@ pub fn check_profile(
     {
         return Err(Error::invalid(
             "profile name, quantities, disk, timeout, policy or node group is invalid",
+        ));
+    }
+    if cpu_millis(&profile.cpu).is_none_or(|cpu| cpu < MIN_CPU_MILLIS)
+        || memory_bytes(&profile.memory).is_none_or(|memory| memory < MIN_MEMORY_BYTES)
+    {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            "cpu must be at least 100m and memory at least 256Mi",
         ));
     }
     // A privileged Pod in a user namespace gets no cgroup namespace (containerd 2.4),
@@ -212,6 +248,18 @@ pub fn check_placement(
     if candidates.is_empty() {
         return Err(Error::capability(
             "No ready user-runtime node in the requested node group",
+        ));
+    }
+    let cpu = cpu_millis(&profile.cpu).unwrap_or(u64::MAX);
+    let memory = memory_bytes(&profile.memory).unwrap_or(u64::MAX);
+    candidates.retain(|node| {
+        node.allocatable.get("cpu").copied().unwrap_or(0) >= cpu
+            && node.allocatable.get("memory").copied().unwrap_or(0) >= memory
+    });
+    if candidates.is_empty() {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            "No ready node in the node group can fit the requested cpu and memory",
         ));
     }
     let egress_direct = egress != EgressMode::None;
@@ -538,7 +586,11 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
-            allocatable: gpu.iter().map(|(k, v)| ((*k).into(), *v)).collect(),
+            allocatable: gpu
+                .iter()
+                .map(|(k, v)| ((*k).into(), *v))
+                .chain([("cpu".into(), 8000), ("memory".into(), 16 << 30)])
+                .collect(),
         };
         let cpu = node(
             &[
@@ -598,5 +650,58 @@ mod tests {
             )),
             (409, "capability_unavailable".into())
         );
+        let mut fits = profile();
+        fits.cpu = "8".into();
+        fits.memory = "16Gi".into();
+        assert!(check_placement(&fits, EgressMode::None, &selector, &nodes).is_ok());
+        for (cpu, memory) in [("200", "2Gi"), ("8001m", "2Gi"), ("1", "17Gi")] {
+            let mut huge = profile();
+            huge.cpu = cpu.into();
+            huge.memory = memory.into();
+            assert_eq!(
+                code(check_placement(&huge, EgressMode::None, &selector, &nodes)),
+                (422, "invalid_argument".into()),
+                "{cpu} {memory}"
+            );
+        }
+    }
+    #[test]
+    fn profile_minimum_size() {
+        let ok = image(CapabilityState::Ok, CapabilityState::Ok);
+        for (cpu, memory, expected) in [
+            ("100m", "256Mi", (0, String::new())),
+            ("50m", "2Gi", (422, "invalid_argument".into())),
+            ("99m", "2Gi", (422, "invalid_argument".into())),
+            ("1", "255Mi", (422, "invalid_argument".into())),
+            ("1", "1024Ki", (422, "invalid_argument".into())),
+        ] {
+            let mut small = profile();
+            small.cpu = cpu.into();
+            small.memory = memory.into();
+            assert_eq!(
+                code(check_profile(&small, None, Some(&ok))),
+                expected,
+                "{cpu} {memory}"
+            );
+        }
+    }
+    #[test]
+    fn node_facts_parse_cpu_and_memory() -> Result<(), serde_json::Error> {
+        let node: Node = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "n"},
+            "status": {
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "allocatable": {"cpu": "7800m", "memory": "16303596Ki", "nvidia.com/gpu": "2", "pods": "110"}
+            }
+        }))?;
+        let facts = NodeFacts::from_node(&node);
+        assert!(facts.ready);
+        assert_eq!(facts.allocatable.get("cpu"), Some(&7800));
+        assert_eq!(facts.allocatable.get("memory"), Some(&(16_303_596 << 10)));
+        assert_eq!(facts.allocatable.get("nvidia.com/gpu"), Some(&2));
+        assert_eq!(cpu_millis("500m"), Some(500));
+        assert_eq!(cpu_millis("2"), Some(2000));
+        assert_eq!(memory_bytes("2Gi"), Some(2 << 30));
+        Ok(())
     }
 }
