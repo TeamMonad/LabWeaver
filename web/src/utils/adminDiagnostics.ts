@@ -21,6 +21,9 @@ const REASONS: Record<string, string> = {
   placement_conflict: '所选条件在同一个节点上无法同时满足。',
   execution_unsupported: '这种资源不支持该操作。',
   network_in_use: '仍有容器或 VM 在使用这个网络，不能删除。',
+  profile_in_use: '仍有活动会话使用该运行规格，不能删除。',
+  cluster_not_found: '所选集群未在平台登记。',
+  last_owner_required: '项目至少需要保留一名 owner。',
 }
 
 export interface AdminFailure {
@@ -32,7 +35,7 @@ export interface AdminFailure {
 export function adminFailure(error: unknown, fallbackCode: string, fallbackMessage: string): AdminFailure {
   const diagnostic = diagnosticFromError(error, fallbackCode, fallbackMessage)
   const reason = REASONS[diagnostic.code]
-  if (reason) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
+  if (reason && diagnostic.message !== reason) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
   return { diagnostic, references: extractProblemDetails(error)?.violations ?? [] }
 }
 
@@ -43,6 +46,10 @@ export function referenceLabel(reference: Violation): string {
       return `资源 ${reference.message}`
     case 'pod':
       return `Pod ${reference.message}`
+    case 'sandboxId':
+      return `会话 ${reference.message}`
+    case 'sandboxProfile':
+      return `运行规格 ${reference.message}`
     default:
       return `${reference.field}：${reference.message}`
   }
