@@ -1053,6 +1053,21 @@ mod tests {
                 "/run/labweaver/env"
             ]
         );
+        // Receipts and output must survive Pod restarts, so runtime state stays a subPath
+        // of the data PVC (lw-runtime keeps its own ENOSPC reserve there): never an
+        // emptyDir, and no hostPath anywhere.
+        let state = runtime["volumeMounts"]
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["mountPath"] == "/var/lib/lw-runtime"))
+            .ok_or(CoreError::Invalid("runtime state mount"))?;
+        assert_eq!(state["name"], "data");
+        assert_eq!(state["subPath"], ".lw-runtime");
+        let volumes = pod["volumes"]
+            .as_array()
+            .ok_or(CoreError::Invalid("volumes"))?;
+        assert!(volumes.iter().any(|v| v["name"] == "data"
+            && v["persistentVolumeClaim"]["claimName"] == plan.name().as_str()));
+        assert!(volumes.iter().all(|v| v.get("hostPath").is_none()));
         assert!(pod.get("serviceAccountName").is_none());
         let claim = super::super::storage::workspace_claim(&plan)?;
         assert_eq!(claim.data["spec"]["storageClassName"], "lw-rawfile");
