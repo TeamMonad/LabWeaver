@@ -122,7 +122,7 @@ describe('SandboxSettingsView (运行规格)', () => {
 
     expect(wrapper.get('[data-testid="error-name"]').text()).toContain('小写字母')
     expect(wrapper.get('[data-testid="error-imageId"]').text()).toContain('选择一个可用的容器镜像')
-    expect(wrapper.get('[data-testid="error-cpu"]').text()).toContain('毫核')
+    expect(wrapper.get('[data-testid="error-cpu"]').text()).toContain('使用整数或 m 单位')
     expect(wrapper.get('[data-testid="error-egressPolicy"]').text()).toContain('出网策略')
     expect(createSandboxProfile).not.toHaveBeenCalled()
     wrapper.unmount()

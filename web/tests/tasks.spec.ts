@@ -93,6 +93,8 @@ describe('task helpers', () => {
     const errors = 'errors' in result ? result.errors : {}
     expect(Object.keys(errors).sort()).toEqual(['argv', 'cpu', 'inputs', 'outputPaths', 'timeoutSeconds'])
     expect(errors.inputs?.[input.key]).toContain('UUID')
+    // The Resource service takes integer cores or millicores only; 0.5 core is written 500m.
+    expect(errors.cpu).toBe('CPU 使用整数或 m 单位，例如 1 或 500m（0.5 核写作 500m）。')
   })
 
   it('builds batch and build specs without GPU', () => {

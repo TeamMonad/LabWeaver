@@ -98,7 +98,7 @@ export function validateTaskForm(form: TaskForm): { spec: TaskResourceSpec } | {
     if (Object.keys(env.errors.rows).length > 0) errors.env = env.errors.rows
     if (env.errors.total) errors.envTotal = env.errors.total
   }
-  if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 为正整数核或毫核，例如 1 或 500m。'
+  if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 使用整数或 m 单位，例如 1 或 500m（0.5 核写作 500m）。'
   if (!validMemoryQuantity(form.memory)) errors.memory = '内存为正整数，可带 Ki/Mi/Gi/Ti，例如 2Gi。'
   const timeout = /^\d+$/.test(form.timeoutSeconds) ? Number(form.timeoutSeconds) : NaN
   if (!(timeout >= 1 && timeout <= MAX_TIMEOUT_SECONDS)) errors.timeoutSeconds = '时限为 1–86400 秒。'

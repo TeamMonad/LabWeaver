@@ -106,7 +106,7 @@ export function validateProfileForm(form: ProfileForm, revision: number, image: 
   const name = form.name.trim()
   if (!/^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/.test(name)) errors.name = '名称为 1–63 个小写字母、数字、点或连字符，首尾为字母或数字。'
   if (!form.imageId) errors.imageId = '请选择一个可用的容器镜像。'
-  if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 为正整数核或毫核，例如 1 或 500m。'
+  if (!validCpuQuantity(form.cpu)) errors.cpu = 'CPU 使用整数或 m 单位，例如 1 或 500m（0.5 核写作 500m）。'
   else if ((parseQuantity(form.cpu) ?? 0) < MIN_PROFILE_CPU_CORES) errors.cpu = 'CPU 至少为 0.1 核（100m）。'
   if (!validMemoryQuantity(form.memory)) errors.memory = '内存为正整数，可带 Ki/Mi/Gi/Ti，例如 2Gi。'
   else if ((parseQuantity(form.memory) ?? 0) < MIN_PROFILE_MEMORY_BYTES) errors.memory = '内存至少为 256Mi。'
