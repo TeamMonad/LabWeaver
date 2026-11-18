@@ -610,3 +610,39 @@ async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestRes
     })
     .await
 }
+
+/// A session whose create Resource refused (no `resourceId`, create operation failed)
+/// finishes deletion without any Resource call; one still creating does not.
+#[tokio::test]
+async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
+    support::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let project = project(&pool).await?;
+        let store = store(&pool);
+        let cluster = Uuid::now_v7();
+        let failed = create(&store, &actor, project, cluster, "failed", "failed", &profile()).await?;
+        let failed: Uuid = serde_json::from_value(failed.body["sandboxId"].clone())?;
+        // The worker's creation_failed checkpoint after Resource refused the create.
+        sqlx::query("UPDATE sandbox.sessions SET status='failed',failure='{\"diagnosticCode\":\"resource_creation_failed\",\"detail\":\"Egress policy does not exist\"}' WHERE id=$1").bind(failed).execute(&pool).await?;
+        sqlx::query("UPDATE sandbox.operations SET status='failed' WHERE object_id=$1 AND action='createSandbox'").bind(failed).execute(&pool).await?;
+        let accepted = store.mutate(&actor, failed, "delete-failed", "deleteSandbox", &Value::Null).await?;
+        assert_eq!(accepted.status, 202);
+        let operation: Uuid = serde_json::from_value(accepted.body["operationId"].clone())?;
+        assert!(store.complete_unprovisioned_deletion(failed).await?);
+        assert_eq!(store.get(failed).await?.status, contracts::sandbox::SandboxStatus::Deleted);
+        assert_eq!(store.operation(operation).await?["status"], "succeeded");
+        assert!(!store.complete_unprovisioned_deletion(failed).await?, "already deleted");
+        let again = store.mutate(&actor, failed, "delete-again", "deleteSandbox", &Value::Null).await?;
+        assert_eq!((again.status, &again.body["operationId"]), (200, &accepted.body["operationId"]));
+
+        // Still creating: its create may have reached Resource, so the worker must replay it.
+        let creating = create(&store, &actor, project, cluster, "creating", "creating", &profile()).await?;
+        let creating: Uuid = serde_json::from_value(creating.body["sandboxId"].clone())?;
+        store.mutate(&actor, creating, "delete-creating", "deleteSandbox", &Value::Null).await?;
+        assert!(!store.complete_unprovisioned_deletion(creating).await?);
+        assert_eq!(store.get(creating).await?.status, contracts::sandbox::SandboxStatus::Deleting);
+        Ok(())
+    })
+    .await
+}
