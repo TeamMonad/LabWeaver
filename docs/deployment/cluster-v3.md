@@ -300,9 +300,21 @@ cargo xtask cluster promote --from dev --to test --features sandbox
 cargo xtask cluster promote --from test --to prod --features sandbox
 ```
 
-`cluster build` 默认 `--features sandbox`，只构建 V0 的九个镜像（Resource API/worker
+`cluster build` 默认 `--features sandbox`，只构建 V0 的镜像（Resource API/worker
 共用 resource-service）；`--features full` 才增加 Workspace/Experiment。full apply
 明确要求这两个额外 digest，不会以缺少的 crate 或假镜像填充 V0 清单。
+
+运行时镜像（`runtime-images/*`）同样进入 `digests.json`，Resource 启动配置只引用其
+Harbor digest：`toolbox`、`task-io`、内置 `ubuntu-24.04`/`ubuntu-24.04-docker`/
+`cuda-check`，以及 build 任务用的 `buildkit`。`buildkit` 由
+`runtime-images/buildkit/Containerfile` 以 `FROM` 版本锁
+`platform_foundation.buildkit_rootless`（moby/buildkit v0.31.1-rootless digest）原样
+重新推送到 `<registry>/labweaver/buildkit`，节点不直接从 docker.io 拉取；
+`cluster_service_configs.py` 将其写为 Resource `buildkitImage`，清单缺少该 digest 时
+启动配置生成失败（与 toolbox 相同，不静默关闭镜像构建）。build Job 在
+`labweaver-task`（gVisor）中以 uid 1000、`allowPrivilegeEscalation: true`、仅
+`SETUID/SETGID` 能力、`RuntimeDefault` seccomp 运行，带 `labweaver.io/docker-mode:
+rootless` 标签以经 docker-mirror 拉取 `FROM docker.io/...` 基础镜像。
 
 提升前分别 bootstrap 目标 stage。`sandbox` 只部署 Resource API/worker、Sandbox、
 Supervisor、Gateway、Web；`full` 增加 Workspace/Experiment。API/gateway/web：dev/test

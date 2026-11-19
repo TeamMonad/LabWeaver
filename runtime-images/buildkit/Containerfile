@@ -1,0 +1,6 @@
+# Rootless BuildKit for `build` tasks. The locked upstream digest
+# (deploy/versions.lock.yml platform_foundation.buildkit_rootless) is republished
+# unchanged into the stage Harbor so nodes never pull it from docker.io; the image
+# config (USER 1000:1000, buildctl-daemonless.sh, rootlesskit) is inherited as is.
+ARG BUILDKIT_ROOTLESS
+FROM ${BUILDKIT_ROOTLESS}
