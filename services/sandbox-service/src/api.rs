@@ -713,7 +713,12 @@ async fn list_artifacts(
         let request = s
             .resource_request(&c, Method::GET, &format!("/api/v1/artifacts/{artifact}"))
             .await?;
-        items.push(ResourceClient::decode::<Value>(request.send().await?).await?);
+        let response = request.send().await?;
+        // Artifacts deleted through Resource stay bound to the session; they are gone, not an error.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        items.push(ResourceClient::decode::<Value>(response).await?);
     }
     let next = if rows.len() > usize::from(limit) {
         let row = &rows[usize::from(limit) - 1];
