@@ -32,6 +32,8 @@ const COMPONENTS: &[&str] = &[
     "ubuntu-24.04-docker",
     "cuda-check",
     "task-io",
+    // Locked upstream rootless BuildKit re-pushed to Harbor for `build` tasks.
+    "buildkit",
 ];
 
 /// Containerfile path plus its locked `--build-arg` pairs.
@@ -98,6 +100,10 @@ fn runtime_image(
                 lock(&["platform_images", "bases", "gateway_runtime"])?,
             ),
         ],
+        "buildkit" => vec![(
+            "BUILDKIT_ROOTLESS",
+            lock(&["platform_foundation", "buildkit_rootless"])?,
+        )],
         _ => return Ok(None),
     };
     Ok(Some((
