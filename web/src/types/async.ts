@@ -56,6 +56,12 @@ function codeNextStep(code: string): string | undefined {
       return '请刷新页面或重新登录，确认账号后核对页面内容，再手动重新提交；平台不会自动重试，未确认的提交仍会保留。'
     case 'last_owner_required':
       return '请先把另一名成员设为 owner，再降级或移除这名成员。'
+    case 'profile_in_use':
+      return '请先删除下列会话（含失败或删除中的会话），再删除该运行规格。'
+    case 'policy_in_use':
+      return '请先修改或删除下列资源和运行规格，使它们不再使用该出网策略，再删除。'
+    case 'quota_exceeded':
+      return '请停止或删除项目中的其他资源，或请平台管理员调整项目配额。'
     default:
       return undefined
   }
@@ -71,7 +77,7 @@ export function diagnosticNextStep(status: number | undefined, retryable: boolea
     case 401:
       return '登录已失效，请重新登录后再试。'
     case 403:
-      return '当前账号没有这项操作的权限。请确认所选项目，或联系项目 Owner 授权。'
+      return '当前账号没有这项操作的权限。请确认所选项目，或联系项目 owner 授权。'
     case 404:
       return '对象不存在或已被删除。请刷新列表，或确认所选项目是否正确。'
     case 409:

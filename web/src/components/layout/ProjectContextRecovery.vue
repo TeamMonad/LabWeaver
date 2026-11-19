@@ -75,11 +75,11 @@ const reason = computed(() => {
 const nextStep = computed(() => {
   if (props.state.reason === 'not-accessible' || props.state.reason === 'not-listed') {
     return props.state.fallback
-      ? '请切换到你可以访问的项目；如果你认为应该能访问这个项目，请联系项目 Owner 或管理员确认。'
-      : '你目前没有可访问的项目。如果你认为应该能访问这个项目，请联系项目 Owner 或管理员确认。'
+      ? '请切换到你可以访问的项目；如果你认为应该能访问这个项目，请联系项目 owner 或管理员确认。'
+      : '你目前没有可访问的项目。如果你认为应该能访问这个项目，请联系项目 owner 或管理员确认。'
   }
   if (props.state.fallback) return '请切换到你可以访问的项目，或回到首页重新选择。'
-  return '你目前没有可访问的项目。请联系项目 Owner 邀请你加入。'
+  return '你目前没有可访问的项目。请联系项目 owner 邀请你加入。'
 })
 
 function switchTo(projectId: string) {
