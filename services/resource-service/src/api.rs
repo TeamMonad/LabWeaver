@@ -17,10 +17,10 @@ use axum::{
     routing::{get, post},
 };
 use contracts::resource::{
-    CancelExecution, Cluster, ContainerResourceSpec, CreateExecution, CreateResource, Execution,
-    ExecutionState, ListQuery, OperationStatus, OutputPreview, OwnerService, Page, Resource,
-    ResourceKind, ResourceListQuery, ResourceManifest, ResourceOperation, ResourceStatus,
-    UpdateResource, VolumeBacking, VolumeResourceSpec,
+    CancelExecution, Cluster, ClusterStatus, ContainerResourceSpec, CreateExecution,
+    CreateResource, Execution, ExecutionState, ListQuery, OperationStatus, OutputPreview,
+    OwnerService, Page, Resource, ResourceKind, ResourceListQuery, ResourceManifest,
+    ResourceOperation, ResourceStatus, UpdateResource, VolumeBacking, VolumeResourceSpec,
 };
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
@@ -1072,6 +1072,10 @@ fn cluster_row(row: &sqlx::postgres::PgRow) -> Result<Cluster, Error> {
         api_server: row.try_get("api_server")?,
         access_base_url: row.try_get("access_base_url")?,
         labels: serde_json::from_value(row.try_get("labels")?)?,
+        status: match row.try_get::<String, _>("status")?.as_str() {
+            "ready" => ClusterStatus::Ready,
+            _ => ClusterStatus::Unknown,
+        },
         created_at: crate::timestamp(row.try_get("created_at")?)?,
     })
 }

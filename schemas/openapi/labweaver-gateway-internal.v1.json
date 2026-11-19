@@ -331,6 +331,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ClusterStatus",
+            "description": "Last worker observation of the cluster's API reachability."
           }
         },
         "required": [
@@ -340,6 +344,7 @@
           "apiServer",
           "accessBaseUrl",
           "labels",
+          "status",
           "createdAt"
         ],
         "type": "object"
@@ -365,6 +370,13 @@
         ],
         "title": "Page",
         "type": "object"
+      },
+      "ClusterStatus": {
+        "enum": [
+          "ready",
+          "unknown"
+        ],
+        "type": "string"
       },
       "Console": {
         "additionalProperties": false,

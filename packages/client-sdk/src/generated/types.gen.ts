@@ -177,6 +177,10 @@ export type Cluster = {
         [key: string]: string;
     };
     name: string;
+    /**
+     * Last worker observation of the cluster's API reachability.
+     */
+    status: ClusterStatus;
 };
 
 /**
@@ -186,6 +190,8 @@ export type ClusterPage = {
     items: Array<Cluster>;
     nextCursor?: string | null;
 };
+
+export type ClusterStatus = 'ready' | 'unknown';
 
 /**
  * Console

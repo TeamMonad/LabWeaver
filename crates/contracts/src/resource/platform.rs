@@ -601,5 +601,14 @@ pub struct Cluster {
     pub api_server: String,
     pub access_base_url: String,
     pub labels: std::collections::BTreeMap<String, String>,
+    /// Last worker observation of the cluster's API reachability.
+    pub status: ClusterStatus,
     pub created_at: UtcTimestamp,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterStatus {
+    Ready,
+    Unknown,
 }
