@@ -3,7 +3,7 @@
     <h2 id="sandbox-artifacts-title">产物</h2>
     <p class="panel-note">发布会冻结所选文件的当前内容。产物独立于会话保留，会话删除后在保留期内仍可下载；到期后不可再下载。</p>
 
-    <form v-if="writable" class="publish-form" @submit.prevent="publish">
+    <form v-if="canPublish" class="publish-form" @submit.prevent="publish">
       <label class="field">
         <span class="field-label">要发布的文件（相对 /workspace，每行一个）</span>
         <textarea v-model="pathsText" class="text-input mono" rows="3" placeholder="summary.csv&#10;chart.png" data-testid="sandbox-publish-paths" />
@@ -34,7 +34,7 @@
             <span class="row-actions">
               <button type="button" class="text-button small" :disabled="isExpired(row)" @click="download(row)">下载</button>
               <button v-if="previewable(row)" type="button" class="text-button small" :disabled="isExpired(row)" @click="openPreview(row)">预览</button>
-              <button v-if="writable" type="button" class="text-button small error" :disabled="deleting" :data-testid="`sandbox-artifact-delete-${row.artifactId}`" @click="pendingDelete = row">删除</button>
+              <button v-if="canDelete" type="button" class="text-button small error" :disabled="deleting" :data-testid="`sandbox-artifact-delete-${row.artifactId}`" @click="pendingDelete = row">删除</button>
             </span>
           </template>
         </DataTable>
@@ -83,10 +83,13 @@ import { downloadBlob } from '@/utils/sandbox'
 
 const props = defineProps<{
   sandboxId: string
-  writable: boolean
+  /** Publishing reads the live /workspace, so it needs a writer and a ready session. */
+  canPublish: boolean
+  /** Deleting is a Resource operation on the artifact; any writer may do it whatever the session status. */
+  canDelete: boolean
 }>()
 
-/** `activity`: publishing or deleting changed the session; the page reloads it (last activity). */
+/** `activity`: publishing went through the sandbox proxy and moved last activity; the page reloads it. Deletes do not. */
 const emit = defineEmits<{ activity: [] }>()
 
 const PREVIEW_TEXT_BYTES = 256 * 1024
@@ -251,7 +254,6 @@ async function runDelete() {
       return
     }
     if (preview.value?.name === artifact.name) closePreview()
-    emit('activity')
     await load()
   } finally {
     deleting.value = false

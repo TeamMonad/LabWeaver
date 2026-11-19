@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type * as Sdk from '@labweaver/client-sdk'
 import type { Artifact } from '@labweaver/client-sdk'
 import SandboxArtifactsPanel from '@/components/sandbox/SandboxArtifactsPanel.vue'
+import { ARTIFACT_DELETE_DESCRIPTION } from '@/utils/artifacts'
 
 const sdk = vi.hoisted(() => ({
   listSandboxArtifacts: vi.fn(),
@@ -45,25 +46,34 @@ afterEach(() => {
 })
 
 describe('SandboxArtifactsPanel delete', () => {
-  it('deletes after confirmation and reloads the list', async () => {
+  it('deletes after confirmation and reloads the list without reporting session activity', async () => {
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [artifact], nextCursor: null }, error: undefined })
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.deleteArtifact.mockResolvedValue({ data: undefined, error: undefined })
-    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: true }, attachTo: document.body })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: true, canDelete: true }, attachTo: document.body })
     await flushPromises()
 
     await wrapper.get(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).trigger('click')
     await flushPromises()
-    expect(document.body.textContent).toContain('删除后不可恢复；产物不再占用项目，可以删除项目。')
+    expect(document.body.querySelector('.confirm-dialog__description')?.textContent).toBe(ARTIFACT_DELETE_DESCRIPTION)
     expect(sdk.deleteArtifact).not.toHaveBeenCalled()
     confirmButton()?.click()
     await flushPromises()
 
     expect(sdk.deleteArtifact).toHaveBeenCalledWith({ path: { artifactId: ARTIFACT }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(sdk.listSandboxArtifacts).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('还没有发布的产物。')
-    // The session page reloads the session so 最近活动 follows the write.
-    expect(wrapper.emitted('activity')).toHaveLength(1)
+    expect(wrapper.find(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).exists()).toBe(false)
+    // Deleting goes to Resource, not through the sandbox proxy: last activity does not move.
+    expect(wrapper.emitted('activity')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('offers delete without publish once the session is no longer ready', async () => {
+    sdk.listSandboxArtifacts.mockResolvedValue({ data: { items: [artifact], nextCursor: null }, error: undefined })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: false, canDelete: true }, attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sandbox-publish-paths"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -71,7 +81,7 @@ describe('SandboxArtifactsPanel delete', () => {
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [artifact], nextCursor: null }, error: undefined })
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.deleteArtifact.mockResolvedValue({ data: undefined, error: problem(404, 'not_found', 'Not found') })
-    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: true }, attachTo: document.body })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: true, canDelete: true }, attachTo: document.body })
     await flushPromises()
     await wrapper.get(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).trigger('click')
     await flushPromises()
@@ -85,7 +95,7 @@ describe('SandboxArtifactsPanel delete', () => {
   it('explains an artifact that is not published yet and keeps the list', async () => {
     sdk.listSandboxArtifacts.mockResolvedValue({ data: { items: [artifact], nextCursor: null }, error: undefined })
     sdk.deleteArtifact.mockResolvedValue({ data: undefined, error: problem(409, 'conflict', 'Artifact is not published') })
-    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: true }, attachTo: document.body })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: true, canDelete: true }, attachTo: document.body })
     await flushPromises()
     await wrapper.get(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).trigger('click')
     await flushPromises()
@@ -93,9 +103,10 @@ describe('SandboxArtifactsPanel delete', () => {
     await flushPromises()
 
     expect(sdk.listSandboxArtifacts).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('产物还没有发布完成，不能删除。（Artifact is not published）')
-    expect(wrapper.text()).toContain('刷新产物列表，等发布完成后再删除。')
-    expect(wrapper.text()).toContain('summary.csv')
+    expect(wrapper.get('.diagnostic-code').text()).toBe('conflict')
+    expect(wrapper.get('.diagnostic-message').text()).toContain('Artifact is not published')
+    expect(wrapper.find('.diagnostic-next-step').exists()).toBe(true)
+    expect(wrapper.find(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).exists()).toBe(true)
     expect(wrapper.emitted('activity')).toBeUndefined()
     wrapper.unmount()
   })
@@ -104,7 +115,7 @@ describe('SandboxArtifactsPanel delete', () => {
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.listSandboxArtifacts.mockResolvedValueOnce({ data: { items: [artifact], nextCursor: null }, error: undefined })
     sdk.publishSandboxArtifacts.mockResolvedValue({ data: { items: [artifact] }, error: undefined })
-    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: true }, attachTo: document.body })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: true, canDelete: true }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('[data-testid="sandbox-publish-paths"]').setValue('summary.csv')
     await wrapper.get('form').trigger('submit')
@@ -118,7 +129,7 @@ describe('SandboxArtifactsPanel delete', () => {
 
   it('hides delete from read-only members', async () => {
     sdk.listSandboxArtifacts.mockResolvedValue({ data: { items: [artifact], nextCursor: null }, error: undefined })
-    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, writable: false }, attachTo: document.body })
+    const wrapper = mount(SandboxArtifactsPanel, { props: { sandboxId: SANDBOX, canPublish: false, canDelete: false }, attachTo: document.body })
     await flushPromises()
     expect(wrapper.text()).toContain('summary.csv')
     expect(wrapper.find(`[data-testid="sandbox-artifact-delete-${ARTIFACT}"]`).exists()).toBe(false)

@@ -2,7 +2,7 @@ import { deleteArtifact } from '@labweaver/client-sdk'
 import { diagnosticFromError, extractProblemDetails, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
 
-export const ARTIFACT_DELETE_DESCRIPTION = '删除后不可恢复；产物不再占用项目，可以删除项目。'
+export const ARTIFACT_DELETE_DESCRIPTION = '删除后不可恢复；以此产物作为输入、尚未开始运行的任务会失败。'
 
 /**
  * Delete an artifact. An artifact that is already gone (404) counts as
