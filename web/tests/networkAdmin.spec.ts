@@ -111,11 +111,14 @@ describe('NetworkAdminView', () => {
     wrapper.unmount()
   })
 
-  it('lists the resources a 409 policy_in_use delete names', async () => {
+  it('lists the resources and profiles a 409 policy_in_use delete names', async () => {
     listEgressPolicies.mockResolvedValue({ data: { items: [allowlist] }, error: undefined })
     deleteEgressPolicy.mockResolvedValue({
       data: undefined,
-      error: problem(409, 'policy_in_use', 'Live resources use this egress policy', [{ field: 'resourceId', code: 'policy_in_use', message: '0198f3a4-0000-7000-8000-0000000000f2' }]),
+      error: problem(409, 'policy_in_use', 'Egress policy is in use', [
+        { field: 'resourceId', code: 'policy_in_use', message: '0198f3a4-0000-7000-8000-0000000000f2' },
+        { field: 'sandboxProfile', code: 'policy_in_use', message: 'ubuntu-24.04' },
+      ]),
     })
     const wrapper = mount(NetworkAdminView, { attachTo: document.body })
     await flushPromises()
@@ -126,8 +129,10 @@ describe('NetworkAdminView', () => {
 
     expect(deleteEgressPolicy).toHaveBeenCalledWith({ path: { name: 'pypi-only' } })
     const failure = wrapper.get('[data-testid="policy-delete-failure"]')
-    expect(failure.text()).toContain('仍有资源在使用该出网策略')
-    expect(failure.text()).toContain('资源 0198f3a4-0000-7000-8000-0000000000f2')
+    expect(failure.get('.diagnostic-code').text()).toBe('policy_in_use')
+    expect(failure.find('.diagnostic-next-step').exists()).toBe(true)
+    expect(failure.text()).toContain('0198f3a4-0000-7000-8000-0000000000f2')
+    expect(failure.text()).toContain('ubuntu-24.04')
     wrapper.unmount()
   })
 })

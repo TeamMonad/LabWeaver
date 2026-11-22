@@ -55,4 +55,13 @@ describe('diagnostic messages', () => {
     expect(diagnostic.message).toBe('项目至少需要保留一名 owner。')
     expect(diagnostic.nextStep).toBe('请先把另一名成员设为 owner，再降级或移除这名成员。')
   })
+
+  it('gives in-use and quota refusals their own next step instead of the concurrent-update fallback', () => {
+    const conflictStep = diagnosticFromError({ diagnosticCode: 'conflict', detail: 'x', status: 409, retryable: false }, 'F', 'f').nextStep
+    for (const code of ['profile_in_use', 'policy_in_use', 'quota_exceeded']) {
+      const diagnostic = diagnosticFromError({ diagnosticCode: code, detail: 'x', status: 409, retryable: false }, 'F', 'f')
+      expect(diagnostic.nextStep).toBeTruthy()
+      expect(diagnostic.nextStep).not.toBe(conflictStep)
+    }
+  })
 })

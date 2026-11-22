@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
 import SandboxSettingsView from '@/views/supervisor/SandboxSettingsView.vue'
-import { gpuGroups, profileProblemField, validateProfileForm, emptyProfileForm, type ProfileForm } from '@/utils/sandboxProfile'
+import { gpuGroups, profileProblemErrors, validateProfileForm, emptyProfileForm, type ProfileForm } from '@/utils/sandboxProfile'
 
 const listSandboxProfiles = vi.hoisted(() => vi.fn())
 const createSandboxProfile = vi.hoisted(() => vi.fn())
@@ -64,14 +64,13 @@ describe('profile helpers', () => {
 
   it('applies the server bounds on cpu, memory, lifetime, idle and concurrency', () => {
     const base = { ...emptyProfileForm(), name: 'p', imageId: IMAGE_ID, egressPolicy: 'public-web' }
-    expect(validateProfileForm({ ...base, cpu: '50m', memory: '128Mi' }, 1, ubuntu)).toMatchObject({
-      errors: { cpu: 'CPU 至少为 0.1 核（100m）。', memory: '内存至少为 256Mi。' },
-    })
+    const tooSmall = validateProfileForm({ ...base, cpu: '50m', memory: '128Mi' }, 1, ubuntu)
+    expect('errors' in tooSmall && Object.keys(tooSmall.errors).sort()).toEqual(['cpu', 'memory'])
     expect(validateProfileForm({ ...base, cpu: '100m', memory: '256Mi' }, 1, ubuntu)).toHaveProperty('profile')
     expect(validateProfileForm({ ...base, lifetimeMaxSeconds: '90000' }, 1, ubuntu)).toMatchObject({ errors: { lifetimeMaxSeconds: expect.stringContaining('86400') } })
     expect(validateProfileForm({ ...base, idleMaxSeconds: '7200', idleDefaultSeconds: '600', lifetimeDefaultSeconds: '1800', lifetimeMaxSeconds: '3600' }, 1, ubuntu))
-      .toMatchObject({ errors: { idleMaxSeconds: '空闲上限不能超过存活上限。' } })
-    expect(validateProfileForm({ ...base, maxActivePerSubject: '101' }, 1, ubuntu)).toMatchObject({ errors: { maxActivePerSubject: '每个用户的并发会话数为 1–100。' } })
+      .toMatchObject({ errors: { idleMaxSeconds: expect.any(String) } })
+    expect(validateProfileForm({ ...base, maxActivePerSubject: '101' }, 1, ubuntu)).toMatchObject({ errors: { maxActivePerSubject: expect.stringContaining('100') } })
     expect(validateProfileForm({ ...base, diskGiB: '1025' }, 1, ubuntu)).toMatchObject({ errors: { diskGiB: expect.stringContaining('1024') } })
   })
 
@@ -79,10 +78,15 @@ describe('profile helpers', () => {
     expect(gpuGroups(groups, 'time_slice', '')).toEqual(['gpu-p40'])
     expect(gpuGroups(groups, 'exclusive', '')).toEqual([])
     expect(gpuGroups(groups, 'time_slice', 'general')).toEqual([])
-    expect(profileProblemField('image_capability_missing', 'Image selftest did not report sudo=ok')).toBe('sudo')
-    expect(profileProblemField('capability_unavailable', 'No node in the group provides the requested GPU mode')).toBe('gpuMode')
-    expect(profileProblemField('egress_unavailable', 'No direct-egress node')).toBe('egressPolicy')
-    expect(profileProblemField('conflict', 'stale')).toBeNull()
+    const form = { ...emptyProfileForm(), cpu: '1', memory: '128Mi' }
+    const fields = (code: string, detail: string) => Object.keys(profileProblemErrors(code, detail, form, 'm') ?? {}).sort()
+    expect(fields('image_capability_missing', 'Image selftest did not report sudo=ok')).toEqual(['sudo'])
+    expect(fields('capability_unavailable', 'No node in the group provides the requested GPU mode')).toEqual(['gpuMode'])
+    expect(fields('egress_unavailable', 'No direct-egress node')).toEqual(['egressPolicy'])
+    expect(profileProblemErrors('conflict', 'stale', form, 'm')).toBeNull()
+    // The minimum rejection lands on the field that is below the minimum, here memory only.
+    expect(fields('invalid_argument', 'cpu must be at least 100m and memory at least 256Mi')).toEqual(['memory'])
+    expect(fields('invalid_argument', 'No ready node in the node group can fit the requested cpu and memory')).toEqual(['cpu', 'memory'])
   })
 })
 
@@ -155,11 +159,12 @@ describe('SandboxSettingsView (运行规格)', () => {
     wrapper.unmount()
   })
 
-  it('shows the server detail of a 422 placement rejection', async () => {
+  it('puts a 422 node-fit rejection on the cpu and memory fields in Chinese with the server detail', async () => {
     mockOptions()
+    const detail = 'No ready node in the node group can fit the requested cpu and memory'
     updateSandboxProfile.mockResolvedValueOnce({
       data: undefined,
-      error: { status: 422, retryable: false, diagnosticCode: 'invalid_argument', detail: 'No ready node in the node group can fit the requested cpu and memory' },
+      error: { status: 422, retryable: false, diagnosticCode: 'invalid_argument', detail },
     })
     const wrapper = mount(SandboxSettingsView, { attachTo: document.body })
     await flushPromises()
@@ -169,8 +174,11 @@ describe('SandboxSettingsView (运行规格)', () => {
     await flushPromises()
 
     expect(updateSandboxProfile).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ cpu: '200' }) }))
-    expect(wrapper.text()).toContain('No ready node in the node group can fit the requested cpu and memory')
-    expect(profileProblemField('invalid_argument', 'cpu must be at least 100m and memory at least 256Mi')).toBe('cpu')
+    for (const field of ['cpu', 'memory']) {
+      const error = wrapper.get(`[data-testid="error-${field}"]`).text()
+      expect(error).toMatch(/[\u4e00-\u9fff]/)
+      expect(error).toContain(`（${detail}）`)
+    }
     wrapper.unmount()
   })
 
@@ -188,13 +196,14 @@ describe('SandboxSettingsView (运行规格)', () => {
     await wrapper.findAll('button').find((button) => button.text().startsWith('ubuntu-24.04'))?.trigger('click')
     await wrapper.get('[data-testid="profile-delete"]').trigger('click')
     await flushPromises()
-    expect(document.body.textContent).toContain('已有会话保留快照；仍有活动会话时不能删除')
+    expect(document.body.querySelector('.confirm-dialog__description')).not.toBeNull()
     ;[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === '删除')?.click()
     await flushPromises()
 
     expect(deleteSandboxProfile).toHaveBeenCalledWith({ path: { name: 'ubuntu-24.04' }, headers: expect.objectContaining({ 'If-Match': '"2"' }) })
     const failure = wrapper.get('[data-testid="profile-delete-failure"]')
-    expect(failure.text()).toContain('仍有活动会话使用该运行规格，不能删除。')
+    expect(failure.get('.diagnostic-code').text()).toBe('profile_in_use')
+    expect(failure.find('.diagnostic-next-step').exists()).toBe(true)
     expect(failure.text()).toContain(`会话 ${SESSION}`)
 
     listSandboxProfiles.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })

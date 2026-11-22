@@ -159,24 +159,43 @@ export function validateProfileForm(form: ProfileForm, revision: number, image: 
   }
 }
 
+const NODE_FIT_DETAIL = /^No ready node in the node group can fit/i
+const MINIMUM_DETAIL = /^cpu must be at least/i
+
 /**
- * The form field a Resource profile rejection (relayed unchanged by Sandbox)
- * is about, from its diagnostic code and the server's fixed detail texts.
+ * Field errors for a Resource profile rejection (relayed unchanged by Sandbox),
+ * from its diagnostic code and the server's fixed detail texts, or null when
+ * the rejection is not about one field. `message` is the page's general
+ * reading of the failure; the cpu/memory rejections get their own Chinese text
+ * with the server detail in parentheses, on the field(s) that actually fail.
  */
-export function profileProblemField(code: string, detail: string): keyof ProfileForm | null {
+export function profileProblemErrors(code: string, detail: string, form: ProfileForm, message: string): ProfileErrors | null {
+  const on = (field: keyof ProfileForm): ProfileErrors => ({ [field]: message })
   switch (code) {
     case 'image_capability_missing':
-      return /sudo/i.test(detail) ? 'sudo' : /docker/i.test(detail) ? 'dockerMode' : 'imageId'
+      return on(/sudo/i.test(detail) ? 'sudo' : /docker/i.test(detail) ? 'dockerMode' : 'imageId')
     case 'capability_unavailable':
-      if (/privileged/i.test(detail)) return 'dockerMode'
-      if (/GPU/.test(detail)) return 'gpuMode'
-      return /node/i.test(detail) ? 'nodeGroup' : null
+      if (/privileged/i.test(detail)) return on('dockerMode')
+      if (/GPU/.test(detail)) return on('gpuMode')
+      return /node/i.test(detail) ? on('nodeGroup') : null
     case 'egress_unavailable':
-      return 'egressPolicy'
-    case 'invalid_argument':
-      if (/egress policy/i.test(detail)) return 'egressPolicy'
-      if (/^cpu must be at least/i.test(detail)) return 'cpu'
-      return /image/i.test(detail) ? 'imageId' : null
+      return on('egressPolicy')
+    case 'invalid_argument': {
+      if (NODE_FIT_DETAIL.test(detail)) {
+        const fit = `所选节点分组中没有能容纳该 CPU 和内存的就绪节点，请调小 CPU 或内存，或改选节点分组。（${detail}）`
+        return { cpu: fit, memory: fit }
+      }
+      if (MINIMUM_DETAIL.test(detail)) {
+        const cores = parseQuantity(form.cpu)
+        const bytes = parseQuantity(form.memory)
+        const errors: ProfileErrors = {}
+        if (cores === null || cores < MIN_PROFILE_CPU_CORES) errors.cpu = `CPU 至少 100m。（${detail}）`
+        if (bytes === null || bytes < MIN_PROFILE_MEMORY_BYTES) errors.memory = `内存至少 256Mi。（${detail}）`
+        return Object.keys(errors).length > 0 ? errors : { cpu: `CPU 至少 100m，内存至少 256Mi。（${detail}）` }
+      }
+      if (/egress policy/i.test(detail)) return on('egressPolicy')
+      return /image/i.test(detail) ? on('imageId') : null
+    }
     default:
       return null
   }
