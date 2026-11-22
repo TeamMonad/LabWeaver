@@ -54,7 +54,7 @@ describe('NavigationDrawer', () => {
   it('shows Sandbox, Resources and Supervisor to a platform administrator on a sandbox deployment', async () => {
     const { wrapper } = await createWrapper()
 
-    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox', 'resources', 'supervisor'])
+    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox', 'resources', 'supervisor', 'account'])
     expect(wrapper.text()).toContain('Sandbox 会话')
     expect(wrapper.text()).toContain('应用接入')
     expect(wrapper.text()).not.toContain('Workspace')
@@ -65,7 +65,7 @@ describe('NavigationDrawer', () => {
     authState.user.value = { expired: false, profile: { roles: [] } }
     const { wrapper } = await createWrapper()
 
-    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox', 'resources'])
+    expect(wrapper.findAll('[data-nav-group]').map((group) => group.attributes('data-nav-group'))).toEqual(['sandbox', 'resources', 'account'])
     expect(wrapper.text()).not.toContain('应用接入')
   })
 

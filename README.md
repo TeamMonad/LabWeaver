@@ -21,7 +21,7 @@ pnpm --dir web test
 
 ## 文档
 
-- [用户操作说明](docs/usage.md)
+- 用户手册（门户内 `/help/<章节>`）：[学生与普通用户](docs/usage/student.md)、[教师与组织管理员](docs/usage/teacher.md)、[科研用户](docs/usage/research.md)、[平台管理员](docs/usage/admin.md)
 - [v3 重构执行计划](docs/plans/labweaver-v3-plan.md)
 - [开发约定](AGENTS.md)
 - [服务边界](docs/architecture/service-boundaries.md)

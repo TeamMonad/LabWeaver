@@ -9,7 +9,7 @@ import type { DeployedFeatures } from '@/config/runtime'
  * is the only platform-wide role. A scenario is shown only when the
  * deployment runs it (`features`) and it has at least one routed page.
  */
-export type ScenarioId = 'sandbox' | 'resources' | 'workspace' | 'experiment' | 'supervisor'
+export type ScenarioId = 'sandbox' | 'resources' | 'workspace' | 'experiment' | 'supervisor' | 'account'
 
 /**
  * Menu entries, each bound to an existing view in the router. An entry is
@@ -31,6 +31,18 @@ export type NavigationItemId =
   | 'supervisor-usage'
   | 'supervisor-vms'
   | 'supervisor-queues'
+  | 'supervisor-accounts'
+  | 'supervisor-organizations'
+  | 'supervisor-policies'
+  | 'supervisor-announcements'
+  | 'supervisor-audit'
+  | 'supervisor-feedback'
+  | 'supervisor-site-settings'
+  | 'account-profile'
+  | 'account-projects'
+  | 'account-ssh-keys'
+  | 'account-tokens'
+  | 'account-notifications'
 
 export interface NavigationItem {
   id: NavigationItemId
@@ -110,6 +122,27 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'supervisor-usage', label: '用量', description: '按应用、项目、用户或规格统计 Sandbox 用量并导出 CSV', path: '/supervisor/usage', icon: 'monitoring', keywords: ['usage', '用量', 'csv', '统计', '报表'] },
       { id: 'supervisor-vms', label: '虚拟机', description: '全平台 VM：状态、节点、GPU、项目；停止、删除、打开控制台', path: '/supervisor/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'kubevirt', '控制台'] },
       { id: 'supervisor-queues', label: '队列', description: '按节点分组设置任务队列配额，查看排队原因并取消任务', path: '/supervisor/queues', icon: 'pending_actions', keywords: ['queue', '队列', 'kueue', '配额', '任务', 'task'] },
+      { id: 'supervisor-accounts', label: '账号', description: '新建、CSV 导入、重置密码、停用和启用平台账号', path: '/supervisor/accounts', icon: 'manage_accounts', keywords: ['account', '账号', '用户', 'csv', '导入', '停用', '密码'] },
+      { id: 'supervisor-organizations', label: '组织', description: '维护学院与课题组、组织成员、组织管理员和自动加入规则', path: '/supervisor/organizations', icon: 'account_tree', keywords: ['organization', '组织', '学院', '课题组', '管理员'] },
+      { id: 'supervisor-policies', label: '使用规范', description: '发布使用规范和个人信息说明的新版本', path: '/supervisor/policies', icon: 'gavel', keywords: ['policy', '使用规范', '隐私', '个人信息', '同意'] },
+      { id: 'supervisor-announcements', label: '公告', description: '发布和撤回全站公告与维护通知', path: '/supervisor/announcements', icon: 'campaign', keywords: ['announcement', '公告', '维护', '通知'] },
+      { id: 'supervisor-audit', label: '审计', description: '查询登录、管理操作、资源变更和连接事件', path: '/supervisor/audit', icon: 'policy', keywords: ['audit', '审计', '日志', '登录'] },
+      { id: 'supervisor-feedback', label: '反馈与举报', description: '处理用户提交的反馈、举报和个人信息问题', path: '/supervisor/feedback', icon: 'feedback', keywords: ['feedback', '反馈', '举报'] },
+      { id: 'supervisor-site-settings', label: '站点设置', description: '站点名称、Logo、页脚联系方式和教师角色规则', path: '/supervisor/site-settings', icon: 'settings', keywords: ['site', '站点', 'logo', '联系方式', '教师'] },
+    ],
+  },
+  {
+    id: 'account',
+    label: '个人设置',
+    basePath: '/account',
+    deployedIn: ['sandbox', 'full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'account-profile', label: '个人资料', description: '账号、平台角色、所属组织和已同意的使用规范版本', path: '/account/profile', icon: 'badge', keywords: ['profile', '个人', '账号', '组织', '角色'] },
+      { id: 'account-projects', label: '我的项目', description: '创建项目，管理成员，查看项目审计', path: '/account/projects', icon: 'folder', keywords: ['project', '项目', '成员', '组织', '审计'] },
+      { id: 'account-ssh-keys', label: 'SSH 公钥', description: '登记和删除自己的 SSH 公钥', path: '/account/ssh-keys', icon: 'vpn_key', keywords: ['ssh', '公钥', 'key', '密钥'] },
+      { id: 'account-tokens', label: '访问令牌', description: '为脚本和命令行创建、撤销个人访问令牌', path: '/account/tokens', icon: 'token', keywords: ['token', 'pat', '令牌', 'api'] },
+      { id: 'account-notifications', label: '通知', description: '查看通知和当前公告，标为已读', path: '/account/notifications', icon: 'notifications', keywords: ['notification', '通知', '公告', '消息'] },
     ],
   },
 ]

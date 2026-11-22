@@ -10,8 +10,11 @@
         <SvgIcon name="menu" size="md" aria-label="打开导航" />
       </button>
       <RouterLink to="/" class="brand-link">
-        <span class="brand-name">LabWeaver</span>
-        <span class="brand-subtitle">智织实验云</span>
+        <img v-if="site?.logoUrl" :src="site.logoUrl" alt="" class="brand-logo" />
+        <span class="brand-text">
+          <span class="brand-name">{{ site?.name || 'LabWeaver' }}</span>
+          <span class="brand-subtitle">智织实验云</span>
+        </span>
       </RouterLink>
       <GcpProjectSelector class="top-project-selector" />
     </div>
@@ -29,6 +32,9 @@
       >
         <SvgIcon :name="themeIcon" size="md" :aria-label="`主题：${themeStore.preference}`" />
       </button>
+      <RouterLink to="/help/student" class="icon-button" aria-label="帮助：使用手册" title="使用手册">
+        <SvgIcon name="help" size="md" aria-hidden="true" />
+      </RouterLink>
 
       <span
         v-if="auth.error.value"
@@ -43,10 +49,11 @@
       </template>
 
       <template v-else-if="auth.isAuthenticated.value">
-        <span class="user-chip" :title="userDisplayName">
+        <NotificationBell />
+        <RouterLink to="/account/profile" class="user-chip" :title="`个人设置：${userDisplayName}`">
           <SvgIcon name="person" size="sm" aria-hidden="true" />
           <span class="user-name">{{ userDisplayName }}</span>
-        </span>
+        </RouterLink>
         <button type="button" class="text-button" aria-label="退出" @click="logout">
           <SvgIcon name="logout" size="sm" aria-hidden="true" />
           <span class="text-button__label">退出</span>
@@ -74,11 +81,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import GcpProjectSelector from '@/components/layout/GcpProjectSelector.vue'
 import GcpSearchBar from '@/components/layout/GcpSearchBar.vue'
+import NotificationBell from '@/components/layout/NotificationBell.vue'
+import { useSite } from '@/composables/useAccount'
 import { useAuth } from '@/composables/useAuth'
 import { useThemeStore } from '@/stores/theme'
 import { OIDC_ENABLED } from '@/config'
@@ -92,6 +101,8 @@ defineEmits<{
 }>()
 
 const auth = useAuth()
+const { site, load: loadSite } = useSite()
+onMounted(() => void loadSite())
 const themeStore = useThemeStore()
 const oidcEnabled = OIDC_ENABLED
 
@@ -205,9 +216,21 @@ function cycleTheme() {
   max-width: 160px;
 }
 
-.brand-link {
+.brand-logo {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.brand-text {
   display: flex;
   flex-direction: column;
+}
+
+.brand-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   line-height: 1.2;
   text-decoration: none;
   color: var(--md-sys-color-on-surface);
@@ -235,6 +258,7 @@ function cycleTheme() {
 
 .user-chip {
   display: inline-flex;
+  text-decoration: none;
   align-items: center;
   gap: var(--space-2);
   max-width: 120px;

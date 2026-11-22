@@ -44,6 +44,7 @@
     "eslint": "^8.57.0",
     "eslint-plugin-vue": "^9.27.0",
     "jsdom": "^24.1.0",
+    "markdown-it": "15.0.3",
     "typescript": "^5.5.3",
     "vite": "^5.3.3",
     "vitest": "^2.0.2",

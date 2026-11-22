@@ -50,6 +50,18 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'supervisor-usage': () => import('@/views/supervisor/UsageAdminView.vue'),
   'supervisor-vms': () => import('@/views/supervisor/VmsAdminView.vue'),
   'supervisor-queues': () => import('@/views/supervisor/QueuesAdminView.vue'),
+  'supervisor-accounts': () => import('@/views/supervisor/AccountsAdminView.vue'),
+  'supervisor-organizations': () => import('@/views/supervisor/OrganizationsAdminView.vue'),
+  'supervisor-policies': () => import('@/views/supervisor/PoliciesAdminView.vue'),
+  'supervisor-announcements': () => import('@/views/supervisor/AnnouncementsView.vue'),
+  'supervisor-audit': () => import('@/views/supervisor/AuditView.vue'),
+  'supervisor-feedback': () => import('@/views/supervisor/FeedbackAdminView.vue'),
+  'supervisor-site-settings': () => import('@/views/supervisor/SiteSettingsView.vue'),
+  'account-profile': () => import('@/views/account/ProfileView.vue'),
+  'account-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
+  'account-ssh-keys': () => import('@/views/account/SshKeysView.vue'),
+  'account-tokens': () => import('@/views/account/TokensView.vue'),
+  'account-notifications': () => import('@/views/account/NotificationsView.vue'),
 }
 
 /**
@@ -99,6 +111,17 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '认证失败' },
   },
   ...scenarioRoutes(),
+  { path: '/account', redirect: '/account/profile' },
+  // Announcement notifications link here.
+  { path: '/announcements', redirect: '/account/notifications' },
+  // The manual is public: it explains signing in and the errors seen before it.
+  { path: '/help', redirect: '/help/student' },
+  {
+    path: '/help/:chapter',
+    name: 'help',
+    component: () => import('@/views/HelpView.vue'),
+    meta: { title: '使用手册' },
+  },
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
