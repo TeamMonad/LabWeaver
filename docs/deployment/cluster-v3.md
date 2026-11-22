@@ -283,6 +283,29 @@ dev 与 test 的 bootstrap 撤销其绑定，最后用
   没有显存隔离。站点 `vfio-gpu` 节点的 V100 绑定 vfio-pci，只用于 VM 直通，不提供切换。
 - 手工核对：`kubectl get node <gpu 角色节点名> -o jsonpath='{.status.allocatable}'`。
 
+### V100 直通 VM 的来宾驱动
+
+平台只把 V100（`nvidia.com/Tesla_V100`）经 KubeVirt hostDevices 交给 VM，来宾驱动由用户
+在 VM 内安装；VM 创建没有用户 cloud-init 字段，步骤经 `lw vm ssh` 执行。2026-11-22 dev
+验收（Ubuntu 24.04 cloud 镜像，VM 出网策略允许访问 Ubuntu 软件源）实测可用：
+
+```sh
+lw vm ssh <id> -- -l ubuntu sudo ubuntu-drivers install --gpgpu nvidia:580-server
+lw vm ssh <id> -- -l ubuntu 'sudo apt-get install -y linux-modules-nvidia-580-server-$(uname -r)'
+lw vm ssh <id> -- -l ubuntu sudo modprobe nvidia
+lw vm ssh <id> -- -l ubuntu nvidia-smi   # 实测输出 Tesla V100-SXM2-32GB
+```
+
+- `ubuntu-drivers` 装的是 `linux-modules-nvidia-580-server-6.8.0-151-generic`，而来宾运行
+  `linux-image-virtual` 的 `6.8.0-147-generic`（镜像中没有 151 内核），因此必须再装与
+  `uname -r` 一致的模块包，否则 `modprobe nvidia` 报模块不存在。
+- 实测第一次从 `security.ubuntu.com` 下载超时，重试成功。
+- 已知问题（实测一次）：一台 V100 直通 VM 首次启动后约 10 分钟 VMI
+  `status.interfaces[0]` 没有 `ipAddress`，`lw vm ssh` 均为 `tunnel_upstream_unavailable`
+  （close 1011，virt-api 拨 `:22` connection refused），virt-handler 首次 SyncVMI 报
+  `DeadlineExceeded`；经业务 API 停止再启动后取得 IP（`10.0.1.179`），SSH 与驱动安装正常。
+  原因未查明。
+
 ### 残余风险
 
 - `labweaver-user`/`labweaver-privileged` 是 runc：与宿主共享内核，隔离依赖 Pod 用户
