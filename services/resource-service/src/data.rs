@@ -871,7 +871,7 @@ pub async fn terminal_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<contracts::resource::AuthorizedEndpoint>, Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
@@ -883,7 +883,7 @@ pub async fn terminal_authorize(
     ) {
         return Err(Error::not_found());
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(crate::console::authorized_endpoint(&resource))
 }
 pub async fn terminal_stream(
     State(s): State<Arc<ApiState>>,

@@ -360,8 +360,8 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         "post",
         "/internal/v1/terminals/{terminalId}/authorize",
         None,
-        "Terminal",
-        204,
+        "AuthorizedEndpoint",
+        200,
         false,
         false,
         true
@@ -393,8 +393,8 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         "post",
         "/internal/v1/consoles/{consoleId}/authorize",
         None,
-        "Console",
-        204,
+        "AuthorizedEndpoint",
+        200,
         false,
         false,
         true
@@ -437,8 +437,8 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         "post",
         "/internal/v1/tunnels/{tunnelId}/authorize",
         None,
-        "Tunnel",
-        204,
+        "AuthorizedEndpoint",
+        200,
         false,
         false,
         true
@@ -803,6 +803,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("ContainerProfile", crate::resource::ContainerProfile);
     schema!("OffboardSubject", crate::resource::OffboardSubject);
     schema!("OffboardReceipt", crate::resource::OffboardReceipt);
+    schema!("AuthorizedEndpoint", crate::resource::AuthorizedEndpoint);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {

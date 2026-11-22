@@ -18,8 +18,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use contracts::resource::{
-    Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind, ResourceStatus,
-    Tunnel,
+    AuthorizedEndpoint, Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind,
+    ResourceStatus, Tunnel,
 };
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, StatusCode, header};
@@ -146,6 +146,14 @@ async fn operated(s: &ApiState, a: &Actor, id: Uuid) -> Result<Resource, Error> 
     vm_endpoint(resource.kind, resource.status)?;
     Ok(resource)
 }
+/// `authorize` answer: the endpoint's owner, for the Gateway's connection audit.
+#[must_use]
+pub fn authorized_endpoint(resource: &Resource) -> Json<AuthorizedEndpoint> {
+    Json(AuthorizedEndpoint {
+        resource_id: resource.resource_id,
+        project_id: resource.project_id,
+    })
+}
 
 /// `POST /api/v1/resources/{id}/consoles`.
 pub async fn create_console(
@@ -255,14 +263,14 @@ async fn console_target(
     Ok((resource, kind))
 }
 
-/// `POST /internal/v1/consoles/{id}/authorize`: 204 while the caller may still operate the VM.
+/// `POST /internal/v1/consoles/{id}/authorize`: 200 with the owner while the caller may still operate the VM.
 pub async fn console_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
-    console_target(&s, &a, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Json<AuthorizedEndpoint>, Error> {
+    let (resource, _) = console_target(&s, &a, id).await?;
+    Ok(authorized_endpoint(&resource))
 }
 
 /// `GET /internal/v1/consoles/{id}/stream`: VMI `vnc` or `console`, raw binary frames.
@@ -386,7 +394,7 @@ pub async fn tunnel_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<AuthorizedEndpoint>, Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
@@ -405,8 +413,8 @@ pub async fn tunnel_authorize(
     if actor != TicketActor::of(&a) {
         return Err(Error::forbidden());
     }
-    operated(&s, &a, row.try_get("resource_id")?).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let resource = operated(&s, &a, row.try_get("resource_id")?).await?;
+    Ok(authorized_endpoint(&resource))
 }
 
 /// WebSocket to a VMI subresource (`plain.kubevirt.io`: raw bytes in binary frames).
