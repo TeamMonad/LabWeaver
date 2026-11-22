@@ -321,6 +321,8 @@ fn violation_field(resource: &str) -> String {
     }
 }
 /// Human quantity of a milli-unit value: cores for cpu, binary units for bytes.
+/// Bytes that are no exact binary unit show as whole Mi rounded down (as VM quota
+/// messages do), so a remaining amount is never overstated.
 fn show(resource: &str, value: u128) -> String {
     match resource {
         "cpu" if value.is_multiple_of(1000) => (value / 1000).to_string(),
@@ -331,7 +333,13 @@ fn show(resource: &str, value: u128) -> String {
                 .iter()
                 .find(|(_, shift)| bytes >= 1 << shift && bytes.is_multiple_of(1 << shift))
                 .map_or_else(
-                    || bytes.to_string(),
+                    || {
+                        if bytes >= 1 << 20 {
+                            format!("{}Mi", bytes >> 20)
+                        } else {
+                            bytes.to_string()
+                        }
+                    },
                     |(suffix, shift)| format!("{}{suffix}", bytes >> shift),
                 )
         }
@@ -638,6 +646,10 @@ mod tests {
         assert_eq!(
             violations[0].1,
             "cpu needs 1 in total but the project has 985m of 4 left"
+        );
+        assert_eq!(
+            violations[1].1,
+            "memory needs 2Gi in total but the project has 1638Mi of 8Gi left"
         );
         let roomy =
             json!({"status":{"hard":{"requests.cpu":"4","requests.memory":"8Gi"},"used":{}}});
