@@ -157,8 +157,10 @@ for index in (1, 2):
     # A rotation is always a new request; its key must not replay an earlier rotation.
     result = wait_operation(api('/api/v1/admin/clients/' + consumer_id + '/rotate', 'POST', None, 'consumer-rotate-' + consumer_id + '-' + os.urandom(12).hex())['statusUrl'])
     consumers.append({'consumerId': consumer_id, **read_credentials(result, client_id)})
-if args.seed_profile:
-    credential_path = Path(config['privateDir']) / ('cli-consumer-' + stage + '.json')
+# A rotation above invalidates an earlier CLI credential file, so an existing file is
+# always rewritten with the current consumer-1 secret; --seed-profile creates it.
+credential_path = Path(config['privateDir']) / ('cli-consumer-' + stage + '.json')
+if args.seed_profile or credential_path.exists():
     if credential_path.parent.is_symlink() or credential_path.parent.stat().st_mode & 0o077:
         raise ValueError('CLI credential parent must remain protected')
     descriptor = os.open(credential_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
