@@ -6,7 +6,7 @@
     </header>
 
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
-      <p class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交或取消任务。</p>
+      <p class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交、取消或删除任务。</p>
     </section>
     <section v-else class="md-card form-card" aria-labelledby="task-create-title">
       <h2 id="task-create-title">提交任务</h2>
@@ -137,7 +137,7 @@
         <h2 id="task-list-title">任务列表</h2>
         <button type="button" class="text-button small" @click="load()">刷新</button>
       </div>
-      <OperationTracker v-if="deleting" :status-url="deleting" label="删除任务" @done="onDeleted" />
+      <OperationTracker v-if="deleting" :status-url="deleting.statusUrl" label="删除任务" @done="onDeleted" />
       <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
       <AsyncStateView :state="tasks" empty-text="当前项目还没有任务。" @retry="load()">
         <template #success="{ data }">
@@ -153,6 +153,7 @@
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
             <template #actions="{ row }">
               <button v-if="canWrite && taskDeletable(row)" type="button" class="text-button small error" :disabled="Boolean(deleting)" :data-testid="`task-delete-${row.resourceId}`" @click.stop="pendingDelete = row">删除任务</button>
+              <button v-else-if="canWrite && deleteRetryable(row, deleting?.resourceId)" type="button" class="text-button small error" :disabled="Boolean(deleting)" :data-testid="`task-delete-retry-${row.resourceId}`" @click.stop="runDelete(row)">重试删除</button>
             </template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
@@ -170,7 +171,7 @@
       confirm-text="删除任务"
       cancel-text="返回"
       severity="error"
-      @confirm="runDelete"
+      @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />
   </div>
@@ -196,9 +197,10 @@ import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { taskQueueReasonLabel } from '@/utils/queues'
+import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { TASK_DELETE_DESCRIPTION, canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskDeleteFailure, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
 
 const router = useRouter()
 const projects = useProjects()
@@ -218,7 +220,8 @@ const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
-const deleting = ref<string | null>(null)
+/** The delete followed in the tracker above the list, and the task it deletes. */
+const deleting = ref<{ statusUrl: string; resourceId: string } | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
@@ -334,23 +337,27 @@ function onCreated(snapshot: StatusSnapshot) {
   void load()
 }
 
-async function runDelete() {
+function confirmDelete() {
   const task = pendingDelete.value
   pendingDelete.value = null
-  if (!task) return
+  if (task) void runDelete(task)
+}
+
+/** Also the retry of a delete that did not finish (the task stays `deleting`). */
+async function runDelete(task: Resource) {
   actionDiagnostic.value = null
   const result = await deleteResource({ path: { id: task.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
   if (result.error) {
-    actionDiagnostic.value = adminFailure(result.error, 'TASK_DELETE_FAILED', '删除任务失败。').diagnostic
+    actionDiagnostic.value = taskDeleteFailure(result.error)
     return
   }
-  deleting.value = result.data.statusUrl
+  deleting.value = { statusUrl: result.data.statusUrl, resourceId: task.resourceId }
   void load(true)
 }
 
 function onDeleted(snapshot: StatusSnapshot) {
   deleting.value = null
-  if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。', false)
+  if (!snapshot.succeeded) actionDiagnostic.value = deleteIncomplete(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。')
   void load(true)
 }
 

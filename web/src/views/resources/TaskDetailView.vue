@@ -8,9 +8,10 @@
             <h1>任务 <code>{{ shortId(data.resourceId) }}</code></h1>
             <p class="subtitle"><GcpStatusPill :state="data.status" :label="taskStateLabel(data)" size="sm" data-testid="task-phase" /></p>
           </div>
-          <div v-if="canWrite && (cancellable(data) || taskDeletable(data))" class="actions">
+          <div v-if="canWrite && (cancellable(data) || taskDeletable(data) || deleteRetryable(data, operation?.deleteOf))" class="actions">
             <button v-if="cancellable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
             <button v-if="taskDeletable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete" @click="confirmDelete = true">删除任务</button>
+            <button v-if="deleteRetryable(data, operation?.deleteOf)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete-retry" @click="runDelete">重试删除</button>
           </div>
         </header>
         <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
@@ -41,9 +42,10 @@
         <section class="md-card section-card" aria-labelledby="task-logs-title">
           <div class="section-header">
             <h2 id="task-logs-title">日志（最后 {{ LOG_TAIL_LINES }} 行）</h2>
-            <button type="button" class="text-button small" :disabled="logsLoading" data-testid="task-logs-refresh" @click="loadLogs">刷新日志</button>
+            <button v-if="data.status !== 'deleted'" type="button" class="text-button small" :disabled="logsLoading" data-testid="task-logs-refresh" @click="loadLogs">刷新日志</button>
           </div>
-          <DiagnosticBanner v-if="logsDiagnostic" :diagnostic="logsDiagnostic" />
+          <p v-if="data.status === 'deleted'" class="hint" data-testid="task-logs-deleted">任务已删除，日志随之删除。</p>
+          <DiagnosticBanner v-else-if="logsDiagnostic" :diagnostic="logsDiagnostic" />
           <pre v-else-if="logs !== null" class="logs" data-testid="task-logs">{{ logs || '（暂无输出）' }}</pre>
           <p v-else class="hint">加载日志…</p>
         </section>
@@ -129,10 +131,11 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { taskCancellable, taskOutcomeLabel, taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { downloadBlob } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { TASK_DELETE_DESCRIPTION, canOperateTask, taskClassLabel, taskDeletable, taskSpecOf, taskStateLabel } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, canOperateTask, taskClassLabel, taskDeletable, taskDeleteFailure, taskSpecOf, taskStateLabel } from '@/utils/tasks'
 
 const LOG_TAIL_LINES = 500
 
@@ -144,7 +147,8 @@ const task = ref<AsyncState<Resource>>({ kind: 'idle' })
 const busy = ref(false)
 const confirmCancel = ref(false)
 const confirmDelete = ref(false)
-const operation = ref<{ statusUrl: string; label: string } | null>(null)
+/** The followed cancel or delete; `deleteOf` marks a delete so a stuck `deleting` task is not offered a second one meanwhile. */
+const operation = ref<{ statusUrl: string; label: string; deleteOf?: string } | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const logs = ref<string | null>(null)
 const logsLoading = ref(false)
@@ -293,18 +297,19 @@ async function runCancel() {
   }
 }
 
-/** The deleted task stays readable, so its published artifacts can still be deleted here. */
+/** Also the retry of a delete that did not finish; the deleted task stays readable, so its published artifacts can still be deleted here. */
 async function runDelete() {
   confirmDelete.value = false
   busy.value = true
   actionDiagnostic.value = null
+  const id = resourceId.value
   try {
-    const result = await deleteResource({ path: { id: resourceId.value }, headers: { 'Idempotency-Key': idempotencyKey() } })
+    const result = await deleteResource({ path: { id }, headers: { 'Idempotency-Key': idempotencyKey() } })
     if (result.error) {
-      actionDiagnostic.value = adminFailure(result.error, 'TASK_DELETE_FAILED', '删除任务失败。').diagnostic
+      actionDiagnostic.value = taskDeleteFailure(result.error)
       return
     }
-    operation.value = { statusUrl: result.data.statusUrl, label: '删除任务' }
+    operation.value = { statusUrl: result.data.statusUrl, label: '删除任务', deleteOf: id }
     void load()
   } finally {
     busy.value = false
@@ -312,9 +317,13 @@ async function runDelete() {
 }
 
 function onDone(snapshot: StatusSnapshot) {
-  const label = operation.value?.label ?? '操作'
+  const done = operation.value
   operation.value = null
-  if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'TASK_OPERATION_INCOMPLETE', `${label}未完成。`, false)
+  if (!snapshot.succeeded) {
+    actionDiagnostic.value = done?.deleteOf
+      ? deleteIncomplete(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。')
+      : diagnosticFromError(snapshot.result, 'TASK_OPERATION_INCOMPLETE', `${done?.label ?? '操作'}未完成。`, false)
+  }
   void load()
 }
 
@@ -322,8 +331,8 @@ watch(resourceId, () => {
   task.value = { kind: 'idle' }
   operation.value = null
   logs.value = null
-  void load()
-  void loadLogs()
+  // A deleted task has no Pod left, so its logs are not asked for.
+  void load().then(() => { if (task.value.kind !== 'success' || task.value.data.status !== 'deleted') void loadLogs() })
   void loadArtifacts()
 }, { immediate: true })
 </script>

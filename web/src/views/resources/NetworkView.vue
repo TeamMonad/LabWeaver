@@ -65,8 +65,9 @@
           <button type="button" class="text-button small" @click="selectedId = null">关闭</button>
         </div>
         <p>{{ networkDetail(selected) }}</p>
-        <div v-if="canWrite && networkDeletable(selected)" class="actions">
-          <button type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete" @click="pendingDelete = selected">删除</button>
+        <div v-if="canWrite && (networkDeletable(selected) || deleteRetryable(selected, operation?.deleteOf))" class="actions">
+          <button v-if="networkDeletable(selected)" type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete" @click="pendingDelete = selected">删除</button>
+          <button v-else type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete-retry" @click="runDelete(selected)">重试删除</button>
         </div>
       </div>
     </section>
@@ -98,6 +99,7 @@
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
             <template #actions="{ row }">
               <button v-if="canWrite && networkDeletable(row)" type="button" class="text-button small error" :disabled="Boolean(operation)" :data-testid="`network-delete-${row.resourceId}`" @click="pendingDelete = row">删除</button>
+              <button v-else-if="canWrite && deleteRetryable(row, operation?.deleteOf)" type="button" class="text-button small error" :disabled="Boolean(operation)" :data-testid="`network-delete-retry-${row.resourceId}`" @click="runDelete(row)">重试删除</button>
             </template>
           </DataTable>
         </template>
@@ -135,7 +137,7 @@
       :description="pendingDelete ? `${networkDetail(pendingDelete)}。仍有机器使用时平台会拒绝删除：链路要先停止两端机器，子网要先删除接入它的机器。` : ''"
       confirm-text="删除"
       severity="error"
-      @confirm="runDelete"
+      @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />
   </div>
@@ -181,6 +183,7 @@ import {
   type SubnetErrors,
   type SubnetForm,
 } from '@/utils/networks'
+import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { roleCanWrite } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
@@ -205,7 +208,8 @@ const subnetForm = ref<SubnetForm>(emptySubnetForm())
 const subnetErrors = ref<SubnetErrors>({})
 const subnetDiagnostic = ref<DiagnosticViewModel | null>(null)
 const submitting = ref(false)
-const operation = ref<{ statusUrl: string; label: string } | null>(null)
+/** The followed create or delete; `deleteOf` marks a delete so the network it deletes is not offered a retry meanwhile. */
+const operation = ref<{ statusUrl: string; label: string; deleteOf?: string } | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const linkDraft = ref<LinkDraft | null>(null)
 const linkErrors = ref<[string | null, string | null]>([null, null])
@@ -376,10 +380,14 @@ function onSelect(networkId: string) {
   selectedId.value = networkId
 }
 
-async function runDelete() {
+function confirmDelete() {
   const network = pendingDelete.value
   pendingDelete.value = null
-  if (!network) return
+  if (network) void runDelete(network)
+}
+
+/** Also the retry of a delete that did not finish (the network stays `deleting`). */
+async function runDelete(network: Resource) {
   actionDiagnostic.value = null
   inUse.value = null
   const result = await deleteResource({ path: { id: network.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
@@ -393,14 +401,18 @@ async function runDelete() {
     return
   }
   if (selectedId.value === network.resourceId) selectedId.value = null
-  operation.value = { statusUrl: result.data.statusUrl, label: `删除${networkKindLabel(network)}` }
+  operation.value = { statusUrl: result.data.statusUrl, label: `删除${networkKindLabel(network)}`, deleteOf: network.resourceId }
   void load(true)
 }
 
 function onOperationDone(snapshot: StatusSnapshot) {
-  const label = operation.value?.label ?? '操作'
+  const done = operation.value
   operation.value = null
-  if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'NETWORK_OPERATION_FAILED', `${label}未完成。`, false)
+  if (!snapshot.succeeded) {
+    actionDiagnostic.value = done?.deleteOf
+      ? deleteIncomplete(snapshot.result, 'NETWORK_DELETE_INCOMPLETE', `${done.label}未完成。`)
+      : diagnosticFromError(snapshot.result, 'NETWORK_OPERATION_FAILED', `${done?.label ?? '操作'}未完成。`, false)
+  }
   void load(true)
 }
 
