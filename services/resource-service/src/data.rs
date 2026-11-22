@@ -973,7 +973,20 @@ async fn bridge_terminal(
         loop {tokio::select!{
             message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
             count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
-            _=timer.tick()=>{let actor=s.identity.authenticate(&headers).await?;let current=authorized(&s,&actor,resource.resource_id,true,false).await?;if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}let generation=s.worker.target(resource.resource_id).await?;if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}}
+            _=timer.tick()=>{
+                // Like console streams: the forwarded credentials re-prove access while
+                // valid; once they expire, the Gateway's 3 s /authorize calls (with the
+                // caller's fresh token) carry the permission check and this side only
+                // ends the stream when the resource or its runtime is gone.
+                let current=match s.identity.authenticate(&headers).await{
+                    Ok(actor)=>authorized(&s,&actor,resource.resource_id,true,false).await?,
+                    Err(error) if error.status==http::StatusCode::UNAUTHORIZED=>s.store.resource(resource.resource_id).await?,
+                    Err(error)=>return Err(error),
+                };
+                if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}
+                let generation=s.worker.target(resource.resource_id).await?;
+                if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}
+            }
         }}Ok::<(),Error>(())
     }.await;
     // Closing the attach process detaches tmux; it never kills the persistent session.
