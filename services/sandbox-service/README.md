@@ -24,3 +24,8 @@ Its Axios request defaults to `responseType: 'blob'` for `query.view === 'conten
 and JSON for list/text. Binary-only downloads default to Blob. This is derived
 from the Rust catalog's response media types in the shared generation normalizer,
 and the same normalizer is used by `contracts:generate` and `contracts:check`.
+
+`/mcp/sandbox` uses the rmcp Streamable HTTP DNS-rebinding check. Allowed Hosts are
+the authority of `publicBase` (direct callers) and of `internalBase`, the service's
+own in-cluster URL that the access-gateway sends as Host after stripping the client
+Host. Allowed Origins remain only the `publicBase` origin.

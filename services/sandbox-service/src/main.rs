@@ -43,6 +43,8 @@ struct Config {
     supervisor_base: url::Url,
     resource_base: url::Url,
     public_base: url::Url,
+    /// This service's own in-cluster URL; the access-gateway sends its authority as Host.
+    internal_base: url::Url,
     default_cluster_id: uuid::Uuid,
     migrations_root: PathBuf,
     builtin_profiles: Vec<BuiltinProfile>,
@@ -171,6 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         default_cluster_id: config.default_cluster_id,
         issuer: config.issuer,
         public_base: config.public_base,
+        internal_base: config.internal_base,
     });
     Box::pin(start(
         &config.bind_address,
@@ -273,6 +276,7 @@ impl Config {
             &self.supervisor_base,
             &self.resource_base,
             &self.public_base,
+            &self.internal_base,
         ] {
             if base.scheme() != "https"
                 || !base.username().is_empty()
