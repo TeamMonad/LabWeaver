@@ -311,6 +311,19 @@ struct Image {
     layers: Vec<Layer>,
 }
 
+/// Index entries never imported: BuildKit attestations (by reference-type annotation or the
+/// containerd subject link Docker 29 writes for `--platform` saves) and any explicitly
+/// declared platform other than linux/amd64. Docker 29 keeps the whole upstream index but
+/// only the local platform's blobs, so skipped entries must not be resolved at all.
+fn skipped(value: &Value) -> bool {
+    let annotations = &value["annotations"];
+    let platform = &value["platform"];
+    annotations["vnd.docker.reference.type"] == "attestation-manifest"
+        || annotations.get("io.containerd.manifest.subject").is_some()
+        || (platform.is_object()
+            && (platform["os"] != "linux" || platform["architecture"] != "amd64"))
+}
+
 fn from_oci(archive: &Archive<'_>) -> Result<Image, Error> {
     if parse(&archive.small("oci-layout")?)?["imageLayoutVersion"] != "1.0.0" {
         return reject("unsupported OCI layout version");
@@ -322,9 +335,10 @@ fn from_oci(archive: &Archive<'_>) -> Result<Image, Error> {
         .iter()
         .map(|d| (d.clone(), 0))
         .collect();
-    let mut images = Vec::new();
+    // Keyed by manifest digest: several tags of one image are one platform.
+    let mut images: BTreeMap<String, (Value, Vec<u8>)> = BTreeMap::new();
     while let Some((value, depth)) = queue.pop() {
-        if value["annotations"]["vnd.docker.reference.type"] == "attestation-manifest" {
+        if skipped(&value) {
             continue;
         }
         let found = descriptor(&value)?;
@@ -341,19 +355,30 @@ fn from_oci(archive: &Archive<'_>) -> Result<Image, Error> {
                     queue.push((child.clone(), depth + 1));
                 }
             }
-            OCI_MANIFEST | DOCKER_MANIFEST => images.push(archive.verified(&found)?),
+            OCI_MANIFEST | DOCKER_MANIFEST => {
+                if images.contains_key(&found.hex) {
+                    continue;
+                }
+                let manifest = parse(&archive.verified(&found)?)?;
+                let config = descriptor(&manifest["config"])?;
+                if config.media_type != OCI_CONFIG && config.media_type != DOCKER_CONFIG {
+                    return reject("unsupported config media type");
+                }
+                let config = archive.verified(&config)?;
+                let platform = parse(&config)?;
+                // Attestation manifests without annotations still carry an unknown/unknown config.
+                if platform["os"] == "unknown" && platform["architecture"] == "unknown" {
+                    continue;
+                }
+                images.insert(found.hex, (manifest, config));
+            }
             _ => return reject("unsupported manifest media type"),
         }
     }
-    let [manifest] = images.as_slice() else {
+    let mut images = images.into_values();
+    let (Some((manifest, config)), None) = (images.next(), images.next()) else {
         return reject("archive must contain exactly one image platform (linux/amd64)");
     };
-    let manifest = parse(manifest)?;
-    let config = descriptor(&manifest["config"])?;
-    if config.media_type != OCI_CONFIG && config.media_type != DOCKER_CONFIG {
-        return reject("unsupported config media type");
-    }
-    let config = archive.verified(&config)?;
     let entries = manifest["layers"]
         .as_array()
         .ok_or(Rejected("manifest without layers"))?;
@@ -807,6 +832,111 @@ mod tests {
         let diff = digest_hex(manifest["layers"][0]["digest"].as_str().ok_or("digest")?)?;
         assert_eq!(files[&format!("blobs/sha256/{diff}")], layer()?);
         assert!(!work.path().join("ok/rootfs.tar.partial").exists());
+        Ok(())
+    }
+
+    /// The two shapes Docker 29 (containerd image store) writes for `docker save`.
+    #[test]
+    fn docker29_save_archives_skip_attestations_and_absent_platforms() -> Result<(), Error> {
+        let work = tempfile::tempdir()?;
+        let layer = layer()?;
+        let diff = hex(Sha256::digest(&layer));
+        let sha = |bytes: &[u8]| hex(Sha256::digest(bytes));
+        let blob = |bytes: &[u8]| format!("blobs/sha256/{}", sha(bytes));
+        let manifest_of = |config: &[u8], layer_type: &str, layer: &[u8]| {
+            json!({"schemaVersion":2,"mediaType":OCI_MANIFEST,
+                "config":{"mediaType":OCI_CONFIG,"digest":format!("sha256:{}",sha(config)),"size":config.len()},
+                "layers":[{"mediaType":layer_type,"digest":format!("sha256:{}",sha(layer)),"size":layer.len()}]})
+            .to_string()
+            .into_bytes()
+        };
+        let amd_config = config("amd64", &diff, 1);
+        let amd_manifest = manifest_of(&amd_config, OCI_LAYER, &layer);
+        let statement = br#"{"_type":"https://in-toto.io/Statement/v0.1"}"#;
+        let attestation_config = json!({"os":"unknown","architecture":"unknown","rootfs":{"type":"layers","diff_ids":[format!("sha256:{}",sha(statement))]}}).to_string().into_bytes();
+        let attestation = manifest_of(&attestation_config, "application/vnd.in-toto+json", statement);
+        let reference = |bytes: &[u8], extra: Value| {
+            let mut value = json!({"mediaType":OCI_MANIFEST,"digest":format!("sha256:{}",sha(bytes)),"size":bytes.len()});
+            if let (Some(target), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                target.extend(extra.clone());
+            }
+            value
+        };
+        let amd_platform = json!({"platform":{"architecture":"amd64","os":"linux"}});
+        // Full save: index.json -> upstream multi-platform index; only amd64 blobs present.
+        let nested = json!({"schemaVersion":2,"mediaType":OCI_INDEX,"manifests":[
+            reference(&amd_manifest, amd_platform.clone()),
+            reference(&attestation, json!({"platform":{"architecture":"unknown","os":"unknown"},
+                "annotations":{"vnd.docker.reference.type":"attestation-manifest"}})),
+            {"mediaType":OCI_MANIFEST,"digest":format!("sha256:{}","a".repeat(64)),"size":1,
+                "platform":{"architecture":"arm64","os":"linux","variant":"v8"}},
+            {"mediaType":OCI_MANIFEST,"digest":format!("sha256:{}","b".repeat(64)),"size":1,
+                "platform":{"architecture":"unknown","os":"unknown"},
+                "annotations":{"vnd.docker.reference.type":"attestation-manifest"}},
+        ]})
+        .to_string()
+        .into_bytes();
+        let full = json!({"schemaVersion":2,"mediaType":OCI_INDEX,"manifests":[
+            {"mediaType":OCI_INDEX,"digest":format!("sha256:{}",sha(&nested)),"size":nested.len(),
+                "annotations":{"io.containerd.image.name":"docker.io/library/alpine:3.21"}}]});
+        // `--platform linux/amd64`: image manifest plus its attestation at the top level.
+        let subject = json!({"annotations":{"io.containerd.manifest.subject":format!("sha256:{}",sha(&amd_manifest))}});
+        let platform = json!({"schemaVersion":2,"mediaType":OCI_INDEX,"manifests":[
+            reference(&amd_manifest, amd_platform.clone()), reference(&attestation, subject)]});
+        // An attestation without annotations is recognised by its unknown/unknown config.
+        let bare = json!({"schemaVersion":2,"mediaType":OCI_INDEX,"manifests":[
+            reference(&amd_manifest, json!({})), reference(&attestation, json!({}))]});
+        let legacy = json!([{"Config":blob(&amd_config),"RepoTags":["alpine:3.21"],"Layers":[blob(&layer)]}]).to_string();
+        for (label, index) in [("full", full), ("platform", platform), ("bare", bare)] {
+            let index = index.to_string();
+            let input = work.path().join(format!("{label}.tar"));
+            fs::write(
+                &input,
+                tar_of(
+                    &[
+                        ("oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#),
+                        ("index.json", index.as_bytes()),
+                        ("manifest.json", legacy.as_bytes()),
+                        (&blob(&nested), &nested),
+                        (&blob(&amd_manifest), &amd_manifest),
+                        (&blob(&amd_config), &amd_config),
+                        (&blob(&layer), &layer),
+                        (&blob(&attestation), &attestation),
+                        (&blob(&attestation_config), &attestation_config),
+                        (&blob(statement), statement),
+                    ],
+                    &[],
+                )?,
+            )?;
+            let receipts = check(&input, &work.path().join(label))?;
+            let files = layout(&work.path().join(label).join("layout.tar"))?;
+            let manifest = parse(&files[&receipts[1].path])?;
+            assert_eq!(
+                manifest["layers"][0]["digest"],
+                format!("sha256:{diff}"),
+                "{label}"
+            );
+            assert_eq!(manifest["layers"].as_array().map(Vec::len), Some(1), "{label}");
+        }
+        // The digest check stays: a tampered amd64 manifest blob is still rejected.
+        let mut tampered = amd_manifest.clone();
+        tampered.push(b' ');
+        let index = json!({"schemaVersion":2,"manifests":[reference(&amd_manifest, amd_platform)]}).to_string();
+        let input = work.path().join("tampered.tar");
+        fs::write(
+            &input,
+            tar_of(
+                &[
+                    ("oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#),
+                    ("index.json", index.as_bytes()),
+                    (&blob(&amd_manifest), &tampered),
+                    (&blob(&amd_config), &amd_config),
+                    (&blob(&layer), &layer),
+                ],
+                &[],
+            )?,
+        )?;
+        assert!(check(&input, &work.path().join("tampered")).is_err());
         Ok(())
     }
 }
