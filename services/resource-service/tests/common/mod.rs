@@ -506,9 +506,12 @@ impl Cluster {
         list["items"]
             .as_array()
             .and_then(|items| {
-                items
-                    .iter()
-                    .find(|i| i["status"] == "ready" && name.is_none_or(|name| i["name"] == name))
+                // LXC-imported VM disks are refused at VM create (no sshd, UEFI-only).
+                items.iter().find(|i| {
+                    i["status"] == "ready"
+                        && (kind != "vm_disk" || i["source"].get("lxc").is_none())
+                        && name.is_none_or(|name| i["name"] == name)
+                })
             })
             .and_then(|i| i["imageId"].as_str())
             .ok_or_else(|| {
