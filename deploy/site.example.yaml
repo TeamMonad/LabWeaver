@@ -8,6 +8,20 @@ cloudflareTokenFile: /srv/labweaver-inputs/cloudflare.env
 acmeEmail: ops@example.edu
 labweaver_node_admin_stage: dev                       # optional; default dev
 gatewayVip: 198.51.100.140                            # MetalLB address of the shared public Gateway
+# Optional prod-only M8 inputs (dev/test always use the stage Mailpit and the campus mock realm);
+# give each group completely or not at all. See docs/deployment/cluster-v3.md「M8 身份部署输入」.
+# smtp_host: smtp.example.edu
+# smtp_port: 587                                      # 465 = implicit TLS, otherwise STARTTLS
+# smtp_from: labweaver@example.edu
+# smtp_username: labweaver
+# smtp_password_file: /srv/labweaver-inputs/smtp-password
+# campus_idp_issuer: https://sso.example.edu/realms/campus
+# campus_idp_client_id: labweaver
+# campus_idp_client_secret_file: /srv/labweaver-inputs/campus-idp-secret
+# campus_idp_username_claim: studentNumber
+# campus_idp_department_claim: department
+# campus_idp_staff_type_claim: staffType
+# campus_idp_display_name: 统一身份认证
 
 site:
   dnsZone: example.edu                                # Cloudflare zone holding every public name below
