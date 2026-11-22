@@ -626,7 +626,9 @@ impl Worker {
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
         let delegated = match resource.kind {
             ResourceKind::Task => Some(crate::tasks::delete(self, &resource, &mut refs).await?),
-            ResourceKind::Network => Some(crate::networks::delete(self, operation, &resource).await?),
+            ResourceKind::Network => {
+                Some(crate::networks::delete(self, operation, &resource).await?)
+            }
             ResourceKind::Vm => Some(crate::vm::delete(self, &resource, &mut refs).await?),
             _ => None,
         };

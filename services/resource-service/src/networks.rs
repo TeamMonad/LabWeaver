@@ -510,12 +510,12 @@ async fn release_stopped_addresses(
         worker.kube.clone(),
         &network::api_resource("kubeovn.io/v1", "IP"),
     );
-    let vms: Api<DynamicObject> = Api::namespaced_with(
+    let machines: Api<DynamicObject> = Api::namespaced_with(
         worker.kube.clone(),
         namespace,
         &network::api_resource("kubevirt.io/v1", "VirtualMachine"),
     );
-    let vmis: Api<DynamicObject> = Api::namespaced_with(
+    let instances: Api<DynamicObject> = Api::namespaced_with(
         worker.kube.clone(),
         namespace,
         &network::api_resource("kubevirt.io/v1", "VirtualMachineInstance"),
@@ -530,9 +530,9 @@ async fn release_stopped_addresses(
         let holder = value["spec"]["podName"].as_str().unwrap_or_default();
         let same_namespace = value["spec"]["namespace"] == namespace && !holder.is_empty();
         let (vm, vmi_exists) = if same_namespace {
-            let vm = vms.get_opt(holder).await.map_err(CoreError::from)?;
-            let vmi = vmis.get_opt(holder).await.map_err(CoreError::from)?;
-            (vm.map(|vm| serde_json::to_value(vm)).transpose()?, vmi.is_some())
+            let vm = machines.get_opt(holder).await.map_err(CoreError::from)?;
+            let vmi = instances.get_opt(holder).await.map_err(CoreError::from)?;
+            (vm.map(serde_json::to_value).transpose()?, vmi.is_some())
         } else {
             (None, true)
         };
@@ -803,11 +803,23 @@ mod tests {
             busy
         );
         assert!(matches!(
-            address_holder(&ip("VirtualMachine", "lw-test-p-other", SUBNET), NS, SUBNET, None, false),
+            address_holder(
+                &ip("VirtualMachine", "lw-test-p-other", SUBNET),
+                NS,
+                SUBNET,
+                None,
+                false
+            ),
             AddressHolder::Running(_)
         ));
         assert!(matches!(
-            address_holder(&ip("VirtualMachine", NS, "lw-test-net-other"), NS, SUBNET, None, false),
+            address_holder(
+                &ip("VirtualMachine", NS, "lw-test-net-other"),
+                NS,
+                SUBNET,
+                None,
+                false
+            ),
             AddressHolder::Running(_)
         ));
     }
