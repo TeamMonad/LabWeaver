@@ -365,4 +365,14 @@ describe('VmsAdminView', () => {
     expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
     wrapper.unmount()
   })
+
+  it('offers no console, stop or delete for a deleted VM', async () => {
+    sdk.listResources.mockResolvedValue({ data: { items: [{ ...vm, status: 'deleted' }], nextCursor: null }, error: undefined })
+    const wrapper = mount(VmsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    expect(wrapper.find(`[data-testid="vm-console-${VM_ID}"]`).exists()).toBe(false)
+    expect(wrapper.findAll('button').filter((button) => ['停止', '删除'].includes(button.text()))).toHaveLength(0)
+    wrapper.unmount()
+  })
 })

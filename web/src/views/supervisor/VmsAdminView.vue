@@ -24,6 +24,7 @@
               :label="operations[row.resourceId].label"
               @done="(snapshot) => onDone(row.resourceId, snapshot)"
             />
+            <span v-else-if="row.status === 'deleted'" class="row-actions">—</span>
             <span v-else class="row-actions">
               <RouterLink class="text-button small" :to="consoleLink(row)" :data-testid="`vm-console-${row.resourceId}`">打开控制台</RouterLink>
               <button type="button" class="text-button small" :disabled="row.status !== 'ready'" @click="stop(row)">停止</button>
