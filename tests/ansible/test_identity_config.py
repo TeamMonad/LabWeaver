@@ -110,6 +110,22 @@ class CampusAndRealmTests(unittest.TestCase):
             self.assertEqual(set(user["attributes"]), {"studentNumber", "department", "staffType"})
         self.assertEqual(len({user["attributes"]["studentNumber"] for user in users}), 2)
 
+    def test_profile_declares_campus_attributes_and_relaxes_last_name(self):
+        profile = {"attributes": [{"name": "username"}, {"name": "firstName", "required": {"roles": ["user"]}}, {"name": "lastName", "required": {"roles": ["user"]}}]}
+        writes = []
+        def http(url, method="GET", body=None, token=None):
+            if method == "PUT":
+                writes.append(body)
+                return None
+            return json.loads(json.dumps(writes[-1] if writes else profile))
+        identity.ensure_profile_attributes(http, "https://kc/admin/realms/lw-dev", "t", identity.CAMPUS_ATTRIBUTES, optional=("lastName",))
+        attributes = {attribute["name"]: attribute for attribute in writes[0]["attributes"]}
+        self.assertNotIn("required", attributes["lastName"])
+        self.assertIn("required", attributes["firstName"])
+        self.assertEqual(attributes["staffType"]["permissions"], {"view": ["admin"], "edit": ["admin"]})
+        identity.ensure_profile_attributes(http, "https://kc/admin/realms/lw-dev", "t", identity.CAMPUS_ATTRIBUTES, optional=("lastName",))
+        self.assertEqual(len(writes), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

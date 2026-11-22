@@ -139,12 +139,16 @@ def ensure_role(http, admin_url, name, token):
     return http(admin_url + '/roles/' + name, token=token)
 
 
-def ensure_profile_attributes(http, admin_url, token, names):
-    """Declare admin-managed user-profile attributes; Keycloak drops undeclared ones."""
+def ensure_profile_attributes(http, admin_url, token, names, optional=()):
+    """Declare admin-managed user-profile attributes (Keycloak drops undeclared ones) and
+    drop the `required` rule of the `optional` built-ins."""
     profile = http(admin_url + '/users/profile', token=token)
     declared = {attribute['name'] for attribute in profile['attributes']}
     missing = [name for name in names if name not in declared]
-    if missing:
+    relaxed = [attribute for attribute in profile['attributes'] if attribute['name'] in optional and 'required' in attribute]
+    for attribute in relaxed:
+        del attribute['required']
+    if missing or relaxed:
         profile['attributes'] += [{'name': name, 'displayName': name, 'multivalued': False, 'permissions': {'view': ['admin'], 'edit': ['admin']}, 'validations': {'length': {'max': 255}}} for name in missing]
         http(admin_url + '/users/profile', 'PUT', profile, token=token)
 

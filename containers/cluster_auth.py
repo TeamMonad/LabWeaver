@@ -8,6 +8,22 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+def accept_current_policies(supervisor, context, tokens):
+    """Gateway consent is checked against the real stage Supervisor, so verification users
+    accept whatever terms/privacy versions an administrator has published there."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    def call(token, path, body=None):
+        request = urllib.request.Request(supervisor + path, data=None if body is None else json.dumps(body).encode(), method='GET' if body is None else 'POST',
+                                         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        with opener.open(request, timeout=30) as response:
+            return json.load(response)
+    for token in tokens:
+        consent = call(token, 'api/v1/policies/current')['consent']
+        if not consent['accepted']:
+            consent = call(token, 'api/v1/policies/accept', {'terms': consent['terms'], 'privacy': consent['privacy']})
+            if not consent['accepted']:
+                raise ValueError('verification user could not accept the published policies')
+
 @contextmanager
 def verification_environment():
     stage = os.environ['LABWEAVER_STAGE']
@@ -51,9 +67,11 @@ def verification_environment():
         if auth.get('campus'):
             env['LABWEAVER_TEST_CAMPUS_IDP_ALIAS'] = auth['campus']['identityProvider']
             env['LABWEAVER_TEST_CAMPUS_USERS_FILE'] = token_file('CAMPUS_USERS', json.dumps(auth['campus']['users']))
+        user_tokens = []
         for key, user in [('USER_A', auth['users'][0]), ('USER_B', auth['users'][1]), ('ADMIN', auth['admin'])]:
             value = fetch(discovery['token_endpoint'], {'grant_type': 'password', 'client_id': client['clientId'], 'client_secret': client['clientSecret'], 'username': user['username'], 'password': user['password']})
             env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
+            user_tokens.append(value['access_token'])
         for index, consumer in enumerate(auth['consumers']):
             key = 'CONSUMER_' + ('A' if index == 0 else 'B')
             value = fetch(discovery['token_endpoint'], {'grant_type': 'client_credentials', 'client_id': consumer['clientId'], 'client_secret': consumer['clientSecret'], 'audience': 'labweaver-api'})
@@ -65,8 +83,10 @@ def verification_environment():
             ]:
                 value = fetch(discovery['token_endpoint'], {'grant_type': 'client_credentials', 'client_id': client_id, 'client_secret': Path(secret_file).read_text().strip(), 'audience': audience})
                 env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
+            supervisor = 'https://supervisor-service.lw-' + stage + '.svc:8443/'
+            accept_current_policies(supervisor, context, user_tokens)
             env.update({
-                'LABWEAVER_TEST_SUPERVISOR_BASE': 'https://supervisor-service.lw-' + stage + '.svc:8443/',
+                'LABWEAVER_TEST_SUPERVISOR_BASE': supervisor,
                 'LABWEAVER_TEST_DIRECTORY_CLIENT_ID': 'labweaver-supervisor-directory',
                 'LABWEAVER_TEST_DIRECTORY_SECRET_FILE': '/etc/labweaver/directory-client-secret',
                 'LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE': origin + '/admin/realms/' + realm + '/',
