@@ -145,7 +145,7 @@ def render(root, stage, private, config, get, kubectl, save):
                         'ownerService': 'sandbox',
                         'baseUrl': service_url('sandbox-service'),
                         'audience': 'labweaver-sandbox',
-                        'operationPath': '/api/v1/sandboxes/operations/',
+                        'operationPath': '/api/v1/sandboxes/operations/{id}',
                     },
                 },
                 'stage': stage,
@@ -196,7 +196,6 @@ def render(root, stage, private, config, get, kubectl, save):
                     'passwordSecretRef': base + 'harbor-password',
                 },
             })
-            settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
             settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
         elif domain == 'sandbox':
             files.update({'sandbox-keyring': identity['sandboxSecretKey'], 'idempotency-hmac-key': identity['sandboxIdempotencyKey']})
