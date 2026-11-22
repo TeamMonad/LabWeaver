@@ -11,8 +11,10 @@ use std::{
     sync::Arc,
 };
 use supervisor_service::{
+    accounts::{AccountWorker, ResourceClient},
     api::{ApiState, router},
     keycloak::KeycloakAdmin,
+    notify::{MailSettings, Mailer},
     store::Store,
 };
 
@@ -44,6 +46,33 @@ struct Config {
     directory_client_id: String,
     directory_secret_ref: PathBuf,
     migrations_root: PathBuf,
+    /// Outgoing Supervisor service identity (Resource offboarding).
+    service_client_id: String,
+    service_client_secret_ref: PathBuf,
+    resource_base: String,
+    /// Portal origin; absolute links in emails.
+    public_base: String,
+    /// Absent: no SMTP, temporary passwords instead of emails, no outbox.
+    #[serde(default)]
+    smtp: Option<SmtpConfig>,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SmtpConfig {
+    host: String,
+    port: u16,
+    from: String,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    password_secret_ref: Option<PathBuf>,
+    tls: SmtpTls,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SmtpTls {
+    Starttls,
+    Implicit,
 }
 fn read_secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
@@ -63,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (credential_keys, directory, admin) = keycloak_dependencies(&config, http.clone()).await?;
+    let workers = workers(&config, http.clone(), &ca, admin, credential_keys.clone()).await?;
     let caller_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-api".into(),
@@ -97,7 +127,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("platform domain absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
     let state = Arc::new(ApiState {
-        store: Store { pool: pool.clone() },
+        store: Store {
+            pool: pool.clone(),
+            smtp: workers.mailer.is_some(),
+        },
         credential_keys,
         directory,
         callers,
@@ -130,10 +163,78 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     service_runtime::supervise(
         "supervisor-service",
-        serve(listener, application, tls, admin, pool),
+        Box::pin(serve(listener, application, tls, workers, pool)),
     )
     .await?;
     Ok(())
+}
+
+struct Workers {
+    admin: KeycloakAdmin,
+    accounts: AccountWorker,
+    mailer: Option<Mailer>,
+    issuer: String,
+}
+async fn workers(
+    config: &Config,
+    http: reqwest::Client,
+    ca: &[u8],
+    admin: KeycloakAdmin,
+    credential_keys: auth::KeyRing,
+) -> Result<Workers, Box<dyn std::error::Error>> {
+    let tokens = ServiceTokenClient::discover(
+        ServiceTokenClientConfig::new(
+            &config.issuer,
+            config.service_client_id.clone(),
+            read_secret(&config.service_client_secret_ref)?,
+            "labweaver-resource".into(),
+            BTreeSet::from(["invoke".into()]),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    let base = reqwest::Url::parse(&config.resource_base)?;
+    if base.scheme() != "https" || !base.path().ends_with('/') {
+        return Err("resourceBase must be an HTTPS URL ending with '/'".into());
+    }
+    let public_base = reqwest::Url::parse(&config.public_base)?;
+    if public_base.scheme() != "https" {
+        return Err("publicBase must be an HTTPS origin".into());
+    }
+    let mailer = config
+        .smtp
+        .as_ref()
+        .map(|smtp| {
+            Mailer::new(MailSettings {
+                host: smtp.host.clone(),
+                port: smtp.port,
+                from: smtp.from.clone(),
+                username: smtp.username.clone(),
+                password: smtp
+                    .password_secret_ref
+                    .as_deref()
+                    .map(read_secret)
+                    .transpose()?,
+                implicit_tls: matches!(smtp.tls, SmtpTls::Implicit),
+                ca_pem: Some(ca.to_vec()),
+                public_base: public_base.clone(),
+            })
+        })
+        .transpose()?;
+    Ok(Workers {
+        accounts: AccountWorker {
+            admin: admin.clone(),
+            resource: ResourceClient { http, tokens, base },
+            keys: credential_keys,
+            issuer: config.issuer.clone(),
+            smtp: mailer.is_some(),
+        },
+        admin,
+        mailer,
+        issuer: config.issuer.clone(),
+    })
 }
 
 async fn keycloak_dependencies(
@@ -199,20 +300,76 @@ async fn serve(
     listener: tokio::net::TcpListener,
     application: axum::Router,
     tls: Arc<rustls::ServerConfig>,
-    admin: KeycloakAdmin,
+    workers: Workers,
     pool: sqlx::PgPool,
 ) -> Result<(), http_transport::HttpTransportError> {
+    use std::time::{Duration, Instant};
     let server = http_transport::serve_tls(listener, application, tls);
     // One allocation for the process-long HTTP/SQL worker state machine keeps
     // the supervisor's polling stack bounded; there is no per-tick boxing.
     let worker = Box::pin(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        let log = |event: &'static str, error: supervisor_service::Error| {
+            tracing::error!(event, diagnostic_code = error.code);
+        };
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let (mut events_at, mut retention_at, mut maintenance_at) =
+            (None::<Instant>, None::<Instant>, None::<Instant>);
+        let due =
+            |last: Option<Instant>, every: Duration| last.is_none_or(|t| t.elapsed() >= every);
         while service_runtime::worker_tick(&mut interval).await {
-            if let Err(error) = admin.tick(&pool).await {
-                tracing::error!(
-                    event = "supervisor.client_command.failed",
-                    diagnostic_code = error.code
-                );
+            if let Err(error) = workers.admin.tick(&pool).await {
+                log("supervisor.client_command.failed", error);
+            }
+            // Bounded batches keep one tick short; leftovers continue next second.
+            for _ in 0..10 {
+                match workers.accounts.tick(&pool).await {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        log("supervisor.account_command.failed", error);
+                        break;
+                    }
+                }
+            }
+            if let Some(mailer) = &workers.mailer {
+                for _ in 0..10 {
+                    match mailer.tick(&pool).await {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(error) => {
+                            log("supervisor.email.failed", error);
+                            break;
+                        }
+                    }
+                }
+            }
+            if due(events_at, Duration::from_mins(1)) {
+                events_at = Some(Instant::now());
+                if let Err(error) = supervisor_service::audit::pull_login_events(
+                    &pool,
+                    &workers.admin,
+                    &workers.issuer,
+                )
+                .await
+                {
+                    log("supervisor.keycloak_events.failed", error);
+                }
+            }
+            if due(retention_at, Duration::from_hours(1)) {
+                retention_at = Some(Instant::now());
+                if let Err(error) = workers
+                    .accounts
+                    .retention(&pool, workers.mailer.is_some())
+                    .await
+                {
+                    log("supervisor.retention.failed", error);
+                }
+            }
+            if due(maintenance_at, Duration::from_hours(24)) {
+                maintenance_at = Some(Instant::now());
+                if let Err(error) = supervisor_service::audit::maintain(&pool).await {
+                    log("supervisor.audit_maintenance.failed", error);
+                }
             }
         }
         Ok::<(), http_transport::HttpTransportError>(())

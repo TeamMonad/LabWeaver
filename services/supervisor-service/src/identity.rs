@@ -13,10 +13,23 @@ pub struct Actor {
     pub subject: String,
     pub client_id: String,
     pub admin: bool,
+    /// Signed realm role `teacher`.
+    pub teacher: bool,
     pub scope: MutationScope,
     pub consumer_id: Option<Uuid>,
     pub tenant: Option<String>,
     pub mapped_project: Option<Uuid>,
+}
+impl Actor {
+    /// Interactive realm users own personal data (SSH keys, notifications,
+    /// consent); delegated consumer subjects never do.
+    pub fn require_person(&self) -> Result<(), Error> {
+        if self.consumer_id.is_some() {
+            Err(Error::forbidden())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub async fn authenticate(
@@ -61,6 +74,7 @@ async fn resolve(
         subject: caller.claims.sub.clone(),
         client_id: client_id.clone(),
         admin: false,
+        teacher: false,
         scope: MutationScope::User {
             issuer: caller.issuer.clone(),
             client_id,
@@ -104,6 +118,17 @@ async fn resolve(
         }
         delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
         actor.admin = caller.platform_admin();
+        actor.teacher = realm_role(caller, "teacher");
+        crate::accounts::ensure_account(pool, &actor, &caller.claims.claims).await?;
     }
     Ok(actor)
+}
+fn realm_role(caller: &VerifiedCaller, role: &str) -> bool {
+    caller
+        .claims
+        .claims
+        .get("realm_access")
+        .and_then(|v| v.get("roles"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|roles| roles.iter().any(|v| v.as_str() == Some(role)))
 }

@@ -88,7 +88,7 @@ impl Fixture {
         Ok(Self {
             keys: keys.clone(),
             app: router(Arc::new(ApiState {
-                store: Store { pool },
+                store: Store { pool, smtp: false },
                 credential_keys: keys,
                 directory,
                 callers,
