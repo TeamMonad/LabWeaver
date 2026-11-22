@@ -6,7 +6,8 @@
     </header>
 
     <section v-if="!canWrite" class="md-card create-card" aria-label="只读">
-      <p class="form-note" data-testid="sandbox-readonly">你在当前项目中是 viewer，只能查看会话和下载有权访问的文件，不能创建会话或运行命令。</p>
+      <p v-if="isOrgAdmin(role)" class="form-note" data-testid="sandbox-readonly">你以组织管理员身份访问当前项目：可以查看会话，并在会话详情中运行命令、读写文件和使用终端，不能创建、续期或删除会话，也不能发布或删除产物。</p>
+      <p v-else class="form-note" data-testid="sandbox-readonly">你在当前项目中是 viewer，只能查看会话和下载有权访问的文件，不能创建会话或运行命令。</p>
     </section>
     <section v-else class="md-card create-card" aria-labelledby="sandbox-create-title">
       <h2 id="sandbox-create-title">新建会话</h2>
@@ -123,7 +124,8 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
-import { SANDBOX_STATUS_LABEL, formatSeconds, roleCanWrite } from '@/utils/sandbox'
+import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
+import { SANDBOX_STATUS_LABEL, formatSeconds } from '@/utils/sandbox'
 import { prepareSandboxCreate, readPendingCreate, settleSandboxCreate } from '@/utils/sandboxCommands'
 import { envRow, validateEnvRows, type EnvErrors, type EnvRow } from '@/utils/sandboxEnv'
 import { DOCKER_MODE_LABEL } from '@/utils/sandboxProfile'
@@ -133,7 +135,9 @@ const auth = useAuth()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const actorId = computed(() => actorIdFromProfile(auth.user.value?.profile))
-const canWrite = computed(() => roleCanWrite(projects.selectedProject?.effectiveRole))
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+/** Creating sessions is Mutate; organization administrators and viewers get the read-only notice. */
+const canWrite = computed(() => canMutate(role.value))
 
 const profiles = ref<AsyncState<SandboxProfile[]>>({ kind: 'idle' })
 const sandboxes = ref<AsyncState<Sandbox[]>>({ kind: 'idle' })

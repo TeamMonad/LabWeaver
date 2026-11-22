@@ -1,4 +1,4 @@
-import type { CreateResource, EffectiveProjectRole, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
+import type { CreateResource, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
 import { validMemoryQuantity } from '@/utils/quantity'
 
 /**
@@ -109,7 +109,7 @@ export function vmGpuLabel(resource: Resource): string {
   return gpu ? `VM 直通 ×${gpu.count}` : '无'
 }
 
-/** What a member who can operate the project does about a quota wait; viewers do not see it. */
+/** What a member who can operate the project (stop resources) does about a quota wait; viewers do not see it. */
 export const VM_QUOTA_HINT = '停止或删除其他资源，或请管理员调整项目配额。'
 
 /** A VM Kubernetes keeps from starting because the project Namespace quota cannot admit it. */
@@ -159,11 +159,6 @@ export function vmStateLabel(resource: Resource): string {
     case 'failed': return '失败'
     default: return '未知'
   }
-}
-
-/** Consoles, tunnels and lifecycle actions need owner or editor; viewers only read. */
-export function canOperateVm(role: EffectiveProjectRole | null | undefined): boolean {
-  return role === 'owner' || role === 'editor' || role === 'platform_admin'
 }
 
 export function sshHint(resourceId: string): string {

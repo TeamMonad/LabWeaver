@@ -1,4 +1,4 @@
-import type { CreateResource, EffectiveProjectRole, Resource, TaskResourceSpec } from '@labweaver/client-sdk'
+import type { CreateResource, Resource, TaskResourceSpec } from '@labweaver/client-sdk'
 import { envRow, validateEnvRows, type EnvRow } from '@/utils/sandboxEnv'
 import { validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
 
@@ -153,11 +153,6 @@ export function taskSpecOf(resource: Resource): TaskResourceSpec | null {
 
 export function taskClassLabel(resource: Resource): string {
   return taskSpecOf(resource)?.class === 'build' ? '镜像构建' : '批任务'
-}
-
-/** Submitting and cancelling need owner or editor; viewers only read. */
-export function canOperateTask(role: EffectiveProjectRole | null | undefined): boolean {
-  return role === 'owner' || role === 'editor' || role === 'platform_admin'
 }
 
 /** The form field a Resource task rejection is about, from its code and fixed detail texts. */

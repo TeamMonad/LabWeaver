@@ -8,7 +8,7 @@
             <h1>任务 <code>{{ shortId(data.resourceId) }}</code></h1>
             <p class="subtitle"><GcpStatusPill :state="data.status" :label="taskPhaseLabel(data.observation?.phase)" size="sm" data-testid="task-phase" /></p>
           </div>
-          <div v-if="canWrite && taskCancellable(data.observation?.phase)" class="actions">
+          <div v-if="operable && taskCancellable(data.observation?.phase)" class="actions">
             <button type="button" class="outlined-button small danger-button" :disabled="busy" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
           </div>
         </header>
@@ -63,7 +63,7 @@
                 <template #actions="{ row }">
                   <span class="row-actions">
                     <button type="button" class="text-button small" :disabled="isExpired(row)" :data-testid="`task-artifact-download-${row.artifactId}`" @click="download(row)">下载</button>
-                    <button v-if="canWrite" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
+                    <button v-if="mutable" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
                   </span>
                 </template>
               </DataTable>
@@ -118,16 +118,19 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { canMutate, canOperate } from '@/utils/projectAccess'
 import { taskCancellable, taskOutcomeLabel, taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { downloadBlob } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateTask, taskClassLabel, taskSpecOf } from '@/utils/tasks'
+import { taskClassLabel, taskSpecOf } from '@/utils/tasks'
 
 const LOG_TAIL_LINES = 500
 
 const route = useRoute()
 const projects = useProjects()
-const canWrite = computed(() => canOperateTask(projects.selectedProject?.effectiveRole))
+/** Cancelling stops the task (Operate, organization administrators too); deleting artifacts is Mutate. */
+const operable = computed(() => canOperate(projects.selectedProject?.effectiveRole))
+const mutable = computed(() => canMutate(projects.selectedProject?.effectiveRole))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
 const task = ref<AsyncState<Resource>>({ kind: 'idle' })
 const busy = ref(false)

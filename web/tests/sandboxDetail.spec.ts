@@ -7,12 +7,15 @@ import SandboxDetailView from '@/views/sandbox/SandboxDetailView.vue'
 import SandboxArtifactsPanel from '@/components/sandbox/SandboxArtifactsPanel.vue'
 import SandboxFilesPanel from '@/components/sandbox/SandboxFilesPanel.vue'
 import SandboxTerminalPanel from '@/components/sandbox/SandboxTerminalPanel.vue'
+import SandboxExecutionsPanel from '@/components/sandbox/SandboxExecutionsPanel.vue'
 
 const getSandbox = vi.hoisted(() => vi.fn())
+const getSandboxFiles = vi.hoisted(() => vi.fn())
+const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof Sdk>()
-  return { ...actual, getSandbox }
+  return { ...actual, getSandbox, getSandboxFiles }
 })
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof VueRouter>()
@@ -20,7 +23,7 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 vi.mock('@/composables/useAuth', () => ({ useAuth: () => ({ user: { value: { profile: { sub: 'actor-1' } } } }) }))
 vi.mock('@/composables/useProjects', () => ({
-  useProjects: () => ({ selectedProjectId: PROJECT, selectedProject: { id: PROJECT, effectiveRole: 'editor' } }),
+  useProjects: () => ({ selectedProjectId: PROJECT, selectedProject: { id: PROJECT, effectiveRole: projectState.role } }),
 }))
 
 const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
@@ -56,6 +59,8 @@ const stubs = { SandboxExecutionsPanel: true, SandboxFilesPanel: true, SandboxTe
 
 afterEach(() => {
   getSandbox.mockReset()
+  getSandboxFiles.mockReset()
+  projectState.role = 'editor'
   document.body.innerHTML = ''
 })
 
@@ -84,6 +89,45 @@ describe('SandboxDetailView', () => {
     const artifacts = wrapper.findComponent(SandboxArtifactsPanel)
     expect(artifacts.props('canDelete')).toBe(true)
     expect(artifacts.props('canPublish')).toBe(false)
+    wrapper.unmount()
+  })
+
+  // Sandbox access levels: commands, files and the terminal are Operate (org_admin too);
+  // deleting and renewing the session and publishing or deleting artifacts are Mutate.
+  it.each([
+    { role: 'viewer', operate: false, mutate: false },
+    { role: 'org_admin', operate: true, mutate: false },
+    { role: 'editor', operate: true, mutate: true },
+    { role: 'owner', operate: true, mutate: true },
+    { role: 'platform_admin', operate: true, mutate: true },
+  ])('offers $role exactly the session controls of its access level', async ({ role, operate, mutate }) => {
+    projectState.role = role
+    getSandbox.mockResolvedValue({ data: sandbox, error: undefined })
+    const wrapper = mount(SandboxDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.findComponent(SandboxExecutionsPanel).props('writable')).toBe(operate)
+    expect(wrapper.findComponent(SandboxFilesPanel).props('writable')).toBe(operate)
+    expect(wrapper.findComponent(SandboxTerminalPanel).props('canOpen')).toBe(operate)
+    expect(wrapper.findComponent(SandboxFilesPanel).props('canPublish')).toBe(mutate)
+    expect(wrapper.findComponent(SandboxArtifactsPanel).props('canPublish')).toBe(mutate)
+    expect(wrapper.findComponent(SandboxArtifactsPanel).props('canDelete')).toBe(mutate)
+    expect(wrapper.find('[data-testid="sandbox-delete"]').exists()).toBe(mutate)
+    expect(wrapper.find('[data-testid="sandbox-renew"]').exists()).toBe(mutate)
+    wrapper.unmount()
+  })
+})
+
+describe('SandboxFilesPanel', () => {
+  it('lets an operator edit files without offering to publish them', async () => {
+    getSandboxFiles.mockResolvedValue({ data: { entries: [{ path: 'a.txt', name: 'a.txt', type: 'file', size: 3, modifiedAt: '2026-11-14T08:00:00.000Z' }], nextCursor: null }, error: undefined })
+    const wrapper = mount(SandboxFilesPanel, { attachTo: document.body, props: { sandboxId: SANDBOX, writable: true, canPublish: false } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('编辑')
+    expect(wrapper.text()).not.toContain('发布为产物')
+    await wrapper.setProps({ canPublish: true })
+    expect(wrapper.text()).toContain('发布为产物')
     wrapper.unmount()
   })
 })

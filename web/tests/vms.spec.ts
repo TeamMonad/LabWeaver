@@ -245,6 +245,17 @@ describe('VmListView', () => {
     expect(wrapper.find('[data-testid="vm-submit"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('tells an organization administrator on the VM list what it may operate', async () => {
+    projectState.role = 'org_admin'
+    mockOptions()
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="vm-readonly"]').text()).toContain('组织管理员')
+    expect(wrapper.get('[data-testid="vm-readonly"]').text()).toContain('停止 VM')
+    expect(wrapper.find('[data-testid="vm-submit"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('VmDetailView', () => {
@@ -324,6 +335,31 @@ describe('VmDetailView', () => {
     await flushPromises()
     expect(sdk.startResource).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    wrapper.unmount()
+  })
+
+  // Resource access levels: Operate (stop, consoles, tunnels) reaches org_admin; Mutate (start, delete) does not.
+  it.each([
+    { role: 'viewer', operate: false, mutate: false },
+    { role: 'org_admin', operate: true, mutate: false },
+    { role: 'editor', operate: true, mutate: true },
+    { role: 'owner', operate: true, mutate: true },
+    { role: 'platform_admin', operate: true, mutate: true },
+  ])('offers $role exactly the VM controls of its access level', async ({ role, operate, mutate }) => {
+    projectState.role = role
+    routeState.params = { resourceId: VM_ID }
+    sdk.getResource.mockResolvedValue({ data: vm, error: undefined })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="vm-stop"]').exists()).toBe(operate)
+    expect(wrapper.find('[data-testid="vm-start"]').exists()).toBe(mutate)
+    expect(wrapper.find('[data-testid="vm-delete"]').exists()).toBe(mutate)
+    for (const tab of ['vnc', 'serial']) {
+      await wrapper.get(`[data-testid="vm-tab-${tab}"]`).trigger('click')
+      expect((wrapper.get(`[data-testid="console-open-${tab}"]`).element as HTMLButtonElement).disabled).toBe(!operate)
+    }
+    expect(wrapper.text().includes('viewer 不能打开控制台')).toBe(!operate)
     wrapper.unmount()
   })
 })
