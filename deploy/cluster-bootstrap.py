@@ -899,6 +899,12 @@ elif args.action == 'stage':
         secret(service + '-environment', NS, {'LABWEAVER_DATABASE_URL': db_url('lw_' + domain + '_runtime'), 'LABWEAVER_SERVICE_CLIENT_ID': audience, 'LABWEAVER_SERVICE_AUDIENCE': audience, 'LABWEAVER_SERVICE_ALLOWED_CLIENT_IDS': incoming, 'LABWEAVER_SERVICE_CLIENT_SECRET_FILE': '/etc/labweaver/service-client-secret'})
     if STAGE != 'prod':
         verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
+        # cluster-verification.py owns the consumer credentials and billing fields; dropping
+        # them here would force a rotation that revokes secrets other runs still hold.
+        current = get('secret', 'lw-verification-auth', NS)
+        if current and 'auth.json' in current.get('data', {}):
+            stored = json.loads(base64.b64decode(current['data']['auth.json']))
+            verification.update({key: stored[key] for key in ('consumers', 'billingProjectId', 'defaultClusterId') if key in stored})
         secret('lw-verification-auth', NS, {'auth.json': json.dumps(verification)})
     directory_client()
 
