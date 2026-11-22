@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
-    AdditionalProviderMetadata, AuthorizationCode, ClaimsVerificationError, ClientId,
-    ClientSecret, CsrfToken, IssuerUrl, JsonWebKeySetUrl, LogoutProviderMetadata, LogoutRequest,
-    Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl,
+    AdditionalProviderMetadata, AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret,
+    CsrfToken, IssuerUrl, JsonWebKeySetUrl, LogoutProviderMetadata, LogoutRequest, Nonce,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl,
     ProviderMetadata, RedirectUrl, Scope, SignatureVerificationError, TokenResponse,
     core::{
         CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
@@ -126,7 +126,12 @@ impl OidcProvider {
     /// A public (secretless) PKCE client of the same discovered realm, sharing its
     /// metadata and JWKS cache, e.g. the offline personal-access-token client.
     #[must_use]
-    pub fn public_client(&self, client_id: String, redirect_uri: &Url, scopes: Vec<String>) -> Self {
+    pub fn public_client(
+        &self,
+        client_id: String,
+        redirect_uri: &Url,
+        scopes: Vec<String>,
+    ) -> Self {
         Self {
             metadata: self.metadata.clone(),
             jwks_cache: Arc::clone(&self.jwks_cache),
@@ -677,6 +682,10 @@ mod tests {
     /// Revocation succeeds only on a 2xx from the discovered endpoint, and a public
     /// client derived from the same discovery requests only its own scopes.
     #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one discovered stand-in covers refresh, revocation and derived client"
+    )]
     async fn refresh_classifies_only_invalid_grant_as_rejected_and_revocation_needs_2xx()
     -> Result<(), Box<dyn std::error::Error>> {
         use axum::{Form, http::StatusCode, response::IntoResponse, routing::post};
