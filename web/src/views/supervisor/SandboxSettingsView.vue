@@ -192,7 +192,7 @@
     <ConfirmDialog
       :open="confirmDelete"
       :title="`删除规格 ${editing ?? ''}？`"
-      description="删除后不能再用此规格创建会话，规格名称也不能再次使用。已有会话保留快照；仍有活动会话时不能删除，页面会列出这些会话。"
+      description="删除后不能再用此规格创建会话，规格名称也不能再次使用。已有会话保留快照；仍有未删除的会话（含失败或删除中）时不能删除，页面会列出这些会话。"
       confirm-text="删除"
       severity="error"
       @confirm="removeProfile"
@@ -219,7 +219,7 @@ import {
   DOCKER_MODE_LABEL,
   emptyProfileForm,
   gpuGroups,
-  profileProblemField,
+  profileProblemErrors,
   profileToForm,
   validateProfileForm,
   type ProfileErrors,
@@ -311,8 +311,8 @@ function startEdit(profile: SandboxProfile) {
 function showSaveFailure(error: unknown) {
   const failure = adminFailure(error, 'SANDBOX_PROFILE_SAVE_FAILED', '保存规格失败；表单内容已保留。')
   const problem = extractProblemDetails(error)
-  const field = problem ? profileProblemField(problem.diagnosticCode, problem.detail) : null
-  if (field) errors.value = { [field]: failure.diagnostic.message }
+  const fields = problem ? profileProblemErrors(problem.diagnosticCode, problem.detail, form.value, failure.diagnostic.message) : null
+  if (fields) errors.value = fields
   else saveDiagnostic.value = failure.diagnostic
 }
 

@@ -5,6 +5,8 @@ import type { Resource } from '@labweaver/client-sdk'
 import type * as VueRouter from 'vue-router'
 import TaskListView from '@/views/resources/TaskListView.vue'
 import TaskDetailView from '@/views/resources/TaskDetailView.vue'
+import { ARTIFACT_DELETE_DESCRIPTION } from '@/utils/artifacts'
+import { taskOutcomeLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { emptyTaskForm, inputRow, relativeWorkspacePath, validateTaskForm, type TaskForm } from '@/utils/tasks'
 
 const sdk = vi.hoisted(() => ({
@@ -61,7 +63,7 @@ const task: Resource = {
   conditions: [],
   references: [],
   spec: { class: 'batch', imageId: IMAGE, argv: ['python3', 'main.py'], cpu: '1', memory: '2Gi', timeoutSeconds: 600, egressPolicy: 'offline', outputPaths: ['result.txt'] },
-  observation: { phase: 'queued', reason: 'Pending', message: 'couldn\'t assign flavors to pod set main: insufficient quota for cpu' },
+  observation: { phase: 'queued', reason: 'Pending', message: 'couldn\'t assign flavors to pod set main: insufficient quota for cpu in flavor default, request > maximum capacity (2 > 1)' },
 }
 
 const problem = (status: number, diagnosticCode: string, detail: string) =>
@@ -95,7 +97,19 @@ describe('task helpers', () => {
     expect(Object.keys(errors).sort()).toEqual(['argv', 'cpu', 'inputs', 'outputPaths', 'timeoutSeconds'])
     expect(errors.inputs?.[input.key]).toContain('UUID')
     // The Resource service takes integer cores or millicores only; 0.5 core is written 500m.
-    expect(errors.cpu).toBe('CPU 使用整数或 m 单位，例如 1 或 500m（0.5 核写作 500m）。')
+    expect(errors.cpu).toBeTruthy()
+    expect('spec' in validateTaskForm({ ...valid, cpu: '500m' })).toBe(true)
+  })
+
+  it('reads Kueue and Job reasons in Chinese without the raw text', () => {
+    const queued = taskQueueReasonLabel(task.observation?.reason, task.observation?.message)
+    expect(queued).toContain('CPU')
+    expect(queued).not.toMatch(/Pending|flavor/)
+    expect(taskQueueReasonLabel('SomethingNew', null)).not.toContain('SomethingNew')
+    expect(taskOutcomeLabel('failed', 'OOMKilled', 'task exit 137')).not.toBe(taskOutcomeLabel('failed', 'DeadlineExceeded', null))
+    expect(taskOutcomeLabel('failed', 'Unknown', null)).toBeTruthy()
+    expect(taskOutcomeLabel('succeeded', 'CompletionsReached', null)).toBeNull()
+    expect(taskOutcomeLabel('succeeded', null, `Built image ${IMAGE}`)).toContain(IMAGE)
   })
 
   it('builds batch and build specs without GPU', () => {
@@ -118,7 +132,8 @@ describe('TaskListView', () => {
     expect(sdk.listResources).toHaveBeenCalledWith({ query: { projectId: PROJECT, kind: 'task', limit: 50 } })
     expect(sdk.listImages).toHaveBeenCalledWith({ query: { kind: 'container', projectId: PROJECT } })
     expect(wrapper.text()).toContain('排队中')
-    expect(wrapper.text()).toContain('Pending')
+    expect(wrapper.text()).toContain(taskQueueReasonLabel(task.observation?.reason, task.observation?.message))
+    expect(wrapper.text()).not.toContain('Pending')
     const gpu = wrapper.get('[data-testid="task-gpu"]').element as HTMLInputElement
     expect(gpu.disabled).toBe(true)
     expect(wrapper.get('[data-testid="task-gpu-hint"]').text()).toContain('capability_unavailable')
@@ -195,7 +210,10 @@ describe('TaskDetailView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="task-phase"]').text()).toContain('排队中')
-    expect(wrapper.get('[data-testid="task-reason"]').text()).toContain('Pending')
+    expect(wrapper.get('[data-testid="task-reason"]').text()).toContain(taskQueueReasonLabel(task.observation?.reason, task.observation?.message))
+    expect(wrapper.get('[data-testid="task-reason"]').text()).not.toContain('Pending')
+    expect(wrapper.get('[data-testid="task-raw"] details').attributes('open')).toBeUndefined()
+    expect(wrapper.get('[data-testid="task-raw"]').text()).toContain('insufficient quota')
     expect(sdk.getResourceLogs).toHaveBeenCalledWith({ path: { id: TASK_ID }, query: { tailLines: 500 } })
     expect(wrapper.get('[data-testid="task-logs"]').text()).toContain('epoch 2')
     expect(wrapper.text()).toContain('result.txt')
@@ -224,7 +242,8 @@ describe('TaskDetailView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="task-reason"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('CompletionsReached')
+    expect(wrapper.find('[data-testid="task-outcome"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="task-raw"]').text()).toContain('CompletionsReached')
     expect(wrapper.text()).toContain('Task Pod not found')
     wrapper.unmount()
   })
@@ -244,12 +263,12 @@ describe('TaskDetailView', () => {
     expect(wrapper.get(`[data-testid="task-artifact-download-${ARTIFACT}"]`).attributes('disabled')).toBeDefined()
     await wrapper.get(`[data-testid="task-artifact-delete-${ARTIFACT}"]`).trigger('click')
     await flushPromises()
-    expect(document.body.textContent).toContain('删除后不可恢复；产物不再占用项目，可以删除项目。')
+    expect(document.body.querySelector('.confirm-dialog__description')?.textContent).toBe(ARTIFACT_DELETE_DESCRIPTION)
     ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除').at(-1)?.click()
     await flushPromises()
     expect(sdk.deleteArtifact).toHaveBeenCalledWith({ path: { artifactId: ARTIFACT }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(sdk.listResourceArtifacts).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('还没有产物。')
+    expect(wrapper.find(`[data-testid="task-artifact-delete-${ARTIFACT}"]`).exists()).toBe(false)
     wrapper.unmount()
 
     projectState.role = 'viewer'

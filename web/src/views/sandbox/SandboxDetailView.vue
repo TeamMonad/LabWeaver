@@ -5,6 +5,7 @@
       <span>返回会话列表</span>
     </RouterLink>
 
+    <DiagnosticBanner v-if="refreshDiagnostic" :diagnostic="refreshDiagnostic" severity="warning" data-testid="sandbox-refresh-failure" @retry="load" />
     <AsyncStateView :state="sandboxState" @retry="load">
       <template #success="{ data }">
         <header class="page-header">
@@ -95,7 +96,7 @@
           </section>
         </template>
         <section v-if="data.status !== 'creating'" class="md-card section-card">
-          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :writable="canWrite && data.status === 'ready'" @activity="load" />
+          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :can-publish="canWrite && data.status === 'ready'" :can-delete="canWrite" @activity="load" />
         </section>
 
         <ConfirmDialog
@@ -151,6 +152,8 @@ const renewing = ref(false)
 const deleting = ref(false)
 const confirmDelete = ref(false)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
+/** A background refresh that failed while the page already shows the session: the panels (and an open terminal) stay. */
+const refreshDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifactsPanel = ref<InstanceType<typeof SandboxArtifactsPanel> | null>(null)
 const deletion = useOperationFollower(() => { void load() })
 
@@ -165,9 +168,12 @@ async function load() {
   const result = await getSandbox({ path: { id } })
   if (current !== generation) return
   if (result.error) {
-    sandboxState.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'SANDBOX_READ_FAILED', '读取会话失败。') }
+    const diagnostic = diagnosticFromError(result.error, 'SANDBOX_READ_FAILED', '读取会话失败。')
+    if (sandboxState.value.kind === 'success') refreshDiagnostic.value = { ...diagnostic, message: `刷新会话状态失败，页面显示的是上一次读取的结果。${diagnostic.message}` }
+    else sandboxState.value = { kind: 'error', diagnostic }
     return
   }
+  refreshDiagnostic.value = null
   sandboxState.value = { kind: 'success', data: result.data }
 }
 

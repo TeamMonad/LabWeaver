@@ -20,8 +20,12 @@
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId }}</code></dd></div>
             <div><dt>类型</dt><dd>{{ taskClassLabel(data) }}</dd></div>
             <div><dt>阶段</dt><dd>{{ taskPhaseLabel(data.observation?.phase) }}</dd></div>
-            <div v-if="data.observation?.phase === 'queued'" data-testid="task-reason"><dt>排队原因</dt><dd>{{ data.observation.reason || '—' }}</dd></div>
-            <div v-if="data.observation?.message"><dt>说明</dt><dd>{{ data.observation.message }}</dd></div>
+            <div v-if="data.observation?.phase === 'queued'" data-testid="task-reason"><dt>排队原因</dt><dd>{{ taskQueueReasonLabel(data.observation.reason, data.observation.message) }}</dd></div>
+            <div v-if="outcome" data-testid="task-outcome"><dt>说明</dt><dd>{{ outcome }}</dd></div>
+            <div v-if="rawObservation" data-testid="task-raw">
+              <dt>诊断信息</dt>
+              <dd><details><summary>平台记录的原文</summary><code class="raw">{{ rawObservation }}</code></details></dd>
+            </div>
             <div><dt>节点</dt><dd>{{ data.observation?.nodeName ?? '—' }}</dd></div>
             <div><dt>规格</dt><dd>{{ spec ? `${spec.cpu} CPU · ${spec.memory} · 时限 ${spec.timeoutSeconds} 秒` : '—' }}</dd></div>
             <div><dt>节点分组</dt><dd>{{ spec?.nodeGroup ?? '不限' }}</dd></div>
@@ -114,7 +118,7 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { taskCancellable, taskPhaseLabel } from '@/utils/queues'
+import { taskCancellable, taskOutcomeLabel, taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { downloadBlob } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { canOperateTask, taskClassLabel, taskSpecOf } from '@/utils/tasks'
@@ -149,6 +153,10 @@ const artifactColumns: DataTableColumn[] = [
 ]
 
 const spec = computed(() => (task.value.kind === 'success' ? taskSpecOf(task.value.data) : null))
+const observation = computed(() => (task.value.kind === 'success' ? task.value.data.observation : null))
+const outcome = computed(() => taskOutcomeLabel(observation.value?.phase, observation.value?.reason, observation.value?.message))
+/** Kueue/Job reason and message as the platform recorded them, for support only. */
+const rawObservation = computed(() => [observation.value?.reason, observation.value?.message].filter(Boolean).join(' · '))
 /** Queued, running and cancelling tasks keep the phase and reason fresh. */
 const transitional = computed(() => task.value.kind === 'success' && ['creating', 'ready', 'deleting'].includes(task.value.data.status))
 useVisiblePolling(() => load(), transitional, 5_000, 15_000)
@@ -343,6 +351,11 @@ watch(resourceId, () => {
   font-family: var(--md-sys-font-family-mono);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .load-more {

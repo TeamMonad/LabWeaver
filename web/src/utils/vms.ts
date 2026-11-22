@@ -1,4 +1,4 @@
-import type { CreateResource, EffectiveProjectRole, NodeGroup, Resource } from '@labweaver/client-sdk'
+import type { CreateResource, EffectiveProjectRole, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
 import { validMemoryQuantity } from '@/utils/quantity'
 
 /**
@@ -109,11 +109,40 @@ export function vmGpuLabel(resource: Resource): string {
   return gpu ? `VM 直通 ×${gpu.count}` : '无'
 }
 
-export const VM_QUOTA_HINT = '项目配额不足：停止或删除其他资源，或请管理员调整项目配额。'
+/** What a member who can operate the project does about a quota wait; viewers do not see it. */
+export const VM_QUOTA_HINT = '停止或删除其他资源，或请管理员调整项目配额。'
 
 /** A VM Kubernetes keeps from starting because the project Namespace quota cannot admit it. */
 export function vmWaitingForQuota(resource: Resource): boolean {
   return resource.status === 'creating' && resource.observation?.reason === 'quota_exceeded'
+}
+
+/** Quota resource names in a KubeVirt/Kubernetes `exceeded quota` message, and the Chinese name of each. */
+const QUOTA_RESOURCE_LABEL: [RegExp, string][] = [
+  [/\b(?:requests|limits)\.cpu\b/, 'CPU'],
+  [/\b(?:requests|limits)\.memory\b/, '内存'],
+  [/\brequests\.storage\b|\bpersistentvolumeclaims\b/, '存储'],
+  [/\bcount\/virtualmachines(?:\.kubevirt\.io)?\b/, '虚拟机数量'],
+]
+
+/**
+ * Chinese summary of a quota wait, naming the project quota(s) the platform's
+ * message reports as short. The message itself (Pod/PVC/ResourceQuota names
+ * and KubeVirt overhead) is never shown to members.
+ */
+export function vmQuotaSummary(message: string | null | undefined): string {
+  const text = message ?? ''
+  const labels = QUOTA_RESOURCE_LABEL.filter(([pattern]) => pattern.test(text)).map(([, label]) => label)
+  if (labels.length === 0) return '项目配额不足'
+  const names = labels.join('、')
+  return `项目${/^[A-Za-z]/.test(names) ? ' ' : ''}${names}${/[A-Za-z]$/.test(names) ? ' ' : ''}配额不足`
+}
+
+export const LXC_VM_DISK_REASON = 'LXC 虚拟机磁盘不含 SSH 服务且需要 UEFI，请使用官方 Ubuntu cloud 镜像'
+
+/** VM disks imported from Linux Containers, which Resource refuses for VMs (`vm::check_image_source`). */
+export function lxcVmDisk(image: Pick<Image, 'kind' | 'source'>): boolean {
+  return image.kind === 'vm_disk' && 'lxc' in image.source
 }
 
 /** VMI phase when the VM runs, else the resource status. */
@@ -142,18 +171,26 @@ export function sshHint(resourceId: string): string {
 }
 
 
-/** The form field a Resource VM rejection is about, from its code and fixed detail texts. */
-export function vmProblemField(code: string, detail: string): keyof VmForm | null {
+/** Detail of Resource `vm::check_image_source`. */
+const LXC_IMAGE_DETAIL = /^LXC VM images/i
+
+/**
+ * The form field a Resource VM rejection is about, from its code and fixed
+ * detail texts, with the Chinese message to show there when the page's
+ * general reading of the code does not fit the field.
+ */
+export function vmProblemField(code: string, detail: string): { field: keyof VmForm; message?: string } | null {
   switch (code) {
     case 'egress_unavailable':
-      return 'egressPolicy'
+      return { field: 'egressPolicy' }
     case 'capability_unavailable':
-      if (/GPU/.test(detail)) return 'gpuPassthrough'
-      return /node/i.test(detail) ? 'nodeGroup' : null
+      if (LXC_IMAGE_DETAIL.test(detail)) return { field: 'imageId', message: `${LXC_VM_DISK_REASON}。（${detail}）` }
+      if (/GPU/.test(detail)) return { field: 'gpuPassthrough' }
+      return /node/i.test(detail) ? { field: 'nodeGroup' } : null
     case 'invalid_argument':
-      if (/systemDiskGiB/.test(detail)) return 'systemDiskGiB'
-      if (/egress policy/i.test(detail)) return 'egressPolicy'
-      return /image/i.test(detail) ? 'imageId' : null
+      if (/systemDiskGiB/.test(detail)) return { field: 'systemDiskGiB' }
+      if (/egress policy/i.test(detail)) return { field: 'egressPolicy' }
+      return /image/i.test(detail) ? { field: 'imageId' } : null
     default:
       return null
   }

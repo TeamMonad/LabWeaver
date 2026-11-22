@@ -92,3 +92,43 @@ export function taskPhaseLabel(phase: string | null | undefined): string {
 export function taskCancellable(phase: string | null | undefined): boolean {
   return phase === 'queued' || phase === 'admitted' || phase === 'running'
 }
+
+const QUEUE_REASON_LABEL: Record<string, string> = {
+  Pending: '等待队列配额',
+  NoReservation: '等待队列配额',
+  Inadmissible: '队列暂时不能准入，请联系平台管理员',
+  Evicted: '被队列收回，等待重新准入',
+  Preempted: '被其他任务抢占，等待重新准入',
+}
+
+/**
+ * Chinese reading of the Kueue reason of a queued task. Kueue names the
+ * short resources as `insufficient [unused] quota for <resource> in flavor …`.
+ */
+export function taskQueueReasonLabel(reason: string | null | undefined, message: string | null | undefined): string {
+  const base = (reason && QUEUE_REASON_LABEL[reason]) || '排队中，等待准入'
+  const short = new Set<string>()
+  for (const match of (message ?? '').matchAll(/quota for ([\w./-]+) in flavor/g)) {
+    const label = QUEUE_RESOURCES.find((resource) => resource.name === match[1])?.label
+    if (label) short.add(label)
+  }
+  return short.size > 0 ? `${base}：${[...short].join('、')}不足` : base
+}
+
+const FAILURE_LABEL: Record<string, string> = {
+  OOMKilled: '内存不足，进程被终止；可以调大内存后重新提交。',
+  DeadlineExceeded: '超过任务时限被终止。',
+  BackoffLimitExceeded: '命令以非零退出码结束，请查看日志。',
+  PodFailurePolicy: '命令以非零退出码结束，请查看日志。',
+  Error: '命令以非零退出码结束，请查看日志。',
+  ContainerCannotRun: '容器无法启动，请检查镜像和命令。',
+  StartError: '容器无法启动，请检查镜像和命令。',
+}
+
+/** Chinese summary of how a finished task ended; the raw Job/Kueue text stays in the diagnostics. */
+export function taskOutcomeLabel(phase: string | null | undefined, reason: string | null | undefined, message: string | null | undefined): string | null {
+  if (phase === 'failed') return (reason && FAILURE_LABEL[reason]) || '任务失败，请查看日志和诊断信息。'
+  const built = message?.match(/^Built image (\S+)/)
+  if (phase === 'succeeded' && built) return `已构建镜像 ${built[1]}。`
+  return null
+}

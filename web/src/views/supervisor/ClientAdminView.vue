@@ -23,10 +23,13 @@
           <label class="field">
             <span class="field-label">默认集群</span>
             <AppSelect v-model="form.defaultClusterId" aria-label="默认集群" data-testid="client-cluster">
-              <option value="" disabled>选择集群</option>
-              <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}（{{ shortId(cluster.id) }}）</option>
-              <option v-if="unregisteredCluster" :value="form.defaultClusterId">{{ shortId(form.defaultClusterId) }}（未登记）</option>
+              <option value="" disabled>{{ clusters?.length === 0 ? '平台还没有登记集群' : '选择集群' }}</option>
+              <option v-for="cluster in clusters ?? []" :key="cluster.id" :value="cluster.id">{{ cluster.name }}（{{ CLUSTER_STATUS_LABEL[cluster.status] }} · {{ shortId(cluster.id) }}）</option>
+              <option v-if="clusters === null && form.defaultClusterId" :value="form.defaultClusterId">{{ shortId(form.defaultClusterId) }}</option>
+              <option v-if="unregisteredCluster" :value="form.defaultClusterId" disabled>{{ shortId(form.defaultClusterId) }}（未登记）</option>
             </AppSelect>
+            <span v-if="clusters?.length === 0" class="hint" data-testid="client-clusters-empty">平台还没有登记集群，暂时不能创建接入；请先在部署中登记集群。</span>
+            <span v-if="unregisteredCluster" class="hint">该接入原有的默认集群已不在平台登记列表中，请改选一个已登记的集群。</span>
           </label>
           <label class="field">
             <span class="field-label">最多同时运行的会话数</span>
@@ -60,6 +63,7 @@
           <button type="submit" class="filled-button" :disabled="submitting" data-testid="client-submit">{{ editing ? '保存修改' : '创建接入' }}</button>
           <button v-if="editing" type="button" class="text-button" @click="startCreate">取消</button>
         </div>
+        <DiagnosticBanner v-if="optionsDiagnostic" :diagnostic="optionsDiagnostic" :retryable="true" data-testid="client-options-failure" @retry="loadOptions" />
         <DiagnosticBanner v-if="submitDiagnostic" :diagnostic="submitDiagnostic" />
       </form>
     </section>
@@ -146,7 +150,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { createConsumer, disableConsumer, getConsumer, listClusters, listConsumers, listSandboxProfiles, rotateConsumer, updateConsumer } from '@labweaver/client-sdk'
-import type { Cluster, Consumer, ConsumerSettings } from '@labweaver/client-sdk'
+import type { Cluster, ClusterStatus, Consumer, ConsumerSettings } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CopyButton from '@/components/common/CopyButton.vue'
@@ -183,7 +187,12 @@ const clients = ref<AsyncState<Consumer[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 /** Names of the profiles in the catalog; null until the catalog was read, so nothing is marked deleted by a failed read. */
 const profileNames = ref<string[] | null>(null)
-const clusters = ref<Cluster[]>([])
+/** Registered clusters; null until the list was read, so nothing is marked unregistered by a failed read. */
+const clusters = ref<Cluster[] | null>(null)
+/** Failure reading the profile or cluster catalog; kept across form resets until a retry succeeds. */
+const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
+
+const CLUSTER_STATUS_LABEL: Record<ClusterStatus, string> = { ready: '就绪', unknown: '状态未知' }
 const form = ref<ClientForm>(emptyForm())
 const editing = shallowRef<Consumer | null>(null)
 const formError = ref('')
@@ -223,8 +232,8 @@ function profileLabel(name: string): string {
   return profileNames.value && !profileNames.value.includes(name) ? `${name}（已删除）` : name
 }
 
-/** A consumer may point at a cluster that is no longer registered; keep it visible instead of blanking the select. */
-const unregisteredCluster = computed(() => Boolean(form.value.defaultClusterId) && !clusters.value.some((cluster) => cluster.id === form.value.defaultClusterId))
+/** A consumer may point at a cluster that is no longer registered; keep it visible (not selectable) instead of blanking the select. */
+const unregisteredCluster = computed(() => clusters.value !== null && Boolean(form.value.defaultClusterId) && !clusters.value.some((cluster) => cluster.id === form.value.defaultClusterId))
 
 async function load() {
   seen = new Set<string>()
@@ -251,22 +260,34 @@ async function loadMore() {
   }
 }
 
-async function loadProfiles() {
+async function loadProfiles(): Promise<unknown> {
   try {
     const page = await collectCursorPages((cursor) => listSandboxProfiles({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
     profileNames.value = page.items.map((profile) => profile.name)
+    return null
   } catch (error) {
-    submitDiagnostic.value = diagnosticFromError(error, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败，无法选择允许的规格。')
+    return error
   }
 }
 
-async function loadClusters() {
+async function loadClusters(): Promise<unknown> {
   try {
     const page = await collectCursorPages((cursor) => listClusters({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }))
     clusters.value = page.items
+    return null
   } catch (error) {
-    submitDiagnostic.value = diagnosticFromError(error, 'CLUSTERS_LIST_FAILED', '加载集群失败，无法选择默认集群。')
+    return error
   }
+}
+
+/** The profile and cluster catalogs the form chooses from. */
+async function loadOptions() {
+  const [profileError, clusterError] = await Promise.all([loadProfiles(), loadClusters()])
+  optionsDiagnostic.value = clusterError
+    ? diagnosticFromError(clusterError, 'CLUSTERS_LIST_FAILED', '加载集群失败，暂时无法选择默认集群，也无法判断现有默认集群是否仍已登记。')
+    : profileError
+      ? diagnosticFromError(profileError, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败，无法选择允许的规格。')
+      : null
 }
 
 function startCreate() {
@@ -386,8 +407,7 @@ async function onOperationDone(consumer: Consumer, snapshot: StatusSnapshot) {
 }
 
 void load()
-void loadProfiles()
-void loadClusters()
+void loadOptions()
 </script>
 
 <style scoped>

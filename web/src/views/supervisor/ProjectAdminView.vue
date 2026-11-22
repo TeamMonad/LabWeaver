@@ -10,9 +10,12 @@
         :diagnostic="projects.outcome.diagnostic"
         :severity="projects.outcome.kind === 'success' ? 'info' : 'error'"
       />
-      <ul v-if="projects.outcome.references?.length" class="references" data-testid="project-references">
-        <li v-for="reference in projects.outcome.references" :key="`${reference.service}:${reference.objectId}`">
-          {{ reference.service }} · {{ reference.kind }} · <code>{{ reference.objectId }}</code>
+      <ul v-if="references.length" class="references" data-testid="project-references">
+        <li v-for="row in references" :key="`${row.reference.service}:${row.reference.kind}:${row.reference.objectId}`" :data-testid="`project-reference-${row.reference.kind}`">
+          <RouterLink v-if="row.link" :to="row.link">{{ row.label }}</RouterLink>
+          <span v-else>{{ row.label }}</span>
+          <code>{{ shortId(row.reference.objectId) }}</code>
+          <CopyButton :text="row.reference.objectId" label="复制 ID" />
         </li>
       </ul>
     </div>
@@ -134,15 +137,18 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { DirectoryUser, EffectiveProjectRole, PlatformProject, ProjectRole } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import ProjectLimitsPanel from '@/components/supervisor/ProjectLimitsPanel.vue'
 import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { shortId } from '@/utils/format'
+import { projectReferenceLabel, projectReferenceLink } from '@/utils/projectReferences'
 
 const ROLES: ProjectRole[] = ['owner', 'editor', 'viewer']
 const ROLE_LABEL: Record<ProjectRole, string> = { owner: 'owner（所有者）', editor: 'editor（编辑者）', viewer: 'viewer（查看者）' }
@@ -170,7 +176,15 @@ const selected = computed<PlatformProject | null>(() => projects.projects.kind =
   ? projects.projects.data.find((project) => project.id === selectedId.value) ?? null
   : null)
 
+/** The objects that kept the selected project from being deleted, with the page that shows each one. */
+const references = computed(() => (projects.outcome?.references ?? []).map((reference) => ({
+  reference,
+  label: projectReferenceLabel(reference),
+  link: selectedId.value ? projectReferenceLink(reference, selectedId.value) : null,
+})))
+
 function select(project: PlatformProject) {
+  if (selectedId.value !== project.id) projects.outcome = null
   selectedId.value = project.id
   directory.clear()
 }

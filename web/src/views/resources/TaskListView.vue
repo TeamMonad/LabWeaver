@@ -147,7 +147,7 @@
             <template #phase="{ row }">
               <GcpStatusPill :state="row.status" :label="taskPhaseLabel(row.observation?.phase)" size="sm" />
             </template>
-            <template #reason="{ row }">{{ (row.observation?.phase === 'queued' && row.observation.reason) || '—' }}</template>
+            <template #reason="{ row }">{{ row.observation?.phase === 'queued' ? taskQueueReasonLabel(row.observation.reason, row.observation.message) : '—' }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
@@ -178,7 +178,7 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { taskPhaseLabel } from '@/utils/queues'
+import { taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskProblemField, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'

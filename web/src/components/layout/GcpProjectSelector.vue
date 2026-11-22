@@ -42,7 +42,7 @@
           @keydown.enter.prevent="selectActive"
         />
       </div>
-      <AsyncStateView :state="projects.projects" empty-text="没有可访问的项目。请先创建项目或联系项目 Owner。" @retry="projects.load">
+      <AsyncStateView :state="projects.projects" empty-text="没有可访问的项目。请先创建项目或联系项目 owner。" @retry="projects.load">
         <template #success="{ data }">
           <div id="project-selector-list" class="menu-body" role="listbox" aria-label="项目列表">
             <button

@@ -17,7 +17,7 @@ describe('actionable diagnostics', () => {
       status: 403,
       retryable: false,
     }))
-    expect(diagnostic.nextStep).toContain('联系项目 Owner')
+    expect(diagnostic.nextStep).toContain('owner')
   })
 
   it('does not invent a next step without a server status', () => {
