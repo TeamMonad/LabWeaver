@@ -4,6 +4,8 @@
     <div class="diagnostic-content">
       <span class="diagnostic-message">{{ resolvedMessage }}</span>
       <span v-if="resolvedNextStep" class="diagnostic-next-step">{{ resolvedNextStep }}</span>
+      <!-- A new tab keeps this page (and any unsent form) as it is. -->
+      <a v-if="resolvedHelpLink" class="diagnostic-help" :href="resolvedHelpLink" target="_blank" rel="noopener">查看手册说明</a>
     </div>
     <button
       v-if="resolvedRetryable"
@@ -74,6 +76,7 @@ const resolvedCode = computed(() => props.code ?? props.diagnostic?.code ?? '')
 const resolvedMessage = computed(() => props.message ?? props.diagnostic?.message ?? '')
 const resolvedRequestId = computed(() => props.requestId ?? props.diagnostic?.requestId ?? '')
 const resolvedNextStep = computed(() => props.nextStep ?? props.diagnostic?.nextStep ?? '')
+const resolvedHelpLink = computed(() => props.diagnostic?.helpLink ?? '')
 const resolvedRetryable = computed(() => props.retryable ?? props.diagnostic?.retryable ?? false)
 const copyText = computed(() => [
   resolvedCode.value && `诊断码：${resolvedCode.value}`,
@@ -136,6 +139,11 @@ const iconName = computed(() => {
 .diagnostic-message {
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.diagnostic-help {
+  width: fit-content;
+  color: var(--md-sys-color-primary);
 }
 
 .diagnostic-next-step {
