@@ -147,7 +147,6 @@ async fn operated(s: &ApiState, a: &Actor, id: Uuid) -> Result<Resource, Error> 
     Ok(resource)
 }
 /// `authorize` answer: the endpoint's owner, for the Gateway's connection audit.
-#[must_use]
 pub fn authorized_endpoint(resource: &Resource) -> Json<AuthorizedEndpoint> {
     Json(AuthorizedEndpoint {
         resource_id: resource.resource_id,

@@ -1122,6 +1122,138 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
     assert_eq!(after.stopped_resources, 0);
     f.cleanup(id).await
 }
+/// Organization administrators (real Supervisor `access.role = org_admin`) may
+/// view and stop a project's resources but never create, change or delete them.
+#[tokio::test]
+async fn organization_admin_views_and_stops_but_never_mutates() -> TestResult {
+    support::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let result = std::panic::AssertUnwindSafe(organization_admin_access(&f))
+            .catch_unwind()
+            .await;
+        outcome(result, f.release_lease().await)
+    })
+    .await
+}
+async fn supervisor_post(
+    f: &RuntimeFixture,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> TestResult<Value> {
+    let identity = &f.state.identity;
+    let response = identity
+        .http
+        .post(identity.supervisor.join(path)?)
+        .bearer_auth(token)
+        .header("Idempotency-Key", Uuid::now_v7().to_string())
+        .json(&body)
+        .send()
+        .await?;
+    let status = response.status();
+    let text = response.text().await?;
+    assert!(status.is_success(), "Supervisor {path}: {status} {text}");
+    Ok(serde_json::from_str(&text)?)
+}
+async fn organization_admin_access(f: &RuntimeFixture) -> TestResult {
+    let admin = protected(std::path::Path::new(&std::env::var(
+        "LABWEAVER_TEST_ADMIN_TOKEN_FILE",
+    )?))?;
+    let (issuer, user_b) = verified_subject(f, &f.user_b).await?;
+    let organization = supervisor_post(
+        f,
+        &admin,
+        "/api/v1/admin/organizations",
+        json!({"parentId":null,"name":"resource-org-admin","kind":"college"}),
+    )
+    .await?;
+    let organization = organization["id"]
+        .as_str()
+        .ok_or("Organization ID missing")?;
+    let project = supervisor_post(
+        f,
+        &admin,
+        "/api/v1/projects",
+        json!({"name":"org-admin-access","description":null,"organizationId":organization}),
+    )
+    .await?;
+    let project: Uuid = project["id"]
+        .as_str()
+        .ok_or("Project ID missing")?
+        .parse()?;
+    // The resource row only; the project-scoped worker never runs it.
+    let body = json!({"projectId":project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":"container","spec":f.spec(Value::Null)});
+    let (status, accepted) = f
+        .json(
+            &admin,
+            "POST",
+            "/api/v1/resources",
+            Some("org-create"),
+            body.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let operation: Uuid = accepted["operationId"]
+        .as_str()
+        .ok_or("Missing operationId")?
+        .parse()?;
+    let id = f.state.store.operation(operation).await?.resource_id;
+    let path = format!("/api/v1/resources/{id}");
+    let (status, _) = f.json(&f.user_b, "GET", &path, None, Value::Null).await?;
+    assert!(
+        matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN),
+        "an unrelated user sees the resource: {status}"
+    );
+    supervisor_post(
+        f,
+        &admin,
+        &format!("/api/v1/admin/organizations/{organization}/admins"),
+        json!({"issuer":issuer,"subjectId":user_b}),
+    )
+    .await?;
+    let (status, read) = f.json(&f.user_b, "GET", &path, None, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let manifest = format!("{path}/manifest");
+    let denied = [
+        ("POST", "/api/v1/resources".to_owned(), body),
+        ("PATCH", path.clone(), json!({"spec":f.spec(Value::Null)})),
+        (
+            "PUT",
+            manifest,
+            json!({"manifest":{},"resourceVersion":"1"}),
+        ),
+        ("POST", format!("{path}/start"), Value::Null),
+        ("DELETE", path.clone(), Value::Null),
+    ];
+    for (method, target, request) in denied {
+        let (status, problem) = f
+            .json(
+                &f.user_b,
+                method,
+                &target,
+                Some(&format!("org-{method}")),
+                request,
+            )
+            .await?;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{method} {target}: {problem}"
+        );
+    }
+    let (status, stopped) = f
+        .json(
+            &f.user_b,
+            "POST",
+            &format!("{path}/stop"),
+            Some("org-stop"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{stopped}");
+    Ok(())
+}
 struct SupervisorFixture {
     http: reqwest::Client,
     callers: CallerTokenVerifier,
