@@ -47,6 +47,8 @@ pub struct ApiState {
     pub default_cluster_id: Uuid,
     pub issuer: String,
     pub public_base: url::Url,
+    /// In-cluster URL the access-gateway uses; its authority is an allowed MCP Host.
+    pub internal_base: url::Url,
 }
 #[derive(Clone)]
 pub struct Context {
