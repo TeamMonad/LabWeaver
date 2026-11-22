@@ -50,10 +50,24 @@ export async function login(): Promise<void> {
   throw new Error('Device authorization expired');
 }
 export async function logout(): Promise<void> { await rm(tokenPath(), { force: true }); }
-/** Returns a usable API access token; `fresh` bypasses the cached device-login token (credential-file mode always mints a new one). */
+/** The credential every API call and tunnel uses. `LABWEAVER_TOKEN` and `LABWEAVER_CREDENTIALS_FILE` are mutually exclusive; either one overrides a stored `lw login`. */
+export type CredentialSource = { kind: 'personal-token'; token: string } | { kind: 'client-credentials'; file: string } | { kind: 'device-login' };
+export function credentialSource(env: NodeJS.ProcessEnv = process.env): CredentialSource {
+  const token = env.LABWEAVER_TOKEN; const file = env.LABWEAVER_CREDENTIALS_FILE;
+  if (token && file) throw new Error('Set either LABWEAVER_TOKEN or LABWEAVER_CREDENTIALS_FILE, not both');
+  if (token) {
+    // Never echo the value: it is a credential.
+    if (!/^lwpat_[A-Za-z0-9_-]+$/.test(token)) throw new Error('LABWEAVER_TOKEN must be a personal access token (lwpat_...)');
+    return { kind: 'personal-token', token };
+  }
+  return file ? { kind: 'client-credentials', file } : { kind: 'device-login' };
+}
+/** Returns a usable API access token; `fresh` bypasses the cached device-login token (credential-file mode always mints a new one; a personal access token is returned as is). */
 export async function accessToken(fresh = false): Promise<string> {
-  const credentials = process.env.LABWEAVER_CREDENTIALS_FILE;
-  if (credentials) {
+  const source = credentialSource();
+  if (source.kind === 'personal-token') return source.token;
+  if (source.kind === 'client-credentials') {
+    const credentials = source.file;
     const metadata = await stat(credentials); if ((metadata.mode & 0o077) !== 0) throw new Error('Credential file must have mode 0600');
     const value = JSON.parse(await readFile(credentials, 'utf8')) as { issuer: string; clientId: string; clientSecret: string };
     const endpoints = await discovery(value.issuer);

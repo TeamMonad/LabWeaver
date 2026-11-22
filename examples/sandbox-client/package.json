@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "lw": "dist/main.js" },
   "engines": { "node": ">=22.19.0" },
-  "scripts": { "build": "tsc -p tsconfig.json" },
+  "scripts": { "build": "tsc -p tsconfig.json", "test": "node --test 'test/*.test.mjs'" },
   "dependencies": { "@labweaver/client-sdk": "file:../../packages/client-sdk" },
   "devDependencies": { "@types/node": "22.19.0", "typescript": "5.9.3" }
 }
