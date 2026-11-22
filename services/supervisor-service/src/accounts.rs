@@ -758,6 +758,45 @@ impl AccountWorker {
         }
         Ok(true)
     }
+    /// Creates (or adopts a just-created) realm user; `Ok(Err(detail))` rejects
+    /// the row because another realm user already holds the username.
+    async fn create_realm_user(
+        &self,
+        pool: &PgPool,
+        command: &PgRow,
+        account: &PgRow,
+        username: &str,
+    ) -> Result<Result<String, String>, Error> {
+        let account_id: Uuid = account.try_get("id")?;
+        let created_ms = i64::try_from(
+            command
+                .try_get::<time::OffsetDateTime, _>("created_at")?
+                .unix_timestamp_nanos()
+                / 1_000_000,
+        )
+        .unwrap_or(i64::MAX);
+        let display: String = account.try_get("display_name")?;
+        let email: Option<String> = account.try_get("email")?;
+        match self
+            .admin
+            .create_user(username, &display, email.as_deref(), created_ms - 60_000)
+            .await
+        {
+            Ok(subject) => {
+                sqlx::query("UPDATE platform.accounts SET subject=$2,status='active',updated_at=now() WHERE id=$1 AND subject IS NULL")
+                    .bind(account_id).bind(&subject).execute(pool).await?;
+                Ok(Ok(subject))
+            }
+            Err(error) if error.status == StatusCode::CONFLICT => {
+                sqlx::query("DELETE FROM platform.accounts WHERE id=$1 AND subject IS NULL")
+                    .bind(account_id)
+                    .execute(pool)
+                    .await?;
+                Ok(Err(error.detail))
+            }
+            Err(error) => Err(error),
+        }
+    }
     async fn step_done(
         &self,
         pool: &PgPool,
@@ -797,38 +836,15 @@ impl AccountWorker {
         }
         match kind.as_str() {
             "create" => {
-                let subject = if let Some(subject) = subject {
-                    subject
-                } else {
-                    let created_ms = i64::try_from(
-                        command
-                            .try_get::<time::OffsetDateTime, _>("created_at")?
-                            .unix_timestamp_nanos()
-                            / 1_000_000,
-                    )
-                    .unwrap_or(i64::MAX);
-                    let display: String = account.try_get("display_name")?;
-                    match self
-                        .admin
-                        .create_user(&username, &display, email.as_deref(), created_ms - 60_000)
-                        .await
+                let subject = match subject {
+                    Some(subject) => subject,
+                    None => match self
+                        .create_realm_user(pool, command, &account, &username)
+                        .await?
                     {
-                        Ok(subject) => {
-                            sqlx::query("UPDATE platform.accounts SET subject=$2,status='active',updated_at=now() WHERE id=$1 AND subject IS NULL")
-                                .bind(account_id).bind(&subject).execute(pool).await?;
-                            subject
-                        }
-                        Err(error) if error.status == StatusCode::CONFLICT => {
-                            sqlx::query(
-                                "DELETE FROM platform.accounts WHERE id=$1 AND subject IS NULL",
-                            )
-                            .bind(account_id)
-                            .execute(pool)
-                            .await?;
-                            return Ok(Outcome::Rejected("conflict", error.detail));
-                        }
-                        Err(error) => return Err(error),
-                    }
+                        Ok(subject) => subject,
+                        Err(detail) => return Ok(Outcome::Rejected("conflict", detail)),
+                    },
                 };
                 if step < 1 {
                     if payload["teacher"].as_bool() == Some(true) {

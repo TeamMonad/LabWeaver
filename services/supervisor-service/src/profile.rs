@@ -174,7 +174,7 @@ async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
                 .clone_into(&mut site.footer_contact),
             "teacher_claim_values" => site.teacher_claim_values = serde_json::from_value(value)?,
             "logo" if !value.is_null() => {
-                site.logo_url = Some(format!("/api/v1/site/logo?v={revision}"))
+                site.logo_url = Some(format!("/api/v1/site/logo?v={revision}"));
             }
             _ => {}
         }

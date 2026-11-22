@@ -79,15 +79,15 @@ async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
         pool: pool.clone(),
         smtp: false,
     }
-        .change(
-            &supervisor,
-            "fixture-project",
-            supervisor_service::store::Change::CreateProject(serde_json::from_value::<
-                CreateProject,
-            >(request.clone())?),
-            &request,
-        )
-        .await?;
+    .change(
+        &supervisor,
+        "fixture-project",
+        supervisor_service::store::Change::CreateProject(serde_json::from_value::<CreateProject>(
+            request.clone(),
+        )?),
+        &request,
+    )
+    .await?;
     let project: Uuid = project.body["id"]
         .as_str()
         .ok_or("Project ID missing")?

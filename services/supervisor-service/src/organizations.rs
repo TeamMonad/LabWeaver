@@ -243,6 +243,10 @@ pub(crate) async fn delete_rule(
 }
 /// CSV `username[,organization]`: the optional second column names this
 /// organization or one of its groups.
+#[allow(
+    clippy::too_many_lines,
+    reason = "per-row validation reads top to bottom"
+)]
 pub(crate) async fn import(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
