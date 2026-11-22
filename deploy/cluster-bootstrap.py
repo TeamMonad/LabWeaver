@@ -451,6 +451,11 @@ elif args.action == 'runtimeclass':
         raise ValueError('existing V100 hostDevice configuration differs from the authorized mapping')
     if existing is None:
         permitted.append(entry)
+    # VM passthrough renders spec.domain.devices.hostDevices, which KubeVirt's admission
+    # webhook rejects unless the HostDevices feature gate is on.
+    gates = current['spec']['configuration'].setdefault('developerConfiguration', {}).setdefault('featureGates', [])
+    if 'HostDevices' not in gates:
+        gates.append('HostDevices')
     apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
     from cluster_platform import runtimeclasses, node_labels
     runtimeclasses(apply)
