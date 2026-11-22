@@ -38,6 +38,11 @@ schemars.workspace = true
 url.workspace = true
 rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 
+[dev-dependencies]
+# Real in-process Supervisor so authorization tests read its `access.role`.
+supervisor-service = { path = "../supervisor-service" }
+rcgen.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
