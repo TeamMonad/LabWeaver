@@ -12,13 +12,11 @@ use serde_json::{Value, json};
 use std::{
     future::Future,
     panic::AssertUnwindSafe,
-    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use test_support::{TestResult, https};
 use uuid::Uuid;
-
-pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Keycloak access tokens default to 5 minutes; re-mint well before that.
 const TOKEN_TTL: Duration = Duration::from_mins(2);
@@ -48,24 +46,6 @@ pub struct Cluster {
     pub primary: Uuid,
 }
 
-fn protected(path: &Path) -> TestResult<String> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-        return Err("Verification secrets must be protected".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .into())
-}
-
-fn https(variable: &str) -> TestResult<url::Url> {
-    let url = url::Url::parse(&std::env::var(variable)?)?;
-    if url.scheme() != "https" {
-        return Err(format!("{variable} must use TLS").into());
-    }
-    Ok(url)
-}
-
 /// Runs `body` against a fresh project and always cleans up what it created.
 pub async fn run<F, Fut>(suite: &str, body: F) -> TestResult
 where
@@ -88,18 +68,12 @@ where
 
 impl Cluster {
     async fn new(suite: &str) -> TestResult<Self> {
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let http = auth::no_redirect_http_client(Some(&ca), auth::TransportSecurityMode::Strict)?;
-        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-        let auth: Value = serde_json::from_slice(&std::fs::read(std::env::var(
-            "LABWEAVER_VERIFICATION_AUTH_FILE",
-        )?)?)?;
-        if auth["issuer"].as_str() != Some(issuer.as_str()) {
-            return Err("Verification realm mismatch".into());
-        }
+        let http = test_support::http()?;
+        let issuer = test_support::issuer()?;
+        let auth = test_support::verification_auth(&issuer)?;
         let cached = |variable: &str| -> TestResult<Mutex<Cached>> {
             Ok(Mutex::new(Cached {
-                token: protected(Path::new(&std::env::var(variable)?))?,
+                token: test_support::secret(variable)?,
                 minted: Instant::now(),
             }))
         };
@@ -159,33 +133,7 @@ impl Cluster {
             Principal::UserA => &self.auth["users"][0],
             Principal::Admin => &self.auth["admin"],
         };
-        let client = &self.auth["passwordClient"];
-        let field = |value: &Value, name: &str| -> TestResult<String> {
-            Ok(value[name]
-                .as_str()
-                .ok_or_else(|| format!("Verification auth lacks {name}"))?
-                .to_owned())
-        };
-        let form = [
-            ("grant_type", "password".to_owned()),
-            ("client_id", field(client, "clientId")?),
-            ("client_secret", field(client, "clientSecret")?),
-            ("username", field(user, "username")?),
-            ("password", field(user, "password")?),
-        ];
-        let response: Value = self
-            .http
-            .post(&self.token_endpoint)
-            .form(&form)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(response["access_token"]
-            .as_str()
-            .ok_or("Token response lacks access_token")?
-            .to_owned())
+        test_support::password_grant(&self.http, &self.token_endpoint, &self.auth, user).await
     }
 
     async fn token(&self, principal: Principal) -> TestResult<String> {

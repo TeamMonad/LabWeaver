@@ -1,0 +1,21 @@
+[package]
+name = "test-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+auth = { path = "../auth" }
+futures-util.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

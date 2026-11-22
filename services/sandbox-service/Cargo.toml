@@ -38,6 +38,8 @@ schemars.workspace = true
 url.workspace = true
 rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 
+[dev-dependencies]
+test-support = { path = "../../crates/test-support" }
 
 [lints]
 workspace = true

@@ -54,6 +54,7 @@ workspace = true
 tower.workspace = true
 supervisor-service = { path = "../supervisor-service" }
 rcgen.workspace = true
+test-support = { path = "../../crates/test-support" }
 
 [[test]]
 name = "billing_postgres"

@@ -1,5 +1,4 @@
 //! Consumer-level persistence behavior against stage `PostgreSQL`, never Docker.
-mod support;
 use contracts::{OperationId, UtcTimestamp, platform::PagePosition};
 use persistence::{
     Domain, MigrationCatalog, SchemaStatus, SchemaVerifier, Sha256Digest,
@@ -10,7 +9,7 @@ use persistence::{
 };
 use serde_json::json;
 use sqlx::PgPool;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 fn scope(subject: &str) -> MutationScope {
@@ -59,7 +58,7 @@ async fn receipt(
 }
 #[tokio::test]
 async fn scoped_replay_conflict_concurrency_and_retention() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let digest = Sha256Digest::of_bytes(b"request");
         let caller = scope("subject-a");
         let first = receipt(&pool, &caller, "same-key", digest).await?;
@@ -120,7 +119,7 @@ async fn scoped_replay_conflict_concurrency_and_retention() -> TestResult {
 }
 #[tokio::test]
 async fn catalog_readiness_and_owner_boundaries() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         let catalog=MigrationCatalog::load(&root.join("catalog.yaml"))?;
         for domain in &catalog.domains{

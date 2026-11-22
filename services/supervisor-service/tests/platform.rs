@@ -1,14 +1,10 @@
 //! Supervisor behavior with real Keycloak identities and an isolated `PostgreSQL` database.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
-use auth::{
-    ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode, caller::CallerTokenVerifier,
-};
+use auth::{ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode};
 use axum::{
     Router,
     body::{Body, to_bytes},
 };
-use http::{HeaderMap, HeaderValue, Request, StatusCode, header::AUTHORIZATION};
+use http::{HeaderValue, Request, StatusCode, header::AUTHORIZATION};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +14,7 @@ use supervisor_service::{
     api::{ApiState, router},
     store::Store,
 };
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -33,22 +29,11 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(pool: sqlx::PgPool) -> TestResult<Self> {
-        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let clients = set("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?;
-        let services = set("LABWEAVER_TEST_SERVICE_CLIENT_IDS")?;
-        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-        let caller_config = ServiceAuthConfig::new(
-            &issuer,
-            "labweaver-api".into(),
-            clients.clone(),
-            BTreeSet::new(),
-            BTreeSet::from(["RS256".into()]),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?;
-        let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
+        let issuer = test_support::issuer()?;
+        let clients = test_support::allowed_client_ids()?;
+        let services = test_support::set("LABWEAVER_TEST_SERVICE_CLIENT_IDS")?;
+        let http = test_support::http()?;
+        let callers = test_support::caller_verifier(http.clone()).await?;
         let services = ServiceTokenVerifier::discover(
             ServiceAuthConfig::new(
                 &issuer,
@@ -63,25 +48,24 @@ impl Fixture {
             http.clone(),
         )
         .await?;
-        let a = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
-        let b = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
-        let admin = token("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {b}"))?,
-        );
-        let subject_b = callers.authenticate(&headers).await?.claims.sub;
+        let a = test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let b = test_support::secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+        let subject_b = callers
+            .authenticate(&test_support::bearer(&b)?)
+            .await?
+            .claims
+            .sub;
         let directory = supervisor_service::directory::Directory {
             http: http.clone(),
-            tokens: service_tokens(
+            tokens: test_support::realm_management_tokens(
                 &http,
                 &issuer,
                 "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
                 "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
             )
             .await?,
-            admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
             issuer: issuer.clone(),
         };
         let keys = test_keys()?;
@@ -95,7 +79,7 @@ impl Fixture {
                 services,
                 interactive_clients: clients,
                 operation_sources: BTreeMap::new(),
-                resource_service_client_id: std::env::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
+                resource_service_client_id: test_support::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
             })),
             a,
             b,
@@ -155,19 +139,6 @@ impl Fixture {
         Ok(body)
     }
 }
-fn token(name: &str) -> TestResult<String> {
-    Ok(std::fs::read_to_string(std::env::var(name)?)?
-        .trim()
-        .to_owned())
-}
-fn set(name: &str) -> TestResult<BTreeSet<String>> {
-    Ok(std::env::var(name)?
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect())
-}
 async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
     let cluster = Uuid::now_v7();
     sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(pool).await?;
@@ -176,7 +147,7 @@ async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
 
 #[tokio::test]
 async fn project_create_replay_scope_and_reference_protected_delete() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let f=Fixture::new(pool.clone()).await?;let project=f.create("project-a","create-a").await?;
         let repeated=f.create("project-a","create-a").await?;assert_eq!(project,repeated);
         let(status,body)=f.request(&f.a,"POST","/api/v1/projects",Some("create-a"),None,json!({"name":"changed","description":null})).await?;assert_eq!(status,StatusCode::CONFLICT);assert_eq!(body["diagnosticCode"],"idempotency_conflict");
@@ -198,7 +169,7 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
 /// not part of this binary); Supervisor reads it only through the shared view.
 #[tokio::test]
 async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("soft-delete", "soft-create").await?;
         let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
@@ -270,7 +241,7 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
 }
 #[tokio::test]
 async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("last-owner", "last-owner-create").await?;
         let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
@@ -313,7 +284,7 @@ async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
 }
 #[tokio::test]
 async fn consumer_default_cluster_must_be_registered() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("cluster-catalog", "cluster-catalog-project").await?;
         let settings = |cluster: Uuid| json!({"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true});
@@ -355,7 +326,7 @@ async fn consumer_default_cluster_must_be_registered() -> TestResult {
 }
 #[tokio::test]
 async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         for n in 0..3 {
             f.create(&format!("project-{n}"), &format!("create-{n}"))
@@ -417,7 +388,7 @@ async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
 }
 #[tokio::test]
 async fn ordinary_user_cannot_override_tenant_or_subject() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         let response = f
             .app
@@ -449,32 +420,9 @@ fn test_keys() -> TestResult<auth::KeyRing> {
     )?)
 }
 
-async fn service_tokens(
-    http: &reqwest::Client,
-    issuer: &str,
-    client: &str,
-    secret_file: &str,
-) -> TestResult<auth::ServiceTokenClient> {
-    Ok(auth::ServiceTokenClient::discover(
-        auth::ServiceTokenClientConfig::new(
-            issuer,
-            std::env::var(client)?,
-            std::fs::read_to_string(std::env::var(secret_file)?)?
-                .trim()
-                .into(),
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
-        http.clone(),
-    )
-    .await?)
-}
-
 #[tokio::test]
 async fn directory_requires_current_project_owner_or_platform_admin() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let (status, _) = f.request(&f.b, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -500,15 +448,14 @@ async fn directory_requires_current_project_owner_or_platform_admin() -> TestRes
 #[tokio::test]
 async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
     use std::os::unix::fs::DirBuilderExt;
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+        let http = test_support::http()?;
         let directory = std::env::temp_dir().join(format!("lw-credentials-{}", Uuid::now_v7()));
         std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let admin = supervisor_service::keycloak::KeycloakAdmin {
-            tokens: service_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
-            http, admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            tokens: test_support::realm_management_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
+            http, admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
             credential_directory: directory.clone(), credential_keys: f.keys.clone(),
         };
         admin.validate()?;
@@ -555,7 +502,7 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
 // ---------------------------------------------------------------------------
 
 fn service_token() -> TestResult<String> {
-    token("LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE")
+    test_support::secret("LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE")
 }
 async fn subject_of(f: &Fixture, token: &str) -> TestResult<String> {
     let (status, me) = f
@@ -567,7 +514,7 @@ async fn subject_of(f: &Fixture, token: &str) -> TestResult<String> {
 
 #[tokio::test]
 async fn account_csv_import_reports_duplicate_rows() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let tag = Uuid::now_v7().simple().to_string();
         let csv = format!("username,name,email,role\nm8a{tag},Alice,alice@example.edu,student\nM8A{tag},Again,,\nm8b{tag},Bob,,admin\nm8c{tag},Carol,,teacher\n");
@@ -601,7 +548,7 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
 
 #[tokio::test]
 async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let subject_b = subject_of(&f, &f.b).await?;
         let project = f.create("m8-offboard", "m8-offboard-project").await?;
@@ -640,7 +587,7 @@ async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult 
 
 #[tokio::test]
 async fn consent_query_tracks_current_policy_versions() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         let subject_b = subject_of(&f, &f.b).await?;
         let consent = format!(
@@ -721,7 +668,7 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
 
 #[tokio::test]
 async fn internal_notifications_are_idempotent_by_dedupe_key() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let subject_b = subject_of(&f, &f.b).await?;
         let key = format!("m8-test:{}", Uuid::now_v7());
@@ -758,7 +705,7 @@ const ED25519: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKSd6iw/WmUN+dltG9KFk
 const RSA_1024: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDe9om8iXlqKoNnWw+AVI+UK9cMKKnvQPkCVlq+5yftYA6Ybamqzm8KIkhp0rO/YUK9uGyEnxzTH/cBm+b+LpiVoZsPZDU3AmpbS7ARLeYeHHpGWvulTFlXfSDjuthJEUuK9STd4bHtqzSBXZxWbqgPAq5vKvAKHLPA0JEp9EAYvQ== rsab1024@example";
 #[tokio::test]
 async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         let (status, key) = f
             .request(
@@ -842,7 +789,7 @@ async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
 #[tokio::test]
 #[allow(clippy::too_many_lines, reason = "one revision sequence")]
 async fn access_snapshot_revision_is_monotonic() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         let service = service_token()?;
         let (status, _) = f

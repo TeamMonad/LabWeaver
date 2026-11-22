@@ -212,7 +212,7 @@ async fn browser_call(
 #[tokio::test]
 async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_fails_open()
 -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (ca, tls) = tls_material()?;
         let (listener, base) = listen().await?;
         let app = fixture_with(pool, ca.as_bytes(), |config| {
@@ -443,7 +443,7 @@ async fn stored(app: &State, id: &str) -> TestResult<(bool, bool)> {
 )]
 async fn personal_token_is_revealed_once_used_as_bearer_and_refused_after_delete_or_expiry()
 -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (ca, tls) = tls_material()?;
         let (listener, base) = listen().await?;
         let app = fixture_with(pool, ca.as_bytes(), |config| point(config, &base)).await?;

@@ -1,10 +1,8 @@
 //! Ported from 274bdeac Access persistence cases: real stage `PostgreSQL`, one DB per test.
-#[path = "../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use access_gateway::store;
 use auth::{KeyRing, OidcTransaction, provider::BrowserTokens};
 use sqlx::Row;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 fn keys() -> TestResult<KeyRing> {
@@ -15,7 +13,7 @@ fn keys() -> TestResult<KeyRing> {
 }
 #[tokio::test]
 async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?;
         let first=OidcTransaction::generate()?;
         let second=OidcTransaction::generate()?;
@@ -36,7 +34,7 @@ async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry() -> TestR
 }
 #[tokio::test]
 async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?;
         let access=store::random()?; let refresh=store::random()?; let csrf=store::random()?;
         let cookie=store::create_session(&pool,&keys,store::NewSession {
@@ -65,7 +63,7 @@ async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> Test
 }
 #[tokio::test]
 async fn terminal_ticket_is_terminal_bound_expiring_and_one_use_under_concurrency() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?; let terminal=Uuid::now_v7(); let caller=store::random()?;
         let credentials=store::TicketCredentials::new(caller.clone(),&http::HeaderMap::new())?;
         let secret=store::issue_ticket(&pool,&keys,terminal,None,"issuer","subject","client",&credentials).await?;

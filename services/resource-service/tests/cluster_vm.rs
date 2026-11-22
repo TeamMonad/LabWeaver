@@ -1,10 +1,11 @@
 //! Dedicated `vm` cluster suite: `KubeVirt` VM from a ready catalog `vm_disk`
 //! image, VNC console handoff, stop and delete on the deployed stage.
 mod common;
-use common::{Cluster, Principal, TestResult};
+use common::{Cluster, Principal};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
+use test_support::TestResult;
 
 #[tokio::test]
 async fn vm_from_catalog_disk_console_stop_delete() -> TestResult {

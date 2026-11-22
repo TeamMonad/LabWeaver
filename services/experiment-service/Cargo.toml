@@ -33,6 +33,7 @@ uuid.workspace = true
 [dev-dependencies]
 tower.workspace = true
 futures-util.workspace = true
+test-support = { path = "../../crates/test-support" }
 
 [lints]
 workspace = true

@@ -1,4 +1,5 @@
 //! Real stage `PostgreSQL` cases cloned from the migrated, data-free test template.
+use crate::TestResult;
 use futures_util::FutureExt;
 use sqlx::{
     PgPool,
@@ -6,15 +7,17 @@ use sqlx::{
 };
 use std::{future::Future, panic::AssertUnwindSafe, str::FromStr};
 use uuid::Uuid;
-pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Runs `test` against a private database created from `lw_test_template`
+/// (`LABWEAVER_TEST_DATABASE_URL`, `LABWEAVER_TEST_DATABASE_TEMPLATE`) and drops it
+/// afterwards, also when the test panics.
 pub async fn run<F, Fut>(test: F) -> TestResult
 where
     F: FnOnce(PgPool) -> Fut,
     Fut: Future<Output = TestResult>,
 {
-    let url = std::env::var("LABWEAVER_TEST_DATABASE_URL")?;
-    let template = std::env::var("LABWEAVER_TEST_DATABASE_TEMPLATE")?;
+    let url = crate::var("LABWEAVER_TEST_DATABASE_URL")?;
+    let template = crate::var("LABWEAVER_TEST_DATABASE_TEMPLATE")?;
     if template != "lw_test_template" {
         return Err(
             "Tests require the isolated data-free lw_test_template, never a business database"

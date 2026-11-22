@@ -6,8 +6,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
     routing::get,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use test_support::TestResult;
 
 #[tokio::test]
 async fn static_origin_never_receives_credentials() -> TestResult {
