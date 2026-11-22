@@ -670,6 +670,9 @@ async fn change(
             "Action not available for this resource kind",
         ));
     }
+    if r.kind == ResourceKind::Task && action == "delete" {
+        crate::tasks::ensure_outputs_settled(&s.store.pool, id).await?;
+    }
     response(
         s.store
             .accept(

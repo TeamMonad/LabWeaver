@@ -524,6 +524,51 @@ impl RuntimeFixture {
             .await?;
         self.delete_namespace().await
     }
+    /// Deletes the task (retrying while its outputs are still being published),
+    /// every artifact it published, then this project's Namespace.
+    async fn cleanup_task(&self, id: Uuid) -> TestResult {
+        if self.state.store.resource(id).await?.status != ResourceStatus::Deleted {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(2);
+            loop {
+                let (status, body) = self
+                    .json(
+                        &self.user_a,
+                        "DELETE",
+                        &format!("/api/v1/resources/{id}"),
+                        Some("task-delete"),
+                        Value::Null,
+                    )
+                    .await?;
+                if status == StatusCode::ACCEPTED {
+                    break;
+                }
+                if status != StatusCode::CONFLICT || tokio::time::Instant::now() >= deadline {
+                    return Err(format!("Task cleanup DELETE answered {status}: {body}").into());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            self.wait_deleted(id, "Task cleanup did not finish").await?;
+        }
+        let artifacts: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM resource.artifacts WHERE source_resource_id=$1 AND state<>'deleted'",
+        )
+        .bind(id)
+        .fetch_all(&self.state.store.pool)
+        .await?;
+        for artifact in artifacts {
+            let (status, body) = self
+                .json(
+                    &self.user_a,
+                    "DELETE",
+                    &format!("/api/v1/artifacts/{artifact}"),
+                    Some(&format!("artifact-cleanup-{artifact}")),
+                    Value::Null,
+                )
+                .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        }
+        self.delete_namespace().await
+    }
     /// Deletes this project's Namespace (UID precondition) if it still exists.
     async fn delete_namespace(&self) -> TestResult {
         let ns = resource_service::network::namespace_name(self.state.worker.stage, self.project);
@@ -685,6 +730,123 @@ async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestRes
         }).catch_unwind().await;
         outcome(run,f.release_lease().await)
     }).await
+}
+/// A settled task's outputs are artifacts: deleting the task keeps them `ready`
+/// and downloadable (deletion removes only unsettled staged outputs).
+#[tokio::test]
+async fn task_delete_keeps_published_output_artifacts() -> TestResult {
+    support::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let run = std::panic::AssertUnwindSafe(async {
+            let body = json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,
+                "owner":{"projectId":f.project,"ownerService":"project","ownerId":f.project},"kind":"task",
+                "spec":{"imageId":f.image,"argv":["/bin/sh","-c","printf task-output > result.txt"],
+                    "cpu":"500m","memory":"512Mi","timeoutSeconds":300,"outputPaths":["result.txt"],
+                    "egressPolicy":"offline"}});
+            let (status, accepted) = f
+                .json(&f.user_a, "POST", "/api/v1/resources", Some("task-create"), body)
+                .await?;
+            assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+            let operation: Uuid = accepted["operationId"]
+                .as_str()
+                .ok_or("Missing operationId")?
+                .parse()?;
+            let id = f.state.store.operation(operation).await?.resource_id;
+            let result = std::panic::AssertUnwindSafe(task_outputs_survive_delete(&f, id))
+                .catch_unwind()
+                .await;
+            let cleanup = f.cleanup_task(id).await;
+            outcome(result, cleanup)
+        })
+        .catch_unwind()
+        .await;
+        outcome(run, f.release_lease().await)
+    })
+    .await
+}
+async fn task_outputs_survive_delete(f: &RuntimeFixture, id: Uuid) -> TestResult {
+    let pool = &f.state.store.pool;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(5);
+    loop {
+        let (settled, failure): (Option<bool>, Option<String>) = sqlx::query_as(
+            "SELECT (plan->>'settled')::boolean,plan->>'publishFailure' FROM resource.resource_locations WHERE resource_id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        if settled == Some(true) {
+            assert_eq!(failure, None, "task outputs failed to publish");
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("Task did not settle: {}", f.diagnostics(id).await).into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let artifact: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resource.artifacts WHERE source_resource_id=$1 AND state='ready'",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(artifact) = artifact else {
+        return Err(format!(
+            "Settled task published no artifact: {}",
+            f.diagnostics(id).await
+        )
+        .into());
+    };
+    let (status, body) = f
+        .json(
+            &f.user_a,
+            "DELETE",
+            &format!("/api/v1/resources/{id}"),
+            Some("task-delete"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    f.wait_deleted(id, "Task delete did not finish").await?;
+    let (state, version): (String, Option<String>) =
+        sqlx::query_as("SELECT state,object_version FROM resource.artifacts WHERE id=$1")
+            .bind(artifact)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(state, "ready");
+    assert!(
+        version.is_some(),
+        "published artifact keeps its object version"
+    );
+    let (status, body) = f
+        .json(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/artifacts/{artifact}"),
+            None,
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, headers, _) = f
+        .call(
+            &f.user_a,
+            "GET",
+            &format!("/api/v1/artifacts/{artifact}/download"),
+            None,
+            &[],
+            axum::body::Body::empty(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let location = headers
+        .get(http::header::LOCATION)
+        .ok_or("Presign Location missing")?
+        .to_str()?;
+    let downloaded = f.state.identity.http.get(location).send().await?;
+    assert!(downloaded.status().is_success());
+    assert_eq!(downloaded.bytes().await?.as_ref(), b"task-output");
+    Ok(())
 }
 /// V0-15: a privilege injection in a native manifest PUT is a synchronous 422 and
 /// never becomes an operation that fails later.
