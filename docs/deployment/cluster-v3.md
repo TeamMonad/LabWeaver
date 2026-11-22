@@ -233,6 +233,9 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
      与 `nvidia.com/device-plugin.config`（值有白名单），spec/taints/annotations 不可变。
    - `worker-boundary`：项目 Namespace enforce 只能是 baseline，或在
      `labweaver.io/privileged-containers=true` 时为 privileged；warn/audit 固定 baseline。
+     worker 删除 Kube-OVN `ips` 只允许 `podType: VirtualMachine`、子网为 `lw-<stage>-net-*`、
+     Namespace 为本 stage 项目 Namespace 的对象：`--keep-vm-ip` 为已停止 VM 保留地址，
+     删除链路/子网时 worker 释放这些地址后 Subnet finalizer 才能完成。
    - VAP `lw-<stage>-project-pods`：除按实时读取的 virt-controller/cdi-deployment SA
      精确放行外，项目 Pod 必须 `hostUsers:false`（或 `labweaver-task`），不用 host
      网络/PID/IPC/hostPath/hostPort，privileged 只能配 `labweaver-privileged` +

@@ -8,6 +8,7 @@ use kube::core::DynamicObject;
 use kube::{Api, Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -152,6 +153,23 @@ pub struct VmPlan {
 #[must_use]
 pub fn share_name(index: usize) -> String {
     format!("share-{index}")
+}
+/// Stable guest MAC of one VM interface: locally administered unicast (`02:…`), the
+/// other five octets from SHA-256 of (resource ID, interface name). cloud-init writes
+/// the first-boot MAC into the guest netplan, so a per-start random MAC loses the
+/// network after a restart. Kube-OVN attachments take it from the Multus `mac`
+/// request `KubeVirt` generates, so the OVN port and the guest agree.
+#[must_use]
+pub fn interface_mac(resource_id: Uuid, interface: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(resource_id.as_bytes());
+    hash.update(interface.as_bytes());
+    let digest = hash.finalize();
+    std::iter::once(0x02)
+        .chain(digest[..5].iter().copied())
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 fn absolute_clean(path: &str) -> bool {
     path.starts_with('/')
@@ -303,13 +321,13 @@ impl VmPlan {
         let mut networks = Vec::new();
         let mut interfaces = Vec::new();
         for interface in &self.spec.interfaces {
+            let mac = interface_mac(context.resource_id, &interface.name);
             if let Some(id) = interface.network_id {
                 networks.push(json!({"name":interface.name,"multus":{"networkName":self.bindings.network_attachments[&id]}}));
-                interfaces.push(json!({"name":interface.name,"model":interface.model,"bridge":{}}));
+                interfaces.push(json!({"name":interface.name,"model":interface.model,"macAddress":mac,"bridge":{}}));
             } else {
                 networks.push(json!({"name":interface.name,"pod":{}}));
-                interfaces
-                    .push(json!({"name":interface.name,"model":interface.model,"masquerade":{}}));
+                interfaces.push(json!({"name":interface.name,"model":interface.model,"macAddress":mac,"masquerade":{}}));
             }
         }
         devices["interfaces"] = json!(interfaces);
@@ -665,6 +683,50 @@ pub(crate) mod tests {
         plan.spec.shared_directories.clear();
         plan.bindings.device = None;
         assert!(plan.render().is_err(), "GPU without a device binding");
+        Ok(())
+    }
+    #[test]
+    fn interface_macs_are_stable_local_unicast_and_distinct() -> Result<(), CoreError> {
+        let mut plan = plan();
+        let network = Uuid::now_v7();
+        plan.bindings
+            .network_attachments
+            .insert(network, "lw-test-net-x".into());
+        plan.spec.interfaces.push(VmInterface {
+            name: "lab".into(),
+            network_id: Some(network),
+            model: "virtio".into(),
+        });
+        let macs = |plan: &VmPlan| -> Result<Vec<String>, CoreError> {
+            let vm = plan.render_vm()?;
+            Ok(
+                vm.data["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"]
+                    .as_array()
+                    .map(|all| {
+                        all.iter()
+                            .map(|i| i["macAddress"].as_str().unwrap_or_default().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        };
+        let first = macs(&plan)?;
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, macs(&plan)?, "re-rendering keeps the MACs");
+        assert_ne!(first[0], first[1], "one MAC per interface");
+        assert_eq!(first[0], interface_mac(plan.context.resource_id, "default"));
+        for mac in &first {
+            let octets: Vec<u8> = mac
+                .split(':')
+                .map(|o| u8::from_str_radix(o, 16))
+                .collect::<Result<_, _>>()
+                .map_err(|_| CoreError::Invalid("MAC is not hex"))?;
+            assert_eq!(octets.len(), 6, "{mac}");
+            // Locally administered (bit 1 set), unicast (bit 0 clear).
+            assert_eq!(octets[0], 0x02, "{mac}");
+        }
+        let other = interface_mac(Uuid::now_v7(), "default");
+        assert_ne!(other, first[0], "another VM gets another MAC");
         Ok(())
     }
 }
