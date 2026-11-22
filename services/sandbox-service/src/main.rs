@@ -25,6 +25,7 @@ use std::{
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
+use service_runtime::read_secret as secret;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -51,16 +52,6 @@ struct Config {
     idempotency_hmac_key_ref: PathBuf,
     secret_keyring_ref: PathBuf,
     active_secret_key_id: String,
-}
-fn secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("secret reference must be a protected regular file".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .to_owned())
 }
 async fn verifiers(
     config: &Config,
