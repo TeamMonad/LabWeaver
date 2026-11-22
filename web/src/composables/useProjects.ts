@@ -209,7 +209,8 @@ export function useProjects() {
     outcome.value = null
   }
 
-  async function create(name: string, description?: string): Promise<PlatformProject | null> {
+  /** `organizationId` must be one of the caller's organizations; absent creates a platform project. */
+  async function create(name: string, description?: string, organizationId?: string | null): Promise<PlatformProject | null> {
     if (acting.value) return null
     const trimmedName = name.trim()
     if (!trimmedName) {
@@ -228,6 +229,7 @@ export function useProjects() {
         body: {
           name: trimmedName,
           ...(description?.trim() ? { description: description.trim() } : {}),
+          ...(organizationId ? { organizationId } : {}),
         },
       })
       if (result.error) {
