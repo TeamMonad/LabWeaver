@@ -729,6 +729,17 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!(
+        "offboardSubject",
+        "post",
+        "/internal/v1/subjects/offboard",
+        Some("OffboardSubject"),
+        "OffboardReceipt",
+        200,
+        false,
+        false,
+        true
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -790,6 +801,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("PutQueueQuota", crate::resource::PutQueueQuota);
     schema!("QueueOverview", crate::resource::QueueOverview);
     schema!("ContainerProfile", crate::resource::ContainerProfile);
+    schema!("OffboardSubject", crate::resource::OffboardSubject);
+    schema!("OffboardReceipt", crate::resource::OffboardReceipt);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {

@@ -5,7 +5,7 @@ use auth::{
     caller::{CallerTokenVerifier, VerifiedCaller, forward_caller},
 };
 use contracts::{
-    platform::{Consumer, EffectiveProjectRole, Page, Project},
+    platform::{AccessSnapshot, Consumer, EffectiveProjectRole, Page, Project},
     resource::OwnerService,
 };
 use http::{HeaderMap, StatusCode};
@@ -313,6 +313,31 @@ impl Identity {
         .await
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
+    }
+    /// Supervisor's full membership snapshot, read with Resource's own service
+    /// identity (no end user: offboarding is a service-to-service call).
+    pub async fn access_snapshot(&self) -> Result<AccessSnapshot, Error> {
+        let target = self
+            .supervisor
+            .join("/internal/v1/access-snapshot?since=0")
+            .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
+        let mut h = HeaderMap::new();
+        self.tokens
+            .bearer_auth_for(
+                &mut h,
+                "labweaver-supervisor",
+                &BTreeSet::from(["invoke".into()]),
+            )
+            .await
+            .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
+        let response = self.http.get(target).headers(h).send().await?;
+        if !response.status().is_success() {
+            return Err(Error::unavailable(format!(
+                "Supervisor access snapshot returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        Ok(response.json().await?)
     }
     /// The project's billing identity once the caller's effective role (the
     /// Supervisor project read's `access.role`) permits `access`.

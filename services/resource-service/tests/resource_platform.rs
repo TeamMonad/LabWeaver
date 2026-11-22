@@ -1034,6 +1034,84 @@ async fn project_namespace_reclaimed(f: &RuntimeFixture) -> TestResult {
     }
     Ok(())
 }
+/// Account offboarding: only the Supervisor service may call the endpoint; the
+/// real Supervisor snapshot selects the solely owned project, whose running
+/// container receives exactly one ordinary stop operation and stops.
+#[tokio::test]
+async fn offboarding_stops_solely_owned_resources_once() -> TestResult {
+    support::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let result = std::panic::AssertUnwindSafe(offboarded(&f))
+            .catch_unwind()
+            .await;
+        // After success the resource is deleted already; this only cleans failed runs.
+        let namespace = f.delete_namespace().await;
+        let lease = f.release_lease().await;
+        outcome(result, namespace.and(lease))
+    })
+    .await
+}
+async fn verified_subject(f: &RuntimeFixture, token: &str) -> TestResult<(String, String)> {
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}"))?);
+    let caller = f.state.identity.callers.authenticate(&headers).await?;
+    Ok((caller.issuer.clone(), caller.claims.sub.clone()))
+}
+async fn offboarded(f: &RuntimeFixture) -> TestResult {
+    use resource_service::offboard::{sole_owned, stop_projects};
+    let id = f.create().await?;
+    f.ready(id).await?;
+    let (issuer, subject) = verified_subject(f, &f.user_a).await?;
+    let body = json!({"issuer":issuer,"subject":subject});
+    let service = protected(std::path::Path::new(&std::env::var(
+        "LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE",
+    )?))?;
+    // A verified service other than the Supervisor, and an end user, are refused.
+    let path = "/internal/v1/subjects/offboard";
+    let (status, denied) = f.json(&service, "POST", path, None, body.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, denied) = f.json(&f.user_a, "POST", path, None, body).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{denied}");
+    // The Supervisor's real membership snapshot, read with Resource's service identity.
+    let snapshot = f.state.identity.access_snapshot().await?;
+    let projects = sole_owned(&snapshot, &issuer, &subject);
+    assert_eq!(projects, vec![f.project]);
+    let (other_issuer, other) = verified_subject(f, &f.user_b).await?;
+    assert!(sole_owned(&snapshot, &other_issuer, &other).is_empty());
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {service}"))?);
+    let actor = f.state.identity.authenticate_service(&headers).await?;
+    let first = stop_projects(&f.state.store, &actor, &projects).await?;
+    assert_eq!(
+        (first.projects, first.stopped_resources, first.cancelled_tasks),
+        (1, 1, 0)
+    );
+    // A repeated call while the stop is pending adds nothing.
+    let again = stop_projects(&f.state.store, &actor, &projects).await?;
+    assert_eq!((again.projects, again.stopped_resources), (1, 0));
+    let stops: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM resource.operations WHERE object_id=$1 AND action='stop'",
+    )
+    .bind(id)
+    .fetch_one(&f.state.store.pool)
+    .await?;
+    assert_eq!(stops, 1);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(3);
+    while f.state.store.resource(id).await?.status != ResourceStatus::Stopped {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Offboarded container did not stop: {}",
+                f.diagnostics(id).await
+            )
+            .into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let after = stop_projects(&f.state.store, &actor, &projects).await?;
+    assert_eq!(after.stopped_resources, 0);
+    f.cleanup(id).await
+}
 struct SupervisorFixture {
     http: reqwest::Client,
     callers: CallerTokenVerifier,

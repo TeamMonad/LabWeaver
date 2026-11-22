@@ -191,6 +191,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/container-profiles/validate",
             post(crate::profile::validate_internal),
         )
+        .route(
+            "/internal/v1/subjects/offboard",
+            post(crate::offboard::offboard),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -202,9 +206,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 2] = [
+const SERVICE_ONLY: [&str; 3] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
+    "/internal/v1/subjects/offboard",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
