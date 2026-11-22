@@ -1,4 +1,5 @@
-import type { EffectiveProjectRole, ExecutionState, ResourceMetrics, SandboxStatus } from '@labweaver/client-sdk'
+import { getResourceMetrics } from '@labweaver/client-sdk'
+import type { EffectiveProjectRole, ExecutionState, ResourceMetrics, Sandbox, SandboxStatus } from '@labweaver/client-sdk'
 import { formatBytes } from '@/utils/format'
 
 /**
@@ -76,6 +77,13 @@ export function metricsView(metrics: ResourceMetrics | null | undefined): Metric
     ? formatBytes(metrics.memoryBytes)
     : METRIC_UNAVAILABLE
   return { cpu, memory, observedAt: metrics.observedAt ?? null }
+}
+
+/** CPU and memory of a session's container; a session without a live container, or a failed read, is unavailable. */
+export async function readSandboxMetrics(sandbox: Pick<Sandbox, 'resourceId' | 'status'>): Promise<MetricsView> {
+  if (!sandbox.resourceId || sandbox.status === 'deleted') return metricsView(null)
+  const result = await getResourceMetrics({ path: { id: sandbox.resourceId } })
+  return metricsView(result.error ? null : result.data)
 }
 
 export function formatSeconds(total: number): string {

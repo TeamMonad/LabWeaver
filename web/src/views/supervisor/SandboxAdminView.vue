@@ -88,7 +88,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { deleteSandbox, getResourceMetrics, getSandbox, listSandboxes } from '@labweaver/client-sdk'
+import { deleteSandbox, getSandbox, listSandboxes } from '@labweaver/client-sdk'
 import type { Sandbox, SandboxStatus } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -101,7 +101,7 @@ import { useProjects } from '@/composables/useProjects'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, metricsView, type MetricsView } from '@/utils/sandbox'
+import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, metricsView, readSandboxMetrics, type MetricsView } from '@/utils/sandbox'
 
 interface AdminRow {
   sandbox: Sandbox
@@ -135,15 +135,9 @@ function projectName(id: string) {
   return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
 }
 
-async function readMetrics(sandbox: Sandbox): Promise<MetricsView> {
-  if (!sandbox.resourceId || sandbox.status === 'deleted') return metricsView(null)
-  const result = await getResourceMetrics({ path: { id: sandbox.resourceId } })
-  return metricsView(result.error ? null : result.data)
-}
-
 function enrich(sandbox: Sandbox): AdminRow {
   const row = reactive<AdminRow>({ sandbox, metrics: metricsView(null) })
-  void readMetrics(sandbox).then((metrics) => { row.metrics = metrics })
+  void readSandboxMetrics(sandbox).then((metrics) => { row.metrics = metrics })
   return row
 }
 
