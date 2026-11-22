@@ -186,7 +186,7 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         let(status,_)=f.request(&f.b,"PATCH",&path,Some("viewer-write"),Some(1),json!({"name":"forbidden","description":null})).await?;assert_eq!(status,StatusCode::FORBIDDEN);
         let cluster = register_cluster(&pool).await?;
         let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
-        let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["references"].as_array().is_some_and(|r|r.iter().any(|r|r["kind"]=="consumer")));
+        let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["violations"].as_array().is_some_and(|r|r.iter().any(|r|r["field"]=="projectReference"&&r["message"].as_str().is_some_and(|m|m.starts_with("supervisor consumer ")))));
         let empty=f.create("empty","empty-create").await?;let empty_path=format!("/api/v1/projects/{}",empty["id"].as_str().ok_or("empty ID missing")?);
         let(status,_)=f.request(&f.a,"DELETE",&empty_path,Some("empty-delete"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::OK);
         let(status,_)=f.request(&f.a,"GET",&empty_path,None,None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
@@ -216,12 +216,18 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
             .request(&f.a, "DELETE", &path, Some("soft-delete-live"), Some(revision), Value::Null)
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
-        let kinds: BTreeSet<&str> = problem["references"]
+        // `violations[].message` is "<service> <kind> <objectId>" under field projectReference.
+        let kinds: BTreeSet<&str> = problem["violations"]
             .as_array()
-            .ok_or("references missing")?
+            .ok_or("violations missing")?
             .iter()
-            .filter(|r| r["objectId"] == container.to_string())
-            .filter_map(|r| r["kind"].as_str())
+            .filter(|v| v["field"] == "projectReference")
+            .filter_map(|v| v["message"].as_str())
+            .filter_map(|m| {
+                let mut parts = m.split(' ').skip(1);
+                let kind = parts.next()?;
+                (parts.next()? == container.to_string()).then_some(kind)
+            })
             .collect();
         assert_eq!(kinds, BTreeSet::from(["container", "billing_resource"]), "{problem}");
         sqlx::query("UPDATE resource.resource_locations SET lifecycle='deleted' WHERE resource_id=$1").bind(container).execute(&pool).await?;

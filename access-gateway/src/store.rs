@@ -14,7 +14,7 @@ pub fn digest(value: &str) -> String {
 pub fn random() -> Result<String, Error> {
     auth::CsrfToken::generate()
         .map(|v| v.expose().to_owned())
-        .map_err(|_| Error::unavailable())
+        .map_err(|_| crate::unavailable())
 }
 #[must_use]
 pub fn actor_id(issuer: &str, subject: &str) -> Uuid {
@@ -47,10 +47,10 @@ pub struct Session {
 }
 fn encrypt<T: Serialize>(keys: &KeyRing, id: Uuid, value: &T) -> Result<EncryptedValue, Error> {
     keys.encrypt(
-        &serde_json::to_vec(value).map_err(|_| Error::unavailable())?,
+        &serde_json::to_vec(value).map_err(|_| crate::unavailable())?,
         id.as_bytes(),
     )
-    .map_err(|_| Error::unavailable())
+    .map_err(|_| crate::unavailable())
 }
 fn decrypt<T: serde::de::DeserializeOwned>(
     keys: &KeyRing,
@@ -60,8 +60,8 @@ fn decrypt<T: serde::de::DeserializeOwned>(
 ) -> Result<T, Error> {
     let bytes = keys
         .decrypt(&EncryptedValue { payload, key_id }, id.as_bytes())
-        .map_err(|_| Error::unavailable())?;
-    serde_json::from_slice(&bytes).map_err(|_| Error::unavailable())
+        .map_err(|_| crate::unavailable())?;
+    serde_json::from_slice(&bytes).map_err(|_| crate::unavailable())
 }
 /// Field-bound associated data: a ciphertext cannot be moved to another row or column.
 fn field(id: Uuid, name: &str) -> Vec<u8> {
@@ -69,7 +69,7 @@ fn field(id: Uuid, name: &str) -> Vec<u8> {
 }
 fn seal(keys: &KeyRing, id: Uuid, name: &str, secret: &str) -> Result<EncryptedValue, Error> {
     keys.encrypt(secret.as_bytes(), &field(id, name))
-        .map_err(|_| Error::unavailable())
+        .map_err(|_| crate::unavailable())
 }
 fn open(
     keys: &KeyRing,
@@ -80,9 +80,9 @@ fn open(
 ) -> Result<String, Error> {
     String::from_utf8(
         keys.decrypt(&EncryptedValue { payload, key_id }, &field(id, name))
-            .map_err(|_| Error::unavailable())?,
+            .map_err(|_| crate::unavailable())?,
     )
-    .map_err(|_| Error::unavailable())
+    .map_err(|_| crate::unavailable())
 }
 /// Payload of one persisted OIDC authorization-code transaction. `PURPOSE` keeps a
 /// browser login and a personal-token grant from completing each other.
@@ -229,11 +229,11 @@ pub async fn create_personal_token(
     let refresh = seal(keys, id, "refresh", input.refresh)?;
     let reveal = seal(keys, id, "reveal", input.secret)?;
     if refresh.key_id != reveal.key_id {
-        return Err(Error::unavailable());
+        return Err(crate::unavailable());
     }
     sqlx::query("INSERT INTO access.personal_tokens(id,issuer,subject,name,token_sha256,encrypted_refresh,key_id,encrypted_reveal,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+make_interval(days=>$9))")
         .bind(id).bind(input.issuer).bind(input.subject).bind(input.name).bind(digest(input.secret)).bind(refresh.payload).bind(refresh.key_id).bind(reveal.payload)
-        .bind(i32::try_from(input.days).map_err(|_| Error::invalid())?).execute(pool).await?;
+        .bind(i32::try_from(input.days).map_err(|_| crate::invalid())?).execute(pool).await?;
     Ok(id)
 }
 pub async fn active_personal_tokens(
@@ -254,7 +254,7 @@ pub async fn reveal_personal_token(
 ) -> Result<String, Error> {
     let row = sqlx::query("WITH t AS (SELECT id,encrypted_reveal,key_id FROM access.personal_tokens WHERE id=$1 AND issuer=$2 AND subject=$3 AND encrypted_reveal IS NOT NULL AND revoked_at IS NULL AND created_at>now()-interval '10 minutes' FOR UPDATE) UPDATE access.personal_tokens p SET encrypted_reveal=NULL FROM t WHERE p.id=t.id RETURNING t.encrypted_reveal,t.key_id")
         .bind(id).bind(issuer).bind(subject).fetch_optional(pool).await?
-        .ok_or(Error(http::StatusCode::NOT_FOUND, "not_found"))?;
+        .ok_or_else(Error::not_found)?;
     open(
         keys,
         id,
@@ -360,7 +360,7 @@ pub async fn list_personal_tokens(
         auth::{PersonalToken, PersonalTokenStatus},
     };
     let at =
-        |value: OffsetDateTime| UtcTimestamp::from_utc(value).map_err(|_| Error::unavailable());
+        |value: OffsetDateTime| UtcTimestamp::from_utc(value).map_err(|_| crate::unavailable());
     sqlx::query("SELECT id,name,created_at,expires_at,last_used_at,revoked_at,expires_at<=now() AS expired FROM access.personal_tokens WHERE issuer=$1 AND subject=$2 ORDER BY created_at DESC LIMIT 200")
         .bind(issuer).bind(subject).fetch_all(pool).await?
         .into_iter()
@@ -394,11 +394,11 @@ impl TicketCredentials {
     pub fn new(token: String, headers: &http::HeaderMap) -> Result<Self, Error> {
         let value = |name| -> Result<Option<String>, Error> {
             if headers.get_all(name).iter().count() > 1 {
-                return Err(Error::invalid());
+                return Err(crate::invalid());
             }
             headers
                 .get(name)
-                .map(|v| v.to_str().map(str::to_owned).map_err(|_| Error::invalid()))
+                .map(|v| v.to_str().map(str::to_owned).map_err(|_| crate::invalid()))
                 .transpose()
         };
         Ok(Self {
@@ -414,7 +414,7 @@ impl TicketCredentials {
             (auth::caller::SUBJECT, &self.delegated_subject),
         ] {
             if let Some(value) = value {
-                headers.insert(name, value.parse().map_err(|_| Error::invalid())?);
+                headers.insert(name, value.parse().map_err(|_| crate::invalid())?);
             }
         }
         Ok(headers)

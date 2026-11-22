@@ -236,7 +236,7 @@ impl Store {
             let row = &rows[usize::from(limit) - 1];
             next_cursor = Some(mutation::encode_position(&PagePosition {
                 created_at: contracts::UtcTimestamp::from_utc(row.try_get("created_at")?)
-                    .map_err(|_| Error::unavailable())?,
+                    .map_err(|_| crate::downstream())?,
                 id: row.try_get("id")?,
             })?);
         }
@@ -587,7 +587,7 @@ async fn apply(
             }
             let role = serde_json::to_value(b.role)?
                 .as_str()
-                .ok_or_else(Error::unavailable)?
+                .ok_or_else(crate::downstream)?
                 .to_owned();
             let member_id:Uuid=sqlx::query_scalar("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,$5) ON CONFLICT(course_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role RETURNING id").bind(id).bind(parent).bind(b.issuer).bind(b.subject_id).bind(role).fetch_one(&mut **tx).await?;
             Ok(immediate(
@@ -788,7 +788,7 @@ async fn apply(
                     .await?;
             let late = validation::late(
                 &r,
-                contracts::UtcTimestamp::from_utc(now).map_err(|_| Error::unavailable())?,
+                contracts::UtcTimestamp::from_utc(now).map_err(|_| crate::downstream())?,
             )?;
             let release: Uuid = assignment.try_get("release_id")?;
             let project: Uuid = assignment.try_get("project_id")?;
@@ -884,7 +884,7 @@ async fn apply(
                 let regrade_op = Uuid::now_v7();
                 let attempt = create_attempt(tx, sub, b.target_release_id, id, regrade_op).await?;
                 sqlx::query("INSERT INTO experiment.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,scope,billing_project_id) VALUES($1,$2,$3,$4,$5,$6,'experimentRegrade','accepted',$7,$8)").bind(regrade_op).bind(attempt.project).bind(&a.subject).bind(&a.issuer).bind(&a.client_id).bind(id).bind(json!(a.scope())).bind(ass.try_get::<Uuid,_>("billing_project_id")?).execute(&mut **tx).await?;
-                sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload) VALUES($1,'evaluate',$2,$3)").bind(regrade_op).bind(id).bind(attempt.command.ok_or_else(Error::unavailable)?.1).execute(&mut **tx).await?;
+                sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload) VALUES($1,'evaluate',$2,$3)").bind(regrade_op).bind(id).bind(attempt.command.ok_or_else(crate::downstream)?.1).execute(&mut **tx).await?;
                 Some(id)
             } else {
                 if b.target_release_id.is_some() {
@@ -955,7 +955,7 @@ impl Store {
             let op = Uuid::now_v7();
             let accepted = create_attempt(&mut tx, submission, None, attempt, op).await?;
             sqlx::query("INSERT INTO experiment.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,scope,billing_project_id) SELECT $1,$2,actor,actor_issuer,client_id,$3,'experimentEvaluate','accepted',scope,billing_project_id FROM experiment.operations WHERE operation_id=$4").bind(op).bind(accepted.project).bind(attempt).bind(source_operation).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload) VALUES($1,'evaluate',$2,$3)").bind(op).bind(attempt).bind(accepted.command.ok_or_else(Error::unavailable)?.1).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload) VALUES($1,'evaluate',$2,$3)").bind(op).bind(attempt).bind(accepted.command.ok_or_else(crate::downstream)?.1).execute(&mut *tx).await?;
             attempt
         } else {
             sqlx::query_scalar("SELECT id FROM experiment.evaluation_attempts WHERE submission_id=$1 ORDER BY created_at,id LIMIT 1").bind(submission).fetch_one(&mut *tx).await?

@@ -448,7 +448,8 @@ fn check_image_source(source: &Value) -> Result<(), Error> {
         return Err(Error::unprocessable(
             "capability_unavailable",
             "LXC VM images ship no SSH server and need UEFI; import the official Ubuntu cloud image instead",
-        ));
+        )
+        .with_field("imageId", "LXC images cannot boot a VM"));
     }
     Ok(())
 }

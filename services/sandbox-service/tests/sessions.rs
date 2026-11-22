@@ -524,7 +524,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
         let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
 
         let busy = delete("busy", 1).await.err().ok_or("expected profile_in_use")?;
-        assert_eq!((busy.status, busy.code), (http::StatusCode::CONFLICT, "profile_in_use"));
+        assert_eq!((busy.status, busy.code.as_str()), (http::StatusCode::CONFLICT, "profile_in_use"));
         assert_eq!(
             busy.violations.iter().map(|v| (v.field.clone(), v.message.clone())).collect::<Vec<_>>(),
             vec![("sandboxId".to_owned(), id.to_string())]
@@ -535,7 +535,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
         assert_eq!(deleting.code, "profile_in_use");
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
         let stale = delete("stale", 2).await.err().ok_or("expected revision conflict")?;
-        assert_eq!((stale.status, stale.code), (http::StatusCode::CONFLICT, "conflict"));
+        assert_eq!((stale.status, stale.code.as_str()), (http::StatusCode::CONFLICT, "conflict"));
 
         let deleted = delete("delete", 1).await?;
         assert_eq!(deleted.status, 204);
@@ -554,7 +554,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
             .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "recreate",
                 None, None, &body, accept)
             .await.err().ok_or("expected conflict")?;
-        assert_eq!((recreate.status, recreate.code, recreate.detail.as_str()),
+        assert_eq!((recreate.status, recreate.code.as_str(), recreate.detail.as_str()),
             (http::StatusCode::CONFLICT, "conflict", "Profile name was used by a deleted profile"));
         let session = create(&store, &actor, project, Uuid::now_v7(), "after", "after", &profile).await.err().ok_or("expected 404")?;
         assert!(session.to_string().starts_with("not_found"));

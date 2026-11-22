@@ -194,7 +194,7 @@ impl Worker {
                         "insufficient_credits",
                         "rate_missing",
                     ]
-                    .contains(&error.code)
+                    .contains(&error.code.as_str())
                 {
                     self.store
                         .complete_deletion(sandbox.sandbox_id, sandbox.operation_id)

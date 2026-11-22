@@ -3765,9 +3765,11 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "persistence"
 version = "0.1.0"
 dependencies = [
+ "axum 0.8.9",
  "base64 0.22.1",
  "contracts",
  "futures-util",
+ "reqwest",
  "schemars 1.2.1",
  "serde",
  "serde_jcs",
@@ -3779,6 +3781,7 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -4418,6 +4421,7 @@ dependencies = [
  "auth",
  "contracts",
  "http 1.4.2",
+ "persistence",
  "reqwest",
  "serde",
  "serde_json",

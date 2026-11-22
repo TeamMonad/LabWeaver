@@ -13,12 +13,10 @@ pub mod tunnel;
 
 use auth::{KeyRing, OidcProvider, ServiceTokenClient, caller::CallerTokenVerifier};
 use axum::{
-    Json, Router,
-    http::{HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    Router,
+    http::StatusCode,
     routing::{delete, get, post},
 };
-use serde_json::json;
 use std::sync::Arc;
 
 pub struct State {
@@ -37,37 +35,22 @@ pub struct State {
     pub ws_tls: Arc<rustls::ClientConfig>,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{1}")]
-pub struct Error(pub StatusCode, pub &'static str);
-impl Error {
-    #[must_use]
-    pub fn unauthenticated() -> Self {
-        Self(StatusCode::UNAUTHORIZED, "unauthenticated")
-    }
-    #[must_use]
-    pub fn unavailable() -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE, "cluster_unavailable")
-    }
-    #[must_use]
-    pub fn invalid() -> Self {
-        Self(StatusCode::BAD_REQUEST, "invalid_argument")
-    }
+pub use persistence::HttpError as Error;
+/// 503 `cluster_unavailable`: a gateway dependency (database, identity provider,
+/// owning service) did not answer; the gateway never names which one to the browser.
+#[must_use]
+pub fn unavailable() -> Error {
+    Error::unavailable("Gateway dependency unavailable")
 }
-impl From<sqlx::Error> for Error {
-    fn from(_: sqlx::Error) -> Self {
-        Self::unavailable()
-    }
+/// 400 `invalid_argument`: the gateway never echoes what it could not parse.
+#[must_use]
+pub fn invalid() -> Error {
+    Error::invalid("Request is invalid")
 }
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let mut response = (self.0, Json(json!({"status": self.0.as_u16(), "diagnosticCode": self.1, "detail": self.1, "requestId": uuid::Uuid::now_v7(), "violations": []}))).into_response();
-        response.headers_mut().insert(
-            "content-type",
-            HeaderValue::from_static("application/problem+json"),
-        );
-        response
-    }
+/// A gateway-decided answer whose detail is the diagnostic itself.
+#[must_use]
+pub fn error(status: StatusCode, code: &'static str) -> Error {
+    Error::new(status, code, code)
 }
 
 pub fn router(state: Arc<State>) -> Router {

@@ -137,10 +137,17 @@ pub fn check_profile(
     if cpu_millis(&profile.cpu).is_none_or(|cpu| cpu < MIN_CPU_MILLIS)
         || memory_bytes(&profile.memory).is_none_or(|memory| memory < MIN_MEMORY_BYTES)
     {
-        return Err(Error::unprocessable(
+        let mut error = Error::unprocessable(
             "invalid_argument",
             "cpu must be at least 100m and memory at least 256Mi",
-        ));
+        );
+        if cpu_millis(&profile.cpu).is_none_or(|cpu| cpu < MIN_CPU_MILLIS) {
+            error = error.with_field("cpu", "at least 100m");
+        }
+        if memory_bytes(&profile.memory).is_none_or(|memory| memory < MIN_MEMORY_BYTES) {
+            error = error.with_field("memory", "at least 256Mi");
+        }
+        return Err(error);
     }
     // A privileged Pod in a user namespace gets no cgroup namespace (containerd 2.4),
     // so nested `docker run` cannot create cgroups; no project authorization changes that.
@@ -229,7 +236,9 @@ pub fn check_placement(
         return Err(Error::unprocessable(
             "invalid_argument",
             "No ready node in the node group can fit the requested cpu and memory",
-        ));
+        )
+        .with_field("cpu", "no ready node in the node group fits this cpu")
+        .with_field("memory", "no ready node in the node group fits this memory"));
     }
     let egress_direct = egress != EgressMode::None;
     if egress_direct {

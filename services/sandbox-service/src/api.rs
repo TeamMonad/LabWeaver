@@ -278,16 +278,7 @@ impl ApiState {
         Ok(request)
     }
 }
-pub fn key(headers: &HeaderMap) -> Result<&str, Error> {
-    if headers.get_all("Idempotency-Key").iter().count() != 1 {
-        return Err(Error::invalid("Idempotency-Key is required"));
-    }
-    headers
-        .get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
-        .ok_or_else(|| Error::invalid("Invalid Idempotency-Key"))
-}
+pub use persistence::{idempotency_key as key, revision as if_match};
 fn response(value: MutationResponse) -> Result<Response, Error> {
     let status =
         StatusCode::from_u16(value.status).map_err(|_| Error::invalid("Invalid stored status"))?;
@@ -295,12 +286,6 @@ fn response(value: MutationResponse) -> Result<Response, Error> {
         return Ok(status.into_response());
     }
     Ok((status, Json(value.body)).into_response())
-}
-fn if_match(h: &HeaderMap) -> Result<u64, Error> {
-    h.get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
-        .ok_or_else(|| Error::invalid("If-Match revision is required"))
 }
 async fn list_profiles(
     State(s): State<Arc<ApiState>>,

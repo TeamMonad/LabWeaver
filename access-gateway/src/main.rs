@@ -94,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async {
                 http_transport::serve_tls(listener, application, tls)
                     .await
-                    .map_err(|_| access_gateway::Error::unavailable())
+                    .map_err(|_| access_gateway::unavailable())
             },
             async {
                 let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));

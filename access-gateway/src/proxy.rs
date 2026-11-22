@@ -65,7 +65,7 @@ pub async fn upstream_headers(
         &BTreeSet::from(["invoke".into()]),
     )
     .await
-    .map_err(|_| Error::unavailable())?;
+    .map_err(|_| crate::unavailable())?;
     Ok(headers)
 }
 pub async fn forward(
@@ -118,7 +118,7 @@ pub async fn forward(
         .body(reqwest::Body::wrap_stream(body.into_data_stream()))
         .send()
         .await
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     let status = response.status();
     if let Some(identity) = identity.as_ref().filter(|_| status.is_success()) {
         if accepts_policy {
@@ -171,10 +171,13 @@ pub async fn forward_web(
     request: Request<Body>,
 ) -> Result<Response, Error> {
     if reserved_path(request.uri().path()) {
-        return Err(Error(StatusCode::NOT_FOUND, "not_found"));
+        return Err(Error::not_found());
     }
     if !matches!(*request.method(), http::Method::GET | http::Method::HEAD) {
-        return Err(Error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"));
+        return Err(crate::error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+        ));
     }
     let (mut parts, _) = request.into_parts();
     strip_credentials(&mut parts.headers);
@@ -195,7 +198,7 @@ pub async fn forward_web(
         .headers(parts.headers)
         .send()
         .await
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     let status = response.status();
     let mut headers = response.headers().clone();
     strip_hop_headers(&mut headers);

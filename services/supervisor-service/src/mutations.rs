@@ -180,10 +180,10 @@ async fn delete_project(
     }
     let references = store::project_references(tx, id).await?;
     if !references.is_empty() {
-        let mut error =
-            Error::conflict("Project is not empty; delete its referenced objects explicitly");
-        error.references = references;
-        return Err(error);
+        return Err(crate::still_referenced(
+            "Project is not empty; delete its referenced objects explicitly",
+            &references,
+        ));
     }
     sqlx::query("DELETE FROM platform.memberships WHERE project_id=$1")
         .bind(id)

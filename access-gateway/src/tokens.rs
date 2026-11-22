@@ -101,7 +101,7 @@ pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
         .filter(|t| !t.revoked)
         .ok_or_else(Error::unauthenticated)?;
     if found.expired {
-        return Err(Error(StatusCode::UNAUTHORIZED, "token_expired"));
+        return Err(crate::error(StatusCode::UNAUTHORIZED, "token_expired"));
     }
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if let Some(identity) = app.pat.cached(found.id, now) {
@@ -128,7 +128,7 @@ pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
         }
         _ => {
             refused("transient");
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
     };
     let caller = match app
@@ -139,7 +139,7 @@ pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
         Ok(caller) => caller,
         Err(ServiceAuthError::JwksUnavailable) => {
             refused("transient");
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
         Err(_) => {
             refused("rejected");
@@ -189,7 +189,7 @@ fn transaction_cookie(state: &str) -> Result<String, Error> {
 async fn user(app: &App, headers: &HeaderMap, method: &Method) -> Result<Identity, Error> {
     let identity = browser::authenticate(app, headers, method).await?;
     if !app.config.interactive(identity.caller.client_id()) {
-        return Err(Error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Error::forbidden());
     }
     supervisor::require_consent(app, PATH, &identity.caller).await?;
     Ok(identity)
@@ -219,23 +219,27 @@ pub async fn create(
 ) -> Result<Response, Error> {
     let identity = user(&app, &headers, &Method::POST).await?;
     if identity.session.is_none() {
-        return Err(Error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Error::forbidden());
     }
-    let Json(body) = body.map_err(|_| Error::invalid())?;
+    let Json(body) = body.map_err(|_| crate::invalid())?;
     let name = body.name.trim();
     if name.is_empty()
         || name.chars().count() > 120
         || name.chars().any(char::is_control)
         || !(1..=MAX_DAYS).contains(&body.expires_in_days)
     {
-        return Err(Error::invalid());
+        return Err(crate::invalid());
     }
     let (issuer, subject) = (&identity.caller.issuer, &identity.caller.claims.sub);
     if store::active_personal_tokens(&app.pool, issuer, subject).await? >= MAX_ACTIVE {
-        return Err(Error(StatusCode::CONFLICT, "quota_exceeded"));
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "quota_exceeded",
+            "Too many active personal access tokens; revoke one first",
+        ));
     }
     let transaction = PatTransaction {
-        oidc: OidcTransaction::generate().map_err(|_| Error::unavailable())?,
+        oidc: OidcTransaction::generate().map_err(|_| crate::unavailable())?,
         issuer: issuer.clone(),
         subject: subject.clone(),
         name: name.to_owned(),
@@ -245,7 +249,7 @@ pub async fn create(
         .pat
         .provider
         .authorization_url(&transaction.oidc)
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     store::save_transaction(&app.pool, &app.keys, &transaction).await?;
     let mut response = Json(PersonalTokenAuthorization {
         authorization_url: url.into(),
@@ -278,13 +282,13 @@ pub async fn callback(
     let name = transaction_cookie(&query.state)?;
     let target = match complete(&app, &headers, &query, &name).await {
         Ok(id) => format!("account/tokens?created={id}"),
-        Err(error) => format!("account/tokens?error={}", error.1),
+        Err(error) => format!("account/tokens?error={}", error.code),
     };
     let target = app
         .config
         .portal_origin
         .join(&target)
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     let mut response = Redirect::to(target.as_str()).into_response();
     response
         .headers_mut()
@@ -312,7 +316,7 @@ async fn complete(
         return Err(Error::unauthenticated());
     }
     if query.error.is_some() {
-        return Err(Error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Error::forbidden());
     }
     let code = query
         .code
@@ -326,7 +330,7 @@ async fn complete(
             .exchange_code_with_tokens(code.clone(), &transaction.oidc, &app.http),
     )
     .await
-    .map_err(|_| Error::unavailable())?
+    .map_err(|_| crate::unavailable())?
     .map_err(|_| Error::unauthenticated())?;
     let caller = app
         .callers
@@ -368,7 +372,7 @@ pub async fn reveal(
 ) -> Result<Json<PersonalTokenSecret>, Error> {
     let identity = user(&app, &headers, &Method::POST).await?;
     if identity.session.is_none() {
-        return Err(Error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Error::forbidden());
     }
     let token = store::reveal_personal_token(
         &app.pool,
@@ -397,7 +401,7 @@ pub async fn delete(
         &identity.caller.claims.sub,
     )
     .await?
-    .ok_or(Error(StatusCode::NOT_FOUND, "not_found"))?;
+    .ok_or_else(Error::not_found)?;
     app.pat.forget(id);
     if let Some(refresh) = refresh {
         revoke_at_provider(&app, id, &refresh).await?;

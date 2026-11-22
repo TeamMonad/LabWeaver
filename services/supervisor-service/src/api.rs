@@ -125,21 +125,7 @@ async fn authenticate(
     }
     Ok(response)
 }
-pub(crate) fn key(headers: &HeaderMap) -> Result<&str, Error> {
-    headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| Error::invalid("Idempotency-Key is required"))
-}
-pub(crate) fn revision(headers: &HeaderMap) -> Result<u64, Error> {
-    headers
-        .get("if-match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse::<u64>().ok())
-        .filter(|v| *v > 0)
-        .ok_or_else(|| Error::invalid("If-Match must contain the current positive revision"))
-}
+pub(crate) use persistence::{MutationJson, idempotency_key as key, revision};
 pub(crate) fn id(id: Uuid) -> Result<Uuid, Error> {
     if id.get_version_num() == 7 {
         Ok(id)
@@ -155,29 +141,6 @@ pub(crate) fn response(value: persistence::mutation::MutationResponse) -> Result
         .into_response())
 }
 
-// Retain the original JSON for JCS identity, before defaults or optional fields
-// are normalized by the DTO. Deserializing from &Value avoids cloning its tree.
-pub(crate) struct MutationJson<T> {
-    pub typed: T,
-    pub raw: serde_json::Value,
-}
-impl<S, T> axum::extract::FromRequest<S> for MutationJson<T>
-where
-    S: Send + Sync,
-    T: serde::de::DeserializeOwned + Send,
-{
-    type Rejection = Error;
-    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
-        let bytes = axum::body::Bytes::from_request(request, state)
-            .await
-            .map_err(|_| Error::invalid("JSON body is unavailable or exceeds the limit"))?;
-        let raw: serde_json::Value = contracts::parse_strict_json(&bytes)
-            .map_err(|_| Error::invalid("Invalid or duplicate-key JSON body"))?;
-        let typed =
-            T::deserialize(&raw).map_err(|_| Error::invalid("JSON body violates the contract"))?;
-        Ok(Self { typed, raw })
-    }
-}
 pub(crate) struct EmptyMutation;
 impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
     type Rejection = Error;

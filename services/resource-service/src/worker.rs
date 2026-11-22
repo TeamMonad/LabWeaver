@@ -944,7 +944,8 @@ impl Worker {
             if let Some(version) = version {
                 self.artifacts
                     .delete_orphan(&row.try_get::<String, _>("object_key")?, &version)
-                    .await?;
+                    .await
+                    .map_err(crate::object_store)?;
             }
             sqlx::query("UPDATE resource.artifacts SET object_version=NULL WHERE id=$1")
                 .bind(row.try_get::<Uuid, _>("id")?)

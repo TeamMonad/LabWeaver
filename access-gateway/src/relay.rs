@@ -127,11 +127,11 @@ impl Binding {
                 self.identity = current;
             }
             Ok(_) => return Err(CLOSE_UNAUTHENTICATED),
-            Err(error) => return Err(close_code(error.0)),
+            Err(error) => return Err(close_code(error.status)),
         }
         authorize(app, kind, id, &self.identity.caller, &self.context)
             .await
-            .map_err(|error| close_code(error.0))
+            .map_err(|error| close_code(error.status))
     }
     /// Tunnel control frame `{"type":"token","token":"<jwt>"}`: a fresh access token
     /// of the same actor replaces the one used for later reauthorization.
@@ -188,7 +188,7 @@ async fn authorize(
     let target = route
         .base_url
         .join(&format!("internal/v1/{}/{id}/authorize", kind.segment()))
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     let headers = proxy::upstream_headers(app, caller, route, context.clone()).await?;
     let response = match tokio::time::timeout(
         Duration::from_secs(5),
@@ -199,11 +199,11 @@ async fn authorize(
         Ok(Ok(response)) => response,
         Ok(Err(_)) => {
             log_upstream_failure(kind, id, "authorize", "transport", None, None);
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
         Err(_) => {
             log_upstream_failure(kind, id, "authorize", "timeout", None, None);
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
     };
     let status = response.status();
@@ -231,7 +231,7 @@ async fn authorize(
         Some(status),
         body.as_deref(),
     );
-    Err(Error(
+    Err(crate::error(
         status,
         if status == StatusCode::FORBIDDEN {
             "forbidden"
@@ -384,12 +384,12 @@ pub async fn open_upstream(
     let mut target = route
         .base_url
         .join(&format!("internal/v1/{}/{id}/stream", kind.segment()))
-        .map_err(|_| Error::invalid())?;
-    target.set_scheme("wss").map_err(|()| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
+    target.set_scheme("wss").map_err(|()| crate::invalid())?;
     let mut request = target
         .as_str()
         .into_client_request()
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     let upstream = proxy::upstream_headers(app, caller, route, context.clone()).await?;
     request.headers_mut().extend(upstream);
     if let Some(mut ticket) = ticket {
@@ -423,18 +423,20 @@ pub async fn open_upstream(
             );
             Err(match response.status() {
                 StatusCode::UNAUTHORIZED => Error::unauthenticated(),
-                StatusCode::FORBIDDEN => Error(StatusCode::FORBIDDEN, "forbidden"),
-                status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => Error(status, "not_found"),
-                _ => Error::unavailable(),
+                StatusCode::FORBIDDEN => Error::forbidden(),
+                status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => {
+                    crate::error(status, "not_found")
+                }
+                _ => crate::unavailable(),
             })
         }
         Ok(Err(_)) => {
             log_upstream_failure(kind, id, "stream", "transport", None, None);
-            Err(Error::unavailable())
+            Err(crate::unavailable())
         }
         Err(_) => {
             log_upstream_failure(kind, id, "stream", "timeout", None, None);
-            Err(Error::unavailable())
+            Err(crate::unavailable())
         }
     }
 }

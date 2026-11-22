@@ -141,6 +141,7 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "csv_invalid",
     "ssh_key_invalid",
     "token_expired",
+    "method_not_allowed",
 ];
 
 macro_rules! diagnostic_codes {

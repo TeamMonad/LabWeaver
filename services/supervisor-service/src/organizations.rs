@@ -128,8 +128,7 @@ pub(crate) async fn delete(
     let references = sqlx::query("SELECT id,'organization' AS kind FROM platform.organizations WHERE parent_id=$1 UNION ALL SELECT id,'project' FROM platform.projects WHERE organization_id=$1 AND deleted_at IS NULL")
         .bind(id).fetch_all(&mut **tx).await?;
     if !references.is_empty() {
-        let mut error = Error::conflict("Organization still has groups or projects");
-        error.references = references
+        let references = references
             .iter()
             .map(|r| {
                 Ok(ProjectReference {
@@ -138,8 +137,11 @@ pub(crate) async fn delete(
                     kind: r.try_get("kind")?,
                 })
             })
-            .collect::<Result<_, sqlx::Error>>()?;
-        return Err(error);
+            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        return Err(crate::still_referenced(
+            "Organization still has groups or projects",
+            &references,
+        ));
     }
     // Deleted projects keep their history but no longer point at the organization.
     sqlx::query("UPDATE platform.projects SET organization_id=NULL WHERE organization_id=$1")

@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 contracts = { path = "../contracts" }
+persistence = { path = "../persistence" }
 http.workspace = true
 reqwest.workspace = true
 serde.workspace = true

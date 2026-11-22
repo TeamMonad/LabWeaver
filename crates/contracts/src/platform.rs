@@ -94,12 +94,25 @@ pub struct SetProjectMember {
     pub role: ProjectRole,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// An object that still refers to a project or organization; reported to clients as
+/// a `ProblemDetails.violations` entry with `field: "projectReference"` and
+/// `message: "<service> <kind> <objectId>"`.
+#[derive(Clone, Debug)]
 pub struct ProjectReference {
     pub service: String,
     pub object_id: uuid::Uuid,
     pub kind: String,
+}
+impl ProjectReference {
+    pub const FIELD: &'static str = "projectReference";
+    #[must_use]
+    pub fn violation(&self, code: &crate::DiagnosticCode) -> crate::Violation {
+        crate::Violation {
+            field: Self::FIELD.to_owned(),
+            code: code.clone(),
+            message: format!("{} {} {}", self.service, self.kind, self.object_id),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]

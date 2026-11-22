@@ -47,6 +47,26 @@ pub enum Error {
     #[error("Resource base URL must be HTTPS without user credentials, query, or fragment")]
     InvalidBase,
 }
+/// Relays Resource's status and detail; only a registered platform diagnostic passes
+/// through, anything else (or no problem body) is reported as an upstream fault.
+impl From<Error> for persistence::HttpError {
+    fn from(error: Error) -> Self {
+        if let Error::Problem { status, problem } = error {
+            let code = problem
+                .as_ref()
+                .map(|p| p.diagnostic_code.as_str())
+                .filter(|code| contracts::diagnostic::PLATFORM_DIAGNOSTICS.contains(code))
+                .unwrap_or("cluster_unavailable")
+                .to_owned();
+            return Self::new(
+                http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::BAD_GATEWAY),
+                code,
+                problem.map_or_else(|| "Resource rejected request".into(), |p| p.detail),
+            );
+        }
+        Self::unavailable("Resource service unavailable")
+    }
+}
 /// HTTPS-only typed client using the shared OAuth credential cache.
 #[derive(Clone)]
 pub struct ResourceClient {

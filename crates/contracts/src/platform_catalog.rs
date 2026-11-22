@@ -1,8 +1,8 @@
 //! Central catalog of the new Supervisor routes and their Rust DTOs.
 use crate::platform::{
     AcceptedOperation, Consumer, ConsumerSettings, CreateConsumer, CreateProject, Page,
-    PlatformOperation, Project, ProjectMember, ProjectReference, SetBillingProject,
-    SetProjectMember, UpdateProject, UserOperationEvent,
+    PlatformOperation, Project, ProjectMember, SetBillingProject, SetProjectMember, UpdateProject,
+    UserOperationEvent,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
@@ -886,13 +886,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
     register_foundation(document)?;
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
-    document["components"]["schemas"]["ProjectReference"] =
-        serde_json::to_value(schema_for!(ProjectReference))?;
     document["components"]["schemas"]["ProblemDetails"]["properties"]["diagnosticCode"] = json!({"type":"string","description":"Stable platform diagnostic. Unknown values remain errors."});
     document["components"]["schemas"]["ProblemDetails"]["properties"]["violations"]["items"]["properties"]
         ["code"] = json!({"type":"string","description":"Stable platform field diagnostic"});
-    document["components"]["schemas"]["ProblemDetails"]["properties"]["references"] =
-        json!({"type":"array","items":{"$ref":"#/components/schemas/ProjectReference"}});
     for route in PLATFORM_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
