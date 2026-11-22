@@ -480,13 +480,22 @@ pub fn namespace_quota_violations(
 /// Rejects a task whose Pod the project's Namespace `ResourceQuota` would refuse
 /// right now: Kueue does not see that quota, so it would admit the task and the
 /// Job controller would retry the Pod until the task timed out. Before the first
-/// resource creates the Namespace only the project limits apply.
+/// resource creates the Namespace only the project limits apply; the worker's
+/// `RoleBinding` lives in that Namespace, so reading its quota earlier is 403.
 pub async fn check_project_quota(
     worker: &Worker,
     project_id: uuid::Uuid,
     job: &DynamicObject,
 ) -> Result<(), Error> {
     let namespace = crate::network::namespace_name(worker.stage, project_id);
+    let exists = Api::<k8s_openapi::api::core::v1::Namespace>::all(worker.kube.clone())
+        .get_opt(&namespace)
+        .await
+        .map_err(CoreError::from)?
+        .is_some();
+    if !exists {
+        return Ok(());
+    }
     let quotas: Api<k8s_openapi::api::core::v1::ResourceQuota> =
         Api::namespaced(worker.kube.clone(), &namespace);
     let Some(quota) = quotas.get_opt("project").await.map_err(CoreError::from)? else {
