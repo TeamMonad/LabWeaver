@@ -96,7 +96,7 @@ pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
         || spec
             .node_group
             .as_deref()
-            .is_some_and(|g| !profile::valid_label_value(g))
+            .is_some_and(|g| !contracts::names::node_group(g))
         || spec.input_artifacts.len() > 64
         || !spec
             .input_artifacts
@@ -123,7 +123,7 @@ pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
                 && spec
                     .image_name
                     .as_deref()
-                    .is_some_and(profile::valid_dns_label)
+                    .is_some_and(contracts::names::dns_label)
                 && spec
                     .input_artifacts
                     .iter()

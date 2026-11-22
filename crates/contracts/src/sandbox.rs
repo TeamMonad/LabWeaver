@@ -1,5 +1,6 @@
 //! Sandbox scenario contracts shared by REST, MCP and the reference client.
 use crate::UtcTimestamp;
+use crate::names::{dns_label, node_group, profile_name};
 use crate::resource::{ContainerProfile, DockerMode, GpuRequest, GpuShareMode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,34 +37,6 @@ pub struct SandboxProfile {
     pub lifetime_max_seconds: u32,
     pub max_active_per_subject: u32,
     pub enabled: bool,
-}
-fn dns_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-/// Profile names may contain dots (`ubuntu-24.04`); same alphabet bounds as a DNS label.
-fn profile_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && value.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && value.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-}
-/// Same rule as Resource's node-group label value: `[a-z0-9-]`, 1..=32, no edge `-`.
-fn node_group(value: &str) -> bool {
-    (1..=32).contains(&value.len())
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 /// Upper bound of `lifetimeMaxSeconds` (one day).
 const PROFILE_LIFETIME_MAX_SECONDS: u32 = 86_400;

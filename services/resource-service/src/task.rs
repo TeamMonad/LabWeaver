@@ -5,6 +5,7 @@ use crate::container::{CoreError, OwnerService, ResourceRef};
 use crate::images::digest_image;
 use crate::kubevirt::{self, ResourceContext};
 use crate::network;
+use contracts::names;
 use kube::api::ListParams;
 use kube::core::DynamicObject;
 use kube::{Api, Client};
@@ -96,12 +97,12 @@ impl TaskPlan {
             || !["batch", "build", "evaluation"].contains(&spec.queue.as_str())
             || spec.resources.cpu.is_empty()
             || spec.resources.memory.is_empty()
-            || !kubevirt::dns_label(&self.bindings.transfer_secret)
+            || !names::dns_label(&self.bindings.transfer_secret)
             || self
                 .bindings
                 .ca_bundle_config_map
                 .as_deref()
-                .is_some_and(|name| !kubevirt::dns_label(name))
+                .is_some_and(|name| !names::dns_label(name))
             || spec.output_paths.len() > 16
             || self
                 .bindings

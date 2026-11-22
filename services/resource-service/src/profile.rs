@@ -7,6 +7,7 @@ use crate::{
     network::ProjectLimits,
     settings::Platform,
 };
+use contracts::names;
 use contracts::resource::{
     CapabilityState, ContainerProfile, DockerMode, EgressMode, GpuShareMode, ImageCapabilities,
     ImageKind, ImageStatus, VolumeBacking,
@@ -66,38 +67,6 @@ impl NodeFacts {
     }
 }
 
-#[must_use]
-pub fn valid_label_value(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (1..=32).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        && bytes[0] != b'-'
-        && bytes[bytes.len() - 1] != b'-'
-}
-#[must_use]
-pub fn valid_dns_label(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        && bytes[0] != b'-'
-        && bytes[bytes.len() - 1] != b'-'
-}
-/// Profile names follow image names such as `ubuntu-24.04`: lowercase
-/// alphanumerics, `-` and `.`, starting and ending alphanumeric.
-#[must_use]
-pub fn valid_profile_name(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
-}
 /// Kubernetes quantity subset accepted for profiles: integer or milli CPU,
 /// integer memory with a binary suffix.
 #[must_use]
@@ -150,16 +119,16 @@ pub fn check_profile(
     project: Option<(Uuid, &ProjectLimits)>,
     image: Option<&ImageFacts>,
 ) -> Result<(), Error> {
-    if !valid_profile_name(&profile.name)
+    if !names::profile_name(&profile.name)
         || !valid_quantity(&profile.cpu, false)
         || !valid_quantity(&profile.memory, true)
         || !(1..=1024).contains(&profile.disk_gib)
         || !(1..=86_400).contains(&profile.max_timeout_seconds)
-        || !valid_dns_label(&profile.egress_policy)
+        || !names::dns_label(&profile.egress_policy)
         || profile
             .node_group
             .as_deref()
-            .is_some_and(|g| !valid_label_value(g))
+            .is_some_and(|g| !names::node_group(g))
     {
         return Err(Error::invalid(
             "profile name, quantities, disk, timeout, policy or node group is invalid",
@@ -571,10 +540,6 @@ mod tests {
         ] {
             assert_eq!(valid_quantity(value, memory), ok, "{value}");
         }
-        assert!(valid_label_value("gpu-p40"));
-        assert!(!valid_label_value("GPU"));
-        assert!(!valid_label_value("-a"));
-        assert!(!valid_label_value(&"a".repeat(33)));
     }
     #[test]
     fn placement_never_degrades() {

@@ -469,7 +469,7 @@ pub async fn authorize_create(
         || spec
             .node_group
             .as_deref()
-            .is_some_and(|g| !crate::profile::valid_label_value(g))
+            .is_some_and(|g| !contracts::names::node_group(g))
         || spec.gpu.is_some_and(|g| !(1..=8).contains(&g.count))
     {
         return Err(Error::invalid(

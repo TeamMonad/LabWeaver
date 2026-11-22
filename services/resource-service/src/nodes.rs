@@ -6,7 +6,6 @@ use crate::{
     api::{ApiState, MutationJson},
     container::CoreError,
     identity::Actor,
-    profile::valid_label_value,
     settings::Platform,
 };
 use axum::{
@@ -14,6 +13,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+use contracts::names;
 use contracts::resource::{
     AdminNode, AdminNodeList, GpuHolder, NodeGpu, NodeGpuMode, NodeGroup, NodeGroupGpu,
     NodeGroupList, QuantityUsage, RawfileUsage, UpdateNode,
@@ -475,7 +475,7 @@ pub fn check_update(
     }
     let mut labels = BTreeMap::new();
     if let Some(group) = &body.node_group {
-        if !valid_label_value(group) {
+        if !names::node_group(group) {
             return Err(Error::invalid(
                 "nodeGroup must be 1-32 lowercase alphanumerics or '-', not starting or ending with '-'",
             ));

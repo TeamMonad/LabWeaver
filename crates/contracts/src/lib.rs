@@ -12,6 +12,7 @@ pub mod diagnostic;
 pub mod experiment;
 pub mod experiment_catalog;
 pub mod foundation;
+pub mod names;
 pub mod platform;
 pub mod platform_catalog;
 pub mod resource;
