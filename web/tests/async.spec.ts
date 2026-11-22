@@ -3,9 +3,9 @@ import { diagnosticFromError, makeDiagnostic } from '@/types/async'
 
 describe('diagnostic messages', () => {
   it('keeps the server detail for codes without a local explanation', () => {
-    expect(makeDiagnostic('quota_exceeded', '同一用户的活跃沙箱已达上限。', false)).toEqual({
-      code: 'quota_exceeded',
-      message: '同一用户的活跃沙箱已达上限。',
+    expect(makeDiagnostic('egress_unavailable', '所选分组没有直连出网的节点。', false)).toEqual({
+      code: 'egress_unavailable',
+      message: '所选分组没有直连出网的节点。',
       retryable: false,
     })
   })

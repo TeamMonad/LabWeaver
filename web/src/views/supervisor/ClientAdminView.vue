@@ -24,9 +24,9 @@
             <span class="field-label">默认集群</span>
             <AppSelect v-model="form.defaultClusterId" aria-label="默认集群" data-testid="client-cluster">
               <option value="" disabled>{{ clusters?.length === 0 ? '平台还没有登记集群' : '选择集群' }}</option>
-              <option v-for="cluster in clusters ?? []" :key="cluster.id" :value="cluster.id" :data-testid="`client-cluster-${cluster.id}`">{{ cluster.name }}（{{ CLUSTER_STATUS_LABEL[cluster.status] }} · {{ shortId(cluster.id) }}）</option>
+              <option v-for="cluster in clusters ?? []" :key="cluster.id" :value="cluster.id">{{ cluster.name }}（{{ CLUSTER_STATUS_LABEL[cluster.status] }} · {{ shortId(cluster.id) }}）</option>
               <option v-if="clusters === null && form.defaultClusterId" :value="form.defaultClusterId">{{ shortId(form.defaultClusterId) }}</option>
-              <option v-if="unregisteredCluster" :value="form.defaultClusterId" disabled data-testid="client-cluster-unregistered">{{ shortId(form.defaultClusterId) }}（未登记）</option>
+              <option v-if="unregisteredCluster" :value="form.defaultClusterId" disabled>{{ shortId(form.defaultClusterId) }}（未登记）</option>
             </AppSelect>
             <span v-if="clusters?.length === 0" class="hint" data-testid="client-clusters-empty">平台还没有登记集群，暂时不能创建接入；请先在部署中登记集群。</span>
             <span v-if="unregisteredCluster" class="hint">该接入原有的默认集群已不在平台登记列表中，请改选一个已登记的集群。</span>

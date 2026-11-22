@@ -102,12 +102,12 @@ describe('ClientAdminView settings', () => {
     expect(profileLabels).toEqual(['ubuntu-24.04', 'python-data（已删除）'])
     // The stored cluster is not registered: it stays visible, cannot be chosen, and the registered one shows its status.
     const clusterSelect = wrapper.get<HTMLSelectElement>('[data-testid="client-cluster"]')
-    expect(wrapper.get(`[data-testid="client-cluster-${CLUSTER}"]`).text()).toContain('就绪')
-    expect((wrapper.get('[data-testid="client-cluster-unregistered"]').element as HTMLOptionElement).disabled).toBe(true)
+    expect(clusterSelect.get(`option[value="${CLUSTER}"]`).text()).toContain('就绪')
+    expect((clusterSelect.get('option[value="c1"]').element as HTMLOptionElement).disabled).toBe(true)
 
     await clusterSelect.setValue(CLUSTER)
     await flushPromises()
-    expect(wrapper.find('[data-testid="client-cluster-unregistered"]').exists()).toBe(false)
+    expect(clusterSelect.find('option[value="c1"]').exists()).toBe(false)
     await wrapper.get('[data-testid="client-submit"]').trigger('click')
     await flushPromises()
 
@@ -125,7 +125,7 @@ describe('ClientAdminView settings', () => {
     await flushPromises()
     await wrapper.findAll('button').find((button) => button.text() === '修改')?.trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="client-cluster-unregistered"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="client-cluster"]').get('option[value="c1"]').element as HTMLOptionElement).disabled).toBe(false)
     expect(wrapper.text()).not.toContain('未登记')
     const failure = wrapper.get('[data-testid="client-options-failure"]')
     expect(failure.get('.diagnostic-code').text()).toBe('cluster_unavailable')

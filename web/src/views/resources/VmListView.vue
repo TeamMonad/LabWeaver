@@ -16,7 +16,7 @@
           <span class="field-label">镜像（VM 磁盘）</span>
           <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" data-testid="vm-image">
             <option value="" disabled>选择镜像</option>
-            <option v-for="image in images" :key="image.imageId" :value="image.imageId" :disabled="lxcVmDisk(image)" :data-testid="`vm-image-${image.imageId}`">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}{{ lxcVmDisk(image) ? `（不可用：${LXC_VM_DISK_REASON}）` : '' }}</option>
+            <option v-for="image in images" :key="image.imageId" :value="image.imageId" :disabled="lxcVmDisk(image)">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}{{ lxcVmDisk(image) ? `（不可用：${LXC_VM_DISK_REASON}）` : '' }}</option>
           </AppSelect>
           <span v-if="images.length === 0 && !optionsDiagnostic" class="hint">还没有可用的 VM 磁盘镜像，请联系平台管理员导入。</span>
           <span v-else-if="images.some(lxcVmDisk)" class="hint" data-testid="vm-image-lxc-hint">标注“不可用”的镜像来自 lxc-images：{{ LXC_VM_DISK_REASON }}。</span>
