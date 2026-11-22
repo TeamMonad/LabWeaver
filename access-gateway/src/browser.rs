@@ -24,7 +24,7 @@ pub fn cookie(name: &str, value: &str, ttl: u32) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(&format!(
         "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={ttl}"
     ))
-    .map_err(|_| Error::invalid())
+    .map_err(|_| crate::invalid())
 }
 pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> {
     let mut found = None;
@@ -57,20 +57,20 @@ pub fn require_origin(app: &App, headers: &HeaderMap) -> Result<(), Error> {
                     .as_str(),
             )
     {
-        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+        return Err(crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
     }
     Ok(())
 }
 pub fn require_csrf(app: &App, headers: &HeaderMap, session: &Session) -> Result<(), Error> {
     require_origin(app, headers)?;
     if headers.get_all("x-csrf-token").iter().count() != 1 {
-        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+        return Err(crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
     }
     auth::verify_csrf_token(
         &CsrfToken::from_secret(session.secrets.csrf.clone()),
         headers.get("x-csrf-token").and_then(|v| v.to_str().ok()),
     )
-    .map_err(|_| Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"))
+    .map_err(|_| crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"))
 }
 pub struct Identity {
     pub caller: VerifiedCaller,
@@ -167,7 +167,7 @@ pub async fn authenticate(
                 );
                 if failure == RefreshFailure::Transient {
                     store::release_refresh(&app.pool, session_id).await?;
-                    Err(Error::unavailable())
+                    Err(crate::unavailable())
                 } else {
                     store::revoke(&app.pool, session_id).await?;
                     Err(Error::unauthenticated())
@@ -175,7 +175,7 @@ pub async fn authenticate(
             }
         };
     }
-    Err(Error::unavailable())
+    Err(crate::unavailable())
 }
 
 /// Why a browser session could not be refreshed. Only a definitive provider verdict
@@ -250,15 +250,15 @@ fn return_url(app: &App, path: Option<&str>) -> Result<url::Url, Error> {
         || path.contains('\\')
         || path.chars().any(char::is_control)
     {
-        return Err(Error::invalid());
+        return Err(crate::invalid());
     }
     let url = app
         .config
         .portal_origin
         .join(path)
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     if url.origin() != app.config.portal_origin.origin() {
-        return Err(Error::invalid());
+        return Err(crate::invalid());
     }
     Ok(url)
 }
@@ -277,12 +277,12 @@ pub async fn login(
     Checked(Query(query)): Checked<Query<LoginQuery>>,
 ) -> Result<Response, Error> {
     return_url(&app, query.return_to.as_deref())?;
-    let mut transaction = OidcTransaction::generate().map_err(|_| Error::unavailable())?;
+    let mut transaction = OidcTransaction::generate().map_err(|_| crate::unavailable())?;
     transaction.return_to = query.return_to;
     let url = app
         .provider
         .authorization_url(&transaction)
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     store::save_transaction(&app.pool, &app.keys, &transaction).await?;
     let mut response = Redirect::temporary(url.as_str()).into_response();
     response.headers_mut().append(
@@ -341,7 +341,7 @@ async fn complete_login(
             .exchange_code_with_tokens(code.clone(), &transaction, &app.http),
     )
     .await
-    .map_err(|_| Error::unavailable())?
+    .map_err(|_| crate::unavailable())?
     .map_err(|_| Error::unauthenticated())?;
     let caller = app
         .callers
@@ -388,7 +388,7 @@ async fn complete_login(
 fn timestamp(value: time::OffsetDateTime) -> Result<String, Error> {
     value
         .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|_| Error::unavailable())
+        .map_err(|_| crate::unavailable())
 }
 pub async fn session(
     State(app): State<Arc<App>>,
@@ -431,7 +431,7 @@ pub async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<R
             &session.secrets.logout_hint,
             app.config.portal_origin.as_str(),
         )
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     store::revoke(&app.pool, session.id).await?;
     let mut response = Json(json!({"logoutUrl":url.as_str()})).into_response();
     response
@@ -467,7 +467,7 @@ pub async fn isolate_host(
                     .port_or_known_default()
                     .unwrap_or(443)
     }) {
-        return Error(StatusCode::NOT_FOUND, "not_found").into_response();
+        return Error::not_found().into_response();
     }
     let mut response = next.run(request).await;
     response

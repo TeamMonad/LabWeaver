@@ -457,9 +457,9 @@ fn control(value: &Value) -> Frame {
 #[tokio::test]
 async fn console_connect_requires_portal_origin_and_one_use_cookie_and_relays_bytes_unchanged()
 -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         let id = Uuid::now_v7();
         let cookie = h.console_cookie(id, &user).await?;
         let path = format!("/connect/consoles/{id}");
@@ -496,9 +496,9 @@ async fn console_connect_requires_portal_origin_and_one_use_cookie_and_relays_by
 
 #[tokio::test]
 async fn console_reauthorization_denial_closes_4403_and_upstream_end_stays_4404() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         // handoff, connect, then the bridge's first periodic check.
         h.resource.with(|b| b.authorize.extend([204, 204, 403]));
         let mut denied = h.console(Uuid::now_v7(), &user).await?;
@@ -545,9 +545,9 @@ async fn terminal_stream_refusal_is_503_and_logged_with_resource_problem() -> Te
             .with_writer(logs.clone())
             .finish(),
     );
-    let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+    let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
     let caller = user.clone();
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
         let id = Uuid::now_v7();
         h.resource.with(|b| {
@@ -603,9 +603,9 @@ async fn terminal_stream_refusal_is_503_and_logged_with_resource_problem() -> Te
 #[tokio::test]
 async fn tunnel_requires_bearer_and_ticket_refuses_cookies_and_relays_bytes_unchanged() -> TestResult
 {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         let (portal_session, _) = session(&h.app, user.clone()).await?;
         let cookie = format!("{}={portal_session}", browser::SESSION_COOKIE);
         let bearer = format!("Bearer {user}");
@@ -662,9 +662,9 @@ async fn tunnel_requires_bearer_and_ticket_refuses_cookies_and_relays_bytes_unch
 
 #[tokio::test]
 async fn tunnel_reauthorization_denial_closes_4403() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         h.resource.with(|b| b.authorize.push_back(403));
         let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
         assert_eq!(closed(&mut socket).await?, 4403);
@@ -676,10 +676,10 @@ async fn tunnel_reauthorization_denial_closes_4403() -> TestResult {
 #[tokio::test]
 async fn tunnel_control_frames_reject_other_subjects_4401_and_unknown_messages_1008() -> TestResult
 {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
-        let other = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let other = secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
         for (message, code) in [
             (json!({"type": "token", "token": other}), 4401),
             (json!({"type": "token", "token": "not-a-jwt"}), 4401),
@@ -698,9 +698,9 @@ async fn tunnel_control_frames_reject_other_subjects_4401_and_unknown_messages_1
 
 #[tokio::test]
 async fn tunnel_upstream_normal_close_is_passed_through_as_1000() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let user = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         h.resource.with(|b| b.close_after_first = true);
         let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
         socket
@@ -714,12 +714,7 @@ async fn tunnel_upstream_normal_close_is_passed_through_as_1000() -> TestResult 
 
 /// Real password grant for the same verification user as `USER_A`, as the runner does.
 async fn mint_user_a(app: &State) -> TestResult<String> {
-    let auth: Value = serde_json::from_slice(&std::fs::read(std::env::var(
-        "LABWEAVER_VERIFICATION_AUTH_FILE",
-    )?)?)?;
-    if auth["issuer"].as_str() != Some(app.config.issuer.as_str()) {
-        return Err("verification realm mismatch".into());
-    }
+    let auth = test_support::verification_auth(&app.config.issuer)?;
     let discovery: Value = app
         .http
         .get(format!(
@@ -735,40 +730,15 @@ async fn mint_user_a(app: &State) -> TestResult<String> {
         .as_str()
         .filter(|e| e.starts_with(&format!("{}/", app.config.issuer)))
         .ok_or("token endpoint escaped its realm")?;
-    let field = |value: &Value| {
-        value
-            .as_str()
-            .map(str::to_owned)
-            .ok_or("verification auth field missing")
-    };
-    let form = [
-        ("grant_type", "password".to_owned()),
-        ("client_id", field(&auth["passwordClient"]["clientId"])?),
-        (
-            "client_secret",
-            field(&auth["passwordClient"]["clientSecret"])?,
-        ),
-        ("username", field(&auth["users"][0]["username"])?),
-        ("password", field(&auth["users"][0]["password"])?),
-    ];
-    let tokens: Value = app
-        .http
-        .post(endpoint)
-        .form(&form)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(field(&tokens["access_token"])?)
+    test_support::password_grant(&app.http, endpoint, &auth, &auth["users"][0]).await
 }
 
 /// Runs for the remaining lifetime of the `USER_A` token plus one reauthorization period.
 #[tokio::test]
 async fn tunnel_token_frame_keeps_the_relay_past_the_original_token_expiry() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
-        let original = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let original = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         let caller = h
             .app
             .callers
@@ -820,7 +790,7 @@ async fn tunnel_token_frame_keeps_the_relay_past_the_original_token_expiry() -> 
 /// background, with the verified actor, the TCP client address and Resource's target.
 #[tokio::test]
 async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = harness(pool).await?;
         let user = mint_user_a(&h.app).await?;
         let subject = h.subject(&user).await?;

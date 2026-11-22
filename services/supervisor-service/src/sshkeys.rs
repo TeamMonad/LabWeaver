@@ -100,7 +100,7 @@ mod tests {
         ] {
             assert_eq!(
                 admit(bad).err().map(|e| e.code),
-                Some("ssh_key_invalid"),
+                Some("ssh_key_invalid".to_owned()),
                 "{bad}"
             );
         }

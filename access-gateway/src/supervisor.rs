@@ -46,7 +46,7 @@ async fn service_headers(app: &App) -> Result<(&crate::config::Route, HeaderMap)
     app.tokens
         .bearer_auth_for(&mut headers, &route.audience, &invoke())
         .await
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     Ok((route, headers))
 }
 
@@ -111,7 +111,7 @@ pub async fn require_consent(app: &App, path: &str, caller: &VerifiedCaller) -> 
     if accepted {
         Ok(())
     } else {
-        Err(Error(StatusCode::FORBIDDEN, "consent_required"))
+        Err(crate::error(StatusCode::FORBIDDEN, "consent_required"))
     }
 }
 async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
@@ -123,7 +123,7 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, E
     let mut target = route
         .base_url
         .join("internal/v1/consent")
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     target
         .query_pairs_mut()
         .append_pair("issuer", issuer)
@@ -146,7 +146,7 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, E
                 _ => ("timeout", None),
             };
             tracing::warn!(event = "gateway.consent.check_failed", class, status);
-            Err(Error::unavailable())
+            Err(crate::unavailable())
         }
     }
 }
@@ -188,7 +188,7 @@ impl ConnectionEvent {
             .replace_nanosecond(now.nanosecond() / 1_000_000 * 1_000_000)
             .ok()
             .and_then(|at| contracts::UtcTimestamp::from_utc(at).ok())
-            .ok_or_else(Error::unavailable)?;
+            .ok_or_else(crate::unavailable)?;
         Ok(Self {
             event_id: Uuid::now_v7(),
             at,

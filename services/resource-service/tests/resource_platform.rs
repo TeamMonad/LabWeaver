@@ -1,7 +1,5 @@
 //! Real `PostgreSQL` persistence and Kubernetes/runtime consumer tests.
 //! Each case receives a private migrated database; OIDC and Kubernetes are real.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
 use contracts::{
     platform::CreateProject,
@@ -15,37 +13,11 @@ use persistence::mutation::MutationScope;
 use resource_service::{identity::Actor, store::Store};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use support::TestResult;
+use test_support::{TestResult, postgres, protected};
 use uuid::Uuid;
 
 async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
-    let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-    let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-    let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
-        .split(',')
-        .map(str::to_owned)
-        .collect();
-    let verifier = CallerTokenVerifier::discover(
-        &ServiceAuthConfig::new(
-            &issuer,
-            "labweaver-api".into(),
-            clients,
-            BTreeSet::new(),
-            BTreeSet::from(["RS256".into()]),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?,
-        http,
-    )
-    .await?;
-    let mut headers = HeaderMap::new();
-    let token = std::fs::read_to_string(std::env::var("LABWEAVER_TEST_USER_A_TOKEN_FILE")?)?;
-    let mut credential = HeaderValue::from_str(&format!("Bearer {}", token.trim()))?;
-    credential.set_sensitive(true);
-    headers.insert(AUTHORIZATION, credential);
-    let caller = verifier.authenticate(&headers).await?;
+    let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
     let actor = Actor {
         issuer: caller.issuer.clone(),
         subject: caller.claims.sub.clone(),
@@ -93,7 +65,7 @@ async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
         .ok_or("Project ID missing")?
         .parse()?;
     let cluster = Uuid::now_v7();
-    let locator = std::env::var("LABWEAVER_TEST_KUBECONFIG")?;
+    let locator = test_support::var("LABWEAVER_TEST_KUBECONFIG")?;
     let kubeconfig = kube::config::Kubeconfig::read_from(&locator)?;
     let config = kube::Config::from_custom_kubeconfig(
         kubeconfig,
@@ -108,7 +80,7 @@ async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
     let namespaces: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(client);
     let namespace = namespaces.get("kube-system").await?;
     let uid = namespace.metadata.uid.ok_or("kube-system UID absent")?;
-    sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6)").bind(cluster).bind(uid).bind(api_server).bind(locator).bind(std::env::var("LABWEAVER_TEST_CA_FILE")?).bind(std::env::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?).execute(&pool).await?;
+    sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6)").bind(cluster).bind(uid).bind(api_server).bind(locator).bind(test_support::var("LABWEAVER_TEST_CA_FILE")?).bind(test_support::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?).execute(&pool).await?;
     Ok((Store { pool }, actor, project, cluster))
 }
 async fn create(
@@ -139,7 +111,7 @@ async fn create(
 }
 #[tokio::test]
 async fn scoped_idempotency_concurrent_create_replays_original_operation() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (store, actor, project, cluster) = fixture(pool).await?;
         let futures = (0..10).map(|_| {
             create(
@@ -180,7 +152,7 @@ async fn scoped_idempotency_concurrent_create_replays_original_operation() -> Te
 }
 #[tokio::test]
 async fn queued_cancel_is_durable_without_runtime_dispatch() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let(store,actor,project,cluster)=fixture(pool).await?;let created=create(&store,&actor,project,cluster,"create",json!({"env":{},"ports":[]})).await?;
         let resource=store.operation(created.operation_id).await?.resource_id;let execution_id=Uuid::now_v7();
         let body=json!({"executionId":execution_id,"argv":["/bin/bash","-lc","echo should-not-run"],"shell":null,"cwd":"/workspace","timeoutSeconds":120});
@@ -193,7 +165,7 @@ async fn queued_cancel_is_durable_without_runtime_dispatch() -> TestResult {
 }
 #[tokio::test]
 async fn delete_acceptance_fences_unfinished_create_and_keeps_original_receipt() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (store, actor, project, cluster) = fixture(pool).await?;
         let created = create(
             &store,
@@ -267,7 +239,7 @@ impl RuntimeFixture {
         use std::sync::Arc;
         let (store, _, project, cluster) = fixture(pool.clone()).await?;
         let mut config: resource_service::settings::Config = serde_yaml::from_slice(
-            &std::fs::read(std::env::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)?,
+            &std::fs::read(test_support::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)?,
         )?;
         config.cluster_id = cluster;
         let SupervisorFixture {
@@ -354,12 +326,8 @@ impl RuntimeFixture {
             app,
             project,
             image,
-            user_a: protected(std::path::Path::new(&std::env::var(
-                "LABWEAVER_TEST_USER_A_TOKEN_FILE",
-            )?))?,
-            user_b: protected(std::path::Path::new(&std::env::var(
-                "LABWEAVER_TEST_USER_B_TOKEN_FILE",
-            )?))?,
+            user_a: test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?,
+            user_b: test_support::secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?,
             worker,
             supervisor,
             _tls: tls,
@@ -656,20 +624,10 @@ fn outcome(
         }
     }
 }
-fn protected(path: &std::path::Path) -> TestResult<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path)?;
-    if metadata.permissions().mode() & 0o077 != 0 {
-        return Err("Verification secrets must be protected".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .into())
-}
 
 #[tokio::test]
 async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         use futures_util::FutureExt;
         let f=Box::pin(RuntimeFixture::new(pool)).await?;
         let run=std::panic::AssertUnwindSafe(async{
@@ -803,11 +761,11 @@ async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult
 
 #[tokio::test]
 async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         use futures_util::FutureExt;
         let f=Box::pin(RuntimeFixture::new(pool)).await?;
         let run=std::panic::AssertUnwindSafe(async{
-        let service=protected(std::path::Path::new(&std::env::var("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?))?;
+        let service=test_support::secret("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?;
         let owner=Uuid::now_v7();let expiry=resource_service::timestamp(time::OffsetDateTime::now_utc()+time::Duration::hours(1))?;
         let body=json!({"projectId":f.project,"clusterId":f.state.worker.cluster_id,"owner":{"projectId":f.project,"ownerService":"sandbox","ownerId":owner},"kind":"container","spec":f.spec(json!({"maxExpiresAt":expiry}))});
         let(status,_,accepted)=f.call(&service,"POST","/api/v1/resources",Some("scene-create"),&[("Content-Type","application/json".into()),("X-Labweaver-Caller-Token",f.user_a.clone())],axum::body::Body::from(serde_json::to_vec(&body)?)).await?;assert_eq!(status,StatusCode::ACCEPTED,"{}",String::from_utf8_lossy(&accepted));let accepted:Value=serde_json::from_slice(&accepted)?;
@@ -829,7 +787,7 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
 /// `/internal/v1/terminals/{id}/stream` WebSocket exactly as the access gateway does.
 #[tokio::test]
 async fn real_container_terminal_stream_runs_shell_input() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         use futures_util::FutureExt;
         let f = Box::pin(RuntimeFixture::new(pool)).await?;
         let run = std::panic::AssertUnwindSafe(async {
@@ -872,9 +830,7 @@ async fn terminal_stream_round_trip(f: &RuntimeFixture, id: Uuid) -> TestResult 
         axum::serve(listener, app).await
     }));
     // The gateway forwards the verified caller token under a registered service client.
-    let service = protected(std::path::Path::new(&std::env::var(
-        "LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE",
-    )?))?;
+    let service = test_support::secret("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?;
     let mut request = format!("ws://{address}/internal/v1/terminals/{terminal_id}/stream")
         .into_client_request()?;
     let mut credential = HeaderValue::from_str(&format!("Bearer {service}"))?;
@@ -932,7 +888,7 @@ async fn terminal_stream_round_trip(f: &RuntimeFixture, id: Uuid) -> TestResult 
 
 #[tokio::test]
 async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         use futures_util::FutureExt;
         let f=Box::pin(RuntimeFixture::new(pool)).await?;
         let run=std::panic::AssertUnwindSafe(async{
@@ -960,7 +916,7 @@ async fn runtime_tree_cancel_and_pod_generation_interrupt() -> TestResult {
 /// the worker reclaims it after the Supervisor soft-deletes the project.
 #[tokio::test]
 async fn deleted_project_namespace_is_reclaimed() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         use futures_util::FutureExt;
         let f = Box::pin(RuntimeFixture::new(pool)).await?;
         let result = std::panic::AssertUnwindSafe(project_namespace_reclaimed(&f))
@@ -1039,7 +995,7 @@ async fn project_namespace_reclaimed(f: &RuntimeFixture) -> TestResult {
 /// container receives exactly one ordinary stop operation and stops.
 #[tokio::test]
 async fn offboarding_stops_solely_owned_resources_once() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         use futures_util::FutureExt;
         let f = Box::pin(RuntimeFixture::new(pool)).await?;
         let result = std::panic::AssertUnwindSafe(offboarded(&f))
@@ -1067,9 +1023,7 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
     f.ready(id).await?;
     let (issuer, subject) = verified_subject(f, &f.user_a).await?;
     let body = json!({"issuer":issuer,"subject":subject});
-    let service = protected(std::path::Path::new(&std::env::var(
-        "LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE",
-    )?))?;
+    let service = test_support::secret("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?;
     // A verified service other than the Supervisor, and an end user, are refused.
     let path = "/internal/v1/subjects/offboard";
     let (status, denied) = f.json(&service, "POST", path, None, body.clone()).await?;
@@ -1126,7 +1080,7 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
 /// view and stop a project's resources but never create, change or delete them.
 #[tokio::test]
 async fn organization_admin_views_and_stops_but_never_mutates() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         use futures_util::FutureExt;
         let f = Box::pin(RuntimeFixture::new(pool)).await?;
         let result = std::panic::AssertUnwindSafe(organization_admin_access(&f))
@@ -1157,9 +1111,7 @@ async fn supervisor_post(
     Ok(serde_json::from_str(&text)?)
 }
 async fn organization_admin_access(f: &RuntimeFixture) -> TestResult {
-    let admin = protected(std::path::Path::new(&std::env::var(
-        "LABWEAVER_TEST_ADMIN_TOKEN_FILE",
-    )?))?;
+    let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
     let (issuer, user_b) = verified_subject(f, &f.user_b).await?;
     let organization = supervisor_post(
         f,
@@ -1514,25 +1466,16 @@ async fn fixture_directory(
     http: &reqwest::Client,
     issuer: &str,
 ) -> TestResult<supervisor_service::directory::Directory> {
-    let tokens = auth::ServiceTokenClient::discover(
-        auth::ServiceTokenClientConfig::new(
-            issuer,
-            std::env::var("LABWEAVER_TEST_DIRECTORY_CLIENT_ID")?,
-            protected(std::path::Path::new(&std::env::var(
-                "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
-            )?))?,
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
-        http.clone(),
-    )
-    .await?;
     Ok(supervisor_service::directory::Directory {
         http: http.clone(),
-        tokens,
-        admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+        tokens: test_support::realm_management_tokens(
+            http,
+            issuer,
+            "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
+            "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
+        )
+        .await?,
+        admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
         issuer: issuer.into(),
     })
 }

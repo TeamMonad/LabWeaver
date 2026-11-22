@@ -1,7 +1,7 @@
 //! Runtime-backed files, output, artifacts, terminals and metrics.
 use crate::{
     Error,
-    api::{ApiState, MutationJson, authorized, key, response},
+    api::{self, ApiState, MutationJson, authorized, key, response},
     identity::{Access, Actor},
     now,
     store::{Accepted, finish},
@@ -237,10 +237,7 @@ pub async fn write_file(
     file.sync_all().await?;
     drop(file);
     let sha256 = format!("{:x}", hash.finalize());
-    let if_match = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_matches('"').to_owned());
+    let if_match = api::if_match(&h);
     let identity = json!({"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size});
     s.identity.continuation_request(
         &a,
@@ -263,7 +260,8 @@ pub async fn write_file(
             .await
             .inspect_err(|error| {
                 tracing::warn!(event = "resource.file.stage_failed", error = ?error);
-            })?;
+            })
+            .map_err(crate::object_store)?;
         Some((key, staged.object_version))
     };
     drop(temp);
@@ -273,7 +271,7 @@ pub async fn write_file(
         Ok(a) => a,
         Err(error) => {
             if let Some((key, _)) = &stage {
-                s.worker.artifacts.delete_all_versions(key).await?;
+                discard_staged(&s, key).await?;
             }
             return Err(error);
         }
@@ -287,9 +285,17 @@ pub async fn write_file(
     if let Some((key, _)) = &stage
         && operation["stageKey"].as_str() != Some(key.as_str())
     {
-        s.worker.artifacts.delete_all_versions(key).await?;
+        discard_staged(&s, key).await?;
     }
     bounded_response(&s, accepted).await
+}
+/// Drops one staged upload copy that no accepted operation will consume.
+async fn discard_staged(s: &ApiState, key: &str) -> Result<(), Error> {
+    s.worker
+        .artifacts
+        .delete_all_versions(key)
+        .await
+        .map_err(crate::object_store)
 }
 /// `<prefix>/staging/<uuid>`: one private object per accepted upload.
 fn staging_key(prefix: &str) -> String {
@@ -555,7 +561,8 @@ async fn freeze_and_upload(
                 .await
                 .inspect_err(|error| {
                     tracing::warn!(event = "resource.artifact.stage_failed", error = ?error);
-                })?;
+                })
+                .map_err(crate::object_store)?;
             Ok::<_, Error>((artifact, key))
         }
         .await;
@@ -574,7 +581,11 @@ async fn freeze_and_upload(
 }
 async fn discard_objects(s: &ApiState, keys: Vec<String>) -> Result<(), Error> {
     for key in keys {
-        s.worker.artifacts.delete_all_versions(&key).await?;
+        s.worker
+            .artifacts
+            .delete_all_versions(&key)
+            .await
+            .map_err(crate::object_store)?;
     }
     Ok(())
 }
@@ -658,7 +669,8 @@ pub async fn download(
         .worker
         .artifacts
         .presign_browser_download(&key, &version, artifact.size, &artifact.media_type, now()?)
-        .await?;
+        .await
+        .map_err(crate::object_store)?;
     Ok((StatusCode::FOUND, [(http::header::LOCATION, signed.url)]).into_response())
 }
 const ARTIFACT_ROUTE: &str = "/api/v1/artifacts/{artifactId}";
@@ -804,7 +816,11 @@ fn deleted_response(status: u16) -> Result<Response, Error> {
 /// Removes every version of a deleted artifact's object (absent is success), then
 /// clears `object_version` so the worker sweep stops retrying it.
 pub async fn remove_deleted_object(worker: &Worker, id: Uuid, key: &str) -> Result<(), Error> {
-    worker.artifacts.delete_all_versions(key).await?;
+    worker
+        .artifacts
+        .delete_all_versions(key)
+        .await
+        .map_err(crate::object_store)?;
     sqlx::query(
         "UPDATE resource.artifacts SET object_version=NULL WHERE id=$1 AND state='deleted'",
     )
@@ -1285,7 +1301,11 @@ pub async fn advance(
     if action == "fileWrite"
         && let Some(key) = request["stageKey"].as_str()
     {
-        worker.artifacts.delete_all_versions(key).await?;
+        worker
+            .artifacts
+            .delete_all_versions(key)
+            .await
+            .map_err(crate::object_store)?;
     }
     Ok(())
 }
@@ -1328,7 +1348,11 @@ pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
                 .collect()
         };
         for key in keys {
-            worker.artifacts.delete_all_versions(key).await?;
+            worker
+                .artifacts
+                .delete_all_versions(key)
+                .await
+                .map_err(crate::object_store)?;
         }
         let mut tx = worker.store.pool.begin().await?;
         sqlx::query("DELETE FROM resource.artifacts WHERE operation_id=$1 AND state='staging'")
@@ -1446,10 +1470,8 @@ async fn staged_upload(
         media_type: "application/octet-stream".into(),
     };
     if size == 0 {
-        return Ok(artifact_store::VerifiedObjectFile::from_bytes(
-            reference("empty".into()),
-            &[],
-        )?);
+        return artifact_store::VerifiedObjectFile::from_bytes(reference("empty".into()), &[])
+            .map_err(crate::object_store);
     }
     let (Some(key), Some(version)) = (
         request["stageKey"].as_str(),
@@ -1468,7 +1490,8 @@ async fn staged_upload(
         .await
         .inspect_err(|error| {
             tracing::warn!(event = "resource.file.staged_read_failed", error = ?error);
-        })?;
+        })
+        .map_err(crate::object_store)?;
     if staged.sha256() != digest {
         return Err(Error::conflict(
             "Staged upload differs from the accepted digest",
@@ -1501,7 +1524,7 @@ async fn upload_artifact_batch(
             }
             Err(error) => {
                 tracing::warn!(event = "resource.artifact.frozen_object_missing", error = ?error);
-                return Err(error.into());
+                return Err(crate::object_store(error));
             }
         };
         let reference = contracts::ArtifactRef {
@@ -1511,7 +1534,11 @@ async fn upload_artifact_batch(
             size_bytes: artifact.size,
             media_type: artifact.media_type.clone(),
         };
-        let verified = worker.artifacts.read_verified_file(key, &reference).await?;
+        let verified = worker
+            .artifacts
+            .read_verified_file(key, &reference)
+            .await
+            .map_err(crate::object_store)?;
         if verified.sha256() != artifact.sha256 {
             return Err(Error::conflict(
                 "S3 artifact hash differs from frozen source",

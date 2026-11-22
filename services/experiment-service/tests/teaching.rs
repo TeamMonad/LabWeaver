@@ -1,6 +1,4 @@
 //! Real `PostgreSQL` selection/isolation behavior; no testcontainers or fake JWTs.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use contracts::{
     experiment::{EvaluationResult, PiModelSettings, PublishRelease},
     platform::ListQuery,
@@ -11,8 +9,8 @@ use experiment_service::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
-use support::TestResult;
+use std::collections::BTreeMap;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 #[test]
@@ -63,34 +61,7 @@ fn submission_deadline_is_exclusive_and_late_is_explicit() -> TestResult {
     Ok(())
 }
 async fn signed_student(file: &str) -> TestResult<Actor> {
-    let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-    let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-    let clients: BTreeSet<_> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
-        .split(',')
-        .map(str::to_owned)
-        .collect();
-    let cfg = auth::ServiceAuthConfig::new(
-        &issuer,
-        "labweaver-api".into(),
-        clients,
-        BTreeSet::new(),
-        BTreeSet::from(["RS256".into()]),
-        600,
-        5,
-        auth::TransportSecurityMode::Strict,
-    )?;
-    let verifier = auth::caller::CallerTokenVerifier::discover(
-        &cfg,
-        auth::no_redirect_http_client(Some(&ca), auth::TransportSecurityMode::Strict)?,
-    )
-    .await?;
-    let token = std::fs::read_to_string(std::env::var(file)?)?;
-    let mut headers = http::HeaderMap::new();
-    headers.insert(
-        http::header::AUTHORIZATION,
-        http::HeaderValue::from_str(&format!("Bearer {}", token.trim()))?,
-    );
-    let caller = verifier.authenticate(&headers).await?;
+    let (caller, _) = test_support::verified_caller(file).await?;
     if caller.platform_admin() {
         return Err("student fixture must not be platform_admin".into());
     }
@@ -180,7 +151,7 @@ async fn grade(f: &Fixture) -> TestResult<Value> {
 }
 #[tokio::test]
 async fn latest_valid_grade_survives_infra_failure_and_old_submission_regrade() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let mut a = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
         let mut b = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
         let f = fixture(pool, &a, &b).await?;
@@ -231,7 +202,7 @@ async fn latest_valid_grade_survives_infra_failure_and_old_submission_regrade() 
 
 #[tokio::test]
 async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let mut a = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
         let b = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
         let f = fixture(pool, &a, &b).await?;

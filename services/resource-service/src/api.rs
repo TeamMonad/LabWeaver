@@ -248,19 +248,7 @@ async fn authenticate(
     }
     Ok(response)
 }
-pub fn key(h: &HeaderMap) -> Result<&str, Error> {
-    h.get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| Error::invalid("Idempotency-Key required"))
-}
-pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
-    h.get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
-        .filter(|v| *v > 0)
-        .ok_or_else(|| Error::invalid("If-Match revision required"))
-}
+pub use persistence::{MutationJson, idempotency_key as key, if_match, revision};
 pub fn response(a: Accepted) -> Result<Response, Error> {
     Ok((
         StatusCode::from_u16(a.response.status)
@@ -268,24 +256,6 @@ pub fn response(a: Accepted) -> Result<Response, Error> {
         Json(a.response.body),
     )
         .into_response())
-}
-pub struct MutationJson<T> {
-    pub typed: T,
-    pub raw: Value,
-}
-impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> axum::extract::FromRequest<S>
-    for MutationJson<T>
-{
-    type Rejection = Error;
-    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
-        let bytes = axum::body::Bytes::from_request(request, state)
-            .await
-            .map_err(|_| Error::invalid("Body too large or unavailable"))?;
-        let raw: Value = contracts::parse_strict_json(&bytes)
-            .map_err(|_| Error::invalid("Invalid or duplicate-key JSON"))?;
-        let typed = T::deserialize(&raw)?;
-        Ok(Self { typed, raw })
-    }
 }
 pub async fn authorized(
     s: &ApiState,
@@ -869,11 +839,8 @@ async fn put_manifest(
         return response(replay);
     }
     let before = Worker::fingerprint(&s.worker.native(id).await?)?;
-    let expected = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?
-        .trim_matches('"');
+    let expected =
+        if_match(&h).ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?;
     if expected != body.resource_version {
         return Err(Error::conflict("Header/body resourceVersion mismatch"));
     }

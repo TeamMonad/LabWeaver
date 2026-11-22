@@ -22,6 +22,7 @@ use supervisor_service::{
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
+use service_runtime::read_secret;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,16 +74,6 @@ struct SmtpConfig {
 enum SmtpTls {
     Starttls,
     Implicit,
-}
-fn read_secret(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("secret reference must identify a protected regular file".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .to_owned())
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

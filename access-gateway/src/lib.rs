@@ -13,12 +13,11 @@ pub mod tunnel;
 
 use auth::{KeyRing, OidcProvider, ServiceTokenClient, caller::CallerTokenVerifier};
 use axum::{
-    Json, Router,
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    Router,
+    http::StatusCode,
+    response::IntoResponse,
     routing::{delete, get, post},
 };
-use contracts::{DiagnosticCode, ProblemDetails};
 use std::sync::Arc;
 
 pub struct State {
@@ -37,51 +36,38 @@ pub struct State {
     pub ws_tls: Arc<rustls::ClientConfig>,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{1}")]
-pub struct Error(pub StatusCode, pub &'static str);
-impl Error {
-    #[must_use]
-    pub fn unauthenticated() -> Self {
-        Self(StatusCode::UNAUTHORIZED, "unauthenticated")
-    }
-    #[must_use]
-    pub fn unavailable() -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE, "cluster_unavailable")
-    }
-    #[must_use]
-    pub fn invalid() -> Self {
-        Self(StatusCode::BAD_REQUEST, "invalid_argument")
-    }
-    /// Client-safe explanation for each gateway-generated diagnostic.
-    fn detail(&self) -> &'static str {
-        match self.1 {
-            "unauthenticated" => "Sign in again or present a valid access token",
-            "token_expired" => "The personal access token has expired; create a new one",
-            "forbidden" => "The caller is not allowed to perform this action",
-            "consent_required" => {
-                "Accept the current terms of service and privacy policy before using the platform"
-            }
-            "LW_AUTH_CSRF_REJECTED" => {
-                "The request lacks a valid CSRF token for this browser session; reload the page"
-            }
-            "not_found" => "The requested object or route was not found",
-            "method_not_allowed" => "This HTTP method is not allowed on this path",
-            "invalid_argument" => "The request is malformed or has invalid parameters",
-            "quota_exceeded" => {
-                "The active personal access token limit is reached; revoke an unused token first"
-            }
-            "cluster_unavailable" => {
-                "A platform dependency is temporarily unavailable; retry shortly"
-            }
-            _ => self.0.canonical_reason().unwrap_or("Request failed"),
-        }
-    }
+pub use persistence::HttpError as Error;
+/// 503 `cluster_unavailable`: a gateway dependency (database, identity provider,
+/// owning service) did not answer; the gateway never names which one to the browser.
+#[must_use]
+pub fn unavailable() -> Error {
+    Error::unavailable("A platform dependency is temporarily unavailable; retry shortly")
 }
-impl From<sqlx::Error> for Error {
-    fn from(_: sqlx::Error) -> Self {
-        Self::unavailable()
-    }
+/// 400 `invalid_argument`: the gateway never echoes what it could not parse.
+#[must_use]
+pub fn invalid() -> Error {
+    Error::invalid("Request is invalid")
+}
+/// A gateway-decided answer under a registered diagnostic, with its client-safe explanation.
+#[must_use]
+pub fn error(status: StatusCode, code: &'static str) -> Error {
+    let detail = match code {
+        "unauthenticated" => "Sign in again or present a valid access token",
+        "token_expired" => "The personal access token has expired; create a new one",
+        "forbidden" => "The caller is not allowed to perform this action",
+        "consent_required" => {
+            "Accept the current terms of service and privacy policy before using the platform"
+        }
+        "LW_AUTH_CSRF_REJECTED" => {
+            "The request lacks a valid CSRF token for this browser session; reload the page"
+        }
+        "not_found" => "The requested object or route was not found",
+        "method_not_allowed" => "This HTTP method is not allowed on this path",
+        "invalid_argument" => "The request is malformed or has invalid parameters",
+        "cluster_unavailable" => "A platform dependency is temporarily unavailable; retry shortly",
+        _ => status.canonical_reason().unwrap_or("Request failed"),
+    };
+    Error::new(status, code, detail)
 }
 /// Extractor adapter: an axum `Path`/`Query`/`WebSocketUpgrade` rejection becomes a
 /// gateway problem with the rejection's status instead of axum's plain-text body.
@@ -109,36 +95,13 @@ where
                 } else {
                     "invalid_argument"
                 };
-                Error(status, code)
+                error(status, code)
             })
-    }
-}
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let request_id = uuid::Uuid::now_v7().to_string();
-        let problem = ProblemDetails {
-            problem_type: format!("urn:labweaver:problem:{}", self.1),
-            title: self.1.into(),
-            status: self.0.as_u16(),
-            detail: self.detail().into(),
-            instance: format!("urn:labweaver:request:{request_id}"),
-            diagnostic_code: DiagnosticCode::registered(self.1),
-            request_id,
-            trace_id: None,
-            retryable: self.0.is_server_error(),
-            violations: Vec::new(),
-        };
-        (
-            self.0,
-            [(header::CONTENT_TYPE, "application/problem+json")],
-            Json(problem),
-        )
-            .into_response()
     }
 }
 
 async fn method_not_allowed() -> Error {
-    Error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
+    error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
 }
 
 pub fn router(state: Arc<State>) -> Router {
@@ -174,8 +137,10 @@ mod tests {
     use axum::{
         body::{Body, to_bytes},
         extract::Path,
-        http::Request,
+        http::{Request, header},
+        response::Response,
     };
+    use contracts::DiagnosticCode;
     use tower::ServiceExt;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -194,22 +159,34 @@ mod tests {
 
     #[tokio::test]
     async fn every_gateway_error_is_a_full_problem() -> TestResult {
-        for (status, code) in [
-            (StatusCode::UNAUTHORIZED, "unauthenticated"),
-            (StatusCode::UNAUTHORIZED, "token_expired"),
-            (StatusCode::FORBIDDEN, "forbidden"),
-            (StatusCode::FORBIDDEN, "consent_required"),
-            (StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"),
-            (StatusCode::NOT_FOUND, "not_found"),
-            (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
-            (StatusCode::BAD_REQUEST, "invalid_argument"),
-            (StatusCode::CONFLICT, "quota_exceeded"),
-            (StatusCode::SERVICE_UNAVAILABLE, "cluster_unavailable"),
+        // Every constructor the gateway answers with, shared or gateway-specific.
+        for gateway_error in [
+            Error::unauthenticated(),
+            error(StatusCode::UNAUTHORIZED, "unauthenticated"),
+            error(StatusCode::UNAUTHORIZED, "token_expired"),
+            Error::forbidden(),
+            error(StatusCode::FORBIDDEN, "forbidden"),
+            error(StatusCode::FORBIDDEN, "consent_required"),
+            error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"),
+            Error::not_found(),
+            error(StatusCode::NOT_FOUND, "not_found"),
+            error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+            invalid(),
+            error(StatusCode::BAD_REQUEST, "invalid_argument"),
+            Error::new(
+                StatusCode::CONFLICT,
+                "quota_exceeded",
+                "Too many active personal access tokens; revoke one first",
+            ),
+            unavailable(),
+            error(StatusCode::SERVICE_UNAVAILABLE, "cluster_unavailable"),
         ] {
+            let status = gateway_error.status;
+            let code = gateway_error.code.clone();
+            let detail = gateway_error.detail.clone();
+            let (code, detail) = (code.as_str(), detail.as_str());
             assert!(DiagnosticCode::parse(code).is_ok(), "{code} is registered");
-            let error = Error(status, code);
-            let detail = error.detail();
-            let (actual, content_type, body) = problem(error.into_response()).await?;
+            let (actual, content_type, body) = problem(gateway_error.into_response()).await?;
             assert_eq!(actual, status);
             assert_eq!(content_type, "application/problem+json");
             assert_eq!(body["type"], format!("urn:labweaver:problem:{code}"));

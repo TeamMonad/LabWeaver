@@ -1,6 +1,4 @@
 //! Cluster-only transaction behavior. Uses real stage `PostgreSQL` and signed OIDC callers.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
 use contracts::sandbox::{CreateSandbox, SandboxProfile};
 use http::{HeaderMap, HeaderValue};
@@ -13,39 +11,11 @@ use sandbox_service::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 async fn caller() -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
-    caller_from("LABWEAVER_TEST_USER_A_TOKEN_FILE").await
-}
-async fn caller_from(token_file: &str) -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
-    let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-    let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
-        .split(',')
-        .map(str::to_owned)
-        .collect();
-    let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-    let verifier = CallerTokenVerifier::discover(
-        &ServiceAuthConfig::new(
-            &issuer,
-            "labweaver-api".into(),
-            clients,
-            BTreeSet::new(),
-            BTreeSet::from(["RS256".into()]),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?,
-        auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?,
-    )
-    .await?;
-    let token = std::fs::read_to_string(std::env::var(token_file)?)?;
-    let mut headers = HeaderMap::new();
-    let mut value = HeaderValue::from_str(&format!("Bearer {}", token.trim()))?;
-    value.set_sensitive(true);
-    headers.insert("authorization", value);
-    Ok((verifier.authenticate(&headers).await?, headers))
+    test_support::verified_caller("LABWEAVER_TEST_USER_A_TOKEN_FILE").await
 }
 async fn project(pool: &PgPool) -> TestResult<Uuid> {
     let id = Uuid::now_v7();
@@ -116,7 +86,7 @@ async fn create(
 /// (and its billing binding) blocks deletion, a deleted session does not.
 #[tokio::test]
 async fn only_undeleted_sessions_reference_their_project() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
@@ -144,7 +114,7 @@ async fn only_undeleted_sessions_reference_their_project() -> TestResult {
 }
 #[tokio::test]
 async fn binding_reuse_mismatch_deleting_generation_and_old_key() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let (caller,headers)=caller().await?;let actor=Actor::from_caller(&caller,None,&headers)?;
         let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=store(&pool);let profile=profile();
         let first=create(&store,&actor,project,cluster,"first","same",&profile).await?;
@@ -165,7 +135,7 @@ async fn binding_reuse_mismatch_deleting_generation_and_old_key() -> TestResult 
 }
 #[tokio::test]
 async fn ten_concurrent_creates_have_one_generation_and_resource_intent() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
@@ -209,7 +179,7 @@ async fn ten_concurrent_creates_have_one_generation_and_resource_intent() -> Tes
 }
 #[tokio::test]
 async fn creating_execution_cancel_never_dispatches_and_delete_has_reason() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let (caller,headers)=caller().await?;let actor=Actor::from_caller(&caller,None,&headers)?;let project=project(&pool).await?;let cluster=Uuid::now_v7();let store=store(&pool);
         let created=create(&store,&actor,project,cluster,"create","queue",&profile()).await?;let id=serde_json::from_value(created.body["sandboxId"].clone())?;
         let command=json!({"argv":["bash","-lc","echo must-not-run"],"cwd":"/workspace","timeoutSeconds":120});
@@ -224,7 +194,7 @@ async fn creating_execution_cancel_never_dispatches_and_delete_has_reason() -> T
 }
 #[tokio::test]
 async fn immutable_profiles_and_renew_never_extend_max_lifetime() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let profiles = Profiles { pool: pool.clone() };
@@ -314,23 +284,17 @@ async fn ordinary_caller_cannot_override_tenant_subject() -> TestResult {
 
 #[tokio::test]
 async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResult {
-    support::run(|pool| async move {
-        let (caller, mut headers) = caller_from("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE").await?;
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-        let token =
-            std::fs::read_to_string(std::env::var("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?)?;
-        let service = std::fs::read_to_string(std::env::var(
-            "LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE",
-        )?)?;
-        let base = url::Url::parse(&std::env::var("LABWEAVER_TEST_SUPERVISOR_BASE")?)?;
-        if base.scheme() != "https" {
-            return Err("Supervisor TLS required".into());
-        }
+    postgres::run(|pool| async move {
+        let (caller, mut headers) =
+            test_support::verified_caller("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE").await?;
+        let http = test_support::http()?;
+        let token = test_support::secret("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?;
+        let service = test_support::secret("LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE")?;
+        let base = test_support::https("LABWEAVER_TEST_SUPERVISOR_BASE")?;
         let consumer: contracts::platform::Consumer = http
             .get(base.join("/internal/v1/consumer")?)
-            .bearer_auth(service.trim())
-            .header(auth::caller::CALLER_TOKEN, token.trim())
+            .bearer_auth(&service)
+            .header(auth::caller::CALLER_TOKEN, &token)
             .send()
             .await?
             .error_for_status()?
@@ -396,12 +360,12 @@ async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResu
 #[tokio::test]
 async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
     use contracts::sandbox::{SandboxListQuery, SandboxStatus};
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (a, ah) = caller().await?;
         let a = Actor::from_caller(&a, None, &ah)?;
-        let (b, bh) = caller_from("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let (b, bh) = test_support::verified_caller("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
         let b = Actor::from_caller(&b, None, &bh)?;
-        let (admin, h) = caller_from("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+        let (admin, h) = test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
         let admin = Actor::from_caller(&admin, None, &h)?;
         assert!(admin.admin);
         let store = store(&pool);
@@ -470,7 +434,7 @@ async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
 
 #[tokio::test]
 async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let profiles = Profiles { pool: pool.clone() };
         let builtin: BuiltinProfile = serde_json::from_value(json!({
             "name":"ubuntu-24.04","builtinImage":"ubuntu-24.04","cpu":"1","memory":"2Gi","diskGiB":5,
@@ -503,7 +467,7 @@ async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult
 /// name leaves reads, revisions and new sessions but stays reserved and is never re-seeded.
 #[tokio::test]
 async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let profiles = Profiles { pool: pool.clone() };
@@ -524,7 +488,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
         let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
 
         let busy = delete("busy", 1).await.err().ok_or("expected profile_in_use")?;
-        assert_eq!((busy.status, busy.code), (http::StatusCode::CONFLICT, "profile_in_use"));
+        assert_eq!((busy.status, busy.code.as_str()), (http::StatusCode::CONFLICT, "profile_in_use"));
         assert_eq!(
             busy.violations.iter().map(|v| (v.field.clone(), v.message.clone())).collect::<Vec<_>>(),
             vec![("sandboxId".to_owned(), id.to_string())]
@@ -535,7 +499,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
         assert_eq!(deleting.code, "profile_in_use");
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
         let stale = delete("stale", 2).await.err().ok_or("expected revision conflict")?;
-        assert_eq!((stale.status, stale.code), (http::StatusCode::CONFLICT, "conflict"));
+        assert_eq!((stale.status, stale.code.as_str()), (http::StatusCode::CONFLICT, "conflict"));
 
         let deleted = delete("delete", 1).await?;
         assert_eq!(deleted.status, 204);
@@ -554,7 +518,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
             .change(&actor.scope, &actor.subject, &actor.issuer, &actor.client_id, "recreate",
                 None, None, &body, accept)
             .await.err().ok_or("expected conflict")?;
-        assert_eq!((recreate.status, recreate.code, recreate.detail.as_str()),
+        assert_eq!((recreate.status, recreate.code.as_str(), recreate.detail.as_str()),
             (http::StatusCode::CONFLICT, "conflict", "Profile name was used by a deleted profile"));
         let session = create(&store, &actor, project, Uuid::now_v7(), "after", "after", &profile).await.err().ok_or("expected 404")?;
         assert!(session.to_string().starts_with("not_found"));
@@ -575,7 +539,7 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
 
 #[tokio::test]
 async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
@@ -615,7 +579,7 @@ async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestRes
 /// finishes deletion without any Resource call; one still creating does not.
 #[tokio::test]
 async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
@@ -651,7 +615,7 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
 /// not only once Resource dispatches the run.
 #[tokio::test]
 async fn execution_request_restarts_the_idle_window() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
         let project = project(&pool).await?;
@@ -677,15 +641,6 @@ async fn execution_request_restarts_the_idle_window() -> TestResult {
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
-fn protected(path: &std::path::Path) -> TestResult<String> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-        return Err("Verification secrets must be protected".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .into())
-}
 /// The sandbox REST router in front of a real in-process Supervisor (this branch)
 /// serving TLS on the case database, so authorization reads Supervisor's own
 /// `access.role`. Resource is configured but never reached by these cases.
@@ -736,7 +691,7 @@ impl Oidc {
             auth::ServiceTokenClientConfig::new(
                 &self.issuer,
                 client,
-                protected(secret)?,
+                test_support::protected(secret)?,
                 audience.into(),
                 scopes,
                 30,
@@ -750,14 +705,13 @@ impl Oidc {
 /// Supervisor's production router on the case database; it accepts callers
 /// forwarded by the sandbox service client.
 async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Router> {
-    let directory = oidc
-        .tokens(
-            std::env::var("LABWEAVER_TEST_DIRECTORY_CLIENT_ID")?,
-            std::path::Path::new(&std::env::var("LABWEAVER_TEST_DIRECTORY_SECRET_FILE")?),
-            "realm-management",
-            BTreeSet::new(),
-        )
-        .await?;
+    let directory = test_support::realm_management_tokens(
+        &oidc.http,
+        &oidc.issuer,
+        "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
+        "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
+    )
+    .await?;
     Ok(supervisor_service::api::router(std::sync::Arc::new(
         supervisor_service::api::ApiState {
             store: supervisor_service::store::Store {
@@ -772,7 +726,7 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
             directory: supervisor_service::directory::Directory {
                 http: oidc.http.clone(),
                 tokens: directory,
-                admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+                admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
                 issuer: oidc.issuer.clone(),
             },
             callers: oidc.callers.clone(),
@@ -793,7 +747,7 @@ async fn sandbox_state(
 ) -> TestResult<sandbox_service::api::ApiState> {
     // The verification configuration mount holds the sandbox service client
     // secret next to the Resource config (as `containers/cluster_auth.py` reads it).
-    let secret = std::path::Path::new(&std::env::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
+    let secret = std::path::Path::new(&test_support::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
         .with_file_name("sandbox-client-secret");
     let tokens = oidc
         .tokens(
@@ -803,7 +757,7 @@ async fn sandbox_state(
             BTreeSet::from(["invoke".to_owned()]),
         )
         .await?;
-    let resource: url::Url = std::env::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?.parse()?;
+    let resource: url::Url = test_support::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?.parse()?;
     let services = oidc
         .verifier("labweaver-sandbox", "labweaver-resource")
         .await?;
@@ -847,11 +801,8 @@ async fn sandbox_state(
 impl ApiFixture {
     async fn new(pool: &PgPool) -> TestResult<Self> {
         use std::{os::unix::fs::PermissionsExt, sync::Arc};
-        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-        let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
-            .split(',')
-            .map(str::to_owned)
-            .collect();
+        let issuer = test_support::issuer()?;
+        let clients = test_support::allowed_client_ids()?;
         let tls = tempfile::tempdir()?;
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let certificate = tls.path().join("certificate.pem");
@@ -859,23 +810,10 @@ impl ApiFixture {
         std::fs::write(&certificate, certified.cert.pem())?;
         std::fs::write(&key, certified.signing_key.serialize_pem())?;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
-        let mut ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+        let mut ca = test_support::ca()?;
         ca.extend_from_slice(certified.cert.pem().as_bytes());
         let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-        let callers = CallerTokenVerifier::discover(
-            &ServiceAuthConfig::new(
-                &issuer,
-                "labweaver-api".into(),
-                clients.clone(),
-                BTreeSet::new(),
-                BTreeSet::from(["RS256".into()]),
-                600,
-                5,
-                TransportSecurityMode::Strict,
-            )?,
-            http.clone(),
-        )
-        .await?;
+        let callers = test_support::caller_verifier(http.clone()).await?;
         let oidc = Oidc {
             issuer,
             clients,
@@ -960,14 +898,12 @@ impl ApiFixture {
         Ok(serde_json::from_str(&text)?)
     }
 }
-fn token(name: &str) -> TestResult<String> {
-    protected(std::path::Path::new(&std::env::var(name)?))
-}
 /// A session (store-created, never provisioned) in a fresh organization project
 /// owned by the platform administrator, with user A as a viewer member.
 /// Returns (organization, project, session).
 async fn organization_session(f: &ApiFixture, admin: &str) -> TestResult<(String, Uuid, Uuid)> {
-    let (admin_caller, admin_headers) = caller_from("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+    let (admin_caller, admin_headers) =
+        test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
     let actor = Actor::from_caller(&admin_caller, None, &admin_headers)?;
     let (viewer, _) = caller().await?;
     let organization = f
@@ -1036,12 +972,13 @@ async fn organization_session(f: &ApiFixture, admin: &str) -> TestResult<(String
 #[tokio::test]
 async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult {
     use http::{Method, StatusCode};
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = ApiFixture::new(&pool).await?;
-        let admin = token("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
-        let user_a = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
-        let user_b = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
-        let (organization_admin, _) = caller_from("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+        let user_a = test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user_b = test_support::secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let (organization_admin, _) =
+            test_support::verified_caller("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
         let (organization, project, id) = organization_session(&f, &admin).await?;
         let path = format!("/api/v1/sandboxes/{id}");
         let (status, _) = f.json(&user_b, Method::GET, &path, &Value::Null).await?;

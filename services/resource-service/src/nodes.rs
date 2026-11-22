@@ -3,10 +3,9 @@
 //! node-admin stage, which alone may change node-group and GPU-mode labels.
 use crate::{
     Error,
-    api::{ApiState, MutationJson},
+    api::{ApiState, MutationJson, if_match},
     container::CoreError,
     identity::Actor,
-    profile::valid_label_value,
     settings::Platform,
 };
 use axum::{
@@ -14,6 +13,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+use contracts::names;
 use contracts::resource::{
     AdminNode, AdminNodeList, GpuHolder, NodeGpu, NodeGpuMode, NodeGroup, NodeGroupGpu,
     NodeGroupList, QuantityUsage, RawfileUsage, UpdateNode,
@@ -475,7 +475,7 @@ pub fn check_update(
     }
     let mut labels = BTreeMap::new();
     if let Some(group) = &body.node_group {
-        if !valid_label_value(group) {
+        if !names::node_group(group) {
             return Err(Error::invalid(
                 "nodeGroup must be 1-32 lowercase alphanumerics or '-', not starting or ending with '-'",
             ));
@@ -569,13 +569,10 @@ pub async fn admin_update(
 ) -> Result<Json<AdminNode>, Error> {
     admin(&a)?;
     require_node_admin(&s.platform)?;
-    let expected = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_matches('"').to_owned())
+    let expected = if_match(&h)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?;
-    let result = update_node(&s, &name, &expected, &body).await;
+    let result = update_node(&s, &name, expected, &body).await;
     let (status, failure) = match &result {
         Ok(_) => ("succeeded", Value::Null),
         Err(e) => ("failed", json!({"code":e.code,"detail":e.detail})),

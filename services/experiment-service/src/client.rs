@@ -4,7 +4,7 @@ use auth::{
     ServiceTokenClient,
     caller::{VerifiedCaller, forward_caller},
 };
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, Method};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -61,12 +61,12 @@ impl Clients {
                 &permissions,
             )
             .await
-            .map_err(|_| Error::unavailable())?;
+            .map_err(|_| crate::downstream())?;
         } else {
             self.tokens
                 .bearer_auth_for(&mut headers, audience, &permissions)
                 .await
-                .map_err(|_| Error::unavailable())?;
+                .map_err(|_| crate::downstream())?;
             if let Some(id) = operation {
                 headers.insert(
                     "x-labweaver-on-behalf-of-operation",
@@ -81,21 +81,25 @@ impl Clients {
             .headers(headers)
             .timeout(std::time::Duration::from_secs(20)))
     }
+    /// Relays a problem answer's status and detail; only a registered platform diagnostic
+    /// passes through, anything else is reported as `cluster_unavailable`.
     pub async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, Error> {
         let status = response.status();
         if !status.is_success() {
             let problem: Value = response.json().await.unwrap_or(Value::Null);
+            let code = problem["diagnosticCode"]
+                .as_str()
+                .filter(|code| contracts::diagnostic::PLATFORM_DIAGNOSTICS.contains(code))
+                .unwrap_or("cluster_unavailable");
             return Err(Error::new(
                 status,
-                problem["diagnosticCode"]
-                    .as_str()
-                    .unwrap_or("downstream_error"),
+                code,
                 problem["detail"]
                     .as_str()
                     .unwrap_or("Downstream request failed"),
             ));
         }
-        response.json().await.map_err(|_| Error::unavailable())
+        response.json().await.map_err(|_| crate::downstream())
     }
     pub async fn workspace<T: Serialize + ?Sized>(
         &self,
@@ -121,7 +125,7 @@ impl Clients {
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
         }
-        Self::decode(r.send().await.map_err(|_| Error::unavailable())?).await
+        Self::decode(r.send().await.map_err(|_| crate::downstream())?).await
     }
     pub async fn actor(&self, caller: &VerifiedCaller) -> Result<crate::store::Actor, Error> {
         let mut visible = Vec::new();
@@ -145,7 +149,7 @@ impl Clients {
                 request = request.query(&[("cursor", cursor)]);
             }
             let page: contracts::platform::Page<contracts::platform::Project> =
-                Self::decode(request.send().await.map_err(|_| Error::unavailable())?).await?;
+                Self::decode(request.send().await.map_err(|_| crate::downstream())?).await?;
             for project in page.items {
                 let id = project.id.as_uuid();
                 visible.push(id);
@@ -176,7 +180,7 @@ impl Clients {
                     .query(&[("issuer", &caller.issuer)])
                     .send()
                     .await
-                    .map_err(|_| Error::unavailable())?,
+                    .map_err(|_| crate::downstream())?,
                 )
                 .await?;
                 if member.role != contracts::platform::ProjectRole::Viewer {
@@ -188,7 +192,7 @@ impl Clients {
             }
             match page.next_cursor {
                 Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
-                Some(_) => return Err(Error::unavailable()),
+                Some(_) => return Err(crate::downstream()),
                 None => break,
             }
         }
@@ -202,22 +206,5 @@ impl Clients {
             owned_projects: owned,
             project_billings: billing,
         })
-    }
-}
-impl From<resource_client::Error> for Error {
-    fn from(e: resource_client::Error) -> Self {
-        match e {
-            resource_client::Error::Problem { status, problem } => Self::new(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                problem
-                    .as_ref()
-                    .and_then(|p| serde_json::to_value(p).ok())
-                    .as_ref()
-                    .and_then(|p| p["diagnosticCode"].as_str())
-                    .unwrap_or("downstream_error"),
-                "Resource request failed",
-            ),
-            _ => Self::unavailable(),
-        }
     }
 }

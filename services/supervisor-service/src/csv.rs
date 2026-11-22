@@ -133,10 +133,17 @@ mod tests {
     fn rejects_malformed_and_oversized_input() {
         for bad in ["a,\"b", "a,b\"c\n", "", "\n\n", "a\u{0}b"] {
             let error = parse(bad).err();
-            assert_eq!(error.map(|e| e.code), Some("csv_invalid"), "{bad:?}");
+            assert_eq!(
+                error.map(|e| e.code),
+                Some("csv_invalid".to_owned()),
+                "{bad:?}"
+            );
         }
         let too_many = "x\n".repeat(MAX_ROWS + 1);
-        assert_eq!(parse(&too_many).err().map(|e| e.code), Some("csv_invalid"));
+        assert_eq!(
+            parse(&too_many).err().map(|e| e.code),
+            Some("csv_invalid".to_owned())
+        );
         assert!(parse(&"x\n".repeat(MAX_ROWS)).is_ok());
     }
 }

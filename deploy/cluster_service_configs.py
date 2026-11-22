@@ -46,10 +46,23 @@ def render(root, stage, private, config, get, kubectl, save):
             identity[field] = secrets.token_urlsafe(32)
             save(identity_path, identity)
     # Builtin Sandbox profiles reference Resource builtin catalog images; seeded once, never overwritten.
-    sandbox_limits = {'maxTimeoutSeconds': 3600, 'idleDefaultSeconds': 1800, 'idleMaxSeconds': 7200, 'lifetimeDefaultSeconds': 14400, 'lifetimeMaxSeconds': 86400, 'maxActivePerSubject': 2}
+    sandbox_limits = {
+        'maxTimeoutSeconds': 3600,
+        'idleDefaultSeconds': 1800,
+        'idleMaxSeconds': 7200,
+        'lifetimeDefaultSeconds': 14400,
+        'lifetimeMaxSeconds': 86400,
+        'maxActivePerSubject': 2,
+    }
     builtin_profiles = [
-        {'name': 'ubuntu-24.04', 'builtinImage': 'ubuntu-24.04', 'cpu': '1', 'memory': '2Gi', 'diskGiB': 5, 'sudo': True, 'dockerMode': 'none', 'egressPolicy': 'public-web', **sandbox_limits},
-        {'name': 'ubuntu-24.04-docker', 'builtinImage': 'ubuntu-24.04-docker', 'cpu': '2', 'memory': '4Gi', 'diskGiB': 20, 'sudo': True, 'dockerMode': 'rootless', 'egressPolicy': 'public-web', **sandbox_limits},
+        {
+            'name': 'ubuntu-24.04', 'builtinImage': 'ubuntu-24.04', 'cpu': '1', 'memory': '2Gi', 'diskGiB': 5,
+            'sudo': True, 'dockerMode': 'none', 'egressPolicy': 'public-web', **sandbox_limits,
+        },
+        {
+            'name': 'ubuntu-24.04-docker', 'builtinImage': 'ubuntu-24.04-docker', 'cpu': '2', 'memory': '4Gi', 'diskGiB': 20,
+            'sudo': True, 'dockerMode': 'rootless', 'egressPolicy': 'public-web', **sandbox_limits,
+        },
     ]
     interactive = ['labweaver-web', 'labweaver-cli', 'labweaver-pi', PAT_CLIENT]
     if stage != 'prod':
@@ -59,37 +72,166 @@ def render(root, stage, private, config, get, kubectl, save):
     kubeadm = yaml.safe_load(get('configmap', 'kubeadm-config', 'kube-system')['data']['ClusterConfiguration'])
     cilium = get('configmap', 'cilium-config', 'kube-system')['data']
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
-    node_cidrs = sorted({str(ipaddress.ip_network(a['address'] + ('/32' if ':' not in a['address'] else '/128'))) for n in nodes for a in n['status']['addresses'] if a['type'] == 'InternalIP'})
+    node_cidrs = sorted({
+        str(ipaddress.ip_network(a['address'] + ('/32' if ':' not in a['address'] else '/128')))
+        for n in nodes for a in n['status']['addresses'] if a['type'] == 'InternalIP'
+    })
     node_cidrs.extend(site.node_cidrs)
-    network = {'pod_cidrs': list(dict.fromkeys([kubeadm['networking']['podSubnet'], *cilium['cluster-pool-ipv4-cidr'].split(',')])), 'service_cidrs': kubeadm['networking']['serviceSubnet'].split(','), 'node_cidrs': node_cidrs, 'dns_namespace': 'kube-system', 'dns_service': 'kube-dns'}
+    network = {
+        'pod_cidrs': list(dict.fromkeys([kubeadm['networking']['podSubnet'], *cilium['cluster-pool-ipv4-cidr'].split(',')])),
+        'service_cidrs': kubeadm['networking']['serviceSubnet'].split(','),
+        'node_cidrs': node_cidrs,
+        'dns_namespace': 'kube-system',
+        'dns_service': 'kube-dns',
+    }
     # The single node-admin stage is whichever stage bootstrap bound lw-node-admin to.
     holders = [candidate for candidate in ['dev', 'test', 'prod'] if get('clusterrolebinding', 'lw-' + candidate + '-node-admin') is not None]
     if len(holders) > 1:
         raise ValueError('more than one stage holds lw-node-admin')
     node_admin_stage = holders[0] if holders else None
-    kubeconfig = {'apiVersion': 'v1', 'kind': 'Config', 'current-context': 'stage', 'clusters': [{'name': 'stage', 'cluster': {'server': 'https://kubernetes.default.svc:443', 'certificate-authority': '/run/kubernetes/ca.crt'}}], 'contexts': [{'name': 'stage', 'context': {'cluster': 'stage', 'user': 'worker', 'namespace': ns}}], 'users': [{'name': 'worker', 'user': {'tokenFile': '/run/kubernetes/token'}}]}
+    kubeconfig = {
+        'apiVersion': 'v1',
+        'kind': 'Config',
+        'current-context': 'stage',
+        'clusters': [{'name': 'stage', 'cluster': {'server': 'https://kubernetes.default.svc:443', 'certificate-authority': '/run/kubernetes/ca.crt'}}],
+        'contexts': [{'name': 'stage', 'context': {'cluster': 'stage', 'user': 'worker', 'namespace': ns}}],
+        'users': [{'name': 'worker', 'user': {'tokenFile': '/run/kubernetes/token'}}],
+    }
     sources = {}
-    for service, domain in [('resource-service', 'resource'), ('resource-worker', 'resource'), ('sandbox-service', 'sandbox'), ('supervisor-service', 'platform'), ('access-gateway', 'access')]:
+    for service, domain in [
+        ('resource-service', 'resource'),
+        ('resource-worker', 'resource'),
+        ('sandbox-service', 'sandbox'),
+        ('supervisor-service', 'platform'),
+        ('access-gateway', 'access'),
+    ]:
         name = service.removesuffix('-service') if service != 'resource-worker' else 'resource'
         outgoing = 'labweaver-' + name
-        database = 'postgresql://lw_' + domain + '_runtime:' + urllib.parse.quote(account['roles']['lw_' + domain + '_runtime'], safe='') + '@business-db-rw.' + ns + '.svc:5432/labweaver?sslmode=verify-full&sslrootcert=/run/database/ca.crt'
+        database = (
+            'postgresql://lw_' + domain + '_runtime:' + urllib.parse.quote(account['roles']['lw_' + domain + '_runtime'], safe='')
+            + '@business-db-rw.' + ns + '.svc:5432/labweaver?sslmode=verify-full&sslrootcert=/run/database/ca.crt'
+        )
         files = {'database-url': database, 'service-client-secret': clients[outgoing], 'ca.pem': trust}
-        settings = {'bindAddress': '0.0.0.0:8443', 'issuer': issuer, 'allowedClientIds': interactive, 'jwtAlgorithms': ['RS256'], 'caSecretRef': base + 'ca.pem', 'certificateSecretRef': '/run/tls/tls.crt', 'privateKeySecretRef': '/run/tls/tls.key', 'databaseUrlSecretRef': base + 'database-url', 'migrationsRoot': '/workspace/migrations'}
+        settings = {
+            'bindAddress': '0.0.0.0:8443',
+            'issuer': issuer,
+            'allowedClientIds': interactive,
+            'jwtAlgorithms': ['RS256'],
+            'caSecretRef': base + 'ca.pem',
+            'certificateSecretRef': '/run/tls/tls.crt',
+            'privateKeySecretRef': '/run/tls/tls.key',
+            'databaseUrlSecretRef': base + 'database-url',
+            'migrationsRoot': '/workspace/migrations',
+        }
         if domain == 'resource':
             robot = json.loads((private / 'v3-registry-robot.json').read_text())
-            files.update({'kubeconfig': yaml.safe_dump(kubeconfig), 's3-access-key': account['s3Access'], 's3-secret-key': account['s3Secret'], 'resource-keyring': identity['resourceSecretKey'], 'idempotency-hmac-key': identity['resourceIdempotencyKey'], 'harbor-username': robot['username'], 'harbor-password': robot['password']})
-            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'], 'gatewayClientIds': ['labweaver-access-gateway'], 'supervisorBase': service_url('supervisor-service'), 'scenarios': {'labweaver-sandbox': {'ownerService': 'sandbox', 'baseUrl': service_url('sandbox-service'), 'audience': 'labweaver-sandbox', 'operationPath': '/api/v1/sandboxes/operations/'}}, 'stage': stage, 'clusterId': identity['clusterId'], 'kubeconfigSecretRef': base + 'kubeconfig', 'apiServer': 'https://kubernetes.default.svc:443', 'accessBaseUrl': portal, 'network': network, 'platformEndpoints': [], 'stagingDirectory': '/tmp/artifact-staging', 'prometheusBase': 'http://monitoring-kube-prometheus-prometheus.lw-monitoring.svc:9090/', 's3': {'binding': ns + '-artifacts', 'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': ARTIFACT_STORE['bucket'], 'region': 'us-east-1', 'objectPrefix': ARTIFACT_STORE['objectPrefix'], 'uploadTtlSeconds': 300, 'maxObjectBytes': ARTIFACT_STORE['maxObjectBytes'], 'forcePathStyle': True, 'caBundleFile': base + 'ca.pem'}, 's3AccessKeySecretRef': base + 's3-access-key', 's3SecretKeySecretRef': base + 's3-secret-key'})
-            settings.update({'workspaceStorageClass': 'lw-rawfile', 'networkVolumeStorageClass': 'lw-nfs-data', 'vmDiskStorageClass': 'lw-nfs-data', 'toolboxImage': images['toolbox'], 'taskIoImage': images['task-io'], 'buildkitImage': images['buildkit'], 'dockerMirror': 'docker-mirror.lw-registry.svc:5000', 'builtinImages': [{'name': name, 'kind': 'container', 'reference': images[name]} for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']], 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False}, 'nodeAdmin': node_admin_stage == stage, 'nodeAdminStage': node_admin_stage, 'secretKeyringRef': base + 'resource-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key', 'harbor': {'base': 'https://' + site.registry + '/', 'catalogRepository': 'labweaver/catalog', 'usernameSecretRef': base + 'harbor-username', 'passwordSecretRef': base + 'harbor-password'}})
-            settings['scenarios']['labweaver-sandbox']['operationPath'] = '/api/v1/sandboxes/operations/{id}'
+            files.update({
+                'kubeconfig': yaml.safe_dump(kubeconfig),
+                's3-access-key': account['s3Access'],
+                's3-secret-key': account['s3Secret'],
+                'resource-keyring': identity['resourceSecretKey'],
+                'idempotency-hmac-key': identity['resourceIdempotencyKey'],
+                'harbor-username': robot['username'],
+                'harbor-password': robot['password'],
+            })
+            settings.update({
+                'serviceClientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'],
+                'gatewayClientIds': ['labweaver-access-gateway'],
+                'supervisorBase': service_url('supervisor-service'),
+                'scenarios': {
+                    'labweaver-sandbox': {
+                        'ownerService': 'sandbox',
+                        'baseUrl': service_url('sandbox-service'),
+                        'audience': 'labweaver-sandbox',
+                        'operationPath': '/api/v1/sandboxes/operations/{id}',
+                    },
+                },
+                'stage': stage,
+                'clusterId': identity['clusterId'],
+                'kubeconfigSecretRef': base + 'kubeconfig',
+                'apiServer': 'https://kubernetes.default.svc:443',
+                'accessBaseUrl': portal,
+                'network': network,
+                'platformEndpoints': [],
+                'stagingDirectory': '/tmp/artifact-staging',
+                'prometheusBase': 'http://monitoring-kube-prometheus-prometheus.lw-monitoring.svc:9090/',
+                's3': {
+                    'binding': ns + '-artifacts',
+                    'endpoint': 'https://minio.' + ns + '.svc:9000',
+                    'bucket': ARTIFACT_STORE['bucket'],
+                    'region': 'us-east-1',
+                    'objectPrefix': ARTIFACT_STORE['objectPrefix'],
+                    'uploadTtlSeconds': 300,
+                    'maxObjectBytes': ARTIFACT_STORE['maxObjectBytes'],
+                    'forcePathStyle': True,
+                    'caBundleFile': base + 'ca.pem',
+                },
+                's3AccessKeySecretRef': base + 's3-access-key',
+                's3SecretKeySecretRef': base + 's3-secret-key',
+            })
+            settings.update({
+                'workspaceStorageClass': 'lw-rawfile',
+                'networkVolumeStorageClass': 'lw-nfs-data',
+                'vmDiskStorageClass': 'lw-nfs-data',
+                'toolboxImage': images['toolbox'],
+                'taskIoImage': images['task-io'],
+                'buildkitImage': images['buildkit'],
+                'dockerMirror': 'docker-mirror.lw-registry.svc:5000',
+                'builtinImages': [
+                    {'name': name, 'kind': 'container', 'reference': images[name]}
+                    for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
+                ],
+                'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
+                'nodeAdmin': node_admin_stage == stage,
+                'nodeAdminStage': node_admin_stage,
+                'secretKeyringRef': base + 'resource-keyring',
+                'activeSecretKeyId': 'v1',
+                'idempotencyHmacKeyRef': base + 'idempotency-hmac-key',
+                'harbor': {
+                    'base': 'https://' + site.registry + '/',
+                    'catalogRepository': 'labweaver/catalog',
+                    'usernameSecretRef': base + 'harbor-username',
+                    'passwordSecretRef': base + 'harbor-password',
+                },
+            })
             settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
         elif domain == 'sandbox':
             files.update({'sandbox-keyring': identity['sandboxSecretKey'], 'idempotency-hmac-key': identity['sandboxIdempotencyKey']})
-            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'], 'resourceServiceClientIds': ['labweaver-resource'], 'supervisorBase': service_url('supervisor-service'), 'resourceBase': service_url('resource-service'), 'publicBase': portal, 'internalBase': service_url('sandbox-service'), 'defaultClusterId': identity['clusterId'], 'builtinProfiles': builtin_profiles, 'secretKeyringRef': base + 'sandbox-keyring', 'activeSecretKeyId': 'v1', 'idempotencyHmacKeyRef': base + 'idempotency-hmac-key'})
+            settings.update({
+                'serviceClientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-supervisor', 'labweaver-access-gateway'],
+                'resourceServiceClientIds': ['labweaver-resource'],
+                'supervisorBase': service_url('supervisor-service'),
+                'resourceBase': service_url('resource-service'),
+                'publicBase': portal,
+                'internalBase': service_url('sandbox-service'),
+                'defaultClusterId': identity['clusterId'],
+                'builtinProfiles': builtin_profiles,
+                'secretKeyringRef': base + 'sandbox-keyring',
+                'activeSecretKeyId': 'v1',
+                'idempotencyHmacKeyRef': base + 'idempotency-hmac-key',
+            })
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
-            settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'resourceServiceClientId': 'labweaver-resource', 'keycloakAdminBase': site.keycloak_admin_base(stage), 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
+            settings.update({
+                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'],
+                'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'},
+                'resourceServiceClientId': 'labweaver-resource',
+                'keycloakAdminBase': site.keycloak_admin_base(stage),
+                'keycloakAdminClientId': 'labweaver-supervisor-admin',
+                'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret',
+                'credentialDirectory': '/var/lib/labweaver/supervisor-credentials',
+            })
             # Outgoing Supervisor -> Resource calls (POST /internal/v1/subjects/offboard) and portal links in mail.
-            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'resourceBase': service_url('resource-service'), 'publicBase': portal})
+            settings.update({
+                'serviceClientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'resourceBase': service_url('resource-service'),
+                'publicBase': portal,
+            })
             smtp = smtp_settings(config, site, stage, private)
             if smtp:
                 files['smtp-password'] = smtp['password']
@@ -97,15 +239,57 @@ def render(root, stage, private, config, get, kubectl, save):
             directory = json.loads((private / ('directory-client-' + stage + '.json')).read_text())
             files['directory-client-secret'] = directory['clientSecret']
             files['credential-keyring'] = identity['credentialKey']
-            settings.update({'directoryClientId': directory['clientId'], 'directorySecretRef': base + 'directory-client-secret', 'credentialKeyringSecretRef': base + 'credential-keyring', 'activeCredentialKeyId': 'v1'})
+            settings.update({
+                'directoryClientId': directory['clientId'],
+                'directorySecretRef': base + 'directory-client-secret',
+                'credentialKeyringSecretRef': base + 'credential-keyring',
+                'activeCredentialKeyId': 'v1',
+            })
         else:
             files.update({'browser-client-secret': clients['labweaver-web'], 'session-keyring': identity['sessionKey']})
             # /api/v1/terminals: the gateway's terminal handoff resolves its Resource upstream by this prefix.
-            resource_prefixes = ['/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts', '/api/v1/egress-policies', '/api/v1/admin/egress-policies', '/api/v1/images', '/api/v1/admin/images', '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues', '/api/v1/project-limits', '/api/v1/admin/project-limits', '/api/v1/consoles', '/api/v1/tunnels', '/api/v1/terminals']
-            sandbox_prefixes = ['/api/v1/sandboxes', '/api/v1/sandbox-profiles', '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage', '/mcp/sandbox', '/.well-known/oauth-protected-resource']
+            resource_prefixes = [
+                '/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts',
+                '/api/v1/egress-policies', '/api/v1/admin/egress-policies',
+                '/api/v1/images', '/api/v1/admin/images',
+                '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues',
+                '/api/v1/project-limits', '/api/v1/admin/project-limits',
+                '/api/v1/consoles', '/api/v1/tunnels', '/api/v1/terminals',
+            ]
+            sandbox_prefixes = [
+                '/api/v1/sandboxes', '/api/v1/sandbox-profiles',
+                '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage',
+                '/mcp/sandbox', '/.well-known/oauth-protected-resource',
+            ]
             # /api/v1/me/tokens[/...] is served by the gateway itself before this routing table.
-            supervisor_prefixes = ['/api/v1/projects', '/api/v1/admin/clients', '/api/v1/directory', '/api/v1/admin/accounts', '/api/v1/admin/organizations', '/api/v1/admin/policies', '/api/v1/policies', '/api/v1/notifications', '/api/v1/announcements', '/api/v1/admin/announcements', '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings', '/api/v1/feedback', '/api/v1/admin/feedback']
-            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', supervisor_prefixes), ('resource-service', 'labweaver-resource', resource_prefixes), ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes)]]})
+            supervisor_prefixes = [
+                '/api/v1/projects', '/api/v1/admin/clients', '/api/v1/directory',
+                '/api/v1/admin/accounts', '/api/v1/admin/organizations',
+                '/api/v1/admin/policies', '/api/v1/policies',
+                '/api/v1/notifications', '/api/v1/announcements', '/api/v1/admin/announcements',
+                '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings',
+                '/api/v1/feedback', '/api/v1/admin/feedback',
+            ]
+            settings.update({
+                'portalOrigin': portal,
+                'runtimeBaseDomain': profile['runtimeBaseHostname'],
+                'browserClientId': 'labweaver-web',
+                'browserClientSecretRef': base + 'browser-client-secret',
+                'serviceClientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'sessionKeyringSecretRef': base + 'session-keyring',
+                'activeSessionKeyId': 'v1',
+                'sessionTtlSeconds': 14400,
+                'sessionIdleSeconds': 1800,
+                'routes': [
+                    {'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True}
+                    for upstream, audience, prefixes in [
+                        ('supervisor-service', 'labweaver-supervisor', supervisor_prefixes),
+                        ('resource-service', 'labweaver-resource', resource_prefixes),
+                        ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes),
+                    ]
+                ],
+            })
             # Personal access tokens (code + PKCE client) and the cached Supervisor consent check.
             settings.update({'patClientId': PAT_CLIENT, 'supervisorBase': service_url('supervisor-service'), 'consentCacheSeconds': 60})
             settings['web'] = {'upstream': 'https://web.' + ns + '.svc:8080/', 'caFile': base + 'ca.pem'}

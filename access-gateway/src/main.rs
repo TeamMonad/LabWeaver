@@ -6,22 +6,12 @@ use auth::{
     TransportSecurityMode, caller::CallerTokenVerifier,
 };
 use persistence::{Domain, MigrationCatalog, SchemaVerifier};
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 #[path = "../../services/http_transport.rs"]
 mod http_transport;
 #[path = "../../services/service_runtime.rs"]
 mod service_runtime;
-
-fn read_secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("secret reference must identify a protected regular file".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\r', '\n'])
-        .to_owned())
-}
+use service_runtime::read_secret;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("access-gateway")?;
@@ -104,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async {
                 http_transport::serve_tls(listener, application, tls)
                     .await
-                    .map_err(|_| access_gateway::Error::unavailable())
+                    .map_err(|_| access_gateway::unavailable())
             },
             async {
                 let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));

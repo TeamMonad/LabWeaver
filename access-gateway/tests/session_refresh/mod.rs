@@ -185,7 +185,7 @@ impl Harness {
 
 #[tokio::test]
 async fn transient_refresh_failure_keeps_session_and_next_request_refreshes() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = Harness::new(pool).await?;
         let (cookie, id) = h.stale_session(0).await?;
         let fresh = h.identities.token(0).await?;
@@ -219,7 +219,7 @@ async fn transient_refresh_failure_keeps_session_and_next_request_refreshes() ->
 
 #[tokio::test]
 async fn invalid_grant_or_identity_change_revokes_the_session() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let h = Harness::new(pool).await?;
         let (rejected, rejected_id) = h.stale_session(0).await?;
         let (switched, switched_id) = h.stale_session(0).await?;

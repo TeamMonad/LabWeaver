@@ -10,15 +10,12 @@ use experiment_service::{
     store::Store,
 };
 use persistence::{Domain, MigrationCatalog, SchemaVerifier};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 #[path = "../../http_transport.rs"]
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
+use service_runtime::read_secret as secret;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -38,16 +35,6 @@ struct Config {
     resource_base_url: String,
     workspace_base_url: String,
     migrations_root: PathBuf,
-}
-fn secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let m = std::fs::metadata(path)?;
-    if !m.is_file() || m.permissions().mode() & 0o077 != 0 {
-        return Err("Secret must be a protected regular file".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .to_owned())
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -17,18 +17,9 @@ use resource_service::{
     store::Store,
     worker::Worker,
 };
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use service_runtime::read_secret as secret;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use uuid::Uuid;
-fn secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("Secret reference must be a protected regular file".into());
-    }
-    Ok(std::fs::read_to_string(path)?
-        .trim_end_matches(['\n', '\r'])
-        .to_owned())
-}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;

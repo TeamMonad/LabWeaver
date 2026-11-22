@@ -343,31 +343,31 @@ impl Store {
             .await?
             .send()
             .await
-            .map_err(|_| Error::unavailable())?;
+            .map_err(|_| crate::downstream())?;
         let mut response = if response.status() == http::StatusCode::FOUND {
             let location = response
                 .headers()
                 .get(http::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(Error::unavailable)?;
-            let url = reqwest::Url::parse(location).map_err(|_| Error::unavailable())?;
+                .ok_or_else(crate::downstream)?;
+            let url = reqwest::Url::parse(location).map_err(|_| crate::downstream())?;
             if url.scheme() != "https" {
-                return Err(Error::unavailable());
+                return Err(crate::downstream());
             }
             c.http
                 .get(url)
                 .timeout(std::time::Duration::from_secs(20))
                 .send()
                 .await
-                .map_err(|_| Error::unavailable())?
+                .map_err(|_| crate::downstream())?
         } else {
             response
         };
         if !response.status().is_success() {
-            return Err(Error::unavailable());
+            return Err(crate::downstream());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::unavailable())? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| crate::downstream())? {
             if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
                 return Err(Error::new(
                     http::StatusCode::CONFLICT,
@@ -424,7 +424,7 @@ impl Store {
             .header("Idempotency-Key", w.op.to_string())
             .send()
             .await
-            .map_err(|_| Error::unavailable())?;
+            .map_err(|_| crate::downstream())?;
         let _: Value = resource_client::ResourceClient::decode(response).await?;
         // Only observed disappearance/terminal Job ends the attempt; cancellation request alone does not.
         let original_op = c
@@ -508,7 +508,7 @@ impl Store {
             let id: Uuid = row.try_get("operation_id")?;
             let status: String = row.try_get("status")?;
             let at: time::OffsetDateTime = row.try_get("created_at")?;
-            let event = json!({"sourceService":"experiment","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":contracts::UtcTimestamp::from_utc(at).map_err(|_|Error::unavailable())?});
+            let event = json!({"sourceService":"experiment","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":contracts::UtcTimestamp::from_utc(at).map_err(|_|crate::downstream())?});
             let response = c
                 .request(
                     &c.supervisor,
@@ -522,9 +522,9 @@ impl Store {
                 .json(&event)
                 .send()
                 .await
-                .map_err(|_| Error::unavailable())?;
+                .map_err(|_| crate::downstream())?;
             if !response.status().is_success() {
-                return Err(Error::unavailable());
+                return Err(crate::downstream());
             }
             sqlx::query("UPDATE experiment.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.pool).await?;
         }

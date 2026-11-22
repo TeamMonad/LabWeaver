@@ -1,45 +1,15 @@
 //! Real `PostgreSQL` ledger behavior; executed only in the stage test runner.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use resource_service::billing::{
     self, BillingActor, BillingError, BillingStore, CreditOperation, MeterAllocation,
     ProjectionObservation,
 };
 use sqlx::PgPool;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 async fn actor() -> TestResult<BillingActor> {
-    use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
-    use axum::http::{HeaderMap, HeaderValue};
-    use std::collections::BTreeSet;
-    let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-    let clients = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
-        .split(',')
-        .map(str::to_owned)
-        .collect();
-    let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-    let verifier = CallerTokenVerifier::discover(
-        &ServiceAuthConfig::new(
-            &issuer,
-            "labweaver-api".into(),
-            clients,
-            BTreeSet::new(),
-            BTreeSet::from(["RS256".into()]),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?,
-        auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?,
-    )
-    .await?;
-    let token = std::fs::read_to_string(std::env::var("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?)?;
-    let mut headers = HeaderMap::new();
-    let mut value = HeaderValue::from_str(&format!("Bearer {}", token.trim()))?;
-    value.set_sensitive(true);
-    headers.insert("authorization", value);
-    let caller = verifier.authenticate(&headers).await?;
+    let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
     Ok(BillingActor {
         scope: persistence::mutation::MutationScope::User {
             issuer: caller.issuer.clone(),
@@ -109,7 +79,7 @@ fn observation(id: Uuid, at: OffsetDateTime) -> ProjectionObservation {
 
 #[tokio::test]
 async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResult {
-    support::run(|pool|async move {
+    postgres::run(|pool|async move {
         let actor=actor().await?;let source=project(&pool).await?;let payer=project(&pool).await?;let store=BillingStore::new(pool.clone());let id=resource(&pool,source,payer).await?;
         grant(&store,&actor,payer,"0.500000","fund").await?;
         let at=OffsetDateTime::now_utc()-Duration::hours(2);
@@ -145,7 +115,7 @@ async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResul
 
 #[tokio::test]
 async fn grant_transfer_replay_and_reverse_append_only() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let actor = actor().await?;
         let from = project(&pool).await?;
         let to = project(&pool).await?;
@@ -211,7 +181,7 @@ async fn grant_transfer_replay_and_reverse_append_only() -> TestResult {
 
 #[tokio::test]
 async fn rate_boundaries_and_retained_volume_keep_distinct_cursors() -> TestResult {
-    support::run(|pool|async move {
+    postgres::run(|pool|async move {
         let actor=actor().await?; let project=project(&pool).await?;let store=BillingStore::new(pool.clone());let id=resource(&pool,project,project).await?;
         grant(&store,&actor,project,"1.000000","grant").await?;
         let at=OffsetDateTime::now_utc()-Duration::hours(2);enable_fixture(&pool,at-Duration::seconds(1)).await?;

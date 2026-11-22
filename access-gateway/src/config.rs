@@ -138,7 +138,7 @@ impl Config {
             .iter()
             .rev()
             .find(|r| r.base_url == self.supervisor_base)
-            .ok_or_else(Error::unavailable)
+            .ok_or_else(crate::unavailable)
     }
     /// Interactive user clients: the configured allowlist and the PAT client. Service
     /// clients (consumers, including their delegated end users) are not interactive.
@@ -158,7 +158,7 @@ impl Config {
                     .max()
                     .unwrap_or(0)
             })
-            .ok_or(Error(http::StatusCode::NOT_FOUND, "not_found"))
+            .ok_or_else(Error::not_found)
     }
     pub fn auth(&self) -> Result<auth::AuthConfig, Box<dyn std::error::Error>> {
         Ok(auth::AuthConfig::new_with_transport_security(

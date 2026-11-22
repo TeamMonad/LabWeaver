@@ -717,7 +717,7 @@ pub struct AccountWorker {
 }
 enum Outcome {
     Accepted(Value),
-    Rejected(&'static str, String),
+    Rejected(String, String),
 }
 impl AccountWorker {
     /// Claims and advances at most one command.
@@ -820,7 +820,7 @@ impl AccountWorker {
         let mut step: i16 = command.try_get("step")?;
         let Some(account_id) = command.try_get::<Option<Uuid>, _>("account_id")? else {
             return Ok(Outcome::Rejected(
-                "not_found",
+                "not_found".into(),
                 "The account no longer exists".into(),
             ));
         };
@@ -843,7 +843,7 @@ impl AccountWorker {
                         .await?
                     {
                         Ok(subject) => subject,
-                        Err(detail) => return Ok(Outcome::Rejected("conflict", detail)),
+                        Err(detail) => return Ok(Outcome::Rejected("conflict".into(), detail)),
                     },
                 };
                 if step < 1 {
@@ -887,7 +887,7 @@ impl AccountWorker {
             }
             _ => {
                 return Ok(Outcome::Rejected(
-                    "invalid_argument",
+                    "invalid_argument".into(),
                     "Unknown account command".into(),
                 ));
             }

@@ -129,7 +129,7 @@ mod tests {
                 &json!({"diagnosticCode":code,"detail":"image lacks docker=ok","status":status.as_u16()}),
             );
             assert_eq!(
-                (error.status, error.code, error.detail.as_str()),
+                (error.status, error.code.as_str(), error.detail.as_str()),
                 (status, code, "image lacks docker=ok")
             );
         }
