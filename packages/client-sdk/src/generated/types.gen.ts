@@ -1954,7 +1954,6 @@ export type ProblemDetails = {
      * Request-local problem instance URI.
      */
     instance: string;
-    references?: Array<ProjectReference>;
     /**
      * Request correlation identity.
      */
@@ -2033,15 +2032,6 @@ export type ProjectMember = {
     projectId: ProjectId;
     role: ProjectRole;
     subjectId: string;
-};
-
-/**
- * ProjectReference
- */
-export type ProjectReference = {
-    kind: string;
-    objectId: string;
-    service: string;
 };
 
 /**

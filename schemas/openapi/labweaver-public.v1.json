@@ -5935,12 +5935,6 @@
             "description": "Request-local problem instance URI.",
             "type": "string"
           },
-          "references": {
-            "items": {
-              "$ref": "#/components/schemas/ProjectReference"
-            },
-            "type": "array"
-          },
           "requestId": {
             "description": "Request correlation identity.",
             "type": "string"
@@ -6130,28 +6124,6 @@
           "role",
           "createdAt"
         ],
-        "type": "object"
-      },
-      "ProjectReference": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "objectId": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "service": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "service",
-          "objectId",
-          "kind"
-        ],
-        "title": "ProjectReference",
         "type": "object"
       },
       "ProjectRole": {

@@ -86,11 +86,20 @@ describe('useProjects shared catalog', () => {
     projects.outcome = null
   })
 
-  it('explains a refused delete by the listed references instead of a concurrent update', async () => {
+  it('explains a refused delete by the projectReference violations instead of a concurrent update', async () => {
     const reference = { service: 'resource', kind: 'artifact', objectId: '0198f3a4-0000-7000-8000-0000000000a9' }
     deleteProject.mockResolvedValueOnce({
       data: undefined,
-      error: { status: 409, retryable: false, diagnosticCode: 'conflict', detail: 'Project still has references', references: [reference] },
+      error: {
+        status: 409,
+        retryable: false,
+        diagnosticCode: 'conflict',
+        detail: 'Project still has references',
+        violations: [
+          { field: 'projectReference', code: 'conflict', message: `resource artifact ${reference.objectId}` },
+          { field: 'name', code: 'conflict', message: 'not a reference' },
+        ],
+      },
     })
     const projects = useProjects()
 
