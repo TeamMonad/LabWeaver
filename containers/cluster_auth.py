@@ -44,6 +44,13 @@ def verification_environment():
                # Real browser login (gateway OIDC navigation) and Supervisor's Resource caller id.
                'LABWEAVER_TEST_USER_A_USERNAME': auth['users'][0]['username'], 'LABWEAVER_TEST_RESOURCE_CLIENT_ID': 'labweaver-resource'}
         env['LABWEAVER_TEST_USER_A_PASSWORD_FILE'] = token_file('USER_A_PASSWORD', auth['users'][0]['password'])
+        # Mailpit API (dev/test SMTP sink) and campus-mock IdP users, written by stage bootstrap.
+        if auth.get('mailpit'):
+            env.update({'LABWEAVER_TEST_MAILPIT_API_BASE': auth['mailpit']['apiBase'], 'LABWEAVER_TEST_MAILPIT_USERNAME': auth['mailpit']['username']})
+            env['LABWEAVER_TEST_MAILPIT_PASSWORD_FILE'] = token_file('MAILPIT_PASSWORD', auth['mailpit']['password'])
+        if auth.get('campus'):
+            env['LABWEAVER_TEST_CAMPUS_IDP_ALIAS'] = auth['campus']['identityProvider']
+            env['LABWEAVER_TEST_CAMPUS_USERS_FILE'] = token_file('CAMPUS_USERS', json.dumps(auth['campus']['users']))
         for key, user in [('USER_A', auth['users'][0]), ('USER_B', auth['users'][1]), ('ADMIN', auth['admin'])]:
             value = fetch(discovery['token_endpoint'], {'grant_type': 'password', 'client_id': client['clientId'], 'client_secret': client['clientSecret'], 'username': user['username'], 'password': user['password']})
             env['LABWEAVER_TEST_' + key + '_TOKEN_FILE'] = token_file(key, value['access_token'])
