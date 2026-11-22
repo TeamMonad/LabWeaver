@@ -5,7 +5,7 @@
 use crate::{
     Error,
     api::{ApiState, MutationJson, authorized},
-    identity::Actor,
+    identity::{Access, Actor},
     network, timestamp,
 };
 use axum::{
@@ -40,8 +40,6 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-/// Consoles and tunnels operate the guest: owner/editor only, never viewer.
-pub const OPERATOR_ACCESS: bool = true;
 /// One-use tunnel credential forwarded by the Gateway only on the stream request.
 pub const TICKET_HEADER: &str = "x-labweaver-tunnel-ticket";
 /// V0 tunnels reach the guest SSH daemon only.
@@ -143,7 +141,8 @@ pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Err
     Ok(())
 }
 async fn operated(s: &ApiState, a: &Actor, id: Uuid) -> Result<Resource, Error> {
-    let resource = authorized(s, a, id, OPERATOR_ACCESS, false).await?;
+    // Consoles and tunnels operate the guest: never viewers.
+    let resource = authorized(s, a, id, Access::Operate, false).await?;
     vm_endpoint(resource.kind, resource.status)?;
     Ok(resource)
 }
@@ -595,7 +594,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contracts::platform::ProjectRole;
+    use contracts::platform::EffectiveProjectRole;
 
     fn actor(subject: &str, client: &str) -> TicketActor {
         TicketActor {
@@ -692,14 +691,18 @@ mod tests {
     #[test]
     fn viewers_cannot_open_consoles_or_tunnels() -> Result<(), Error> {
         assert_eq!(
-            denied(crate::identity::member_permits(
-                ProjectRole::Viewer,
-                OPERATOR_ACCESS
+            denied(crate::identity::permits(
+                EffectiveProjectRole::Viewer,
+                Access::Operate
             )),
             Some(StatusCode::FORBIDDEN)
         );
-        for role in [ProjectRole::Owner, ProjectRole::Editor] {
-            crate::identity::member_permits(role, OPERATOR_ACCESS)?;
+        for role in [
+            EffectiveProjectRole::Owner,
+            EffectiveProjectRole::Editor,
+            EffectiveProjectRole::OrgAdmin,
+        ] {
+            crate::identity::permits(role, Access::Operate)?;
         }
         Ok(())
     }

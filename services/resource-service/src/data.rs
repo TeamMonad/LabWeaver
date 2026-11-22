@@ -2,7 +2,7 @@
 use crate::{
     Error,
     api::{ApiState, MutationJson, authorized, key, response},
-    identity::Actor,
+    identity::{Access, Actor},
     now,
     store::{Accepted, finish},
     timestamp,
@@ -70,7 +70,7 @@ pub async fn files(
     Path(id): Path<Uuid>,
     Query(q): Query<FileQuery>,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     checked_path(&q.path)?;
     let target = s.worker.target(id).await?;
     match q.view.as_deref().unwrap_or("list") {
@@ -187,7 +187,7 @@ pub async fn write_file(
     h: HeaderMap,
     body: Body,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     checked_path(&q.path)?;
     let too_large = || {
         Error::new(
@@ -329,7 +329,7 @@ pub async fn events(
     Query(q): Query<EventsQuery>,
     h: HeaderMap,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let execution = s.store.execution(id, eid).await?;
     if !execution.output_available {
         return Err(Error::new(
@@ -360,7 +360,7 @@ pub async fn events(
                     return Ok(None);
                 }
                 let actor = s.identity.authenticate(&h).await?;
-                authorized(&s, &actor, id, false, false).await?;
+                authorized(&s, &actor, id, Access::View, false).await?;
                 let execution = s.store.execution(id, eid).await?;
                 if !execution.output_available {
                     return Err(Error::new(
@@ -449,7 +449,7 @@ pub async fn publish(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<PublishArtifacts>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, false).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, false).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -584,7 +584,7 @@ pub async fn artifacts(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Artifact>>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let limit = q.limit().map_err(Error::invalid)?;
     let pos = q
         .cursor
@@ -624,7 +624,7 @@ async fn artifact_authorized(
         .await?
         .ok_or_else(Error::not_found)?;
     let artifact = artifact_row(&row)?;
-    authorized(s, a, artifact.resource_id, false, false).await?;
+    authorized(s, a, artifact.resource_id, Access::View, false).await?;
     if artifact.expires_at <= now()? || row.try_get::<String, _>("state")? == "expired" {
         return Err(Error::new(
             StatusCode::GONE,
@@ -683,7 +683,7 @@ pub async fn delete_artifact(
             .ok_or_else(Error::not_found)?;
     let resource: Uuid = row.try_get("source_resource_id")?;
     let project: Uuid = row.try_get("project_id")?;
-    let r = authorized(&s, &a, resource, true, false).await?;
+    let r = authorized(&s, &a, resource, Access::Mutate, false).await?;
     if r.project_id != project {
         return Err(Error::not_found());
     }
@@ -821,7 +821,7 @@ pub async fn terminal(
     h: HeaderMap,
     MutationJson { typed: _, raw }: MutationJson<CreateTerminal>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -864,7 +864,7 @@ pub async fn get_terminal(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Terminal>, Error> {
     let terminal = s.store.terminal(id).await?;
-    authorized(&s, &a, terminal.resource_id, false, false).await?;
+    authorized(&s, &a, terminal.resource_id, Access::View, false).await?;
     Ok(Json(terminal))
 }
 pub async fn terminal_authorize(
@@ -876,7 +876,7 @@ pub async fn terminal_authorize(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    let resource = authorized(&s, &a, terminal.resource_id, Access::Operate, false).await?;
     if matches!(
         resource.status,
         ResourceStatus::Deleting | ResourceStatus::Deleted
@@ -896,7 +896,7 @@ pub async fn terminal_stream(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    let resource = authorized(&s, &a, terminal.resource_id, Access::Operate, false).await?;
     if matches!(
         resource.status,
         ResourceStatus::Deleting | ResourceStatus::Deleted
@@ -972,7 +972,7 @@ async fn bridge_terminal(
         loop {tokio::select!{
             message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
             count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
-            _=timer.tick()=>{let actor=s.identity.authenticate(&headers).await?;let current=authorized(&s,&actor,resource.resource_id,true,false).await?;if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}let generation=s.worker.target(resource.resource_id).await?;if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}}
+            _=timer.tick()=>{let actor=s.identity.authenticate(&headers).await?;let current=authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?;if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}let generation=s.worker.target(resource.resource_id).await?;if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}}
         }}Ok::<(),Error>(())
     }.await;
     // Closing the attach process detaches tmux; it never kills the persistent session.
@@ -1022,7 +1022,12 @@ pub async fn pi(
 ) -> Result<Response, Error> {
     let observation = ["piStatus", "piOutput", "piWriterRenew"].contains(&op.as_str());
     // Native pi output can contain editor-accessible secrets; only status is viewer-readable.
-    let resource = authorized(&s, &a, id, op != "piStatus", false).await?;
+    let access = if op == "piStatus" {
+        Access::View
+    } else {
+        Access::Mutate
+    };
+    let resource = authorized(&s, &a, id, access, false).await?;
     if resource.owner.owner_service != OwnerService::Workspace {
         return Err(Error::forbidden());
     }
@@ -1101,7 +1106,7 @@ pub async fn pi_credentials(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<Value>,
 ) -> Result<StatusCode, Error> {
-    let resource = authorized(&s, &a, id, true, true).await?;
+    let resource = authorized(&s, &a, id, Access::Mutate, true).await?;
     if resource.owner.owner_service != OwnerService::Workspace {
         return Err(Error::forbidden());
     }
@@ -1157,7 +1162,7 @@ pub async fn metrics(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceMetrics>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let unavailable = || {
         Json(ResourceMetrics {
             available: false,

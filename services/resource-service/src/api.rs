@@ -3,7 +3,7 @@ use crate::{
     Error,
     container::{self, AuthorizedMount, ContainerPlan, ContainerSpec},
     data,
-    identity::{Actor, Identity},
+    identity::{Access, Actor, Identity},
     now,
     store::{Accepted, Store},
     worker::Worker,
@@ -286,12 +286,12 @@ pub async fn authorized(
     s: &ApiState,
     a: &Actor,
     id: Uuid,
-    write: bool,
+    access: Access,
     owner_mutation: bool,
 ) -> Result<Resource, Error> {
     let r = s.store.resource(id).await?;
     s.store.owner_visible(a, &r)?;
-    let (_, workspace) = s.identity.authorize(a, r.project_id, write).await?;
+    let (_, workspace) = s.identity.authorize(a, r.project_id, access).await?;
     if workspace.is_some_and(|id| {
         r.owner.owner_service != OwnerService::Workspace || r.owner.owner_id != id
     }) {
@@ -310,7 +310,7 @@ async fn get_resource(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Resource>, Error> {
-    Ok(Json(authorized(&s, &a, id, false, false).await?))
+    Ok(Json(authorized(&s, &a, id, Access::View, false).await?))
 }
 async fn list(
     State(s): State<Arc<ApiState>>,
@@ -350,7 +350,10 @@ async fn create(
         &raw,
         body.owner.owner_id,
     )?;
-    let (billing, workspace) = s.identity.authorize(&a, body.project_id, true).await?;
+    let (billing, workspace) = s
+        .identity
+        .authorize(&a, body.project_id, Access::Mutate)
+        .await?;
     if workspace.is_some_and(|id| {
         body.owner.owner_service != OwnerService::Workspace || body.owner.owner_id != id
     }) {
@@ -598,7 +601,7 @@ async fn operation(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
-    authorized(&s, &a, op.resource_id, false, false).await?;
+    authorized(&s, &a, op.resource_id, Access::View, false).await?;
     Ok(Json(op))
 }
 async fn cancel_operation(
@@ -608,7 +611,7 @@ async fn cancel_operation(
     h: HeaderMap,
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
-    authorized(&s, &a, op.resource_id, true, true).await?;
+    authorized(&s, &a, op.resource_id, Access::Mutate, true).await?;
     key(&h)?;
     if matches!(
         op.status,
@@ -631,7 +634,7 @@ async fn change(
     body: Value,
     request: Value,
 ) -> Result<Response, Error> {
-    let r = authorized(s, a, id, true, true).await?;
+    let r = authorized(s, a, id, action_access(action), true).await?;
     s.identity.continuation_request(
         a,
         method,
@@ -688,6 +691,16 @@ async fn change(
             )
             .await?,
     )
+}
+/// Stopping only halts consumption, so organization administrators may stop;
+/// start and delete change what exists or what it costs.
+#[must_use]
+pub fn action_access(action: &str) -> Access {
+    if action == "stop" {
+        Access::Operate
+    } else {
+        Access::Mutate
+    }
 }
 async fn delete(
     State(s): State<Arc<ApiState>>,
@@ -747,7 +760,7 @@ async fn update(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<UpdateResource>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, true).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, true).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -818,7 +831,7 @@ async fn manifest(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceManifest>, Error> {
-    let r = authorized(&s, &a, id, false, false).await?;
+    let r = authorized(&s, &a, id, Access::View, false).await?;
     let actual = s.worker.native(r.resource_id).await?;
     let rv = kube::ResourceExt::resource_version(&actual)
         .ok_or_else(|| Error::conflict("Native resourceVersion missing"))?;
@@ -834,7 +847,7 @@ async fn put_manifest(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<ResourceManifest>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, true).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, true).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -914,7 +927,7 @@ async fn execute(
     if wait.wait_seconds > 60 {
         return Err(Error::invalid("waitSeconds must be 0..60"));
     }
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -1010,7 +1023,7 @@ async fn executions(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Execution>>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     Ok(Json(s.store.executions(id, &q).await?))
 }
 async fn execution(
@@ -1018,7 +1031,7 @@ async fn execution(
     Extension(a): Extension<Actor>,
     Path((id, eid)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Execution>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     Ok(Json(s.store.execution(id, eid).await?))
 }
 async fn cancel_execution(
@@ -1028,7 +1041,7 @@ async fn cancel_execution(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<CancelExecution>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     let mut e = s.store.execution(id, eid).await?;
     s.identity.continuation_request(
         &a,
@@ -1072,7 +1085,7 @@ async fn retry_operation(
     h: HeaderMap,
 ) -> Result<Response, Error> {
     let operation = s.store.operation(id).await?;
-    let resource = authorized(&s, &a, operation.resource_id, true, true).await?;
+    let resource = authorized(&s, &a, operation.resource_id, Access::Mutate, true).await?;
     s.identity.continuation_request(
         &a,
         "POST",
