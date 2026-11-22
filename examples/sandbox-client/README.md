@@ -12,6 +12,14 @@ export PATH="$PWD/examples/sandbox-client:$PATH"
 
 Set `LABWEAVER_BASE_URL` to the stage's HTTPS portal and `LABWEAVER_OAUTH_CONFIG` to a JSON file containing `{"issuer":"https://<identity-host>/realms/<stage>"}`. Use `NODE_EXTRA_CA_CERTS` for the stage CA; TLS verification is never disabled. `lw login` uses Device Authorization Grant with public client `labweaver-cli`; the URL and user code go to stderr. Token/refresh credentials are stored at `$XDG_CONFIG_HOME/labweaver/tokens.json` (or `$HOME/.config/labweaver/tokens.json`), mode 0600, with a mode 0700 directory. `lw logout` removes that file. For a provisioned external consumer, `LABWEAVER_CREDENTIALS_FILE` may identify a mode0600 JSON file with `issuer,clientId,clientSecret`; each process obtains a fresh short-lived API token. Do not commit this file.
 
+A personal access token (created on the portal's account token page, shown once, format `lwpat_…`) is selected with `LABWEAVER_TOKEN=lwpat_…`: every API call, file download and `lw vm tunnel`/`lw vm ssh` then sends `Authorization: Bearer lwpat_…` and no OAuth flow runs (`LABWEAVER_OAUTH_CONFIG` is not needed). Credential precedence:
+
+- `LABWEAVER_TOKEN` and `LABWEAVER_CREDENTIALS_FILE` both set (non-empty): every command fails with `Set either LABWEAVER_TOKEN or LABWEAVER_CREDENTIALS_FILE, not both`; nothing is guessed.
+- Exactly one of them set: that credential is used, and a stored `lw login` token is ignored (not deleted).
+- Neither set: the stored `lw login` token.
+
+`LABWEAVER_TOKEN` must match `lwpat_[A-Za-z0-9_-]+`; any other value (for example a raw JWT) is refused without echoing it. A revoked or deleted token yields HTTP 401 `unauthenticated`, an expired one 401 `token_expired`; create a new token in the portal. Prefer `LABWEAVER_TOKEN="$(cat token-file)"` to typing the value on the command line. `pnpm --dir examples/sandbox-client test` (after `build`) checks this selection offline.
+
 All commands print JSON (download commands write bytes to a new `--output` file). Examples:
 
 ```sh
@@ -74,7 +82,7 @@ These transaction tests cover concurrent single-generation acceptance, exact key
 
 ## VM SSH
 
-`lw vm tunnel` and `lw vm ssh` require Node.js 22.19 or newer: they use Node's built-in `WebSocket` (undici), which accepts the custom request headers the tunnel needs, so no extra dependency is installed. They work with both `lw login` tokens and `LABWEAVER_CREDENTIALS_FILE`, and trust `NODE_EXTRA_CA_CERTS` like every other command.
+`lw vm tunnel` and `lw vm ssh` require Node.js 22.19 or newer: they use Node's built-in `WebSocket` (undici), which accepts the custom request headers the tunnel needs, so no extra dependency is installed. They work with `lw login` tokens, `LABWEAVER_CREDENTIALS_FILE` and `LABWEAVER_TOKEN`, and trust `NODE_EXTRA_CA_CERTS` like every other command.
 
 ```sh
 lw vm ssh VM_RESOURCE_UUID -- -l ubuntu
@@ -85,6 +93,6 @@ lw vm tunnel VM_RESOURCE_UUID   # raw TCP stream to the VM's port 22 on stdin/st
 
 `lw vm tunnel` requests a one-time ticket (`POST /api/v1/resources/{id}/tunnels {port:22}`, valid 30 s, owner/editor only), then opens `wss://<LABWEAVER_BASE_URL host>/connect/tunnels/<tunnelId>` with `Authorization: Bearer` and `X-Labweaver-Tunnel-Ticket`. It copies stdin to binary frames and binary frames to stdout, and never prints the token or ticket. It exits 0 when the server closes normally (1000). Any other close prints a JSON error on stderr and exits 1: `tunnel_unauthenticated` (4401), `tunnel_forbidden` (4403), `tunnel_gone` (4404), `tunnel_upstream_unavailable` (1011, the platform could not reach the VM's SSH port; retry once the VM is running), or `tunnel_connect_failed` (1006, a rejected upgrade or dropped connection; the WebSocket API exposes no HTTP status). Ticket request failures use the usual HTTP error JSON. WebSocket has no half-close, so EOF on stdin stops sending but the tunnel stays open until the server closes it or the process is terminated, which is what ssh does to a ProxyCommand.
 
-Long sessions keep the Gateway's periodic reauthorization valid. When 60% of the current access token's lifetime (`exp - iat`, read from the JWT payload without verifying it) has passed, the tunnel gets a new token, using the refresh token for `lw login` or a new client-credentials grant for `LABWEAVER_CREDENTIALS_FILE`. It sends that token as the text control frame `{"type":"token","token":"…"}` and repeats for as long as the tunnel is open. If a refresh fails, the tunnel closes and exits 1 with `tunnel_token_refresh_failed`. If the Gateway rejects a control frame, the error is `tunnel_unauthenticated` (4401) or `tunnel_protocol_error` (1008).
+Long sessions keep the Gateway's periodic reauthorization valid. When 60% of the current access token's lifetime (`exp - iat`, read from the JWT payload without verifying it) has passed, the tunnel gets a new token, using the refresh token for `lw login` or a new client-credentials grant for `LABWEAVER_CREDENTIALS_FILE`. It sends that token as the text control frame `{"type":"token","token":"…"}` and repeats for as long as the tunnel is open. With `LABWEAVER_TOKEN` there is nothing to refresh: the Gateway reauthorizes the same personal access token for the life of the tunnel, and revoking or expiring it ends the tunnel with `tunnel_unauthenticated` (4401). If a refresh fails, the tunnel closes and exits 1 with `tunnel_token_refresh_failed`. If the Gateway rejects a control frame, the error is `tunnel_unauthenticated` (4401) or `tunnel_protocol_error` (1008).
 
 `lw vm ssh` runs the system `ssh` with `-o ProxyCommand='<node>' '<this CLI>' vm tunnel <id>`, `-o HostKeyAlias=lw-<id>` and the placeholder host `lw-<id>`, then appends everything after `--` unchanged. It inherits stdio and exits with ssh's exit code. The VM's host key is stored in your `known_hosts` under `lw-<id>`, so it stays stable across tunnels. The login user is whatever the image uses (for example `-l ubuntu`). You can use the same ProxyCommand in `~/.ssh/config` for VS Code Remote-SSH or `scp`.

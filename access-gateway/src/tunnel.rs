@@ -1,5 +1,5 @@
 //! CLI SSH tunnels: Bearer-only WS relay authorized by a one-use Resource ticket.
-use crate::{Error, State as App, browser, relay, store};
+use crate::{Checked, Error, State as App, browser, relay, store};
 use axum::{
     extract::{Path, State, WebSocketUpgrade},
     http::{HeaderMap, Method, header},
@@ -13,10 +13,10 @@ use uuid::Uuid;
 /// Resource consumes the ticket when the stream opens, so no prior authorize call.
 pub async fn connect(
     State(app): State<Arc<App>>,
-    Path(id): Path<Uuid>,
+    Checked(Path(id)): Checked<Path<Uuid>>,
     headers: HeaderMap,
     client: crate::supervisor::ClientIp,
-    ws: WebSocketUpgrade,
+    Checked(ws): Checked<WebSocketUpgrade>,
 ) -> Result<Response, Error> {
     if headers.contains_key(header::COOKIE) || !headers.contains_key(header::AUTHORIZATION) {
         return Err(Error::unauthenticated());

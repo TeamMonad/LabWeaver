@@ -3,7 +3,7 @@
 //! carrying the secret are forwarded with a fresh Keycloak access token, so owning
 //! services keep verifying only Keycloak JWTs.
 use crate::{
-    Error, State as App,
+    Checked, Error, State as App,
     browser::{self, Identity},
     store::{self, Transaction},
     supervisor,
@@ -273,7 +273,7 @@ pub struct CallbackQuery {
 pub async fn callback(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Query(query): Query<CallbackQuery>,
+    Checked(Query(query)): Checked<Query<CallbackQuery>>,
 ) -> Result<Response, Error> {
     let name = transaction_cookie(&query.state)?;
     let target = match complete(&app, &headers, &query, &name).await {
@@ -363,7 +363,7 @@ async fn complete(
 /// `POST /api/v1/me/tokens/{id}/reveal`: the secret, once, to the creating browser user.
 pub async fn reveal(
     State(app): State<Arc<App>>,
-    Path(id): Path<Uuid>,
+    Checked(Path(id)): Checked<Path<Uuid>>,
     headers: HeaderMap,
 ) -> Result<Json<PersonalTokenSecret>, Error> {
     let identity = user(&app, &headers, &Method::POST).await?;
@@ -385,7 +385,7 @@ pub async fn reveal(
 /// revoked now or, if Keycloak is unreachable, by the worker.
 pub async fn delete(
     State(app): State<Arc<App>>,
-    Path(id): Path<Uuid>,
+    Checked(Path(id)): Checked<Path<Uuid>>,
     headers: HeaderMap,
 ) -> Result<StatusCode, Error> {
     let identity = user(&app, &headers, &Method::DELETE).await?;
