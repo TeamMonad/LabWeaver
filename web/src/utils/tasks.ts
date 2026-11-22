@@ -1,4 +1,4 @@
-import type { CreateResource, EffectiveProjectRole, Resource, TaskResourceSpec } from '@labweaver/client-sdk'
+import type { CreateResource, EffectiveProjectRole, Resource, TaskResourceSpec, Violation } from '@labweaver/client-sdk'
 import type { DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { envRow, validateEnvRows, type EnvRow } from '@/utils/sandboxEnv'
@@ -196,13 +196,18 @@ export function taskDeleteFailure(error: unknown): DiagnosticViewModel {
   return { ...failure.diagnostic, message: '任务产物仍在发布，请稍后再删除。', nextStep: '产物发布完成后（通常几秒到几分钟）再点击“删除任务”。', retryable: true }
 }
 
-/** The form field a Resource task rejection is about, from its code and fixed detail texts. */
-export function taskProblemField(code: string, detail: string): TaskField | null {
+/** Task form fields a `quota_exceeded` violation can name; `ephemeralStorage` and `gpu` have no form field and stay in the banner. */
+const QUOTA_FIELDS: Record<string, TaskField> = { cpu: 'cpu', memory: 'memory', nodeGroup: 'nodeGroup' }
+
+/** The form field a Resource task rejection is about, from its code, fixed detail texts and named violations. */
+export function taskProblemField(code: string, detail: string, violations: readonly Violation[] = []): TaskField | null {
   switch (code) {
     case 'egress_unavailable':
       return 'egressPolicy'
-    case 'quota_exceeded':
-      return 'cpu'
+    case 'quota_exceeded': {
+      const named = violations.find((violation) => ['cpu', 'memory', 'ephemeralStorage', 'gpu', 'nodeGroup'].includes(violation.field))
+      return named ? QUOTA_FIELDS[named.field] ?? null : 'cpu'
+    }
     case 'capability_unavailable':
       if (/node group/i.test(detail)) return 'nodeGroup'
       return /build/i.test(detail) ? 'taskClass' : null

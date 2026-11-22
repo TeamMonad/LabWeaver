@@ -318,7 +318,7 @@ async function submit() {
     if (created.error) {
       const failure = adminFailure(created.error, 'TASK_CREATE_FAILED', '提交任务失败；表单内容已保留。')
       const problem = extractProblemDetails(created.error)
-      const field = problem ? taskProblemField(problem.diagnosticCode, problem.detail) : null
+      const field = problem ? taskProblemField(problem.diagnosticCode, problem.detail, failure.references) : null
       if (field) errors.value = { [field]: failure.diagnostic.message }
       else submitDiagnostic.value = failure.diagnostic
       return

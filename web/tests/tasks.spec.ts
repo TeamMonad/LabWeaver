@@ -8,7 +8,7 @@ import TaskDetailView from '@/views/resources/TaskDetailView.vue'
 import { ARTIFACT_DELETE_DESCRIPTION } from '@/utils/artifacts'
 import { taskOutcomeLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { DELETE_RETRY_NEXT_STEP } from '@/utils/resourceDelete'
-import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, relativeWorkspacePath, taskDeletable, taskStateLabel, validateTaskForm, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, relativeWorkspacePath, taskDeletable, taskProblemField, taskStateLabel, validateTaskForm, type TaskForm } from '@/utils/tasks'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -108,6 +108,8 @@ describe('task helpers', () => {
     expect(queued).toContain('CPU')
     expect(queued).not.toMatch(/Pending|flavor/)
     expect(taskQueueReasonLabel('SomethingNew', null)).not.toContain('SomethingNew')
+    expect(taskQueueReasonLabel('ExceedsMaxQuota', 'couldn\'t assign flavors to pod set main: insufficient quota for memory in flavor default')).toBe('超出队列配额，无法准入：内存不足')
+    expect(taskQueueReasonLabel('WaitingForQuota', null)).toBe('等待队列配额')
     expect(taskOutcomeLabel('failed', 'OOMKilled', 'task exit 137')).not.toBe(taskOutcomeLabel('failed', 'DeadlineExceeded', null))
     expect(taskOutcomeLabel('failed', 'Unknown', null)).toBeTruthy()
     expect(taskOutcomeLabel('succeeded', 'CompletionsReached', null)).toBeNull()
@@ -137,6 +139,17 @@ describe('task helpers', () => {
     expect(taskStateLabel({ status: 'deleted', observation: { phase: 'succeeded' } })).toBe('已删除')
     expect(taskStateLabel({ status: 'deleting', observation: { phase: 'succeeded' } })).toBe('删除中')
     expect(taskStateLabel({ status: 'stopped', observation: { phase: 'succeeded' } })).toBe('已完成')
+  })
+
+  it('maps a quota_exceeded violation onto the form field it names', () => {
+    const named = (field: string) => [{ field, message: `${field} quota exceeded` }]
+    expect(taskProblemField('quota_exceeded', 'x', named('memory'))).toBe('memory')
+    expect(taskProblemField('quota_exceeded', 'x', named('cpu'))).toBe('cpu')
+    expect(taskProblemField('quota_exceeded', 'x', named('nodeGroup'))).toBe('nodeGroup')
+    // No form field for these: the banner shows the server detail.
+    expect(taskProblemField('quota_exceeded', 'x', named('ephemeralStorage'))).toBeNull()
+    expect(taskProblemField('quota_exceeded', 'x', named('gpu'))).toBeNull()
+    expect(taskProblemField('quota_exceeded', 'x')).toBe('cpu')
   })
 })
 
@@ -200,6 +213,24 @@ describe('TaskListView', () => {
     })
     expect(sdk.createResource.mock.calls[0][0].body.spec).not.toHaveProperty('gpu')
     expect(wrapper.get('[data-testid="task-error-egressPolicy"]').text()).toContain('没有可以直连出网的节点')
+    wrapper.unmount()
+  })
+
+  it('shows a 409 quota_exceeded under the field the violation names, with the server detail', async () => {
+    mockOptions()
+    const detail = 'Project memory quota exceeded: requested 64Gi, available 8Gi'
+    sdk.createResource.mockResolvedValue({ data: undefined, error: { ...problem(409, 'quota_exceeded', detail), violations: [{ field: 'memory', message: detail }] } })
+    const wrapper = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    const view = wrapper.vm as unknown as { form: TaskForm }
+    view.form.imageId = IMAGE
+    view.form.egressPolicy = 'offline'
+    await wrapper.get('[data-testid="task-argv"]').setValue('echo\nhello')
+    await wrapper.get('[data-testid="task-memory"]').setValue('64Gi')
+    await wrapper.get('[data-testid="task-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="task-error-memory"]').text()).toContain(detail)
+    expect(wrapper.find('[data-testid="task-error-cpu"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
