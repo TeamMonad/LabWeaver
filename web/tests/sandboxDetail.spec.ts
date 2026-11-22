@@ -103,6 +103,8 @@ describe('SandboxDetailView', () => {
     expect(getResourceMetrics).toHaveBeenCalledWith({ path: { id: RESOURCE } })
     expect(wrapper.get('[data-testid="sandbox-cpu"]').text()).toBe('0.25 核')
     expect(wrapper.get('[data-testid="sandbox-memory"]').text()).toBe('512.00 MiB')
+    expect(wrapper.find('[data-testid="sandbox-metrics-read-at"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sandbox-metrics-unavailable"]').exists()).toBe(false)
 
     await vi.advanceTimersByTimeAsync(29_000)
     expect(getResourceMetrics).toHaveBeenCalledTimes(1)
@@ -120,6 +122,8 @@ describe('SandboxDetailView', () => {
     const wrapper = mount(SandboxDetailView, { attachTo: document.body, global: { stubs } })
     await flushPromises()
     expect(wrapper.get('[data-testid="sandbox-cpu"]').text()).toBe(METRIC_UNAVAILABLE)
+    expect(wrapper.find('[data-testid="sandbox-metrics-unavailable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sandbox-metrics-read-at"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="sandbox-memory"]').text()).toBe(METRIC_UNAVAILABLE)
     wrapper.unmount()
   })

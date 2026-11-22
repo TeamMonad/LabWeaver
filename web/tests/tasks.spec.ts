@@ -7,7 +7,8 @@ import TaskListView from '@/views/resources/TaskListView.vue'
 import TaskDetailView from '@/views/resources/TaskDetailView.vue'
 import { ARTIFACT_DELETE_DESCRIPTION } from '@/utils/artifacts'
 import { taskOutcomeLabel, taskQueueReasonLabel } from '@/utils/queues'
-import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, relativeWorkspacePath, taskDeletable, taskStateLabel, validateTaskForm, type TaskForm } from '@/utils/tasks'
+import { DELETE_RETRY_NEXT_STEP } from '@/utils/resourceDelete'
+import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, relativeWorkspacePath, taskDeletable, taskProblemField, taskStateLabel, validateTaskForm, type TaskForm } from '@/utils/tasks'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -107,6 +108,8 @@ describe('task helpers', () => {
     expect(queued).toContain('CPU')
     expect(queued).not.toMatch(/Pending|flavor/)
     expect(taskQueueReasonLabel('SomethingNew', null)).not.toContain('SomethingNew')
+    expect(taskQueueReasonLabel('ExceedsMaxQuota', 'couldn\'t assign flavors to pod set main: insufficient quota for memory in flavor default')).toBe('超出队列配额，无法准入：内存不足')
+    expect(taskQueueReasonLabel('WaitingForQuota', null)).toBe('等待队列配额')
     expect(taskOutcomeLabel('failed', 'OOMKilled', 'task exit 137')).not.toBe(taskOutcomeLabel('failed', 'DeadlineExceeded', null))
     expect(taskOutcomeLabel('failed', 'Unknown', null)).toBeTruthy()
     expect(taskOutcomeLabel('succeeded', 'CompletionsReached', null)).toBeNull()
@@ -136,8 +139,17 @@ describe('task helpers', () => {
     expect(taskStateLabel({ status: 'deleted', observation: { phase: 'succeeded' } })).toBe('已删除')
     expect(taskStateLabel({ status: 'deleting', observation: { phase: 'succeeded' } })).toBe('删除中')
     expect(taskStateLabel({ status: 'stopped', observation: { phase: 'succeeded' } })).toBe('已完成')
-    // Published artifacts survive the task delete (Resource keeps them until they expire or are deleted).
-    expect(TASK_DELETE_DESCRIPTION).toContain('已发布的产物不随任务删除')
+  })
+
+  it('maps a quota_exceeded violation onto the form field it names', () => {
+    const named = (field: string) => [{ field, message: `${field} quota exceeded` }]
+    expect(taskProblemField('quota_exceeded', 'x', named('memory'))).toBe('memory')
+    expect(taskProblemField('quota_exceeded', 'x', named('cpu'))).toBe('cpu')
+    expect(taskProblemField('quota_exceeded', 'x', named('nodeGroup'))).toBe('nodeGroup')
+    // No form field for these: the banner shows the server detail.
+    expect(taskProblemField('quota_exceeded', 'x', named('ephemeralStorage'))).toBeNull()
+    expect(taskProblemField('quota_exceeded', 'x', named('gpu'))).toBeNull()
+    expect(taskProblemField('quota_exceeded', 'x')).toBe('cpu')
   })
 })
 
@@ -204,6 +216,24 @@ describe('TaskListView', () => {
     wrapper.unmount()
   })
 
+  it('shows a 409 quota_exceeded under the field the violation names, with the server detail', async () => {
+    mockOptions()
+    const detail = 'Project memory quota exceeded: requested 64Gi, available 8Gi'
+    sdk.createResource.mockResolvedValue({ data: undefined, error: { ...problem(409, 'quota_exceeded', detail), violations: [{ field: 'memory', message: detail }] } })
+    const wrapper = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    const view = wrapper.vm as unknown as { form: TaskForm }
+    view.form.imageId = IMAGE
+    view.form.egressPolicy = 'offline'
+    await wrapper.get('[data-testid="task-argv"]').setValue('echo\nhello')
+    await wrapper.get('[data-testid="task-memory"]').setValue('64Gi')
+    await wrapper.get('[data-testid="task-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="task-error-memory"]').text()).toContain(detail)
+    expect(wrapper.find('[data-testid="task-error-cpu"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('is read-only for viewers', async () => {
     projectState.role = 'viewer'
     mockOptions()
@@ -245,6 +275,38 @@ describe('TaskListView', () => {
     await flushPromises()
     expect(readOnly.find(`[data-testid="task-delete-${TASK_ID}"]`).exists()).toBe(false)
     readOnly.unmount()
+  })
+
+  it('retries the delete of a task left deleting, and explains the next step when it fails again', async () => {
+    mockOptions()
+    sdk.listResources.mockResolvedValue({ data: { items: [{ ...task, status: 'deleting', observation: { phase: 'succeeded' } }], nextCursor: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'failed', diagnosticCode: 'cluster_unavailable', detail: 'Job delete failed', result: null }, error: undefined })
+    const wrapper = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="task-delete-${TASK_ID}"]`).exists()).toBe(false)
+    await wrapper.get(`[data-testid="task-delete-retry-${TASK_ID}"]`).trigger('click')
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: TASK_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(wrapper.text()).toContain(DELETE_RETRY_NEXT_STEP)
+    expect(wrapper.find(`[data-testid="task-delete-retry-${TASK_ID}"]`).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('reads a refusal while outputs are still being published as wait and retry', async () => {
+    mockOptions()
+    sdk.listResources.mockResolvedValue({ data: { items: [{ ...task, status: 'stopped', observation: { phase: 'succeeded' } }], nextCursor: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: undefined, error: { ...problem(409, 'conflict', 'Task outputs are still being published; retry shortly'), violations: [{ field: 'taskOutputs', message: 'Task outputs are still being published; retry shortly' }] } })
+    const wrapper = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get(`[data-testid="task-delete-${TASK_ID}"]`).trigger('click')
+    await flushPromises()
+    ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除任务').at(-1)?.click()
+    await flushPromises()
+    expect(wrapper.text()).toContain('任务产物仍在发布，请稍后再删除。')
+    expect(wrapper.text()).not.toContain('对象已被其他操作修改或仍被使用')
+    expect(sdk.getResourceOperation).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 
@@ -298,32 +360,70 @@ describe('TaskDetailView', () => {
     wrapper.unmount()
   })
 
-  it('deletes a finished task after confirmation, keeps its artifacts listed and offers nothing once deleted', async () => {
+  it('deletes a finished task after confirmation; the deleted task keeps its artifact downloadable and drops its logs', async () => {
     routeState.params = { resourceId: TASK_ID }
     const finished = { ...task, status: 'stopped' as const, observation: { phase: 'failed', reason: 'BackoffLimitExceeded' } }
+    const artifact = { artifactId: ARTIFACT, name: 'result.txt', mediaType: 'text/plain', size: 4, sha256: 'a'.repeat(64), projectId: PROJECT, resourceId: TASK_ID, createdAt: '2026-11-14T08:10:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', downloadUrl: `/api/v1/artifacts/${ARTIFACT}/download` }
     sdk.getResource.mockResolvedValueOnce({ data: finished, error: undefined })
     sdk.getResource.mockResolvedValue({ data: { ...finished, status: 'deleted' }, error: undefined })
-    sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
-    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    sdk.getResourceLogs.mockResolvedValue({ data: 'epoch 1\n', error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [artifact], nextCursor: null }, error: undefined })
     sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
     sdk.getResourceOperation.mockResolvedValue({ data: { status: 'succeeded', result: { resourceId: TASK_ID, deleted: true } }, error: undefined })
     const wrapper = mount(TaskDetailView, { attachTo: document.body })
     await flushPromises()
     expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-logs"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="task-delete"]').trigger('click')
     await flushPromises()
     expect(sdk.deleteResource).not.toHaveBeenCalled()
-    const dialog = [...document.body.querySelectorAll('.confirm-dialog__description')].map((node) => node.textContent)
-    expect(dialog).toContain(TASK_DELETE_DESCRIPTION)
     ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除任务').at(-1)?.click()
     await flushPromises()
     expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: TASK_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
     expect(wrapper.get('[data-testid="task-phase"]').text()).toContain('已删除')
     expect(wrapper.find('[data-testid="task-delete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-delete-retry"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('产物')
+    expect(wrapper.find('[data-testid="task-logs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-logs-refresh"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-logs-deleted"]').exists()).toBe(true)
+    const download = wrapper.get(`[data-testid="task-artifact-download-${ARTIFACT}"]`)
+    expect(download.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+
+    // Opening an already deleted task does not ask for logs of a Pod that is gone.
+    sdk.getResourceLogs.mockClear()
+    const reopened = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(sdk.getResourceLogs).not.toHaveBeenCalled()
+    expect(reopened.findAll('[data-testid^="task-artifact-download-"]')).toHaveLength(1)
+    reopened.unmount()
+  })
+
+  it('offers a delete retry for a task left deleting and gives the next step when the delete fails', async () => {
+    routeState.params = { resourceId: TASK_ID }
+    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'deleting', observation: { phase: 'succeeded' } }, error: undefined })
+    sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    let finish: (value: unknown) => void = () => {}
+    sdk.getResourceOperation.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const wrapper = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="task-delete"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="task-delete-retry"]').trigger('click')
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: TASK_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    // While the new delete is followed, no second retry is offered.
+    expect(wrapper.find('[data-testid="task-delete-retry"]').exists()).toBe(false)
+
+    finish({ data: { status: 'failed', diagnosticCode: 'cluster_unavailable', detail: 'Job delete failed', result: null }, error: undefined })
+    await flushPromises()
+    expect(wrapper.text()).toContain(DELETE_RETRY_NEXT_STEP)
+    expect(wrapper.find('[data-testid="task-delete-retry"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

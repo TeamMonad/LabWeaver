@@ -47,7 +47,8 @@
                 <dt>内存</dt>
                 <dd>
                   <span data-testid="sandbox-memory">{{ metrics?.memory ?? '读取中…' }}</span>
-                  <span v-if="metrics?.observedAt" class="fact-note">采样于 {{ formatTimestamp(metrics.observedAt) }}，每 30 秒刷新</span>
+                  <span v-if="metrics?.observedAt" class="fact-note" data-testid="sandbox-metrics-read-at">读取于 {{ formatTimestamp(metrics.observedAt) }}，每 30 秒刷新</span>
+                  <span v-if="metrics && (metrics.cpu === METRIC_UNAVAILABLE || metrics.memory === METRIC_UNAVAILABLE)" class="fact-note" data-testid="sandbox-metrics-unavailable">监控暂无样本或读取失败，30 秒后自动重试。</span>
                 </dd>
               </div>
             </template>
@@ -145,7 +146,7 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
-import { SANDBOX_STATUS_LABEL, formatSeconds, readSandboxMetrics, resourceStatusLabel, roleCanWrite, type MetricsView } from '@/utils/sandbox'
+import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, formatSeconds, readSandboxMetrics, resourceStatusLabel, roleCanWrite, type MetricsView } from '@/utils/sandbox'
 
 const METRICS_REFRESH_MS = 30_000
 
