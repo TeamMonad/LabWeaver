@@ -237,6 +237,17 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
         let (status, _, problem) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
         assert_eq!(problem["diagnosticCode"], "consent_required");
+        assert_eq!(problem["type"], "urn:labweaver:problem:consent_required");
+        assert_eq!(problem["title"], "consent_required");
+        assert_eq!(problem["status"], 403);
+        assert_eq!(problem["retryable"], false);
+        assert!(
+            problem["instance"]
+                .as_str()
+                .is_some_and(|i| i.starts_with("urn:labweaver:request:")),
+            "{problem}"
+        );
+        assert_ne!(problem["detail"], "consent_required");
         let (status, problem) = call(
             &app,
             &routes,

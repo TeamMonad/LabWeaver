@@ -1,6 +1,6 @@
 //! Port of browser-bound one-time PKCE login, synchronizer CSRF and session rotation.
 use crate::{
-    Error, State as App,
+    Checked, Error, State as App,
     store::{self, Session},
 };
 use auth::{
@@ -274,7 +274,7 @@ pub(crate) fn transaction_cookie(state: &str) -> Result<String, Error> {
 }
 pub async fn login(
     State(app): State<Arc<App>>,
-    Query(query): Query<LoginQuery>,
+    Checked(Query(query)): Checked<Query<LoginQuery>>,
 ) -> Result<Response, Error> {
     return_url(&app, query.return_to.as_deref())?;
     let mut transaction = OidcTransaction::generate().map_err(|_| Error::unavailable())?;
@@ -304,7 +304,7 @@ pub struct CallbackQuery {
 pub async fn callback(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Query(query): Query<CallbackQuery>,
+    Checked(Query(query)): Checked<Query<CallbackQuery>>,
 ) -> Result<Response, Error> {
     let name = transaction_cookie(&query.state)?;
     let result = complete_login(&app, &headers, &query, &name).await;
