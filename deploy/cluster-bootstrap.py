@@ -912,11 +912,6 @@ elif args.action == 'stage':
     if identity_path.exists() and cluster_identity.identity_drift(json.loads(private_file(identity_path).read_text()), identities):
         raise ValueError('bootstrap re-run changed a recorded identity or credential')
     save(identity_path, identities)
-    # Service startup inputs are protected Secrets; product-specific config is supplied by its owner.
-    for service, domain in [('resource-service', 'resource'), ('resource-worker', 'resource'), ('sandbox-service', 'sandbox'), ('supervisor-service', 'platform'), ('workspace-service', 'workspace'), ('experiment-service', 'experiment'), ('access-gateway', 'access')]:
-        audience = 'labweaver-' + ('supervisor' if domain == 'platform' else ('access-gateway' if domain == 'access' else domain))
-        incoming = ','.join(c for c, targets in edges.items() if audience.removeprefix('labweaver-') in targets)
-        secret(service + '-environment', NS, {'LABWEAVER_DATABASE_URL': db_url('lw_' + domain + '_runtime'), 'LABWEAVER_SERVICE_CLIENT_ID': audience, 'LABWEAVER_SERVICE_AUDIENCE': audience, 'LABWEAVER_SERVICE_ALLOWED_CLIENT_IDS': incoming, 'LABWEAVER_SERVICE_CLIENT_SECRET_FILE': '/etc/labweaver/service-client-secret'})
     if STAGE != 'prod':
         verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
         # Acceptance reads delivered mail from the Mailpit API and signs in through the campus mock.
