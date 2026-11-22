@@ -672,3 +672,451 @@ async fn execution_request_restarts_the_idle_window() -> TestResult {
     })
     .await
 }
+
+#[path = "../../http_transport.rs"]
+mod http_transport;
+#[path = "../../service_runtime.rs"]
+mod service_runtime;
+fn protected(path: &std::path::Path) -> TestResult<String> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        return Err("Verification secrets must be protected".into());
+    }
+    Ok(std::fs::read_to_string(path)?
+        .trim_end_matches(['\n', '\r'])
+        .into())
+}
+/// The sandbox REST router in front of a real in-process Supervisor (this branch)
+/// serving TLS on the case database, so authorization reads Supervisor's own
+/// `access.role`. Resource is configured but never reached by these cases.
+struct ApiFixture {
+    state: std::sync::Arc<sandbox_service::api::ApiState>,
+    app: axum::Router,
+    http: reqwest::Client,
+    supervisor: url::Url,
+    _task: tokio_util::task::AbortOnDropHandle<Result<(), http_transport::HttpTransportError>>,
+    _tls: tempfile::TempDir,
+}
+/// Stage OIDC facts shared by the in-process Supervisor and the sandbox API.
+struct Oidc {
+    issuer: String,
+    clients: BTreeSet<String>,
+    http: reqwest::Client,
+    callers: CallerTokenVerifier,
+}
+impl Oidc {
+    async fn verifier(
+        &self,
+        audience: &str,
+        allowed: &str,
+    ) -> TestResult<auth::ServiceTokenVerifier> {
+        Ok(auth::ServiceTokenVerifier::discover(
+            ServiceAuthConfig::new(
+                &self.issuer,
+                audience.into(),
+                BTreeSet::from([allowed.to_owned()]),
+                BTreeSet::from(["invoke".to_owned()]),
+                BTreeSet::from(["RS256".to_owned()]),
+                600,
+                5,
+                TransportSecurityMode::Strict,
+            )?,
+            self.http.clone(),
+        )
+        .await?)
+    }
+    async fn tokens(
+        &self,
+        client: String,
+        secret: &std::path::Path,
+        audience: &str,
+        scopes: BTreeSet<String>,
+    ) -> TestResult<auth::ServiceTokenClient> {
+        Ok(auth::ServiceTokenClient::discover(
+            auth::ServiceTokenClientConfig::new(
+                &self.issuer,
+                client,
+                protected(secret)?,
+                audience.into(),
+                scopes,
+                30,
+                TransportSecurityMode::Strict,
+            )?,
+            self.http.clone(),
+        )
+        .await?)
+    }
+}
+/// Supervisor's production router on the case database; it accepts callers
+/// forwarded by the sandbox service client.
+async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Router> {
+    let directory = oidc
+        .tokens(
+            std::env::var("LABWEAVER_TEST_DIRECTORY_CLIENT_ID")?,
+            std::path::Path::new(&std::env::var("LABWEAVER_TEST_DIRECTORY_SECRET_FILE")?),
+            "realm-management",
+            BTreeSet::new(),
+        )
+        .await?;
+    Ok(supervisor_service::api::router(std::sync::Arc::new(
+        supervisor_service::api::ApiState {
+            store: supervisor_service::store::Store {
+                pool: pool.clone(),
+                smtp: false,
+            },
+            // Test-only credential key: 32 bytes of 0x0b, base64url.
+            credential_keys: auth::KeyRing::parse(
+                "test".into(),
+                "test:CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
+            )?,
+            directory: supervisor_service::directory::Directory {
+                http: oidc.http.clone(),
+                tokens: directory,
+                admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+                issuer: oidc.issuer.clone(),
+            },
+            callers: oidc.callers.clone(),
+            services: oidc
+                .verifier("labweaver-supervisor", "labweaver-sandbox")
+                .await?,
+            interactive_clients: oidc.clients.clone(),
+            operation_sources: std::collections::BTreeMap::new(),
+            resource_service_client_id: "labweaver-resource".into(),
+        },
+    )))
+}
+/// The sandbox API state as `main.rs` wires it, with its Supervisor at `supervisor`.
+async fn sandbox_state(
+    pool: &PgPool,
+    oidc: Oidc,
+    supervisor: url::Url,
+) -> TestResult<sandbox_service::api::ApiState> {
+    // The verification configuration mount holds the sandbox service client
+    // secret next to the Resource config (as `containers/cluster_auth.py` reads it).
+    let secret = std::path::Path::new(&std::env::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
+        .with_file_name("sandbox-client-secret");
+    let tokens = oidc
+        .tokens(
+            "labweaver-sandbox".into(),
+            &secret,
+            "labweaver-supervisor",
+            BTreeSet::from(["invoke".to_owned()]),
+        )
+        .await?;
+    let resource: url::Url = std::env::var("LABWEAVER_TEST_RESOURCE_BASE_URL")?.parse()?;
+    let services = oidc
+        .verifier("labweaver-sandbox", "labweaver-resource")
+        .await?;
+    let unreachable: url::Url = "https://sandbox.invalid/".parse()?;
+    let Oidc {
+        issuer,
+        clients,
+        http,
+        callers,
+    } = oidc;
+    Ok(sandbox_service::api::ApiState {
+        store: store(pool),
+        profiles: Profiles { pool: pool.clone() },
+        callers,
+        services,
+        interactive_clients: clients,
+        resource_services: BTreeSet::from(["labweaver-resource".to_owned()]),
+        supervisor: sandbox_service::upstream::Upstream {
+            http: http.clone(),
+            tokens: tokens.clone(),
+            base: supervisor,
+            audience: "labweaver-supervisor".into(),
+        },
+        resource: resource_client::ResourceClient::new(
+            http.clone(),
+            resource.clone(),
+            tokens.clone(),
+        )?,
+        resource_internal: sandbox_service::upstream::Upstream {
+            http,
+            tokens,
+            base: resource,
+            audience: "labweaver-resource".into(),
+        },
+        default_cluster_id: Uuid::now_v7(),
+        issuer,
+        public_base: unreachable.clone(),
+        internal_base: unreachable,
+    })
+}
+impl ApiFixture {
+    async fn new(pool: &PgPool) -> TestResult<Self> {
+        use std::{os::unix::fs::PermissionsExt, sync::Arc};
+        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
+        let clients: BTreeSet<String> = std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        let tls = tempfile::tempdir()?;
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let certificate = tls.path().join("certificate.pem");
+        let key = tls.path().join("key.pem");
+        std::fs::write(&certificate, certified.cert.pem())?;
+        std::fs::write(&key, certified.signing_key.serialize_pem())?;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        let mut ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+        ca.extend_from_slice(certified.cert.pem().as_bytes());
+        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+        let callers = CallerTokenVerifier::discover(
+            &ServiceAuthConfig::new(
+                &issuer,
+                "labweaver-api".into(),
+                clients.clone(),
+                BTreeSet::new(),
+                BTreeSet::from(["RS256".into()]),
+                600,
+                5,
+                TransportSecurityMode::Strict,
+            )?,
+            http.clone(),
+        )
+        .await?;
+        let oidc = Oidc {
+            issuer,
+            clients,
+            http: http.clone(),
+            callers,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let supervisor = url::Url::parse(&format!(
+            "https://localhost:{}/",
+            listener.local_addr()?.port()
+        ))?;
+        let task =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(http_transport::serve_tls(
+                listener,
+                supervisor_router(pool, &oidc).await?,
+                http_transport::load_server_config(&certificate, &key)?,
+            )));
+        let state = Arc::new(sandbox_state(pool, oidc, supervisor.clone()).await?);
+        Ok(Self {
+            app: sandbox_service::api::rest_router(Arc::clone(&state)),
+            state,
+            http,
+            supervisor,
+            _task: task,
+            _tls: tls,
+        })
+    }
+    async fn call(
+        &self,
+        token: &str,
+        method: http::Method,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> TestResult<(http::StatusCode, Value)> {
+        use tower::ServiceExt;
+        let mut credential = HeaderValue::from_str(&format!("Bearer {token}"))?;
+        credential.set_sensitive(true);
+        let request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(http::header::AUTHORIZATION, credential)
+            .header("Idempotency-Key", Uuid::now_v7().to_string())
+            .header(http::header::CONTENT_TYPE, content_type)
+            .body(axum::body::Body::from(body))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+    async fn json(
+        &self,
+        token: &str,
+        method: http::Method,
+        path: &str,
+        body: &Value,
+    ) -> TestResult<(http::StatusCode, Value)> {
+        self.call(
+            token,
+            method,
+            path,
+            "application/json",
+            serde_json::to_vec(body)?,
+        )
+        .await
+    }
+    async fn supervisor_post(&self, token: &str, path: &str, body: &Value) -> TestResult<Value> {
+        let response = self
+            .http
+            .post(self.supervisor.join(path)?)
+            .bearer_auth(token)
+            .header("Idempotency-Key", Uuid::now_v7().to_string())
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let text = response.text().await?;
+        assert!(status.is_success(), "Supervisor {path}: {status} {text}");
+        Ok(serde_json::from_str(&text)?)
+    }
+}
+fn token(name: &str) -> TestResult<String> {
+    protected(std::path::Path::new(&std::env::var(name)?))
+}
+/// A session (store-created, never provisioned) in a fresh organization project
+/// owned by the platform administrator, with user A as a viewer member.
+/// Returns (organization, project, session).
+async fn organization_session(f: &ApiFixture, admin: &str) -> TestResult<(String, Uuid, Uuid)> {
+    let (admin_caller, admin_headers) = caller_from("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+    let actor = Actor::from_caller(&admin_caller, None, &admin_headers)?;
+    let (viewer, _) = caller().await?;
+    let organization = f
+        .supervisor_post(
+            admin,
+            "/api/v1/admin/organizations",
+            &json!({"parentId":null,"name":"sandbox-org-admin","kind":"college"}),
+        )
+        .await?;
+    let organization = organization["id"]
+        .as_str()
+        .ok_or("Organization ID missing")?
+        .to_owned();
+    let project = f
+        .supervisor_post(
+            admin,
+            "/api/v1/projects",
+            &json!({"name":"sandbox-org-admin","description":null,"organizationId":organization}),
+        )
+        .await?;
+    let project_id: Uuid = serde_json::from_value(project["id"].clone())?;
+    let billing: Uuid = serde_json::from_value(project["billingProjectId"].clone())?;
+    f.supervisor_post(
+        admin,
+        &format!("/api/v1/projects/{project_id}/members"),
+        &json!({"issuer":viewer.issuer,"subjectId":viewer.claims.sub,"role":"viewer"}),
+    )
+    .await?;
+    let profile = profile();
+    f.state
+        .profiles
+        .change(
+            &actor.scope,
+            &actor.subject,
+            &actor.issuer,
+            &actor.client_id,
+            "org-admin-profile",
+            None,
+            None,
+            &serde_json::to_value(&profile)?,
+            async |_: &SandboxProfile| Ok(()),
+        )
+        .await?;
+    let cluster = Uuid::now_v7();
+    let body = json!({"externalSessionId":"org-admin","projectId":project_id,"clusterId":cluster,"profile":profile.name});
+    let created = f
+        .state
+        .store
+        .create(
+            &actor,
+            "org-admin-create",
+            &body,
+            &serde_json::from_value(body.clone())?,
+            project_id,
+            billing,
+            cluster,
+            &profile,
+        )
+        .await?;
+    let id = serde_json::from_value(created.body["sandboxId"].clone())?;
+    Ok((organization, project_id, id))
+}
+/// Organization administrators (real Supervisor `access.role = org_admin`) operate a
+/// project's sessions — execute, cancel executions, write files, open terminals — but
+/// never create, renew, publish artifacts or delete; viewers only read.
+#[tokio::test]
+async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult {
+    use http::{Method, StatusCode};
+    support::run(|pool| async move {
+        let f = ApiFixture::new(&pool).await?;
+        let admin = token("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+        let user_a = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let user_b = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let (organization_admin, _) = caller_from("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let (organization, project, id) = organization_session(&f, &admin).await?;
+        let path = format!("/api/v1/sandboxes/{id}");
+        let (status, _) = f.json(&user_b, Method::GET, &path, &Value::Null).await?;
+        assert!(
+            matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN),
+            "an unrelated user sees the session: {status}"
+        );
+        f.supervisor_post(
+            &admin,
+            &format!("/api/v1/admin/organizations/{organization}/admins"),
+            &json!({"issuer":organization_admin.issuer,"subjectId":organization_admin.claims.sub}),
+        )
+        .await?;
+        let command = json!({"argv":["true"],"cwd":"/workspace","timeoutSeconds":60});
+        let executions = format!("{path}/executions");
+        // Viewer: reads only.
+        let (status, read) = f.json(&user_a, Method::GET, &path, &Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        let (status, denied) = f.json(&user_a, Method::POST, &executions, &command).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "viewer executes: {denied}");
+        // Organization administrator: View and Operate.
+        let (status, read) = f.json(&user_b, Method::GET, &path, &Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        let (status, accepted) = f.json(&user_b, Method::POST, &executions, &command).await?;
+        assert!(status.is_success(), "execute: {status} {accepted}");
+        assert_eq!(accepted["state"], "queued", "{accepted}");
+        let execution = accepted["executionId"]
+            .as_str()
+            .ok_or("executionId missing")?;
+        let cancel = format!("{executions}/{execution}/cancel");
+        let (status, cancelled) = f.json(&user_b, Method::POST, &cancel, &json!({})).await?;
+        assert!(status.is_success(), "cancel: {status} {cancelled}");
+        assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+        // Authorized file writes and terminals reach the readiness check: the session
+        // is still creating (no worker runs here), which is a conflict, not a denial.
+        let files = format!("{path}/files?path=notes.txt");
+        let octets = "application/octet-stream";
+        let (status, problem) = f
+            .call(&user_b, Method::PUT, &files, octets, b"operate".to_vec())
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "file write: {problem}");
+        let terminals = format!("{path}/terminals");
+        let (status, problem) = f.json(&user_b, Method::POST, &terminals, &json!({})).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "terminal: {problem}");
+        let mutations = [
+            (
+                Method::POST,
+                "/api/v1/sandboxes".to_owned(),
+                json!({"externalSessionId":"org-admin-second","projectId":project,"profile":"ubuntu-24.04"}),
+            ),
+            (
+                Method::POST,
+                format!("{path}/renew"),
+                json!({"idleTimeoutSeconds":600}),
+            ),
+            (
+                Method::POST,
+                format!("{path}/artifacts"),
+                json!({"paths":["notes.txt"]}),
+            ),
+            (Method::DELETE, path.clone(), Value::Null),
+        ];
+        for (method, target, request) in mutations {
+            let (status, problem) = f.json(&user_b, method.clone(), &target, &request).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {target}: {problem}");
+        }
+        assert_eq!(
+            f.state.store.get(id).await?.status,
+            contracts::sandbox::SandboxStatus::Creating
+        );
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(sessions, 1, "a denied create left a session");
+        Ok(())
+    })
+    .await
+}
