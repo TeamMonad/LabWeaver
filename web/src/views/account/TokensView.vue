@@ -154,7 +154,7 @@ async function create() {
   if (formError.value) return
   creating.value = true
   try {
-    const result = await createPersonalToken({ body: { name: name.value, expiresInDays: days.value } })
+    const result = await createPersonalToken({ headers: {}, body: { name: name.value, expiresInDays: days.value } })
     if (result.error) {
       createFailure.value = tokenFailure(result.error, 'TOKEN_CREATE_FAILED', '创建令牌失败。')
       return
@@ -179,7 +179,7 @@ async function completeCreation() {
     if (!completionFailure.value.nextStep) completionFailure.value.nextStep = '请重新创建令牌。'
     return
   }
-  const result = await revealPersonalToken({ path: { tokenId: created as string } })
+  const result = await revealPersonalToken({ headers: {}, path: { tokenId: created as string } })
   if (result.error) {
     completionFailure.value = tokenFailure(result.error, 'TOKEN_REVEAL_FAILED', '读取新令牌失败。')
     return
@@ -192,7 +192,7 @@ async function revoke() {
   pendingRevoke.value = null
   if (!token) return
   revokeFailure.value = null
-  const result = await revokePersonalToken({ path: { tokenId: token.id } })
+  const result = await revokePersonalToken({ headers: {}, path: { tokenId: token.id } })
   if (result.error) {
     revokeFailure.value = tokenFailure(result.error, 'TOKEN_REVOKE_FAILED', '撤销令牌失败。')
     return

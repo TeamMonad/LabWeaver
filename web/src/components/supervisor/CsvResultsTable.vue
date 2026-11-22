@@ -20,7 +20,7 @@
           <code>{{ row.temporaryPassword }}</code>
           <CopyButton :text="row.temporaryPassword" label="复制" />
         </span>
-        <span v-else-if="row.delivery">{{ DELIVERY_LABEL[row.delivery] }}</span>
+        <span v-else-if="row.delivery">{{ DELIVERY_LABEL[row.delivery as keyof typeof DELIVERY_LABEL] }}</span>
         <span v-else>—</span>
       </template>
     </DataTable>

@@ -51,7 +51,7 @@ export function renderChapter(id: string, source: string): ManualChapter {
   tokens.forEach((token, index) => {
     if (token.type === 'inline') {
       for (const child of token.children ?? []) {
-        if (child.type === 'link_open') child.attrSet('href', chapterHref(child.attrGet('href') ?? ''))
+        if (child.type === 'link_open') child.attrSet('href', chapterHref(String(child.attrGet('href') ?? '')))
       }
     }
     if (token.type !== 'heading_open') return
