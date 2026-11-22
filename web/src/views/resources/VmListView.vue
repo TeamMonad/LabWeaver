@@ -16,9 +16,10 @@
           <span class="field-label">镜像（VM 磁盘）</span>
           <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" data-testid="vm-image">
             <option value="" disabled>选择镜像</option>
-            <option v-for="image in images" :key="image.imageId" :value="image.imageId">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}</option>
+            <option v-for="image in images" :key="image.imageId" :value="image.imageId" :disabled="lxcVmDisk(image)" :data-testid="`vm-image-${image.imageId}`">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}{{ lxcVmDisk(image) ? `（不可用：${LXC_VM_DISK_REASON}）` : '' }}</option>
           </AppSelect>
           <span v-if="images.length === 0 && !optionsDiagnostic" class="hint">还没有可用的 VM 磁盘镜像，请联系平台管理员导入。</span>
+          <span v-else-if="images.some(lxcVmDisk)" class="hint" data-testid="vm-image-lxc-hint">标注“不可用”的镜像来自 lxc-images：{{ LXC_VM_DISK_REASON }}。</span>
           <span v-if="errors.imageId" class="field-error" data-testid="vm-error-imageId">{{ errors.imageId }}</span>
         </label>
         <div class="grid">
@@ -102,7 +103,7 @@
             <template #status="{ row }">
               <span class="state-cell">
                 <GcpStatusPill :state="row.status" :label="vmStateLabel(row)" size="sm" />
-                <span v-if="vmWaitingForQuota(row)" class="hint" data-testid="vm-quota-reason">{{ row.observation?.message ? `${row.observation.message} ` : '' }}{{ VM_QUOTA_HINT }}</span>
+                <VmQuotaReason v-if="vmWaitingForQuota(row)" :message="row.observation?.message" :role="role" />
               </span>
             </template>
             <template #spec="{ row }">{{ specLabel(row) }}</template>
@@ -130,6 +131,7 @@ import DataTable, { type DataTableColumn } from '@/components/common/DataTable.v
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -139,13 +141,14 @@ import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, emptyVmForm, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, VM_QUOTA_HINT, type VmErrors, type VmForm } from '@/utils/vms'
+import { canOperateVm, emptyVmForm, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
 
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
-const canWrite = computed(() => canOperateVm(projects.selectedProject?.effectiveRole))
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+const canWrite = computed(() => canOperateVm(role.value))
 
 const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
@@ -260,8 +263,8 @@ async function submit() {
     if (created.error) {
       const failure = adminFailure(created.error, 'VM_CREATE_FAILED', '创建 VM 失败；表单内容已保留。')
       const problem = extractProblemDetails(created.error)
-      const field = problem ? vmProblemField(problem.diagnosticCode, problem.detail) : null
-      if (field) errors.value = { [field]: failure.diagnostic.message }
+      const target = problem ? vmProblemField(problem.diagnosticCode, problem.detail) : null
+      if (target) errors.value = { [target.field]: target.message ?? failure.diagnostic.message }
       else submitDiagnostic.value = failure.diagnostic
       return
     }

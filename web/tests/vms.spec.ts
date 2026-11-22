@@ -6,7 +6,7 @@ import type { NodeGroup, Resource } from '@labweaver/client-sdk'
 import VmListView from '@/views/resources/VmListView.vue'
 import VmDetailView from '@/views/resources/VmDetailView.vue'
 import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
-import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmStateLabel, type VmForm } from '@/utils/vms'
+import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -47,6 +47,7 @@ vi.mock('@/console/socket', () => ({ createWebSocketConsoleSocket: socketFactory
 const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
 const CLUSTER = '0198f3a4-0000-7000-8000-0000000000c9'
 const IMAGE = '0198f3a4-0000-7000-8000-0000000000e9'
+const LXC_IMAGE = '0198f3a4-0000-7000-8000-0000000000ea'
 const VM_ID = '0198f3a4-0000-7000-8000-0000000000d7'
 const OP = '0198f3a4-0000-7000-8000-0000000000aa'
 
@@ -65,7 +66,7 @@ const vm: Resource = {
   spec: { imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', gpu: { mode: 'vm_passthrough', count: 1 } },
   observation: { phase: 'Running', nodeName: 'dase-97', ipAddresses: ['10.0.1.5'] },
 }
-const QUOTA_MESSAGE = 'exceeded quota: project, requested: requests.memory=4Gi, used: requests.memory=6Gi, limited: requests.memory=8Gi'
+const QUOTA_MESSAGE = 'pods "virt-launcher-r-x-abcde" is forbidden: exceeded quota: project, requested: requests.memory=4362Mi, used: requests.memory=6Gi, limited: requests.memory=8Gi'
 const waitingVm: Resource = { ...vm, status: 'creating', observation: { phase: 'Pending', reason: 'quota_exceeded', message: QUOTA_MESSAGE } }
 const groups: NodeGroup[] = [
   { name: 'general', nodes: ['dase-158'], gpu: [] },
@@ -77,10 +78,13 @@ const problem = (status: number, diagnosticCode: string, detail: string, violati
 const stubs = { NoVncConsole: true, XtermConsole: true }
 
 function mockOptions(nodeGroups: NodeGroup[] = groups) {
-  sdk.listImages.mockResolvedValue({ data: { items: [{ imageId: IMAGE, name: 'Ubuntu 24.04 cloud', kind: 'vm_disk', status: 'ready', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 3 << 30 }] }, error: undefined })
+  sdk.listImages.mockResolvedValue({ data: { items: [
+    { imageId: IMAGE, name: 'Ubuntu 24.04 cloud', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2', sha256: 'a'.repeat(64), sizeBytes: 3 << 30 } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 3 << 30 },
+    { imageId: LXC_IMAGE, name: 'ubuntu noble lxc', kind: 'vm_disk', status: 'ready', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 1 << 30 },
+  ] }, error: undefined })
   sdk.listNodeGroups.mockResolvedValue({ data: { items: nodeGroups }, error: undefined })
   sdk.listEgressPolicySummaries.mockResolvedValue({ data: { items: [{ name: 'public-web', mode: 'public', description: '' }] }, error: undefined })
-  sdk.listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: 'primary' }], nextCursor: null }, error: undefined })
+  sdk.listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: 'primary', status: 'ready' }], nextCursor: null }, error: undefined })
   sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [vm] : [], nextCursor: null }, error: undefined }))
 }
 
@@ -119,6 +123,20 @@ describe('vm helpers', () => {
     expect(vmStateLabel({ ...waitingVm, observation: { phase: 'Pending' } })).toBe('创建中')
     expect(vmStateLabel(vm)).toBe('运行中')
   })
+
+  it('names the short project quota without the raw KubeVirt text', () => {
+    const summaries = ['requests.cpu=2', 'requests.memory=1Gi', 'requests.storage=20Gi', 'count/virtualmachines.kubevirt.io=3', 'something else']
+      .map((part) => vmQuotaSummary(`exceeded quota: project, requested: ${part}`))
+    expect(new Set(summaries).size).toBe(summaries.length)
+    expect(summaries.at(-1)).toBe(vmQuotaSummary(null))
+    for (const summary of summaries) expect(summary).not.toMatch(/requests\.|exceeded|virt-launcher/)
+  })
+
+  it('maps the lxc VM disk rejection to the image field in Chinese', () => {
+    const target = vmProblemField('capability_unavailable', 'LXC VM images ship no SSH server and need UEFI; import the official Ubuntu cloud image instead')
+    expect(target?.field).toBe('imageId')
+    expect(target?.message).toMatch(/[\u4e00-\u9fff]/)
+  })
 })
 
 describe('VmListView', () => {
@@ -141,15 +159,29 @@ describe('VmListView', () => {
     withoutGpu.unmount()
   })
 
-  it('shows why a VM waits for quota and what to do', async () => {
+  it('says which quota a VM waits for without the raw text, and the hint only to operating roles', async () => {
+    for (const role of ['editor', 'viewer', 'platform_admin']) {
+      projectState.role = role
+      mockOptions()
+      sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [waitingVm] : [], nextCursor: null }, error: undefined }))
+      const wrapper = mount(VmListView, { attachTo: document.body })
+      await flushPromises()
+      const reason = wrapper.get('[data-testid="vm-quota-reason"]')
+      expect(reason.get('[data-testid="vm-quota-summary"]').text()).toContain(vmQuotaSummary(QUOTA_MESSAGE))
+      expect(reason.get('[data-testid="vm-quota-summary"]').text().includes('停止或删除其他资源')).toBe(role !== 'viewer')
+      expect(reason.find('[data-testid="vm-quota-raw"]').exists()).toBe(role === 'platform_admin')
+      if (role !== 'platform_admin') expect(wrapper.text()).not.toContain('exceeded quota')
+      wrapper.unmount()
+    }
+  })
+
+  it('shows lxc VM disks as disabled with the reason', async () => {
     mockOptions()
-    sdk.listResources.mockImplementation(async ({ query }: { query: { kind: string } }) => ({ data: { items: query.kind === 'vm' ? [waitingVm] : [], nextCursor: null }, error: undefined }))
     const wrapper = mount(VmListView, { attachTo: document.body })
     await flushPromises()
-    expect(wrapper.text()).toContain('等待配额')
-    const reason = wrapper.get('[data-testid="vm-quota-reason"]').text()
-    expect(reason).toContain(QUOTA_MESSAGE)
-    expect(reason).toContain('项目配额不足：停止或删除其他资源，或请管理员调整项目配额。')
+    expect((wrapper.get(`[data-testid="vm-image-${LXC_IMAGE}"]`).element as HTMLOptionElement).disabled).toBe(true)
+    expect((wrapper.get(`[data-testid="vm-image-${IMAGE}"]`).element as HTMLOptionElement).disabled).toBe(false)
+    expect(wrapper.find('[data-testid="vm-image-lxc-hint"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -234,15 +266,16 @@ describe('VmDetailView', () => {
     wrapper.unmount()
   })
 
-  it('explains a quota wait and shows no CPU or memory metrics', async () => {
+  it('explains a quota wait to a member without the raw text and shows no CPU or memory metrics', async () => {
     routeState.params = { resourceId: VM_ID }
     sdk.getResource.mockResolvedValue({ data: waitingVm, error: undefined })
     const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
     await flushPromises()
 
     expect(wrapper.get('[data-testid="vm-state"]').text()).toContain('等待配额')
-    expect(wrapper.text()).toContain(QUOTA_MESSAGE)
-    expect(wrapper.get('[data-testid="vm-quota-reason"]').text()).toContain('请管理员调整项目配额')
+    expect(wrapper.get('[data-testid="vm-quota-summary"]').text()).toContain(vmQuotaSummary(QUOTA_MESSAGE))
+    expect(wrapper.text()).not.toContain('exceeded quota')
+    expect(wrapper.text()).not.toContain('virt-launcher')
     expect(wrapper.text()).not.toMatch(/CPU 使用|内存使用|不可用/)
     wrapper.unmount()
   })

@@ -154,6 +154,21 @@ describe('ImagesAdminView', () => {
     expect(createImage).toHaveBeenCalledWith(expect.objectContaining({
       body: { kind: 'container', name: 'Ubuntu noble default', source: { lxc: { product: 'ubuntu:noble:amd64:default', version: '20261112_07:42' } } },
     }))
+    expect(wrapper.find('[data-testid="lxc-vm-disk-warning"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('warns that an lxc VM disk cannot be used to create a VM', async () => {
+    listAdminImages.mockResolvedValue({ data: { items: [{ ...image, kind: 'vm_disk', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } } }] }, error: undefined })
+    getLxcCatalog.mockResolvedValue({ data: { items: [] }, error: undefined })
+    const wrapper = mount(ImagesAdminView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="images-tab-vm_disk"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="image-lxc-vm-disk"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="source-lxc"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="lxc-vm-disk-warning"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

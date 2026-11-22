@@ -73,6 +73,7 @@
 
         <div v-if="form.source === 'lxc'" class="field">
           <span class="field-label">lxc-images 目录（amd64{{ tab === 'vm_disk' ? '，含 disk.qcow2 的版本' : '' }}）</span>
+          <DiagnosticBanner v-if="form.kind === 'vm_disk'" :diagnostic="LXC_VM_DISK_WARNING" severity="warning" data-testid="lxc-vm-disk-warning" />
           <input v-model.trim="catalogFilter" class="text-input" placeholder="按系统、版本或变体筛选" aria-label="筛选目录" />
           <AsyncStateView :state="catalog" empty-text="目录中没有该类型的镜像。" @retry="loadCatalog">
             <template #success="{ data }">
@@ -118,6 +119,7 @@
             <template #name="{ row }">
               <strong>{{ row.name }}</strong>
               <div class="hint">{{ sourceLabel(row.source) }}</div>
+              <div v-if="lxcVmDisk(row)" class="hint" data-testid="image-lxc-vm-disk">不能用于创建 VM：{{ LXC_VM_DISK_REASON }}。</div>
               <div v-if="row.projectId" class="hint">项目 <code>{{ shortId(row.projectId) }}</code></div>
             </template>
             <template #status="{ row }">
@@ -183,8 +185,11 @@ import {
   type ImageWizardForm,
 } from '@/utils/images'
 import { putFileWithProgress } from '@/utils/upload'
+import { lxcVmDisk, LXC_VM_DISK_REASON } from '@/utils/vms'
 
 const KINDS: ImageKind[] = ['container', 'vm_disk']
+/** Resource refuses lxc VM disks for VMs (`vm::check_image_source`); importing one is allowed but warned about. */
+const LXC_VM_DISK_WARNING = makeDiagnostic('LXC_VM_DISK_UNUSABLE', `${LXC_VM_DISK_REASON}。从这里导入的 VM 磁盘不能用来创建 VM。`, false)
 
 function emptyForm(kind: ImageKind): ImageWizardForm {
   return { kind, source: kind === 'container' ? 'harbor' : 'upload', name: '', harborReference: '', uploadFormat: UPLOAD_FORMATS[kind][0].value, file: null, lxcProduct: null }

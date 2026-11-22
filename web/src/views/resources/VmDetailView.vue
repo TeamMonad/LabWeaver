@@ -30,8 +30,8 @@
             <div><dt>出网策略</dt><dd><code>{{ spec?.egressPolicy ?? '—' }}</code></dd></div>
             <div><dt>节点</dt><dd>{{ data.observation?.nodeName ?? '—' }}</dd></div>
             <div><dt>IP</dt><dd><code>{{ data.observation?.ipAddresses?.join(', ') || '—' }}</code></dd></div>
-            <div v-if="data.observation?.message"><dt>观察</dt><dd>{{ data.observation.message }}</dd></div>
-            <div v-if="vmWaitingForQuota(data)" data-testid="vm-quota-reason"><dt>等待配额</dt><dd>{{ VM_QUOTA_HINT }}</dd></div>
+            <div v-if="data.observation?.message && !vmWaitingForQuota(data)"><dt>观察</dt><dd>{{ data.observation.message }}</dd></div>
+            <div v-if="vmWaitingForQuota(data)"><dt>等待配额</dt><dd><VmQuotaReason :message="data.observation?.message" :role="role" /></dd></div>
             <div v-if="data.diagnosticCode"><dt>诊断码</dt><dd><code>{{ data.diagnosticCode }}</code></dd></div>
           </dl>
           <div class="ssh-hint" data-testid="vm-ssh-hint">
@@ -78,13 +78,14 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
+import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, sshHint, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForQuota, VM_QUOTA_HINT } from '@/utils/vms'
+import { canOperateVm, sshHint, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForQuota } from '@/utils/vms'
 
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [
@@ -95,7 +96,8 @@ const TABS: { id: Tab; label: string }[] = [
 
 const route = useRoute()
 const projects = useProjects()
-const canWrite = computed(() => canOperateVm(projects.selectedProject?.effectiveRole))
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+const canWrite = computed(() => canOperateVm(role.value))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
 const initialTab = String(route.query.tab ?? '')
 const tab = ref<Tab>(initialTab === 'vnc' || initialTab === 'serial' ? initialTab : 'overview')
