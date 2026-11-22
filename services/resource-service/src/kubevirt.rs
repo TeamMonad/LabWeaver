@@ -699,14 +699,16 @@ pub(crate) mod tests {
         });
         let macs = |plan: &VmPlan| -> Result<Vec<String>, CoreError> {
             let vm = plan.render_vm()?;
-            Ok(vm.data["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"]
-                .as_array()
-                .map(|all| {
-                    all.iter()
-                        .map(|i| i["macAddress"].as_str().unwrap_or_default().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default())
+            Ok(
+                vm.data["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"]
+                    .as_array()
+                    .map(|all| {
+                        all.iter()
+                            .map(|i| i["macAddress"].as_str().unwrap_or_default().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
         };
         let first = macs(&plan)?;
         assert_eq!(first.len(), 2);
