@@ -1,0 +1,132 @@
+<template>
+  <div class="lw-page">
+    <header class="lw-page-header">
+      <h1>SSH 公钥</h1>
+      <p>登记的公钥属于你的账号。只接受 ed25519、ECDSA P-256/P-384 和不少于 3072 位的 RSA。</p>
+    </header>
+
+    <section class="md-card lw-card" aria-labelledby="ssh-add-title">
+      <h2 id="ssh-add-title">添加公钥</h2>
+      <form class="lw-form" @submit.prevent="add">
+        <label class="lw-field">
+          <span class="lw-field-label">公钥（一行，例如 ~/.ssh/id_ed25519.pub 的内容）</span>
+          <textarea
+            v-model="publicKey"
+            class="text-input lw-mono"
+            rows="3"
+            maxlength="16384"
+            spellcheck="false"
+            placeholder="ssh-ed25519 AAAA… user@host"
+            :aria-invalid="Boolean(inputError || addFailure)"
+            data-testid="ssh-key-input"
+          />
+        </label>
+        <p v-if="inputError" class="lw-form-error" role="alert" data-testid="ssh-key-error">{{ inputError }}</p>
+        <DiagnosticBanner v-if="addFailure" :diagnostic="addFailure" data-testid="ssh-key-failure" />
+        <div class="lw-actions">
+          <button type="submit" class="filled-button" :disabled="adding" data-testid="ssh-key-add">添加</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="md-card lw-card" aria-labelledby="ssh-list-title">
+      <h2 id="ssh-list-title">已登记的公钥</h2>
+      <AsyncStateView :state="keys" empty-text="还没有登记公钥。" @retry="load">
+        <template #success="{ data }">
+          <DataTable :columns="columns" :rows="data" aria-label="SSH 公钥">
+            <template #algorithm="{ row }"><code class="lw-mono">{{ row.algorithm }}</code></template>
+            <template #fingerprint="{ row }"><code class="lw-mono">{{ row.fingerprint }}</code></template>
+            <template #comment="{ row }">{{ row.comment || '—' }}</template>
+            <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
+            <template #actions="{ row }">
+              <button type="button" class="text-button small error" :data-testid="`ssh-key-delete-${row.id}`" @click="pendingDelete = row">删除</button>
+            </template>
+          </DataTable>
+        </template>
+      </AsyncStateView>
+      <DiagnosticBanner v-if="deleteFailure" :diagnostic="deleteFailure" />
+    </section>
+
+    <ConfirmDialog
+      :open="Boolean(pendingDelete)"
+      title="删除公钥？"
+      :description="`删除指纹为 ${pendingDelete?.fingerprint ?? ''} 的公钥。之后用它登录平台管理的环境会被拒绝。`"
+      confirm-text="删除"
+      severity="error"
+      @confirm="remove"
+      @cancel="pendingDelete = null"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, ref, shallowRef } from 'vue'
+import { addSshKey, deleteSshKey, listSshKeys } from '@labweaver/client-sdk'
+import type { SshKey } from '@labweaver/client-sdk'
+import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { formatTimestamp, idempotencyKey } from '@/utils/format'
+import { sshKeyInputError } from '@/utils/sshKeys'
+
+const columns: DataTableColumn[] = [
+  { key: 'algorithm', title: '类型' },
+  { key: 'fingerprint', title: '指纹', truncate: true },
+  { key: 'comment', title: '备注' },
+  { key: 'createdAt', title: '添加时间' },
+  { key: 'actions', title: '操作' },
+]
+
+const keys = ref<AsyncState<SshKey[]>>({ kind: 'idle' })
+const publicKey = ref('')
+const inputError = ref('')
+const adding = ref(false)
+const addFailure = ref<DiagnosticViewModel | null>(null)
+const pendingDelete = shallowRef<SshKey | null>(null)
+const deleteFailure = ref<DiagnosticViewModel | null>(null)
+
+async function load() {
+  keys.value = { kind: 'loading', message: '加载公钥…' }
+  const result = await listSshKeys()
+  if (result.error) {
+    keys.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'SSH_KEYS_LOAD_FAILED', '加载公钥失败。') }
+    return
+  }
+  keys.value = result.data.length ? { kind: 'success', data: result.data } : { kind: 'empty' }
+}
+
+async function add() {
+  addFailure.value = null
+  inputError.value = sshKeyInputError(publicKey.value)
+  if (inputError.value) return
+  adding.value = true
+  try {
+    const result = await addSshKey({ headers: { 'Idempotency-Key': idempotencyKey() }, body: { publicKey: publicKey.value.trim() } })
+    if (result.error) {
+      addFailure.value = diagnosticFromError(result.error, 'SSH_KEY_ADD_FAILED', '添加公钥失败。', false)
+      return
+    }
+    publicKey.value = ''
+    await load()
+  } finally {
+    adding.value = false
+  }
+}
+
+async function remove() {
+  const key = pendingDelete.value
+  pendingDelete.value = null
+  if (!key) return
+  deleteFailure.value = null
+  const result = await deleteSshKey({ path: { id: key.id }, headers: { 'Idempotency-Key': idempotencyKey() } })
+  if (result.error) {
+    deleteFailure.value = diagnosticFromError(result.error, 'SSH_KEY_DELETE_FAILED', '删除公钥失败。')
+    return
+  }
+  await load()
+}
+
+onMounted(load)
+</script>

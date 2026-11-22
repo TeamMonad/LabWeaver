@@ -50,6 +50,11 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'supervisor-usage': () => import('@/views/supervisor/UsageAdminView.vue'),
   'supervisor-vms': () => import('@/views/supervisor/VmsAdminView.vue'),
   'supervisor-queues': () => import('@/views/supervisor/QueuesAdminView.vue'),
+  'account-profile': () => import('@/views/account/ProfileView.vue'),
+  'account-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
+  'account-ssh-keys': () => import('@/views/account/SshKeysView.vue'),
+  'account-tokens': () => import('@/views/account/TokensView.vue'),
+  'account-notifications': () => import('@/views/account/NotificationsView.vue'),
 }
 
 /**
@@ -99,6 +104,9 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '认证失败' },
   },
   ...scenarioRoutes(),
+  { path: '/account', redirect: '/account/profile' },
+  // Announcement notifications link here.
+  { path: '/announcements', redirect: '/account/notifications' },
   // The manual is public: it explains signing in and the errors seen before it.
   { path: '/help', redirect: '/help/student' },
   {
