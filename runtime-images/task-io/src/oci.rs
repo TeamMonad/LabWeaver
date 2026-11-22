@@ -311,7 +311,7 @@ struct Image {
     layers: Vec<Layer>,
 }
 
-/// Index entries never imported: BuildKit attestations (by reference-type annotation or the
+/// Index entries never imported: `BuildKit` attestations (by reference-type annotation or the
 /// containerd subject link Docker 29 writes for `--platform` saves) and any explicitly
 /// declared platform other than linux/amd64. Docker 29 keeps the whole upstream index but
 /// only the local platform's blobs, so skipped entries must not be resolved at all.
@@ -837,6 +837,7 @@ mod tests {
 
     /// The two shapes Docker 29 (containerd image store) writes for `docker save`.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "builds three archive shapes inline")]
     fn docker29_save_archives_skip_attestations_and_absent_platforms() -> Result<(), Error> {
         let work = tempfile::tempdir()?;
         let layer = layer()?;
@@ -854,7 +855,11 @@ mod tests {
         let amd_manifest = manifest_of(&amd_config, OCI_LAYER, &layer);
         let statement = br#"{"_type":"https://in-toto.io/Statement/v0.1"}"#;
         let attestation_config = json!({"os":"unknown","architecture":"unknown","rootfs":{"type":"layers","diff_ids":[format!("sha256:{}",sha(statement))]}}).to_string().into_bytes();
-        let attestation = manifest_of(&attestation_config, "application/vnd.in-toto+json", statement);
+        let attestation = manifest_of(
+            &attestation_config,
+            "application/vnd.in-toto+json",
+            statement,
+        );
         let reference = |bytes: &[u8], extra: Value| {
             let mut value = json!({"mediaType":OCI_MANIFEST,"digest":format!("sha256:{}",sha(bytes)),"size":bytes.len()});
             if let (Some(target), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
@@ -916,12 +921,17 @@ mod tests {
                 format!("sha256:{diff}"),
                 "{label}"
             );
-            assert_eq!(manifest["layers"].as_array().map(Vec::len), Some(1), "{label}");
+            assert_eq!(
+                manifest["layers"].as_array().map(Vec::len),
+                Some(1),
+                "{label}"
+            );
         }
         // The digest check stays: a tampered amd64 manifest blob is still rejected.
         let mut tampered = amd_manifest.clone();
         tampered.push(b' ');
-        let index = json!({"schemaVersion":2,"manifests":[reference(&amd_manifest, amd_platform)]}).to_string();
+        let index = json!({"schemaVersion":2,"manifests":[reference(&amd_manifest, amd_platform)]})
+            .to_string();
         let input = work.path().join("tampered.tar");
         fs::write(
             &input,
