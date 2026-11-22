@@ -68,22 +68,26 @@ async fn fixture(pool: sqlx::PgPool) -> TestResult<(Store, Actor, Uuid, Uuid)> {
         subject: actor.subject.clone(),
         client_id: actor.client_id.clone(),
         admin: actor.admin,
+        teacher: false,
         scope: actor.scope.clone(),
         consumer_id: None,
         tenant: None,
         mapped_project: None,
     };
     let request = json!({"name":"resource-verification","description":null});
-    let project = supervisor_service::store::Store { pool: pool.clone() }
-        .change(
-            &supervisor,
-            "fixture-project",
-            supervisor_service::store::Change::CreateProject(serde_json::from_value::<
-                CreateProject,
-            >(request.clone())?),
-            &request,
-        )
-        .await?;
+    let project = supervisor_service::store::Store {
+        pool: pool.clone(),
+        smtp: false,
+    }
+    .change(
+        &supervisor,
+        "fixture-project",
+        supervisor_service::store::Change::CreateProject(serde_json::from_value::<CreateProject>(
+            request.clone(),
+        )?),
+        &request,
+    )
+    .await?;
     let project: Uuid = project.body["id"]
         .as_str()
         .ok_or("Project ID missing")?
@@ -1084,7 +1088,7 @@ async fn start_supervisor(
     .await?;
     let directory = fixture_directory(&http, &config.issuer).await?;
     let router = supervisor_service::api::router(Arc::new(supervisor_service::api::ApiState {
-        store: supervisor_service::store::Store { pool },
+        store: supervisor_service::store::Store { pool, smtp: false },
         credential_keys: fixture_keys()?,
         directory,
         resource_service_client_id: config.service_client_id.clone(),

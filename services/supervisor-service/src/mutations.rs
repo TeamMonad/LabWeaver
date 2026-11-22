@@ -71,6 +71,7 @@ pub(crate) async fn authorize_replay(
             }
         }
         Change::ResolveExternal => {}
+        Change::Foundation(change) => crate::foundation::authorize_replay(actor, change)?,
     }
     Ok(())
 }
@@ -88,6 +89,7 @@ pub(crate) async fn apply(
     actor: &Actor,
     change: Change,
     operation: OperationId,
+    smtp: bool,
 ) -> Result<ChangeResult, Error> {
     match change {
         Change::CreateProject(body) => create_project(tx, actor, body).await,
@@ -115,6 +117,9 @@ pub(crate) async fn apply(
         } => update_client(tx, actor, id, revision, settings, operation).await,
         Change::RotateClient { id } => change_client_status(tx, actor, id, false, operation).await,
         Change::DisableClient { id } => change_client_status(tx, actor, id, true, operation).await,
+        Change::Foundation(change) => {
+            crate::foundation::apply(tx, actor, change, operation, smtp).await
+        }
     }
 }
 
@@ -127,12 +132,19 @@ async fn create_project(
         return Err(Error::forbidden());
     }
     store::validate_project(&body.name, body.description.as_deref())?;
+    if let Some(organization) = body.organization_id {
+        crate::organizations::require_project_organization(tx, actor, organization).await?;
+    }
     let id = Uuid::now_v7();
-    let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id) VALUES($1,$2,$3,$1) RETURNING *").bind(id).bind(body.name).bind(body.description).fetch_one(&mut **tx).await?;
+    let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id,organization_id) VALUES($1,$2,$3,$1,$4) RETURNING *").bind(id).bind(body.name).bind(body.description).bind(body.organization_id).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'owner')").bind(Uuid::now_v7()).bind(id).bind(&actor.issuer).bind(&actor.subject).execute(&mut **tx).await?;
+    // M9 call point: reserve the project's default quota from the organization
+    // (or platform root) pool through Resource here; a refusal deletes this
+    // project and returns 409 organization_pool_exhausted. Until M9 lands there
+    // is no pool and creation performs no quota accounting.
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         201,
     ))
 }
@@ -148,7 +160,7 @@ async fn update_project(
     let row=sqlx::query("UPDATE platform.projects SET name=$2,description=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$4 RETURNING *").bind(id).bind(body.name).bind(body.description).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         200,
     ))
 }
@@ -252,7 +264,7 @@ async fn set_billing(
     let row=sqlx::query("UPDATE platform.projects SET billing_project_id=$2,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$3 RETURNING *").bind(id).bind(billing.as_uuid()).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         200,
     ))
 }
@@ -291,7 +303,10 @@ async fn resolve_external(
         id,
         json!(store::project(
             &row,
-            contracts::platform::EffectiveProjectRole::Editor
+            contracts::platform::ProjectAccess {
+                role: contracts::platform::EffectiveProjectRole::Editor,
+                via_organization_admin: false,
+            }
         )?),
         200,
     ))
@@ -374,10 +389,13 @@ async fn change_client_status(
     Ok(client_result(id, operation))
 }
 
-fn owner_role(actor: &Actor) -> contracts::platform::EffectiveProjectRole {
-    if actor.admin {
-        contracts::platform::EffectiveProjectRole::PlatformAdmin
-    } else {
-        contracts::platform::EffectiveProjectRole::Owner
+fn owner_access(actor: &Actor) -> contracts::platform::ProjectAccess {
+    contracts::platform::ProjectAccess {
+        role: if actor.admin {
+            contracts::platform::EffectiveProjectRole::PlatformAdmin
+        } else {
+            contracts::platform::EffectiveProjectRole::Owner
+        },
+        via_organization_admin: false,
     }
 }

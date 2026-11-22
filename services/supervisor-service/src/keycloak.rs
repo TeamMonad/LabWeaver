@@ -272,3 +272,257 @@ fn read_secret(path: &Path, client_id: &str) -> Result<String, Error> {
         .map(str::to_owned)
         .ok_or_else(unavailable)
 }
+
+/// Realm user administration for accounts (requires `manage-users` and
+/// `view-events` on the supervisor-admin service account).
+impl KeycloakAdmin {
+    fn relative(&self, path: &str, query: &[(&str, &str)]) -> Result<String, Error> {
+        let mut url = self
+            .admin_base
+            .join(path)
+            .map_err(|_| Error::invalid("Invalid Keycloak admin URL"))?;
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in query {
+                pairs.append_pair(key, value);
+            }
+        }
+        url.as_str()
+            .strip_prefix(self.admin_base.as_str())
+            .map(str::to_owned)
+            .ok_or_else(unavailable)
+    }
+    /// Like `request` but returns non-success responses to the caller.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, Error> {
+        let url = self
+            .admin_base
+            .join(path)
+            .map_err(|_| Error::invalid("Invalid Keycloak admin URL"))?;
+        let token = self
+            .tokens
+            .access_token()
+            .await
+            .map_err(|_| unavailable())?;
+        let request = self
+            .http
+            .request(method, url)
+            .bearer_auth(token)
+            .timeout(std::time::Duration::from_secs(30));
+        if let Some(body) = body {
+            request.json(body)
+        } else {
+            request
+        }
+        .send()
+        .await
+        .map_err(|_| unavailable())
+    }
+    async fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        self.request(reqwest::Method::GET, path, None)
+            .await?
+            .json()
+            .await
+            .map_err(|_| unavailable())
+    }
+    pub async fn find_user(&self, username: &str) -> Result<Option<Value>, Error> {
+        let path = self.relative(
+            "users",
+            &[
+                ("username", username),
+                ("exact", "true"),
+                ("briefRepresentation", "false"),
+            ],
+        )?;
+        let users: Vec<Value> = self.json(&path).await?;
+        Ok(users
+            .into_iter()
+            .find(|u| u["username"].as_str() == Some(username)))
+    }
+    pub async fn get_user(&self, id: &str) -> Result<Value, Error> {
+        self.json(&format!("users/{}", user_id(id)?)).await
+    }
+    /// Creates a realm user that must change its password at first login. A user
+    /// that already existed before `not_before_ms` belongs to someone else.
+    pub async fn create_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        email: Option<&str>,
+        not_before_ms: i64,
+    ) -> Result<String, Error> {
+        if let Some(existing) = self.find_user(username).await? {
+            return adopt(&existing, not_before_ms);
+        }
+        let mut user = json!({
+            "username": username, "enabled": true, "firstName": display_name,
+            "requiredActions": ["UPDATE_PASSWORD"],
+        });
+        if let Some(email) = email {
+            user["email"] = json!(email);
+        }
+        let response = self
+            .send(reqwest::Method::POST, "users", Some(&user))
+            .await?;
+        if !(response.status().is_success() || response.status() == http::StatusCode::CONFLICT) {
+            return Err(unavailable());
+        }
+        let created = self.find_user(username).await?.ok_or_else(unavailable)?;
+        adopt(&created, not_before_ms)
+    }
+    /// Grants a realm role. The role is resolved from the user's available
+    /// mappings, which `manage-users` may read (unlike `GET /roles/{name}`).
+    pub async fn grant_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let assigned: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm"))
+            .await?;
+        if assigned.iter().any(|r| r["name"].as_str() == Some(role)) {
+            return Ok(());
+        }
+        let available: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm/available"))
+            .await?;
+        let representation = available
+            .into_iter()
+            .find(|r| r["name"].as_str() == Some(role))
+            .ok_or_else(|| {
+                Error::new(
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                    "capability_unavailable",
+                    format!("Realm role {role} is not configured"),
+                )
+            })?;
+        self.request(
+            reqwest::Method::POST,
+            &format!("users/{id}/role-mappings/realm"),
+            Some(&json!([representation])),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), Error> {
+        let path = format!("users/{}", user_id(id)?);
+        let response = self.send(reqwest::Method::GET, &path, None).await?;
+        if response.status() == http::StatusCode::NOT_FOUND && !enabled {
+            // A deleted realm user is already unable to sign in.
+            return Ok(());
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let mut user: Value = response.json().await.map_err(|_| unavailable())?;
+        if user["enabled"].as_bool() == Some(enabled) {
+            return Ok(());
+        }
+        user["enabled"] = json!(enabled);
+        self.request(reqwest::Method::PUT, &path, Some(&user))
+            .await?;
+        Ok(())
+    }
+    /// Ends every browser session and revokes offline tokens of every client.
+    pub async fn logout_everywhere(&self, id: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let response = self
+            .send(reqwest::Method::POST, &format!("users/{id}/logout"), None)
+            .await?;
+        if response.status() == http::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let consents: Vec<Value> = self.json(&format!("users/{id}/consents")).await?;
+        for consent in consents {
+            let Some(client) = consent["clientId"].as_str() else {
+                continue;
+            };
+            let path = format!("users/{id}/consents/{}", client_segment(client)?);
+            let response = self.send(reqwest::Method::DELETE, &path, None).await?;
+            if !(response.status().is_success() || response.status() == http::StatusCode::NOT_FOUND)
+            {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
+    /// Emails a 72-hour `UPDATE_PASSWORD` action link through the realm SMTP server.
+    pub async fn send_password_email(&self, id: &str) -> Result<(), Error> {
+        let path = self.relative(
+            &format!("users/{}/execute-actions-email", user_id(id)?),
+            &[("lifespan", "259200")],
+        )?;
+        self.request(
+            reqwest::Method::PUT,
+            &path,
+            Some(&json!(["UPDATE_PASSWORD"])),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn set_temporary_password(&self, id: &str, password: &str) -> Result<(), Error> {
+        self.request(
+            reqwest::Method::PUT,
+            &format!("users/{}/reset-password", user_id(id)?),
+            Some(&json!({"type": "password", "value": password, "temporary": true})),
+        )
+        .await?;
+        Ok(())
+    }
+    /// One page of login events at or after `from_ms`, newest first.
+    pub async fn events(&self, from_ms: i64, first: u32) -> Result<Vec<Value>, Error> {
+        let from = from_ms.to_string();
+        let first = first.to_string();
+        let path = self.relative(
+            "events",
+            &[
+                ("type", "LOGIN"),
+                ("type", "LOGIN_ERROR"),
+                ("type", "LOGOUT"),
+                ("type", "UPDATE_PASSWORD"),
+                ("dateFrom", &from),
+                ("first", &first),
+                ("max", "500"),
+            ],
+        )?;
+        self.json(&path).await
+    }
+}
+fn adopt(user: &Value, not_before_ms: i64) -> Result<String, Error> {
+    let created = user["createdTimestamp"].as_i64().unwrap_or(0);
+    if created < not_before_ms {
+        return Err(Error::conflict("The username already exists in the realm"));
+    }
+    user["id"]
+        .as_str()
+        .map(user_id)
+        .transpose()?
+        .map(str::to_owned)
+        .ok_or_else(unavailable)
+}
+fn user_id(id: &str) -> Result<&str, Error> {
+    if !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        Ok(id)
+    } else {
+        Err(unavailable())
+    }
+}
+fn client_segment(id: &str) -> Result<&str, Error> {
+    if !id.is_empty()
+        && id.len() <= 255
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+    {
+        Ok(id)
+    } else {
+        Err(unavailable())
+    }
+}

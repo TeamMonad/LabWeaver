@@ -4,8 +4,9 @@ use contracts::{
     OperationId, ProjectId, Revision, UtcTimestamp,
     platform::{
         AcceptedOperation, AcceptedStatus, Consumer, ConsumerSettings, CreateConsumer,
-        CreateProject, ListQuery, Page, PagePosition, PlatformOperation, Project, ProjectMember,
-        ProjectReference, ProjectRole, SetProjectMember, UpdateProject, UserOperationEvent,
+        CreateProject, EffectiveProjectRole, ListQuery, Page, PagePosition, PlatformOperation,
+        Project, ProjectAccess, ProjectMember, ProjectReference, ProjectRole, SetProjectMember,
+        UpdateProject, UserOperationEvent,
     },
 };
 use persistence::{
@@ -17,9 +18,33 @@ use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use std::str::FromStr;
 use uuid::Uuid;
 
+/// Organization administrators of the project's organization or its parent
+/// college. Expects `$3` issuer and `$4` subject.
+macro_rules! org_admin_of {
+    ($alias:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM platform.organizations o JOIN platform.organization_admins a ON a.org_id IN (o.id,o.parent_id) WHERE o.id=",
+            $alias,
+            ".organization_id AND a.issuer=$3 AND a.subject=$4)"
+        )
+    };
+}
+/// Caller access columns for alias `p`: `$2` admin, `$3` issuer, `$4` subject, `$5` mapped project.
+macro_rules! project_access {
+    () => {
+        concat!(
+            "CASE WHEN $2 THEN 'platform_admin' WHEN p.id=$5 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) END AS member_role,",
+            org_admin_of!("p"),
+            " AS via_org"
+        )
+    };
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub pool: PgPool,
+    /// SMTP is configured: email-requesting notifications also enter the outbox.
+    pub smtp: bool,
 }
 
 pub enum Change {
@@ -61,6 +86,8 @@ pub enum Change {
     DisableClient {
         id: Uuid,
     },
+    /// M8 accounts, organizations, policies, announcements and personal data.
+    Foundation(crate::foundation::FoundationChange),
 }
 impl Change {
     fn identity(&self) -> (&'static str, &'static str, &'static str, Value) {
@@ -137,6 +164,7 @@ impl Change {
                 "/api/v1/admin/clients/{id}",
                 json!({"id":id}),
             ),
+            Self::Foundation(change) => change.identity(),
         }
     }
 }
@@ -204,7 +232,7 @@ impl Store {
             object_id,
             body: result,
             background,
-        } = crate::mutations::apply(&mut tx, actor, change, operation_id).await?;
+        } = crate::mutations::apply(&mut tx, actor, change, operation_id, self.smtp).await?;
         sqlx::query("INSERT INTO platform.operations(operation_id,project_id,actor,client_id,object_id,action,status,result,sync_pending,actor_issuer) VALUES($1,$2,$3,$4,$5,$6,$7,$8,false,$9)").bind(operation_id.as_uuid()).bind(project_id).bind(&actor.subject).bind(&actor.client_id).bind(object_id).bind(operation).bind(if background{"accepted"}else{"succeeded"}).bind((!background).then_some(&result)).bind(&actor.issuer).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO platform.user_operations(source_service,source_operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer) SELECT 'supervisor',operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer FROM platform.operations WHERE operation_id=$1").bind(operation_id.as_uuid()).execute(&mut *tx).await?;
         let response = MutationResponse {
@@ -232,14 +260,20 @@ impl Store {
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
         let mut tx = self.pool.begin().await?;
         authorize(&mut tx, actor, id, false).await?;
-        let row = sqlx::query("SELECT p.*,CASE WHEN $2 THEN 'platform_admin' WHEN p.id=$5 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) END AS effective_role FROM platform.projects p WHERE p.id=$1 AND p.deleted_at IS NULL")
-            .bind(id).bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project)
-            .fetch_one(&mut *tx).await?;
+        let row = sqlx::query(concat!(
+            "SELECT p.*,",
+            project_access!(),
+            " FROM platform.projects p WHERE p.id=$1 AND p.deleted_at IS NULL"
+        ))
+        .bind(id)
+        .bind(actor.admin)
+        .bind(&actor.issuer)
+        .bind(&actor.subject)
+        .bind(actor.mapped_project)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-        project(
-            &row,
-            serde_json::from_value(json!(row.try_get::<String, _>("effective_role")?))?,
-        )
+        project_with_access(&row)
     }
     pub async fn list_projects(
         &self,
@@ -252,16 +286,12 @@ impl Store {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        let rows=sqlx::query("SELECT p.*,CASE WHEN $1 THEN 'platform_admin' WHEN p.id=$4 THEN 'editor' ELSE (SELECT role FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3) END AS effective_role FROM platform.projects p WHERE p.deleted_at IS NULL AND ($1 OR p.id=$4 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$2 AND m.subject_id=$3)) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7")
-            .bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
+        // $1 is the page size so the shared access fragment keeps $2..$5.
+        let rows=sqlx::query(concat!("SELECT p.*,", project_access!(), " FROM platform.projects p WHERE p.deleted_at IS NULL AND ($2 OR p.id=$5 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) OR ", org_admin_of!("p"), ") AND ($6::timestamptz IS NULL OR (p.created_at,p.id)<($6,$7)) ORDER BY p.created_at DESC,p.id DESC LIMIT $1"))
+            .bind(i64::from(limit)+1).bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).fetch_all(&self.pool).await?;
         let mut items = rows
             .iter()
-            .map(|row| {
-                project(
-                    row,
-                    serde_json::from_value(json!(row.try_get::<String, _>("effective_role")?))?,
-                )
-            })
+            .map(project_with_access)
             .collect::<Result<Vec<_>, Error>>()?;
         let more = items.len() > usize::from(limit);
         items.truncate(usize::from(limit));
@@ -418,6 +448,15 @@ impl Store {
             sqlx::query("UPDATE platform.operations SET credential_ciphertext=NULL,credential_key_id=NULL,credential_delivered_at=clock_timestamp() WHERE operation_id=$1")
                 .bind(id).execute(&mut *tx).await?;
         }
+        if actor.admin
+            && row.try_get::<String, _>("status")? == "succeeded"
+            && row.try_get::<String, _>("actor_issuer")? == actor.issuer
+            && row.try_get::<String, _>("actor")? == actor.subject
+            && row.try_get::<String, _>("client_id")? == actor.client_id
+            && let Some(result) = result.as_mut()
+        {
+            crate::accounts::reveal_passwords(&mut tx, id, result, keys).await?;
+        }
         tx.commit().await?;
         Ok(PlatformOperation {
             operation_id: OperationId::from_str(&id.to_string())
@@ -519,14 +558,26 @@ pub async fn authorize(
     .bind(&actor.subject)
     .fetch_optional(&mut **tx)
     .await?;
-    match contracts::platform::scope_status(
-        member.is_some(),
-        !owner || member.as_deref() == Some("owner"),
-    ) {
+    let visible = member.is_some() || org_admin(tx, actor, id).await?;
+    match contracts::platform::scope_status(visible, !owner || member.as_deref() == Some("owner")) {
         404 => Err(Error::not_found()),
         403 => Err(Error::forbidden()),
         _ => Ok(()),
     }
+}
+/// Organization administrators may view a project and operate its resources,
+/// never change its members or delete it.
+pub(crate) async fn org_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    project: Uuid,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.projects p JOIN platform.organizations o ON o.id=p.organization_id JOIN platform.organization_admins a ON a.org_id IN (o.id,o.parent_id) WHERE p.id=$1 AND a.issuer=$2 AND a.subject=$3)")
+        .bind(project)
+        .bind(&actor.issuer)
+        .bind(&actor.subject)
+        .fetch_one(&mut **tx)
+        .await?)
 }
 pub(crate) fn require_admin(actor: &Actor) -> Result<(), Error> {
     if actor.admin {
@@ -628,27 +679,53 @@ pub(crate) fn accepted(id: OperationId) -> Value {
 pub(crate) fn revision_i64(value: u64) -> Result<i64, Error> {
     i64::try_from(value).map_err(|_| Error::invalid("Revision exceeds storage range"))
 }
-fn project_id_from_uuid(id: Uuid) -> Result<ProjectId, Error> {
+pub(crate) fn project_id_from_uuid(id: Uuid) -> Result<ProjectId, Error> {
     ProjectId::from_str(&id.to_string()).map_err(|_| Error::invalid("Invalid project ID"))
 }
-fn timestamp(value: time::OffsetDateTime) -> Result<UtcTimestamp, Error> {
+pub(crate) fn timestamp(value: time::OffsetDateTime) -> Result<UtcTimestamp, Error> {
     UtcTimestamp::from_utc(value).map_err(|_| Error::invalid("Invalid stored UTC timestamp"))
 }
-pub(crate) fn project(
-    row: &PgRow,
-    effective_role: contracts::platform::EffectiveProjectRole,
-) -> Result<Project, Error> {
+pub(crate) fn optional_timestamp(
+    value: Option<time::OffsetDateTime>,
+) -> Result<Option<UtcTimestamp>, Error> {
+    value.map(timestamp).transpose()
+}
+pub(crate) fn stored_revision(row: &PgRow) -> Result<Revision, Error> {
+    Revision::new(
+        u64::try_from(row.try_get::<i64, _>("revision")?)
+            .map_err(|_| Error::invalid("Invalid revision"))?,
+    )
+    .map_err(|_| Error::invalid("Invalid revision"))
+}
+/// Maps a row selected with `project_access!()`: a membership role wins and
+/// `org_admin` applies only without one; `viaOrganizationAdmin` is reported either way.
+pub(crate) fn project_with_access(row: &PgRow) -> Result<Project, Error> {
+    let via_organization_admin: bool = row.try_get("via_org")?;
+    let role = match row.try_get::<Option<String>, _>("member_role")? {
+        Some(role) => serde_json::from_value(json!(role))?,
+        None if via_organization_admin => EffectiveProjectRole::OrgAdmin,
+        None => return Err(Error::not_found()),
+    };
+    project(
+        row,
+        ProjectAccess {
+            role,
+            via_organization_admin,
+        },
+    )
+}
+pub(crate) fn project(row: &PgRow, access: ProjectAccess) -> Result<Project, Error> {
     Ok(Project {
-        effective_role,
+        effective_role: access.role,
+        access,
         id: project_id_from_uuid(row.try_get("id")?)?,
         name: row.try_get("name")?,
         description: row.try_get("description")?,
         billing_project_id: project_id_from_uuid(row.try_get("billing_project_id")?)?,
-        revision: Revision::new(
-            u64::try_from(row.try_get::<i64, _>("revision")?)
-                .map_err(|_| Error::invalid("Invalid revision"))?,
-        )
-        .map_err(|_| Error::invalid("Invalid revision"))?,
+        organization_id: row.try_get("organization_id")?,
+        hidden: row.try_get("hidden")?,
+        dns_label: row.try_get("dns_label")?,
+        revision: stored_revision(row)?,
         created_at: timestamp(row.try_get("created_at")?)?,
         updated_at: timestamp(row.try_get("updated_at")?)?,
     })

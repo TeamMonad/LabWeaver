@@ -19,6 +19,12 @@ domains:
       - id: 4
         file: platform/0004_deleted_projects.sql
         sha256: 8acf64eb60df2a2b911f619f816dc550716dcf505fec0fc08be051893a77fb0c
+      - id: 5
+        file: platform/0005_accounts_orgs.sql
+        sha256: e9f814fe7f424fb6ec7ae0cc4e2ba1f91c7edad4794dafbe006badea3aaf16dd
+      - id: 6
+        file: platform/0006_consent_notifications_audit.sql
+        sha256: fb294cfcb4738fb65995429537383bf11feaefb6ee19f50265f74cd75d53ba7d
   - name: resource
     migrations:
       - id: 1

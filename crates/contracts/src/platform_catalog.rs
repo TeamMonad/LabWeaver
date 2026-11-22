@@ -298,6 +298,564 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    // M8 accounts (platform_admin).
+    route!(
+        "listAccounts",
+        "get",
+        "/api/v1/admin/accounts",
+        None,
+        "AccountPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "createAccount",
+        "post",
+        "/api/v1/admin/accounts",
+        Some("CreateAccount"),
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "importAccounts",
+        "post",
+        "/api/v1/admin/accounts/import",
+        Some("CsvImport"),
+        "CsvBatchResult",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "disableAccounts",
+        "post",
+        "/api/v1/admin/accounts/disable",
+        Some("CsvImport"),
+        "CsvBatchResult",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getAccount",
+        "get",
+        "/api/v1/admin/accounts/{id}",
+        None,
+        "Account",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "resetAccountPassword",
+        "post",
+        "/api/v1/admin/accounts/{id}/reset-password",
+        None,
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "disableAccount",
+        "post",
+        "/api/v1/admin/accounts/{id}/disable",
+        None,
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "enableAccount",
+        "post",
+        "/api/v1/admin/accounts/{id}/enable",
+        None,
+        "AcceptedOperation",
+        202,
+        false,
+        false,
+        false
+    ),
+    // M8 organizations (platform_admin).
+    route!(
+        "listOrganizations",
+        "get",
+        "/api/v1/admin/organizations",
+        None,
+        "OrganizationPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "createOrganization",
+        "post",
+        "/api/v1/admin/organizations",
+        Some("CreateOrganization"),
+        "Organization",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getOrganization",
+        "get",
+        "/api/v1/admin/organizations/{id}",
+        None,
+        "Organization",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateOrganization",
+        "patch",
+        "/api/v1/admin/organizations/{id}",
+        Some("UpdateOrganization"),
+        "Organization",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "deleteOrganization",
+        "delete",
+        "/api/v1/admin/organizations/{id}",
+        None,
+        "DeletedObject",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
+        "listOrganizationMembers",
+        "get",
+        "/api/v1/admin/organizations/{id}/members",
+        None,
+        "OrganizationSubjectPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "addOrganizationMember",
+        "post",
+        "/api/v1/admin/organizations/{id}/members",
+        Some("AddOrganizationSubject"),
+        "OrganizationSubject",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "deleteOrganizationMember",
+        "delete",
+        "/api/v1/admin/organizations/{id}/members/{subjectId}",
+        None,
+        "DeletedObject",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listOrganizationAdmins",
+        "get",
+        "/api/v1/admin/organizations/{id}/admins",
+        None,
+        "OrganizationSubjectPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "addOrganizationAdmin",
+        "post",
+        "/api/v1/admin/organizations/{id}/admins",
+        Some("AddOrganizationSubject"),
+        "OrganizationSubject",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "deleteOrganizationAdmin",
+        "delete",
+        "/api/v1/admin/organizations/{id}/admins/{subjectId}",
+        None,
+        "DeletedObject",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listAssignmentRules",
+        "get",
+        "/api/v1/admin/organizations/{id}/rules",
+        None,
+        "AssignmentRuleList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createAssignmentRule",
+        "post",
+        "/api/v1/admin/organizations/{id}/rules",
+        Some("CreateAssignmentRule"),
+        "AssignmentRule",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "deleteAssignmentRule",
+        "delete",
+        "/api/v1/admin/organizations/{id}/rules/{ruleId}",
+        None,
+        "DeletedObject",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "importOrganizationMembers",
+        "post",
+        "/api/v1/admin/organizations/{id}/import",
+        Some("CsvImport"),
+        "CsvBatchResult",
+        200,
+        false,
+        false,
+        false
+    ),
+    // M8 policies.
+    route!(
+        "getCurrentPolicies",
+        "get",
+        "/api/v1/policies/current",
+        None,
+        "CurrentPolicies",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "acceptPolicies",
+        "post",
+        "/api/v1/policies/accept",
+        Some("AcceptPolicies"),
+        "ConsentState",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listPolicies",
+        "get",
+        "/api/v1/admin/policies",
+        None,
+        "PolicyDocumentList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "publishPolicy",
+        "post",
+        "/api/v1/admin/policies",
+        Some("PublishPolicy"),
+        "PolicyDocument",
+        201,
+        false,
+        false,
+        false
+    ),
+    // M8 notifications and announcements.
+    route!(
+        "listNotifications",
+        "get",
+        "/api/v1/notifications",
+        None,
+        "NotificationPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "markNotificationsRead",
+        "post",
+        "/api/v1/notifications/read",
+        Some("MarkNotificationsRead"),
+        "MarkedRead",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listCurrentAnnouncements",
+        "get",
+        "/api/v1/announcements",
+        None,
+        "AnnouncementList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listAnnouncements",
+        "get",
+        "/api/v1/admin/announcements",
+        None,
+        "AnnouncementPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "createAnnouncement",
+        "post",
+        "/api/v1/admin/announcements",
+        Some("CreateAnnouncement"),
+        "Announcement",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "withdrawAnnouncement",
+        "delete",
+        "/api/v1/admin/announcements/{id}",
+        None,
+        "Announcement",
+        200,
+        false,
+        false,
+        false
+    ),
+    // M8 audit.
+    route!(
+        "listAuditEvents",
+        "get",
+        "/api/v1/admin/audit",
+        None,
+        "AuditPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "listProjectAuditEvents",
+        "get",
+        "/api/v1/projects/{id}/audit",
+        None,
+        "AuditPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    // M8 personal data.
+    route!(
+        "getMe",
+        "get",
+        "/api/v1/me",
+        None,
+        "Me",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listSshKeys",
+        "get",
+        "/api/v1/me/ssh-keys",
+        None,
+        "SshKeyList",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "addSshKey",
+        "post",
+        "/api/v1/me/ssh-keys",
+        Some("AddSshKey"),
+        "SshKey",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "deleteSshKey",
+        "delete",
+        "/api/v1/me/ssh-keys/{id}",
+        None,
+        "DeletedObject",
+        200,
+        false,
+        false,
+        false
+    ),
+    // M8 site settings and feedback.
+    route!(
+        "getSite",
+        "get",
+        "/api/v1/site",
+        None,
+        "Site",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getSiteLogo",
+        "get",
+        "/api/v1/site/logo",
+        None,
+        "SiteLogo",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "getSiteSettings",
+        "get",
+        "/api/v1/admin/site-settings",
+        None,
+        "SiteSettings",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "updateSiteSettings",
+        "put",
+        "/api/v1/admin/site-settings",
+        Some("UpdateSiteSettings"),
+        "SiteSettings",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "createFeedback",
+        "post",
+        "/api/v1/feedback",
+        Some("CreateFeedback"),
+        "Feedback",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!(
+        "listFeedback",
+        "get",
+        "/api/v1/admin/feedback",
+        None,
+        "FeedbackPage",
+        200,
+        false,
+        true,
+        false
+    ),
+    route!(
+        "resolveFeedback",
+        "post",
+        "/api/v1/admin/feedback/{id}/resolve",
+        Some("ResolveFeedback"),
+        "Feedback",
+        200,
+        false,
+        false,
+        false
+    ),
+    // M8 internal, service JWT only (no caller token).
+    route!(
+        "getAccessSnapshot",
+        "get",
+        "/internal/v1/access-snapshot",
+        None,
+        "AccessSnapshot",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "createNotification",
+        "post",
+        "/internal/v1/notifications",
+        Some("CreateNotification"),
+        "NotificationReceipt",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "getConsent",
+        "get",
+        "/internal/v1/consent",
+        None,
+        "ConsentState",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "recordConnectionAudit",
+        "post",
+        "/internal/v1/audit-events",
+        Some("ConnectionAuditEvent"),
+        "NoContent",
+        204,
+        false,
+        false,
+        true
+    ),
 ];
 
 /// Registers Supervisor DTOs and routes on the requested security surface.
@@ -326,6 +884,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("BillingBindings", crate::platform::BillingBindings);
     register!("DirectoryUser", crate::platform::DirectoryUser);
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
+    register_foundation(document)?;
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProjectReference"] =
         serde_json::to_value(schema_for!(ProjectReference))?;
@@ -353,26 +912,31 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         if route.id == "searchDirectoryUsers" {
             parameters.push(json!({"name":"query","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":200},"description":"Realm user search; platform administrators or owners of a current project only. At most 50 results."}));
         }
-        if route.method != "get" && route.id != "projectUserOperation" {
+        parameters.extend(query_parameters(route.id));
+        if route.method != "get" && !service_only(route.id) {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
         if route.if_match {
             parameters.push(json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"},"description":"Current business revision"}));
         }
-        if route.internal
-            && !matches!(
-                route.id,
-                "projectUserOperation" | "billingBindingsReadiness"
-            )
-        {
+        if route.internal && !service_only(route.id) {
             parameters.push(json!({"name":"X-Labweaver-Caller-Token","in":"header","required":true,"schema":{"type":"string"}}));
         }
         let response = if route.status == 204 {
             json!({"description":"Projection acknowledged"})
+        } else if route.id == "getSiteLogo" {
+            json!({"description":"Sanitized site logo","content":{"image/png":{"schema":{"type":"string","format":"binary"}},"image/svg+xml":{"schema":{"type":"string","format":"binary"}}}})
         } else {
             json!({"description":"Authoritative result","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{}",route.response)}}}})
         };
-        let mut operation = json!({"operationId":route.id,"tags":["Supervisor"],"description":"Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.","security":if internal{json!([{"serviceJwt":[]}])}else{json!([{"bffSession":[]},{"bearerJwt":[]}])},"parameters":parameters,"responses":{route.status.to_string():response,"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
+        let security = if internal {
+            json!([{"serviceJwt":[]}])
+        } else if matches!(route.id, "getSite" | "getSiteLogo") {
+            json!([])
+        } else {
+            json!([{"bffSession":[]},{"bearerJwt":[]}])
+        };
+        let mut operation = json!({"operationId":route.id,"tags":["Supervisor"],"description":"Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.","security":security,"parameters":parameters,"responses":{route.status.to_string():response,"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"422":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
         if let Some(body) = route.body {
             operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{body}")}}}});
         }
@@ -381,6 +945,141 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         document["paths"][route.path][route.method] = operation;
     }
+    Ok(())
+}
+/// Internal routes authenticated by the service JWT alone (no caller token, no
+/// Idempotency-Key: they are idempotent by their own keys).
+fn service_only(id: &str) -> bool {
+    matches!(
+        id,
+        "projectUserOperation"
+            | "billingBindingsReadiness"
+            | "getAccessSnapshot"
+            | "createNotification"
+            | "getConsent"
+            | "recordConnectionAudit"
+    )
+}
+fn query_parameters(id: &str) -> Vec<Value> {
+    let optional = |name: &str, schema: Value, description: &str| json!({"name":name,"in":"query","required":false,"schema":schema,"description":description});
+    let required = |name: &str, schema: Value, description: &str| json!({"name":name,"in":"query","required":true,"schema":schema,"description":description});
+    match id {
+        "listAccounts" => vec![
+            optional(
+                "inactiveDays",
+                json!({"type":"integer","minimum":1,"maximum":3650}),
+                "Only active accounts without a login for this many days",
+            ),
+            optional(
+                "q",
+                json!({"type":"string","maxLength":200}),
+                "Username, display name or email substring",
+            ),
+        ],
+        "listNotifications" => vec![optional(
+            "unread",
+            json!({"type":"boolean"}),
+            "Only unread notifications",
+        )],
+        "listAuditEvents" | "listProjectAuditEvents" => vec![
+            optional(
+                "kind",
+                json!({"type":"string","maxLength":64}),
+                "Exact event kind",
+            ),
+            optional(
+                "subject",
+                json!({"type":"string","maxLength":2048}),
+                "Actor subject",
+            ),
+            optional(
+                "from",
+                json!({"type":"string","format":"date-time"}),
+                "Inclusive lower bound",
+            ),
+            optional(
+                "to",
+                json!({"type":"string","format":"date-time"}),
+                "Exclusive upper bound",
+            ),
+        ],
+        "listFeedback" => vec![optional(
+            "status",
+            json!({"type":"string","enum":["open","resolved"]}),
+            "Feedback status",
+        )],
+        "getAccessSnapshot" => vec![required(
+            "since",
+            json!({"type":"integer","minimum":0}),
+            "Last applied access revision; 0 requests a full snapshot",
+        )],
+        "getConsent" => vec![
+            required(
+                "issuer",
+                json!({"type":"string","format":"uri"}),
+                "Caller issuer",
+            ),
+            required("subject", json!({"type":"string"}), "Caller subject"),
+        ],
+        "getSiteLogo" => vec![optional(
+            "v",
+            json!({"type":"integer"}),
+            "Cache-busting revision",
+        )],
+        _ => Vec::new(),
+    }
+}
+fn register_foundation(document: &mut Value) -> Result<(), serde_json::Error> {
+    use crate::platform as p;
+    macro_rules! register {
+        ($name:literal,$type:ty) => {
+            register::<$type>(document, $name)?;
+        };
+    }
+    register!("Account", p::Account);
+    register!("AccountPage", Page<p::Account>);
+    register!("CreateAccount", p::CreateAccount);
+    register!("CsvImport", p::CsvImport);
+    register!("CsvBatchResult", p::CsvBatchResult);
+    register!("Organization", p::Organization);
+    register!("OrganizationPage", Page<p::Organization>);
+    register!("CreateOrganization", p::CreateOrganization);
+    register!("UpdateOrganization", p::UpdateOrganization);
+    register!("OrganizationSubject", p::OrganizationSubject);
+    register!("OrganizationSubjectPage", Page<p::OrganizationSubject>);
+    register!("AddOrganizationSubject", p::AddOrganizationSubject);
+    register!("AssignmentRule", p::AssignmentRule);
+    register!("AssignmentRuleList", Vec<p::AssignmentRule>);
+    register!("CreateAssignmentRule", p::CreateAssignmentRule);
+    register!("CurrentPolicies", p::CurrentPolicies);
+    register!("AcceptPolicies", p::AcceptPolicies);
+    register!("ConsentState", p::ConsentState);
+    register!("PolicyDocument", p::PolicyDocument);
+    register!("PolicyDocumentList", Vec<p::PolicyDocument>);
+    register!("PublishPolicy", p::PublishPolicy);
+    register!("NotificationPage", p::NotificationPage);
+    register!("MarkNotificationsRead", p::MarkNotificationsRead);
+    register!("MarkedRead", p::MarkedRead);
+    register!("CreateNotification", p::CreateNotification);
+    register!("NotificationReceipt", p::NotificationReceipt);
+    register!("Announcement", p::Announcement);
+    register!("AnnouncementList", Vec<p::Announcement>);
+    register!("AnnouncementPage", Page<p::Announcement>);
+    register!("CreateAnnouncement", p::CreateAnnouncement);
+    register!("AuditPage", p::AuditPage);
+    register!("ConnectionAuditEvent", p::ConnectionAuditEvent);
+    register!("Me", p::Me);
+    register!("SshKey", p::SshKey);
+    register!("SshKeyList", Vec<p::SshKey>);
+    register!("AddSshKey", p::AddSshKey);
+    register!("Site", p::Site);
+    register!("SiteSettings", p::SiteSettings);
+    register!("UpdateSiteSettings", p::UpdateSiteSettings);
+    register!("Feedback", p::Feedback);
+    register!("FeedbackPage", Page<p::Feedback>);
+    register!("CreateFeedback", p::CreateFeedback);
+    register!("ResolveFeedback", p::ResolveFeedback);
+    register!("AccessSnapshot", p::AccessSnapshot);
     Ok(())
 }
 pub(crate) fn register<T: JsonSchema>(
