@@ -10,6 +10,7 @@ import uuid
 
 import yaml
 
+from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
 from cluster_site import ARTIFACT_STORE, Site
 
 
@@ -50,7 +51,7 @@ def render(root, stage, private, config, get, kubectl, save):
         {'name': 'ubuntu-24.04', 'builtinImage': 'ubuntu-24.04', 'cpu': '1', 'memory': '2Gi', 'diskGiB': 5, 'sudo': True, 'dockerMode': 'none', 'egressPolicy': 'public-web', **sandbox_limits},
         {'name': 'ubuntu-24.04-docker', 'builtinImage': 'ubuntu-24.04-docker', 'cpu': '2', 'memory': '4Gi', 'diskGiB': 20, 'sudo': True, 'dockerMode': 'rootless', 'egressPolicy': 'public-web', **sandbox_limits},
     ]
-    interactive = ['labweaver-web', 'labweaver-cli', 'labweaver-pi']
+    interactive = ['labweaver-web', 'labweaver-cli', 'labweaver-pi', PAT_CLIENT]
     if stage != 'prod':
         interactive.append('labweaver-verification')
     stage_ca = base64.b64decode(get('secret', 'stage-ca', ns)['data']['tls.crt']).decode()
@@ -87,6 +88,12 @@ def render(root, stage, private, config, get, kubectl, save):
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
             settings.update({'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'], 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'}, 'resourceServiceClientId': 'labweaver-resource', 'keycloakAdminBase': site.keycloak_admin_base(stage), 'keycloakAdminClientId': 'labweaver-supervisor-admin', 'keycloakAdminSecretRef': base + 'keycloak-admin-client-secret', 'credentialDirectory': '/var/lib/labweaver/supervisor-credentials'})
+            # Outgoing Supervisor -> Resource calls (POST /internal/v1/subjects/offboard) and portal links in mail.
+            settings.update({'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'resourceBase': service_url('resource-service'), 'publicBase': portal})
+            smtp = smtp_settings(config, site, stage, private)
+            if smtp:
+                files['smtp-password'] = smtp['password']
+                settings['smtp'] = supervisor_smtp(smtp, base + 'smtp-password')
             directory = json.loads((private / ('directory-client-' + stage + '.json')).read_text())
             files['directory-client-secret'] = directory['clientSecret']
             files['credential-keyring'] = identity['credentialKey']
@@ -96,9 +103,12 @@ def render(root, stage, private, config, get, kubectl, save):
             # /api/v1/terminals: the gateway's terminal handoff resolves its Resource upstream by this prefix.
             resource_prefixes = ['/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts', '/api/v1/egress-policies', '/api/v1/admin/egress-policies', '/api/v1/images', '/api/v1/admin/images', '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues', '/api/v1/project-limits', '/api/v1/admin/project-limits', '/api/v1/consoles', '/api/v1/tunnels', '/api/v1/terminals']
             sandbox_prefixes = ['/api/v1/sandboxes', '/api/v1/sandbox-profiles', '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage', '/mcp/sandbox', '/.well-known/oauth-protected-resource']
-            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', ['/api/v1/projects', '/api/v1/admin/clients']), ('resource-service', 'labweaver-resource', resource_prefixes), ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes)]]})
+            # /api/v1/me/tokens[/...] is served by the gateway itself before this routing table.
+            supervisor_prefixes = ['/api/v1/projects', '/api/v1/admin/clients', '/api/v1/directory', '/api/v1/admin/accounts', '/api/v1/admin/organizations', '/api/v1/admin/policies', '/api/v1/policies', '/api/v1/notifications', '/api/v1/announcements', '/api/v1/admin/announcements', '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings', '/api/v1/feedback', '/api/v1/admin/feedback']
+            settings.update({'portalOrigin': portal, 'runtimeBaseDomain': profile['runtimeBaseHostname'], 'browserClientId': 'labweaver-web', 'browserClientSecretRef': base + 'browser-client-secret', 'serviceClientId': outgoing, 'serviceClientSecretRef': base + 'service-client-secret', 'sessionKeyringSecretRef': base + 'session-keyring', 'activeSessionKeyId': 'v1', 'sessionTtlSeconds': 14400, 'sessionIdleSeconds': 1800, 'routes': [{'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True} for upstream, audience, prefixes in [('supervisor-service', 'labweaver-supervisor', supervisor_prefixes), ('resource-service', 'labweaver-resource', resource_prefixes), ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes)]]})
+            # Personal access tokens (code + PKCE client) and the cached Supervisor consent check.
+            settings.update({'patClientId': PAT_CLIENT, 'supervisorBase': service_url('supervisor-service'), 'consentCacheSeconds': 60})
             settings['web'] = {'upstream': 'https://web.' + ns + '.svc:8080/', 'caFile': base + 'ca.pem'}
-            settings['routes'][0]['prefixes'].append('/api/v1/directory')
         files['config.yaml'] = yaml.safe_dump(settings, sort_keys=False)
         path = private / (service + '-' + stage + '-config.json')
         save(path, files)

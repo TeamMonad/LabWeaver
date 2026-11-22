@@ -59,6 +59,8 @@ def private_file(path):
 
 config = yaml.safe_load(private_file(args.config).read_text())
 from cluster_site import ARTIFACT_STORE, Site
+import cluster_identity
+from cluster_identity import bind_default_scopes
 
 # Every hostname, address and node role below comes from the deployment-site file.
 SITE = Site(config)
@@ -329,17 +331,6 @@ def public_s3():
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     route('s3-' + STAGE, NS, hostname, 's3-public', 8443)
 
-def bind_default_scopes(admin_url, client_id, names, available, token):
-    endpoint = admin_url + '/clients/' + client_id + '/default-client-scopes'
-    before = {scope['name'] for scope in http(endpoint, token=token)}
-    for name in names:
-        if name not in before:
-            http(endpoint + '/' + available[name], 'PUT', token=token)
-    after = sorted(scope['name'] for scope in http(endpoint, token=token))
-    if not set(names).issubset(after):
-        raise ValueError('Keycloak did not retain required standard client scope bindings')
-    return {'before': sorted(before), 'after': after}
-
 def directory_client():
     token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
     admin_url = IDENTITY + '/admin/realms/' + NS
@@ -356,7 +347,7 @@ def directory_client():
         found = http(admin_url + '/clients?clientId=' + client_id, token=token)
     identity = found[0]['id']
     available = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
-    save(private / ('directory-scopes-' + STAGE + '.json'), bind_default_scopes(admin_url, identity, definition['defaultClientScopes'], available, token))
+    save(private / ('directory-scopes-' + STAGE + '.json'), bind_default_scopes(http, admin_url, identity, definition['defaultClientScopes'], available, token))
     management = http(admin_url + '/clients?clientId=realm-management', token=token)[0]['id']
     user = http(admin_url + '/clients/' + identity + '/service-account-user', token=token)['id']
     role = http(admin_url + '/clients/' + management + '/roles/view-users', token=token)
@@ -783,6 +774,11 @@ elif args.action == 'stage':
     run([sys.executable, '-I', str(ROOT / 'deploy/cluster-bootstrap.py'), 's3-cors', '--stage', STAGE, '--config', str(args.config)])
     robot = json.loads(private_file(private / 'v3-registry-robot.json').read_text())
     secret('harbor-pull', NS, {'.dockerconfigjson': json.dumps({'auths': {REGISTRY: {'auth': base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()}}})}, 'kubernetes.io/dockerconfigjson')
+    if STAGE != 'prod':
+        # dev/test mail (Keycloak and Supervisor) only ever reaches this stage's Mailpit.
+        mailbox = credentials('mailpit-' + STAGE, cluster_identity.mailpit_credentials)
+        cluster_identity.deploy_mailpit(apply, kubectl, cert, lock['platform_foundation']['mailpit'], STAGE, mailbox)
+    smtp = cluster_identity.smtp_settings(config, SITE, STAGE, private)
     # Register realm, clients, service audiences, and initial admin through HTTPS Keycloak Admin API.
     token = http(IDENTITY + '/realms/master/protocol/openid-connect/token', 'POST', {'grant_type': 'password', 'client_id': 'admin-cli', 'username': 'admin', 'password': shared['keycloakAdmin']}, form=True)['access_token']
     realms = http(IDENTITY + '/admin/realms', token=token)
@@ -791,9 +787,11 @@ elif args.action == 'stage':
     admin_url = IDENTITY + '/admin/realms/' + NS
     if http(admin_url, token=token).get('attributes', {}).get('labweaver-managed-by') != 'v3-bootstrap':
         raise ValueError('refusing to adopt an unowned Keycloak realm')
-    roles = http(admin_url + '/roles', token=token)
-    if not any(r['name'] == 'platform_admin' for r in roles):
-        http(admin_url + '/roles', 'POST', {'name': 'platform_admin'}, token=token)
+    realm_evidence = cluster_identity.configure_realm(http, admin_url, token, cluster_identity.realm_smtp_server(smtp, STAGE))
+    for role in ('platform_admin', 'teacher'):
+        cluster_identity.ensure_role(http, admin_url, role, token)
+    # Campus attributes (IdP import, admin edits) must be declared in the user profile to persist.
+    cluster_identity.ensure_profile_attributes(http, admin_url, token, cluster_identity.CAMPUS_ATTRIBUTES)
     clients = http(admin_url + '/clients', token=token)
     portal = SITE.portal(STAGE)
     client_defs = [
@@ -801,6 +799,8 @@ elif args.action == 'stage':
         {'clientId': 'labweaver-web', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + '/auth/callback'], 'attributes': {'pkce.code.challenge.method': 'S256', 'post.logout.redirect.uris': 'https://' + portal + '/'}},
         {'clientId': 'labweaver-cli', 'publicClient': True, 'standardFlowEnabled': False, 'attributes': {'oauth2.device.authorization.grant.enabled': 'true'}},
         {'clientId': 'labweaver-pi', 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['http://127.0.0.1:8765/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
+        # Personal access tokens: the gateway runs code + PKCE and keeps only the offline refresh token.
+        {'clientId': cluster_identity.PAT_CLIENT, 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + cluster_identity.PAT_CALLBACK_PATH], 'optionalClientScopes': ['offline_access'], 'attributes': {'pkce.code.challenge.method': 'S256', 'client.offline.session.max.lifespan': str(cluster_identity.PAT_MAX_SECONDS), 'client.offline.session.idle.timeout': str(cluster_identity.PAT_MAX_SECONDS)}},
     ]
     client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway')]
     client_defs += [{'clientId': 'labweaver-smoke', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
@@ -810,15 +810,21 @@ elif args.action == 'stage':
     client_secrets = {}
     available_scopes = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
     scope_evidence = {}
+    interactive = ('labweaver-web', 'labweaver-cli', 'labweaver-pi', cluster_identity.PAT_CLIENT, 'labweaver-verification')
+    realm_roles = {name: http(admin_url + '/roles/' + name, token=token) for name in ('platform_admin', 'teacher', 'offline_access')}
     for definition in client_defs:
         cid = definition['clientId']
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
+        definition.setdefault('optionalClientScopes', [])
         edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']
         definition['protocolMappers'] = [{'name': 'audience-' + audience, 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.custom.audience': audience, 'access.token.claim': 'true'}} for audience in audiences]
+        if cid in interactive:
+            # Supervisor reads campus attributes from user tokens on first sight (organization rules, teacher grant).
+            definition['protocolMappers'] += [cluster_identity.attribute_claim(attribute) for attribute in cluster_identity.CAMPUS_ATTRIBUTES]
         found = next((c for c in clients if c['clientId'] == cid), None)
         if found:
             definition['id'] = found['id']
@@ -826,12 +832,17 @@ elif args.action == 'stage':
         else:
             http(admin_url + '/clients', 'POST', definition, token=token)
             found = http(admin_url + '/clients?clientId=' + cid, token=token)[0]
-        scope_evidence[cid] = bind_default_scopes(admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token)
+        # Client PUT ignores protocolMappers; reconcile them so existing clients gain new mappers.
+        cluster_identity.ensure_named(http, admin_url + '/clients/' + found['id'] + '/protocol-mappers/models', token, definition['protocolMappers'], 'protocolMapper')
+        scope_evidence[cid] = bind_default_scopes(http, admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token)
+        if cid == cluster_identity.PAT_CLIENT:
+            scope_evidence[cid]['optional'] = cluster_identity.bind_optional_scopes(http, admin_url, found['id'], definition['optionalClientScopes'], available_scopes, token)
         if not definition['publicClient']:
             client_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
-        if cid in ('labweaver-web', 'labweaver-cli', 'labweaver-pi', 'labweaver-verification'):
-            admin_role = http(admin_url + '/roles/platform_admin', token=token)
-            http(admin_url + '/clients/' + found['id'] + '/scope-mappings/realm', 'POST', [admin_role], token=token)
+        if cid in interactive:
+            # fullScopeAllowed=false: tokens carry only scope-mapped realm roles; offline_access is PAT-only.
+            mapped = ['platform_admin', 'teacher'] + (['offline_access'] if cid == cluster_identity.PAT_CLIENT else [])
+            http(admin_url + '/clients/' + found['id'] + '/scope-mappings/realm', 'POST', [realm_roles[name] for name in mapped], token=token)
     save(private / ('client-scopes-' + STAGE + '.json'), scope_evidence)
     # Map only actual service call edges; audience alone does not confer invocation authority.
     registered = {c['clientId']: c for c in http(admin_url + '/clients', token=token)}
@@ -844,7 +855,10 @@ elif args.action == 'stage':
         raise ValueError('CLI device authorization grant registration differs from the plan')
     if not pi['publicClient'] or not pi['standardFlowEnabled'] or pi.get('redirectUris') != ['http://127.0.0.1:8765/callback'] or pi.get('attributes', {}).get('pkce.code.challenge.method') != 'S256':
         raise ValueError('native pi loopback PKCE registration differs from the plan')
-    save(private / ('oauth-clients-' + STAGE + '.json'), {c['clientId']: {k: c.get(k) for k in ('id', 'publicClient', 'standardFlowEnabled', 'redirectUris', 'attributes')} for c in (cli, pi)})
+    pat = registered[cluster_identity.PAT_CLIENT]
+    if not pat['publicClient'] or not pat['standardFlowEnabled'] or pat.get('directAccessGrantsEnabled') or pat.get('redirectUris') != ['https://' + portal + cluster_identity.PAT_CALLBACK_PATH] or pat.get('attributes', {}).get('pkce.code.challenge.method') != 'S256' or pat.get('attributes', {}).get('client.offline.session.max.lifespan') != str(cluster_identity.PAT_MAX_SECONDS):
+        raise ValueError('personal access token PKCE/offline registration differs from the plan')
+    save(private / ('oauth-clients-' + STAGE + '.json'), {c['clientId']: {k: c.get(k) for k in ('id', 'publicClient', 'standardFlowEnabled', 'redirectUris', 'attributes')} for c in (cli, pi, pat)})
     invoke_roles = {}
     for target in edges:
         target_id = registered[target]['id']
@@ -864,7 +878,8 @@ elif args.action == 'stage':
     management_id = registered['realm-management']['id']
     management_client = registered['labweaver-supervisor-admin']['id']
     management_user = http(admin_url + '/clients/' + management_client + '/service-account-user', token=token)['id']
-    management_roles = [http(admin_url + '/clients/' + management_id + '/roles/' + role, token=token) for role in ('manage-clients', 'view-clients')]
+    # Client registration (consumers) plus M8 account lifecycle: users, login events, campus IdP mappers.
+    management_roles = [http(admin_url + '/clients/' + management_id + '/roles/' + role, token=token) for role in ('manage-clients', 'view-clients', 'manage-users', 'view-events', 'manage-identity-providers')]
     http(admin_url + '/users/' + management_user + '/role-mappings/clients/' + management_id, 'POST', management_roles, token=token)
     http(admin_url + '/clients/' + management_client + '/scope-mappings/clients/' + management_id, 'POST', management_roles, token=token)
     save(private / ('v3-' + STAGE + '-clients.json'), client_secrets)
@@ -882,9 +897,17 @@ elif args.action == 'stage':
             role = http(admin_url + '/roles/platform_admin', token=token)
             http(admin_url + '/users/' + found[0]['id'] + '/role-mappings/realm', 'POST', [role], token=token)
         user_ids[username] = found[0]['id']
+    if STAGE != 'prod':
+        campus_users = credentials('campus-mock-' + STAGE, cluster_identity.mock_users)['users']
+        upstream = cluster_identity.campus_mock(http, IDENTITY, token, STAGE, campus_users)
+    else:
+        campus_users = []
+        upstream = cluster_identity.campus_upstream(config)
+    campus = cluster_identity.campus_identity_provider(http, admin_url, token, upstream) if upstream else None
+    save(private / ('realm-policy-' + STAGE + '.json'), {**realm_evidence, 'campusIdentityProvider': campus})
     identities = {'realmId': http(admin_url, token=token)['id'], 'clients': {d['clientId']: registered[d['clientId']]['id'] for d in client_defs}, 'users': user_ids, 'credentialSha256': {name: hashlib.sha256((private / name).read_bytes()).hexdigest() for name in ('v3-shared.json', 'v3-registry-robot.json', 'v3-' + STAGE + '.json', 'v3-' + STAGE + '-clients.json')}}
     identity_path = private / ('identities-' + STAGE + '.json')
-    if identity_path.exists() and json.loads(private_file(identity_path).read_text()) != identities:
+    if identity_path.exists() and cluster_identity.identity_drift(json.loads(private_file(identity_path).read_text()), identities):
         raise ValueError('bootstrap re-run changed a recorded identity or credential')
     save(identity_path, identities)
     # Service startup inputs are protected Secrets; product-specific config is supplied by its owner.
@@ -894,6 +917,9 @@ elif args.action == 'stage':
         secret(service + '-environment', NS, {'LABWEAVER_DATABASE_URL': db_url('lw_' + domain + '_runtime'), 'LABWEAVER_SERVICE_CLIENT_ID': audience, 'LABWEAVER_SERVICE_AUDIENCE': audience, 'LABWEAVER_SERVICE_ALLOWED_CLIENT_IDS': incoming, 'LABWEAVER_SERVICE_CLIENT_SECRET_FILE': '/etc/labweaver/service-client-secret'})
     if STAGE != 'prod':
         verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
+        # Acceptance reads delivered mail from the Mailpit API and signs in through the campus mock.
+        verification['mailpit'] = {'apiBase': cluster_identity.mailpit_api_base(STAGE), 'username': mailbox['apiUsername'], 'password': mailbox['apiPassword']}
+        verification['campus'] = {'identityProvider': cluster_identity.CAMPUS_ALIAS, 'issuer': upstream['issuer'], 'users': campus_users}
         secret('lw-verification-auth', NS, {'auth.json': json.dumps(verification)})
     directory_client()
 
@@ -915,6 +941,9 @@ elif args.action == 'service-configs':
             if service == 'supervisor-service':
                 values['keycloak-admin-client-id'] = 'labweaver-supervisor-admin'
                 values['keycloak-admin-client-secret'] = client_secrets['labweaver-supervisor-admin']
+                smtp = cluster_identity.smtp_settings(config, SITE, STAGE, private)
+                if smtp:
+                    values['smtp-password'] = smtp['password']
             secret(service + '-configuration', NS, values)
     else:
         if args.features != 'sandbox':

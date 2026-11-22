@@ -61,7 +61,41 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor
-管理 client 只有 realm-management 的 manage-clients/view-clients，不授予 realm/user 管理。
+管理 client `labweaver-supervisor-admin` 持有 realm-management 的 manage-clients/
+view-clients（consumer 注册）与 manage-users/view-events/manage-identity-providers
+（M8 账号生命周期、登录事件同步、IdP mapper），不授予 manage-realm。
+
+### M8 身份部署输入（SMTP、统一认证）
+
+以下键与上文同在 `LABWEAVER_BOOTSTRAP_VARS`，均为可选；任何一组只给出部分键时
+bootstrap 报错退出，不静默跳过。口令只以受保护文件（`0600`、仓库外）路径给出。
+
+- `smtp_host`、`smtp_port`（整数）、`smtp_from`（发件邮箱）、`smtp_username`、
+  `smtp_password_file`：**只用于 prod**。齐全时写入 `lw-prod` realm `smtpServer` 并开启
+  `resetPasswordAllowed`，Supervisor 配置得到同一中继。465 端口用隐式 TLS，其余端口
+  STARTTLS，不支持明文中继。缺省时 prod 不启用邮件：realm `smtpServer` 清空、自助找回
+  密码关闭，Supervisor 配置不含 `smtp`（只发站内通知）。
+- `campus_idp_issuer`（https）、`campus_idp_client_id`、`campus_idp_client_secret_file`、
+  `campus_idp_username_claim`（学号/工号 claim）、`campus_idp_department_claim`、
+  `campus_idp_staff_type_claim`，可选 `campus_idp_display_name`（默认「统一身份认证」）：
+  **只用于 prod**。齐全时 bootstrap 读取 issuer 的 discovery，在 `lw-prod` 建 OIDC IdP
+  `campus`（client_secret_post + PKCE S256），mapper：用户名取学号 claim，`department`、
+  `staffType` 导入为同名用户属性，syncMode 均为 IMPORT。缺省时不创建 IdP。
+  上游需登记回调 `https://<site.keycloak>/realms/lw-prod/broker/campus/endpoint`。
+
+dev/test 忽略上述键：邮件一律发往本 stage 的 Mailpit，统一认证一律使用同一 Keycloak
+中的模拟 realm（见「dev/test Mailpit 与统一认证模拟」），不会向真实学校中继或 IdP 发信/登录。
+
+每个 stage realm 由 stage bootstrap 维护（页面不手改）：用户事件与管理事件开启并保留
+365 天（类型含 LOGIN、LOGIN_ERROR、LOGOUT、UPDATE_PASSWORD、UPDATE_CREDENTIAL、
+RESET_PASSWORD、SEND_RESET_PASSWORD、EXECUTE_ACTIONS、IDENTITY_PROVIDER_FIRST_LOGIN、
+IDENTITY_PROVIDER_LOGIN）；暴力破解防护 failureFactor 10、最长锁定 15 分钟；密码策略
+`length(10) and notUsername`；offline session 最长与空闲上限均为 90 天；realm 角色
+`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`，并作为同名
+claim 发给 web/cli/pi/pat/verification client。个人访问令牌 client `labweaver-pat`：
+public、仅授权码 + PKCE S256、可选 scope 只有 `offline_access`、`labweaver-api`
+audience、回调 `https://<portal>/auth/tokens/callback`（由 gateway 处理）、client 级
+offline session 90 天。生效的策略摘要写入受保护的 `realm-policy-<stage>.json`。
 
 ## 已有共享底座时的 stage-only bootstrap
 
@@ -157,8 +191,49 @@ cargo xtask cluster bootstrap --stage dev
    样本、TLS wildcard、CREATEDB 和 VFIO/allocatable 检查；临时对象使用 UID
    precondition 回收。生产 bootstrap 不运行这些可变更的 dev/test 验收探针。
 
+### dev/test Mailpit 与统一认证模拟
+
+dev/test 的 stage bootstrap 在 `lw-<stage>` 部署 Mailpit（`versions.lock.yml`
+`platform_foundation.mailpit` 的 digest），Service `mailpit`：SMTP `1025`、HTTPS API
+`8025`。证书由 stage CA 签发（SAN `mailpit.lw-<stage>.svc`），SMTP 要求 AUTH；凭据生成
+一次并保存在受保护的 `mailpit-<stage>.json`（`smtpUsername/smtpPassword` 供 realm 与
+Supervisor，`apiUsername/apiPassword` 供验收读取 API），Secret `mailpit-auth` 只给
+Mailpit 使用。NetworkPolicy `mailpit` 只放行本 stage Pod（SMTP + API）和 `lw-identity`
+（仅 SMTP）。共享 Keycloak 的 JVM 信任库不含 stage CA，因此 Keycloak → Mailpit 这一跳
+在集群内不做 STARTTLS；Supervisor 用 STARTTLS 并校验 stage CA。邮件只存于 Pod 的
+emptyDir（最多 5000 封），Pod 重建即清空。
+
+验收读取送达邮件：
+
+- 集群内 runner：`lw-verification-auth` 的 `mailpit {apiBase, username, password}`，
+  `containers/cluster_auth.py` 导出 `LABWEAVER_TEST_MAILPIT_API_BASE`
+  （`https://mailpit.lw-<stage>.svc:8025/`）、`LABWEAVER_TEST_MAILPIT_USERNAME`、
+  `LABWEAVER_TEST_MAILPIT_PASSWORD_FILE`；CA 用 `LABWEAVER_TEST_CA_FILE`。
+- 工作站：
+  ```sh
+  kubectl -n lw-dev port-forward service/mailpit 18025:8025 &
+  kubectl -n lw-dev get configmap stage-ca -o jsonpath='{.data.ca\.crt}' > "$EVIDENCE/stage-ca.crt"
+  curl --cacert "$EVIDENCE/stage-ca.crt" --resolve mailpit.lw-dev.svc:18025:127.0.0.1 \
+    -u "acceptance:$(jq -r .apiPassword "$PRIVATE_DIR/mailpit-dev.json")" \
+    'https://mailpit.lw-dev.svc:18025/api/v1/search?query=to:new-user@example.edu'
+  ```
+  `GET /api/v1/messages` 列出邮件，`GET /api/v1/message/<ID>` 取正文（含 Keycloak
+  execute-actions 链接）。
+
+统一认证模拟：realm `lw-<stage>-campus-mock`（属性 `labweaver-managed-by=v3-campus-mock`，
+不接管同名无归属 realm），confidential client `campus-broker`（PKCE S256，回调
+`https://<site.keycloak>/realms/lw-<stage>/broker/campus/endpoint`），ID/access token 带
+`studentNumber`、`department`、`staffType` claim。两名测试用户 `campus-student`
+（学号 `20260001`、`staffType=student`）与 `campus-staff`（`10260001`、`faculty`），
+`department` 均为 `computer-science`；口令生成一次保存在受保护的
+`campus-mock-<stage>.json`，每次 bootstrap 复位为该值，并写入 `lw-verification-auth`
+的 `campus {identityProvider, issuer, users}`（runner 得到
+`LABWEAVER_TEST_CAMPUS_IDP_ALIAS` 与 `LABWEAVER_TEST_CAMPUS_USERS_FILE`）。`lw-<stage>`
+中的 IdP `campus` 指向该 realm，经此登录的用户名为学号。
+
 受保护目录的 `identities-<stage>.json` 保存首次 realm/client/user ID 和凭据摘要，
-后续 bootstrap 必须保持一致；不重建用户/密码、不轮换已有 robot/client secret。
+后续 bootstrap 只允许新增条目（如 M8 新 client `labweaver-pat`），已记录的 ID/摘要
+变化或消失即失败；不重建用户/密码、不轮换已有 robot/client secret。
 `acceptance-<stage>.json`、`s3-bucket-<stage>.json` 和 Cilium 连接回执是机器证据；
 失败的 subprocess 输出/异常只写同目录 `failure-<action>.json` /
 `exception-<action>.json`，终端只显示 Ansible task 名，不输出 Secret。

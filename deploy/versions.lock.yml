@@ -131,6 +131,8 @@ platform_foundation:
   nvidia_device_plugin: nvcr.io/nvidia/k8s-device-plugin:v0.17.0@sha256:7089559ce6153018806857f5049085bae15b3bf6f1c8bd19d8b12f707d087dea
   # Docker Hub pull-through cache in lw-registry (plain HTTP, read-only, no credentials).
   docker_mirror: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+  # dev/test SMTP sink in each stage namespace (Keycloak + Supervisor mail; acceptance reads its API).
+  mailpit: docker.io/axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
   admin_tools:
     nats_cli:
       version: v0.4.0
