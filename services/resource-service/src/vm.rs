@@ -536,10 +536,18 @@ pub async fn authorize_create(
         spec.gpu.map_or(0, |g| g.count),
     )?;
     let namespace = network::namespace_name(stage, body.project_id);
-    if let Some(quota) = Api::<ResourceQuota>::namespaced(s.worker.kube.clone(), &namespace)
-        .get_opt(PROJECT_QUOTA)
+    // The project Namespace (with its quota and the worker RoleBinding) is created by
+    // the first resource; before that only `check_quota`'s project limits apply.
+    let bootstrapped = Api::<k8s_openapi::api::core::v1::Namespace>::all(s.worker.kube.clone())
+        .get_opt(&namespace)
         .await
         .map_err(CoreError::from)?
+        .is_some();
+    if bootstrapped
+        && let Some(quota) = Api::<ResourceQuota>::namespaced(s.worker.kube.clone(), &namespace)
+            .get_opt(PROJECT_QUOTA)
+            .await
+            .map_err(CoreError::from)?
     {
         check_namespace_quota(&quota, spec.cpu, &spec.memory, spec.system_disk_gib)?;
     }
