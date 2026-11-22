@@ -21,10 +21,10 @@ domains:
         sha256: 8acf64eb60df2a2b911f619f816dc550716dcf505fec0fc08be051893a77fb0c
       - id: 5
         file: platform/0005_accounts_orgs.sql
-        sha256: 087c1b1aa4737dd0f20621c4c790646da0b1b7a80044f0b9ac5278ab75e630d1
+        sha256: e9f814fe7f424fb6ec7ae0cc4e2ba1f91c7edad4794dafbe006badea3aaf16dd
       - id: 6
         file: platform/0006_consent_notifications_audit.sql
-        sha256: 4bceae24ee0fd4edeb10984914f23f44738672ec14d4b113701128ab266006eb
+        sha256: fb294cfcb4738fb65995429537383bf11feaefb6ee19f50265f74cd75d53ba7d
   - name: resource
     migrations:
       - id: 1

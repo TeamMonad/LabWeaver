@@ -39,7 +39,7 @@ CREATE TABLE platform.announcements (
  starts_at timestamptz(3) NOT NULL, ends_at timestamptz(3) NOT NULL,
  disruptive boolean NOT NULL DEFAULT false,
  emergency_reason text CHECK(emergency_reason IS NULL OR length(btrim(emergency_reason)) BETWEEN 1 AND 2000),
- created_by text NOT NULL, created_at timestamptz(3) NOT NULL DEFAULT now(),
+ created_by text NOT NULL, created_at timestamptz(3) NOT NULL DEFAULT now(), withdrawn_at timestamptz(3),
  CHECK(ends_at>starts_at)
 );
 CREATE INDEX announcements_window ON platform.announcements(ends_at,starts_at);
@@ -59,12 +59,13 @@ CREATE INDEX audit_events_project ON platform.audit_events(project_id,at DESC) W
 CREATE FUNCTION platform.ensure_audit_partitions(months_ahead integer) RETURNS integer
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
- month date := date_trunc('month', now() AT TIME ZONE 'UTC')::date;
+ -- The previous month too: late gateway retries and the first event pull may predate this month.
+ month date := (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')::date;
  created integer := 0;
  name text;
 BEGIN
  IF months_ahead NOT BETWEEN 0 AND 24 THEN RAISE EXCEPTION 'months_ahead out of range'; END IF;
- FOR i IN 0..months_ahead LOOP
+ FOR i IN 0..months_ahead+1 LOOP
   name := format('audit_events_y%sm%s', to_char(month,'YYYY'), to_char(month,'MM'));
   IF to_regclass('platform.'||name) IS NULL THEN
    EXECUTE format('CREATE TABLE platform.%I PARTITION OF platform.audit_events FOR VALUES FROM (%L) TO (%L)',

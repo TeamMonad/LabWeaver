@@ -10,6 +10,9 @@ CREATE TABLE platform.accounts (
  email text CHECK(email IS NULL OR length(email) BETWEEN 3 AND 320),
  status text NOT NULL CHECK(status IN ('provisioning','active','disabled')),
  teacher boolean NOT NULL DEFAULT false,
+ -- Mirrors the signed platform_admin realm role from the account's latest request;
+ -- used only to address administrator notifications.
+ platform_admin boolean NOT NULL DEFAULT false,
  disabled_at timestamptz(3), retain_until timestamptz(3), last_login_at timestamptz(3),
  created_by text NOT NULL, revision bigint NOT NULL DEFAULT 1 CHECK(revision>0),
  created_at timestamptz(3) NOT NULL DEFAULT now(), updated_at timestamptz(3) NOT NULL DEFAULT now(),
@@ -24,7 +27,8 @@ CREATE INDEX accounts_last_login ON platform.accounts(last_login_at) WHERE statu
 CREATE TABLE platform.account_commands (
  id uuid PRIMARY KEY,
  operation_id uuid REFERENCES platform.operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
- account_id uuid NOT NULL REFERENCES platform.accounts(id) ON DELETE CASCADE,
+ account_id uuid REFERENCES platform.accounts(id) ON DELETE SET NULL,
+ username text NOT NULL,
  kind text NOT NULL CHECK(kind IN ('create','provision','reset_password','disable','enable')),
  row_number integer CHECK(row_number IS NULL OR row_number>0),
  step smallint NOT NULL DEFAULT 0 CHECK(step>=0),
@@ -63,14 +67,16 @@ BEGIN
 END $$;
 CREATE TRIGGER organization_depth BEFORE INSERT OR UPDATE OF parent_id ON platform.organizations FOR EACH ROW EXECUTE FUNCTION platform.check_organization_depth();
 CREATE TABLE platform.organization_members (
- org_id uuid NOT NULL REFERENCES platform.organizations(id) ON DELETE CASCADE, issuer text NOT NULL, subject text NOT NULL,
+ id uuid NOT NULL UNIQUE, org_id uuid NOT NULL REFERENCES platform.organizations(id) ON DELETE CASCADE, issuer text NOT NULL, subject text NOT NULL,
  created_at timestamptz(3) NOT NULL DEFAULT now(), PRIMARY KEY(org_id,issuer,subject)
 );
+CREATE INDEX organization_members_keyset ON platform.organization_members(org_id,created_at DESC,id DESC);
 CREATE INDEX organization_members_subject ON platform.organization_members(issuer,subject);
 CREATE TABLE platform.organization_admins (
- org_id uuid NOT NULL REFERENCES platform.organizations(id) ON DELETE CASCADE, issuer text NOT NULL, subject text NOT NULL,
+ id uuid NOT NULL UNIQUE, org_id uuid NOT NULL REFERENCES platform.organizations(id) ON DELETE CASCADE, issuer text NOT NULL, subject text NOT NULL,
  created_at timestamptz(3) NOT NULL DEFAULT now(), PRIMARY KEY(org_id,issuer,subject)
 );
+CREATE INDEX organization_admins_keyset ON platform.organization_admins(org_id,created_at DESC,id DESC);
 CREATE INDEX organization_admins_subject ON platform.organization_admins(issuer,subject);
 CREATE TABLE platform.org_assignment_rules (
  id uuid PRIMARY KEY, attribute text NOT NULL CHECK(attribute IN ('department')),
@@ -84,11 +90,36 @@ ALTER TABLE platform.projects
  ADD COLUMN hidden boolean NOT NULL DEFAULT false,
  ADD COLUMN dns_label text,
  ADD COLUMN retain_until timestamptz(3);
-UPDATE platform.projects SET dns_label=left(COALESCE(NULLIF(btrim(regexp_replace(lower(name),'[^a-z0-9]+','-','g'),'-'),''),'p'),40)||'-'||right(replace(id::text,'-',''),12);
+-- The label is generated once from the name (lowercase ASCII, at most 40
+-- characters before the suffix); a collision appends the last 12 hex digits
+-- of the project ID. Renames never change it.
+CREATE FUNCTION platform.project_dns_label(project_name text, project_id uuid) RETURNS text
+ LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+ base text := rtrim(left(COALESCE(NULLIF(btrim(regexp_replace(lower(project_name),'[^a-z0-9]+','-','g'),'-'),''),'p'),40),'-');
+BEGIN
+ IF EXISTS(SELECT 1 FROM platform.projects WHERE dns_label=base) THEN
+  RETURN base||'-'||right(replace(project_id::text,'-',''),12);
+ END IF;
+ RETURN base;
+END $$;
+CREATE FUNCTION platform.assign_project_dns_label() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF NEW.dns_label IS NULL THEN NEW.dns_label := platform.project_dns_label(NEW.name, NEW.id); END IF;
+ RETURN NEW;
+END $$;
+DO $$
+DECLARE project record;
+BEGIN
+ FOR project IN SELECT id,name FROM platform.projects ORDER BY created_at,id LOOP
+  UPDATE platform.projects SET dns_label=platform.project_dns_label(project.name,project.id) WHERE id=project.id;
+ END LOOP;
+END $$;
 ALTER TABLE platform.projects
  ALTER COLUMN dns_label SET NOT NULL,
  ADD CONSTRAINT projects_dns_label_format CHECK(dns_label ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
  ADD CONSTRAINT projects_dns_label_unique UNIQUE(dns_label);
+CREATE TRIGGER projects_dns_label BEFORE INSERT ON platform.projects FOR EACH ROW EXECUTE FUNCTION platform.assign_project_dns_label();
 CREATE INDEX projects_organization ON platform.projects(organization_id) WHERE deleted_at IS NULL;
 CREATE TABLE platform.ssh_keys (
  id uuid PRIMARY KEY, issuer text NOT NULL, subject text NOT NULL,
