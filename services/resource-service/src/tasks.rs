@@ -322,6 +322,7 @@ pub async fn authorize_create(
         plan.render()?
     };
     crate::queues::check_admissible(&s.worker, spec.node_group.as_deref(), &job).await?;
+    crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
     let record = TaskRecord {
         plan,
         egress_policy: spec.egress_policy.clone(),

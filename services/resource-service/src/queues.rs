@@ -438,6 +438,72 @@ pub async fn check_admissible(
     .with_references(violations))
 }
 
+/// `(field, message)` for every resource whose Pod request certainly does not fit
+/// what the project's Namespace `ResourceQuota` (`requests.*`) has left. Items the
+/// quota does not limit, or reports in unparsed units, are skipped.
+#[must_use]
+pub fn namespace_quota_violations(
+    quota: &Value,
+    demand: &BTreeMap<String, Demand>,
+) -> Vec<(String, String)> {
+    let status = &quota["status"];
+    demand
+        .iter()
+        .filter_map(|(resource, demand)| {
+            let key = format!("requests.{resource}");
+            let hard = status["hard"][&key].as_str().and_then(milli)?;
+            let used = status["used"][&key].as_str().and_then(milli).unwrap_or(0);
+            let available = hard.saturating_sub(used);
+            let total = demand.total();
+            (total > available).then(|| {
+                (
+                    violation_field(resource),
+                    format!(
+                        "{resource} needs {} in total but the project has {} of {} left",
+                        show(resource, total),
+                        show(resource, available),
+                        show(resource, hard)
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+/// Rejects a task whose Pod the project's Namespace `ResourceQuota` would refuse
+/// right now: Kueue does not see that quota, so it would admit the task and the
+/// Job controller would retry the Pod until the task timed out. Before the first
+/// resource creates the Namespace only the project limits apply.
+pub async fn check_project_quota(
+    worker: &Worker,
+    project_id: uuid::Uuid,
+    job: &DynamicObject,
+) -> Result<(), Error> {
+    let namespace = crate::network::namespace_name(worker.stage, project_id);
+    let quotas: Api<k8s_openapi::api::core::v1::ResourceQuota> =
+        Api::namespaced(worker.kube.clone(), &namespace);
+    let Some(quota) = quotas.get_opt("project").await.map_err(CoreError::from)? else {
+        return Ok(());
+    };
+    let violations = namespace_quota_violations(
+        &serde_json::to_value(&quota)?,
+        &pod_demand(&job.data["spec"]["template"]["spec"]),
+    );
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let detail = violations
+        .iter()
+        .map(|(_, message)| message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(Error::new(
+        StatusCode::CONFLICT,
+        "quota_exceeded",
+        format!("Project quota exceeded: {detail}"),
+    )
+    .with_references(violations))
+}
+
 fn usage(stage: Stage, queue: &DynamicObject) -> Vec<QueueFlavorUsage> {
     let prefix = format!("lw-{}-", stage.as_str());
     queue.data["status"]["flavorsUsage"]
@@ -550,6 +616,33 @@ pub async fn admin_put(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_that_the_project_quota_cannot_fit_now_is_named() {
+        // Round-5 dev case: 3015m/6.4Gi of a 4 CPU / 8Gi project in use; a 500m/512Mi
+        // task is effectively 1 CPU / 2Gi because of its init container.
+        let pod = json!({
+            "initContainers":[{"name":"inputs","resources":{"requests":{"cpu":"1","memory":"2Gi"}}}],
+            "containers":[
+                {"name":"task","resources":{"requests":{"cpu":"500m","memory":"512Mi"}}},
+                {"name":"results","resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}
+            ]
+        });
+        let quota = json!({"status":{
+            "hard":{"requests.cpu":"4","requests.memory":"8Gi","requests.ephemeral-storage":"50Gi"},
+            "used":{"requests.cpu":"3015m","requests.memory":"6871947673"}
+        }});
+        let violations = namespace_quota_violations(&quota, &pod_demand(&pod));
+        let fields: Vec<&str> = violations.iter().map(|(field, _)| field.as_str()).collect();
+        assert_eq!(fields, ["cpu", "memory"]);
+        assert_eq!(
+            violations[0].1,
+            "cpu needs 1 in total but the project has 985m of 4 left"
+        );
+        let roomy =
+            json!({"status":{"hard":{"requests.cpu":"4","requests.memory":"8Gi"},"used":{}}});
+        assert!(namespace_quota_violations(&roomy, &pod_demand(&pod)).is_empty());
+    }
 
     fn q(group: &str, gpu: u32) -> QueueQuota {
         QueueQuota {
