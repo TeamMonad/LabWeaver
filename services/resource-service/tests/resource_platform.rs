@@ -1054,7 +1054,10 @@ async fn offboarding_stops_solely_owned_resources_once() -> TestResult {
 }
 async fn verified_subject(f: &RuntimeFixture, token: &str) -> TestResult<(String, String)> {
     let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}"))?);
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}"))?,
+    );
     let caller = f.state.identity.callers.authenticate(&headers).await?;
     Ok((caller.issuer.clone(), caller.claims.sub.clone()))
 }
@@ -1080,11 +1083,18 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
     let (other_issuer, other) = verified_subject(f, &f.user_b).await?;
     assert!(sole_owned(&snapshot, &other_issuer, &other).is_empty());
     let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {service}"))?);
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {service}"))?,
+    );
     let actor = f.state.identity.authenticate_service(&headers).await?;
     let first = stop_projects(&f.state.store, &actor, &projects).await?;
     assert_eq!(
-        (first.projects, first.stopped_resources, first.cancelled_tasks),
+        (
+            first.projects,
+            first.stopped_resources,
+            first.cancelled_tasks
+        ),
         (1, 1, 0)
     );
     // A repeated call while the stop is pending adds nothing.

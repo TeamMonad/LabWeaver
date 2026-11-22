@@ -34,7 +34,9 @@ pub async fn offboard(
     }
     for value in [&typed.issuer, &typed.subject] {
         if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
-            return Err(Error::invalid("issuer and subject must be 1..512 printable characters"));
+            return Err(Error::invalid(
+                "issuer and subject must be 1..512 printable characters",
+            ));
         }
     }
     let snapshot = s.identity.access_snapshot().await?;
@@ -69,8 +71,7 @@ pub async fn stop_projects(
     projects: &[Uuid],
 ) -> Result<OffboardReceipt, Error> {
     let mut receipt = OffboardReceipt {
-        projects: u32::try_from(projects.len())
-            .map_err(|_| Error::invalid("Too many projects"))?,
+        projects: u32::try_from(projects.len()).map_err(|_| Error::invalid("Too many projects"))?,
         stopped_resources: 0,
         cancelled_tasks: 0,
     };
@@ -85,8 +86,7 @@ pub async fn stop_projects(
     for row in rows {
         let id: Uuid = row.try_get("resource_id")?;
         let project: Uuid = row.try_get("project_id")?;
-        let kind: ResourceKind =
-            serde_json::from_value(Value::String(row.try_get("kind")?))?;
+        let kind: ResourceKind = serde_json::from_value(Value::String(row.try_get("kind")?))?;
         let revision: i64 = row.try_get("revision")?;
         let accepted = store
             .accept(
@@ -131,9 +131,7 @@ mod tests {
     fn only_live_projects_with_the_subject_as_single_owner_are_selected()
     -> Result<(), serde_json::Error> {
         let ids: Vec<Uuid> = (0..6).map(|_| Uuid::now_v7()).collect();
-        let project = |id: Uuid, deleted: bool, members: serde_json::Value| {
-            json!({"projectId":id,"organizationId":null,"deleted":deleted,"members":members})
-        };
+        let project = |id: Uuid, deleted: bool, members: serde_json::Value| json!({"projectId":id,"organizationId":null,"deleted":deleted,"members":members});
         let snapshot: AccessSnapshot = serde_json::from_value(json!({
             "revision": 7,
             "full": true,
