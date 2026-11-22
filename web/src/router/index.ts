@@ -99,6 +99,14 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '认证失败' },
   },
   ...scenarioRoutes(),
+  // The manual is public: it explains signing in and the errors seen before it.
+  { path: '/help', redirect: '/help/student' },
+  {
+    path: '/help/:chapter',
+    name: 'help',
+    component: () => import('@/views/HelpView.vue'),
+    meta: { title: '使用手册' },
+  },
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',

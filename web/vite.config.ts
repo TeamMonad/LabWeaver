@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
+import { manualPlugin } from './vite-plugin-manual'
 
 export default defineConfig(() => ({
-    plugins: [vue()],
+    plugins: [vue(), manualPlugin(resolve(__dirname, '../docs/usage'))],
     resolve: {
       alias: {
         '@': resolve(__dirname, 'src'),
