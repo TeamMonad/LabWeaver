@@ -187,14 +187,16 @@ lw vm ssh <VM 资源 ID> -- -l ubuntu -L 8080:localhost:80 -N
 创建 VM 时没有填写 cloud-init 用户数据的地方，驱动在 VM 启动后经 `lw vm ssh` 安装。VM 的出网策略需要允许访问 Ubuntu 软件源。以下步骤在 dev 上的 Ubuntu 24.04 cloud 镜像 + V100 直通 VM 中实测可用：
 
 ```sh
+lw vm ssh <VM 资源 ID> -- -l ubuntu sudo apt-get install -y ubuntu-drivers-common
 lw vm ssh <VM 资源 ID> -- -l ubuntu sudo ubuntu-drivers install --gpgpu nvidia:580-server
-lw vm ssh <VM 资源 ID> -- -l ubuntu 'sudo apt-get install -y linux-modules-nvidia-580-server-$(uname -r)'
+lw vm ssh <VM 资源 ID> -- -l ubuntu 'sudo apt-get install -y linux-modules-nvidia-580-server-$(uname -r) nvidia-utils-580-server'
 lw vm ssh <VM 资源 ID> -- -l ubuntu sudo modprobe nvidia
 lw vm ssh <VM 资源 ID> -- -l ubuntu nvidia-smi
 ```
 
-- 第二步不能省：`ubuntu-drivers` 只装了较新通用内核的驱动模块（实测为 `6.8.0-151-generic`），而 cloud 镜像运行的是另一个内核（实测 `6.8.0-147-generic`，镜像里没有 151 内核），不补装与 `uname -r` 一致的模块包时 `modprobe nvidia` 找不到模块。单引号让 `$(uname -r)` 在 VM 内展开。
-- 下载软件包超时（实测一次从 `security.ubuntu.com` 超时）时重新执行同一条命令。
+- cloud 镜像不带 `ubuntu-drivers` 命令，第一步先安装 `ubuntu-drivers-common`。
+- 第三步不能省：`ubuntu-drivers` 只装了较新通用内核的驱动模块（实测为 `6.8.0-151-generic`），而 cloud 镜像运行的是另一个内核（实测 `6.8.0-147-generic`，镜像里没有 151 内核），不补装与 `uname -r` 一致的模块包时 `modprobe nvidia` 找不到模块；`--gpgpu` 模式也不装 `nvidia-smi`，由同一步的 `nvidia-utils-580-server` 提供。单引号让 `$(uname -r)` 在 VM 内展开。
+- `ubuntu-drivers install` 在个别软件包下载失败（实测 `security.ubuntu.com` 超时或返回 404）时仍以 0 退出；只要第三步和 `modprobe nvidia` 成功即可。第三步下载超时时重新执行同一条命令。
 - `nvidia-smi` 列出 `Tesla V100-SXM2-32GB` 即安装成功。
 
 已知问题：dev 上一台 V100 直通 VM 首次启动后约 10 分钟内网卡一直没有 IP，`lw vm ssh` 返回 `tunnel_upstream_unavailable`；在详情页“停止”再“启动”后取得 IP，之后连接正常。遇到时先停止再启动该 VM。

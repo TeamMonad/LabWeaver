@@ -17,7 +17,7 @@ const REASONS: Record<string, string> = {
   idempotency_conflict: '同一请求标识已用于不同的内容，请刷新后重新提交。',
   image_capability_missing: '所选镜像的自检没有报告这项能力。',
   egress_unavailable: '所选节点分组中没有可以直连出网的节点，不能使用这个出网策略。',
-  quota_exceeded: '超出项目配额。',
+  quota_exceeded: '超出配额（项目配额或节点分组的队列配额）。',
   placement_conflict: '所选条件在同一个节点上无法同时满足。',
   execution_unsupported: '这种资源不支持该操作。',
   network_in_use: '仍有容器或 VM 在使用这个网络，不能删除。',
