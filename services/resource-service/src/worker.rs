@@ -384,6 +384,15 @@ impl Worker {
                 .advance(operation, id, &action, &request, namespaces)
                 .await;
             if let Err(error) = result {
+                let created: time::OffsetDateTime = sqlx::query_scalar(
+                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
+                )
+                .bind(operation)
+                .fetch_one(&self.store.pool)
+                .await?;
+                let age = time::OffsetDateTime::now_utc() - created;
+                // Shared by every kind: a permanent Kubernetes rejection is terminal.
+                let error = error.for_operation(&action, age);
                 tracing::warn!(
                     event = "resource.operation.attempt_failed",
                     operation = %operation,
@@ -391,17 +400,11 @@ impl Worker {
                     diagnostic_code = %error.code,
                     detail = %error.detail
                 );
-                let created: time::OffsetDateTime = sqlx::query_scalar(
-                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
-                )
-                .bind(operation)
-                .fetch_one(&self.store.pool)
-                .await?;
                 // Runtime data operations (file writes, publications, terminals, pi)
                 // block every later operation of the resource, including its delete:
                 // a cause that persists past the deadline is terminal, not retried.
-                let expired = DATA_ACTIONS.contains(&action.as_str())
-                    && time::OffsetDateTime::now_utc() - created > DATA_OPERATION_DEADLINE;
+                let expired =
+                    DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
                 if error.status.is_server_error() && !expired {
                     sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
                 } else {
