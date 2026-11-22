@@ -217,7 +217,7 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
         let (listener, base) = listen().await?;
         let app = fixture_with(pool, ca.as_bytes(), |config| {
             point(config, &base)?;
-            config.consent_cache_seconds = 1;
+            config.consent_cache_seconds = 2;
             Ok(())
         })
         .await?;
@@ -283,7 +283,7 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
             StatusCode::FORBIDDEN,
             "answer is cached for the TTL"
         );
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
         let (status, _, clusters) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::OK, "{clusters}");
         let (status, clusters) = call(
@@ -300,7 +300,7 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
         assert_eq!(supervisor.calls(), 2);
 
         supervisor.answer(Answer::Unavailable);
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
         let (status, _, problem) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
         assert_eq!(problem["diagnosticCode"], "cluster_unavailable");
