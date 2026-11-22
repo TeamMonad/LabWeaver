@@ -16,7 +16,7 @@
           <div class="header-actions">
             <button type="button" class="text-button small" @click="load">刷新</button>
             <button
-              v-if="canWrite"
+              v-if="mutable"
               type="button"
               class="outlined-button small danger-button"
               :disabled="data.status === 'deleting' || data.status === 'deleted' || deleting"
@@ -63,7 +63,7 @@
             <p>会话创建失败。请删除该会话以清理已创建的部分资源，再新建会话。</p>
             <pre v-if="data.failure" class="failure">{{ JSON.stringify(data.failure, null, 2) }}</pre>
           </div>
-          <div v-if="canWrite && (data.status === 'ready' || data.status === 'creating')" class="renew">
+          <div v-if="mutable && (data.status === 'ready' || data.status === 'creating')" class="renew">
             <label class="field">
               <span class="field-label">空闲回收时间（秒，最多 {{ data.effectiveProfile.idleMaxSeconds }}）</span>
               <input v-model.trim="renewIdle" class="text-input" inputmode="numeric" :placeholder="String(data.idleTimeoutSeconds)" data-testid="sandbox-renew-idle" />
@@ -81,7 +81,7 @@
             <SandboxExecutionsPanel
               :sandbox-id="data.sandboxId"
               :actor-id="actorId ?? ''"
-              :writable="canWrite"
+              :writable="operable"
               :max-timeout-seconds="data.effectiveProfile.maxTimeoutSeconds"
               @activity="load"
             />
@@ -89,14 +89,14 @@
         </template>
         <template v-if="data.status === 'ready'">
           <section class="md-card section-card">
-            <SandboxFilesPanel :sandbox-id="data.sandboxId" :writable="canWrite" @publish="(path) => artifactsPanel?.addPath(path)" @activity="load" />
+            <SandboxFilesPanel :sandbox-id="data.sandboxId" :writable="operable" :can-publish="mutable" @publish="(path) => artifactsPanel?.addPath(path)" @activity="load" />
           </section>
           <section class="md-card section-card">
-            <SandboxTerminalPanel :sandbox-id="data.sandboxId" :actor-id="actorId ?? ''" :can-open="canWrite" />
+            <SandboxTerminalPanel :sandbox-id="data.sandboxId" :actor-id="actorId ?? ''" :can-open="operable" />
           </section>
         </template>
         <section v-if="data.status !== 'creating'" class="md-card section-card">
-          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :can-publish="canWrite && data.status === 'ready'" :can-delete="canWrite" @activity="load" />
+          <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :can-publish="mutable && data.status === 'ready'" :can-delete="mutable" @activity="load" />
         </section>
 
         <ConfirmDialog
@@ -135,14 +135,21 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
-import { SANDBOX_STATUS_LABEL, formatSeconds, resourceStatusLabel, roleCanWrite } from '@/utils/sandbox'
+import { canMutate, canOperate } from '@/utils/projectAccess'
+import { SANDBOX_STATUS_LABEL, formatSeconds, resourceStatusLabel } from '@/utils/sandbox'
 
 const route = useRoute()
 const auth = useAuth()
 const actorId = computed(() => actorIdFromProfile(auth.user.value?.profile))
 const projects = useProjects()
-/** Role in the project the shell resolved from `?projectId=`; viewers get read-only controls. */
-const canWrite = computed(() => Boolean(actorId.value) && roleCanWrite(projects.selectedProject?.effectiveRole))
+/**
+ * Role in the project the shell resolved from `?projectId=`. Commands, files
+ * and the terminal are Operate (organization administrators too); deleting,
+ * renewing and publishing or deleting artifacts are Mutate. Viewers only read.
+ */
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+const operable = computed(() => Boolean(actorId.value) && canOperate(role.value))
+const mutable = computed(() => Boolean(actorId.value) && canMutate(role.value))
 const sandboxId = computed(() => String(route.params.sandboxId ?? ''))
 
 const sandboxState = ref<AsyncState<Sandbox>>({ kind: 'idle' })

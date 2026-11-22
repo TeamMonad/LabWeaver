@@ -6,7 +6,8 @@
     </header>
 
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
-      <p class="hint" data-testid="vm-readonly">你在当前项目中是 viewer，只能查看 VM，不能创建、启停或打开控制台。</p>
+      <p v-if="isOrgAdmin(role)" class="hint" data-testid="vm-readonly">你以组织管理员身份访问当前项目：可以查看 VM、停止 VM、打开 VNC/串口控制台和建立隧道，不能创建、启动或删除 VM。</p>
+      <p v-else class="hint" data-testid="vm-readonly">你在当前项目中是 viewer，只能查看 VM，不能创建、启停或打开控制台。</p>
     </section>
     <section v-else class="md-card form-card" aria-labelledby="vm-create-title">
       <h2 id="vm-create-title">创建 VM</h2>
@@ -140,15 +141,17 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, emptyVmForm, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
+import { emptyVmForm, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
 
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-const canWrite = computed(() => canOperateVm(role.value))
+/** Creating is Mutate; organization administrators and viewers get the read-only notice. */
+const canWrite = computed(() => canMutate(role.value))
 
 const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
