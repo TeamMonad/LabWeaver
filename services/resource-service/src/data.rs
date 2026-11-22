@@ -1,7 +1,7 @@
 //! Runtime-backed files, output, artifacts, terminals and metrics.
 use crate::{
     Error,
-    api::{ApiState, MutationJson, authorized, key, response},
+    api::{self, ApiState, MutationJson, authorized, key, response},
     identity::{Access, Actor},
     now,
     store::{Accepted, finish},
@@ -237,10 +237,7 @@ pub async fn write_file(
     file.sync_all().await?;
     drop(file);
     let sha256 = format!("{:x}", hash.finalize());
-    let if_match = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_matches('"').to_owned());
+    let if_match = api::if_match(&h);
     let identity = json!({"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size});
     s.identity.continuation_request(
         &a,

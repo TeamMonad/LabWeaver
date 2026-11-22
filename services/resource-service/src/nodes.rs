@@ -3,7 +3,7 @@
 //! node-admin stage, which alone may change node-group and GPU-mode labels.
 use crate::{
     Error,
-    api::{ApiState, MutationJson},
+    api::{ApiState, MutationJson, if_match},
     container::CoreError,
     identity::Actor,
     settings::Platform,
@@ -569,13 +569,10 @@ pub async fn admin_update(
 ) -> Result<Json<AdminNode>, Error> {
     admin(&a)?;
     require_node_admin(&s.platform)?;
-    let expected = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_matches('"').to_owned())
+    let expected = if_match(&h)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?;
-    let result = update_node(&s, &name, &expected, &body).await;
+    let result = update_node(&s, &name, expected, &body).await;
     let (status, failure) = match &result {
         Ok(_) => ("succeeded", Value::Null),
         Err(e) => ("failed", json!({"code":e.code,"detail":e.detail})),

@@ -254,10 +254,16 @@ pub fn key(h: &HeaderMap) -> Result<&str, Error> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid("Idempotency-Key required"))
 }
-pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
+/// The `If-Match` value without its optional quotes; each caller decides what it denotes.
+#[must_use]
+pub fn if_match(h: &HeaderMap) -> Option<&str> {
     h.get("If-Match")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
+        .map(|v| v.trim_matches('"'))
+}
+pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
+    if_match(h)
+        .and_then(|v| v.parse().ok())
         .filter(|v| *v > 0)
         .ok_or_else(|| Error::invalid("If-Match revision required"))
 }
@@ -869,11 +875,8 @@ async fn put_manifest(
         return response(replay);
     }
     let before = Worker::fingerprint(&s.worker.native(id).await?)?;
-    let expected = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?
-        .trim_matches('"');
+    let expected =
+        if_match(&h).ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?;
     if expected != body.resource_version {
         return Err(Error::conflict("Header/body resourceVersion mismatch"));
     }
