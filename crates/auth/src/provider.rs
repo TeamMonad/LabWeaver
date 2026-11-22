@@ -4,11 +4,16 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
-    AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, IssuerUrl,
-    JsonWebKeySetUrl, LogoutRequest, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadataWithLogout, RedirectUrl, Scope,
-    SignatureVerificationError, TokenResponse,
-    core::{CoreAuthenticationFlow, CoreClient, CoreIdToken, CoreJsonWebKeySet},
+    AdditionalProviderMetadata, AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret,
+    CsrfToken, IssuerUrl, JsonWebKeySetUrl, LogoutProviderMetadata, LogoutRequest, Nonce,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl,
+    ProviderMetadata, RedirectUrl, Scope, SignatureVerificationError, TokenResponse,
+    core::{
+        CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
+        CoreClientAuthMethod, CoreGrantType, CoreIdToken, CoreJsonWebKey, CoreJsonWebKeySet,
+        CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreResponseMode,
+        CoreResponseType, CoreSubjectIdentifierType,
+    },
 };
 use reqwest::redirect::Policy;
 use serde::Deserialize;
@@ -27,14 +32,40 @@ pub struct BrowserTokens {
     pub refresh_token: Option<String>,
 }
 
+/// RFC 7009 token revocation endpoint, advertised by Keycloak discovery.
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+struct RevocationMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_endpoint: Option<Url>,
+}
+impl AdditionalProviderMetadata for RevocationMetadata {}
+
+/// Discovery metadata with RP-Initiated Logout and token revocation endpoints.
+type Metadata = ProviderMetadata<
+    LogoutProviderMetadata<RevocationMetadata>,
+    CoreAuthDisplay,
+    CoreClientAuthMethod,
+    CoreClaimName,
+    CoreClaimType,
+    CoreGrantType,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm,
+    CoreJsonWebKey,
+    CoreResponseMode,
+    CoreResponseType,
+    CoreSubjectIdentifierType,
+>;
+
 /// Discovered Keycloak relying-party client.
 #[derive(Clone)]
 pub struct OidcProvider {
-    metadata: ProviderMetadataWithLogout,
+    metadata: Metadata,
     jwks_cache: Arc<Mutex<JwksCache>>,
     client_id: String,
     client_secret: Option<String>,
     redirect_uri: String,
+    /// Scopes requested beside `openid`.
+    scopes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -65,7 +96,7 @@ impl OidcProvider {
         config: &AuthConfig,
         http: reqwest::Client,
     ) -> Result<Self, OidcProviderError> {
-        let metadata = ProviderMetadataWithLogout::discover_async(
+        let metadata = Metadata::discover_async(
             IssuerUrl::new(config.issuer.to_string()).map_err(|_| OidcProviderError::Issuer)?,
             &http,
         )
@@ -88,7 +119,27 @@ impl OidcProvider {
             client_id: config.client_id.clone(),
             client_secret: None,
             redirect_uri: config.redirect_uri.to_string(),
+            scopes: vec!["email".to_owned()],
         })
+    }
+
+    /// A public (secretless) PKCE client of the same discovered realm, sharing its
+    /// metadata and JWKS cache, e.g. the offline personal-access-token client.
+    #[must_use]
+    pub fn public_client(
+        &self,
+        client_id: String,
+        redirect_uri: &Url,
+        scopes: Vec<String>,
+    ) -> Self {
+        Self {
+            metadata: self.metadata.clone(),
+            jwks_cache: Arc::clone(&self.jwks_cache),
+            client_id,
+            client_secret: None,
+            redirect_uri: redirect_uri.to_string(),
+            scopes,
+        }
     }
 
     /// Builds an authorization-code request with mandatory PKCE S256, state and nonce.
@@ -114,8 +165,7 @@ impl OidcProvider {
                 move || CsrfToken::new(state),
                 move || Nonce::new(nonce),
             )
-            .add_scope(Scope::new("openid".to_owned()))
-            .add_scope(Scope::new("email".to_owned()))
+            .add_scopes(self.scopes.iter().cloned().map(Scope::new))
             .set_pkce_challenge(PkceCodeChallenge::from_code_verifier_sha256(&verifier))
             .url();
         Ok(url)
@@ -278,6 +328,37 @@ impl OidcProvider {
             .map_err(|_| OidcProviderError::TokenExchange)
     }
 
+    /// Revokes a refresh (including offline) credential at the discovered RFC 7009
+    /// endpoint. Keycloak answers 200 for already invalid tokens, so success means the
+    /// credential can no longer be used; any other outcome is [`OidcProviderError::TokenExchange`].
+    pub async fn revoke_refresh_token(
+        &self,
+        refresh_token: &str,
+        http: &reqwest::Client,
+    ) -> Result<(), OidcProviderError> {
+        let endpoint = self
+            .metadata
+            .additional_metadata()
+            .additional_metadata
+            .revocation_endpoint
+            .as_ref()
+            .ok_or(OidcProviderError::RevocationEndpoint)?;
+        let mut request = http.post(endpoint.as_str()).form(&[
+            ("token", refresh_token),
+            ("token_type_hint", "refresh_token"),
+            ("client_id", self.client_id.as_str()),
+        ]);
+        if let Some(secret) = &self.client_secret {
+            request = request.basic_auth(&self.client_id, Some(secret));
+        }
+        request
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(drop)
+            .map_err(|_| OidcProviderError::TokenExchange)
+    }
+
     async fn refresh_jwks_after_key_miss(
         &self,
         observed_generation: u64,
@@ -369,7 +450,7 @@ pub fn no_redirect_http_client(
 }
 
 fn validate_discovered_endpoints(
-    metadata: &ProviderMetadataWithLogout,
+    metadata: &Metadata,
     transport_security: TransportSecurityMode,
 ) -> Result<(), OidcProviderError> {
     let token_endpoint = metadata
@@ -380,14 +461,21 @@ fn validate_discovered_endpoints(
         .end_session_endpoint
         .as_ref()
         .ok_or(OidcProviderError::EndSessionEndpoint)?;
+    let revocation = metadata
+        .additional_metadata()
+        .additional_metadata
+        .revocation_endpoint
+        .as_ref();
     let endpoints = [
-        metadata.authorization_endpoint().url(),
-        token_endpoint.url(),
-        metadata.jwks_uri().url(),
-        logout_endpoint.url(),
+        Some(metadata.authorization_endpoint().url()),
+        Some(token_endpoint.url()),
+        Some(metadata.jwks_uri().url()),
+        Some(logout_endpoint.url()),
+        revocation,
     ];
     if endpoints
         .iter()
+        .flatten()
         .any(|url| !endpoint_transport_allowed(url, transport_security))
     {
         return Err(OidcProviderError::EndpointTransport);
@@ -475,6 +563,9 @@ pub enum OidcProviderError {
     /// Discovery metadata omitted a usable token endpoint.
     #[error("LW_AUTH_OIDC_TOKEN_EXCHANGE_FAILED")]
     TokenEndpoint,
+    /// Discovery metadata omitted the RFC 7009 revocation endpoint.
+    #[error("LW_AUTH_CONFIG_BINDING_MISSING")]
+    RevocationEndpoint,
     /// A discovered endpoint violated the configured transport policy.
     #[error("LW_AUTH_CONFIG_URL_INVALID")]
     EndpointTransport,
@@ -588,8 +679,14 @@ mod tests {
 
     /// Only `invalid_grant` on 400/401 is a definitive refusal; every other failure
     /// (other OAuth errors, 5xx, unreadable bodies) stays a transient token-exchange error.
+    /// Revocation succeeds only on a 2xx from the discovered endpoint, and a public
+    /// client derived from the same discovery requests only its own scopes.
     #[tokio::test]
-    async fn refresh_classifies_only_invalid_grant_as_rejected()
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one discovered stand-in covers refresh, revocation and derived client"
+    )]
+    async fn refresh_classifies_only_invalid_grant_as_rejected_and_revocation_needs_2xx()
     -> Result<(), Box<dyn std::error::Error>> {
         use axum::{Form, http::StatusCode, response::IntoResponse, routing::post};
         use std::collections::HashMap;
@@ -602,6 +699,7 @@ mod tests {
             "token_endpoint": format!("{issuer}/token"),
             "jwks_uri": format!("{issuer}/certs"),
             "end_session_endpoint": format!("{issuer}/logout"),
+            "revocation_endpoint": format!("{issuer}/revoke"),
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
@@ -635,6 +733,18 @@ mod tests {
                         _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     }
                 }),
+            )
+            .route(
+                "/realms/test/revoke",
+                post(|Form(form): Form<HashMap<String, String>>| async move {
+                    let valid = form.get("token_type_hint").map(String::as_str)
+                        == Some("refresh_token")
+                        && form.get("client_id").map(String::as_str) == Some("pat");
+                    match form.get("token").map(String::as_str) {
+                        Some("offline") if valid => StatusCode::OK,
+                        _ => StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let config = crate::AuthConfig::new_with_transport_security(
@@ -664,6 +774,25 @@ mod tests {
         let tokens = provider.refresh_browser_tokens("ok", &http).await?;
         assert_eq!(tokens.access_token, "new-access");
         assert_eq!(tokens.refresh_token.as_deref(), Some("new-refresh"));
+        let pat = provider.public_client(
+            "pat".into(),
+            &Url::parse("http://127.0.0.1:8080/auth/tokens/callback")?,
+            vec!["offline_access".into()],
+        );
+        assert_eq!(pat.revoke_refresh_token("offline", &http).await, Ok(()));
+        assert_eq!(
+            pat.revoke_refresh_token("unavailable", &http).await,
+            Err(OidcProviderError::TokenExchange)
+        );
+        let url = pat.authorization_url(&crate::OidcTransaction::generate()?)?;
+        let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["scope"], "openid offline_access");
+        assert_eq!(query["client_id"], "pat");
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(
+            query["redirect_uri"],
+            "http://127.0.0.1:8080/auth/tokens/callback"
+        );
         server.abort();
         Ok(())
     }

@@ -964,7 +964,7 @@ pub async fn logs(
     Path(id): Path<Uuid>,
     Query(q): Query<LogsQuery>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, false, false).await?;
+    let resource = authorized(&s, &a, id, crate::identity::Access::View, false).await?;
     if resource.kind != ResourceKind::Task {
         return Err(Error::new(
             StatusCode::CONFLICT,

@@ -91,9 +91,11 @@ dev/test 忽略上述键：邮件一律发往本 stage 的 Mailpit，统一认�
 RESET_PASSWORD、SEND_RESET_PASSWORD、EXECUTE_ACTIONS、IDENTITY_PROVIDER_FIRST_LOGIN、
 IDENTITY_PROVIDER_LOGIN）；暴力破解防护 failureFactor 10、最长锁定 15 分钟；密码策略
 `length(10) and notUsername`；offline session 最长与空闲上限均为 90 天；realm 角色
-`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`，并作为同名
-claim 发给 web/cli/pi/pat/verification client。个人访问令牌 client `labweaver-pat`：
-public、仅授权码 + PKCE S256、可选 scope 只有 `offline_access`、`labweaver-api`
+`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`（`lastName` 改为
+非必填，Supervisor 建号只写用户名、邮箱和名字），并作为同名 claim 发给
+web/cli/pi/pat/verification client。个人访问令牌 client `labweaver-pat`：
+public、`consentRequired=false`、仅授权码 + PKCE S256、默认 scope 含 `basic`/`roles`、
+可选 scope 只有 `offline_access`、`labweaver-api`
 audience、回调 `https://<portal>/auth/tokens/callback`（由 gateway 处理）、client 级
 offline session 90 天。生效的策略摘要写入受保护的 `realm-policy-<stage>.json`。
 
@@ -496,6 +498,11 @@ client 的受保护凭据。dev/test-only verification client 允许 password gr
 `LABWEAVER_TEST_USER_A_TOKEN_FILE`、`...USER_B...`、`...ADMIN...`，以及
 `LABWEAVER_TEST_OIDC_ISSUER/CA_FILE/ALLOWED_CLIENT_IDS/SERVICE_CLIENT_IDS`。
 它不伪造 principal；生产不创建 password verification client。浏览器仍测真正 BFF PKCE。
+集群内 runner（非 web suite）还以 `labweaver-resource` 向 `labweaver-supervisor` audience
+换取 `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`；并且每个用例前用两名普通用户和管理员
+的 token 读取真实 stage Supervisor 的 `/api/v1/policies/current`，未接受时按当前版本
+`POST /api/v1/policies/accept`。gateway 用例的同意检查查询的就是该 stage Supervisor，
+因此管理员在 dev/test 发布新版使用规范不会让 suite 以 `consent_required` 失败。
 Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页面当业务验收。
 
 ## 有界生产 canary

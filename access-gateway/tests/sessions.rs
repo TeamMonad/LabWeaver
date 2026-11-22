@@ -21,14 +21,16 @@ async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry() -> TestR
         let second=OidcTransaction::generate()?;
         store::save_transaction(&pool,&keys,&first).await?;
         store::save_transaction(&pool,&keys,&second).await?;
-        assert!(store::consume_transaction(&pool,&keys,&first.state,&second.browser_binding).await.is_err());
-        let (a,b)=tokio::join!(store::consume_transaction(&pool,&keys,&first.state,&first.browser_binding),store::consume_transaction(&pool,&keys,&first.state,&first.browser_binding));
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&second.browser_binding).await.is_err());
+        let (a,b)=tokio::join!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding),store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding));
         assert_eq!(usize::from(a.is_ok())+usize::from(b.is_ok()),1);
-        assert_eq!(store::consume_transaction(&pool,&keys,&second.state,&second.browser_binding).await?,second);
-        assert!(store::consume_transaction(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
+        // A login transaction never completes a personal-token grant, and is not consumed by trying.
+        assert!(store::consume_transaction::<access_gateway::tokens::PatTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
+        assert_eq!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await?,second);
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
         let expired=OidcTransaction::generate()?; store::save_transaction(&pool,&keys,&expired).await?;
         sqlx::query("UPDATE access.oidc_transactions SET expires_at=now()-interval '1 second' WHERE state_sha256=$1").bind(store::digest(&expired.state)).execute(&pool).await?;
-        assert!(store::consume_transaction(&pool,&keys,&expired.state,&expired.browser_binding).await.is_err());
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&expired.state,&expired.browser_binding).await.is_err());
         Ok(())
     }).await
 }

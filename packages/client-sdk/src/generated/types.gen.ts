@@ -290,6 +290,17 @@ export type AuthorizationScope = {
 };
 
 /**
+ * AuthorizedEndpoint
+ *
+ * Answer of the internal terminal/console/tunnel `authorize` checks: the
+ * endpoint's owning resource and project (Gateway connection audit events).
+ */
+export type AuthorizedEndpoint = {
+    projectId: string;
+    resourceId: string;
+};
+
+/**
  * Authoritative payer binding, served only to the Resource service identity.
  */
 export type BillingBinding = {
@@ -1691,6 +1702,37 @@ export type NotificationReceipt = {
 };
 
 /**
+ * OffboardReceipt
+ *
+ * Idempotent: stops already requested are replayed, finished ones are not counted again.
+ */
+export type OffboardReceipt = {
+    /**
+     * Stop operations accepted (or replayed) for queued or running tasks.
+     */
+    cancelledTasks: number;
+    /**
+     * Live projects where the subject is the only owner.
+     */
+    projects: number;
+    /**
+     * Stop operations accepted (or replayed) for containers and VMs.
+     */
+    stoppedResources: number;
+};
+
+/**
+ * OffboardSubject
+ *
+ * `POST /internal/v1/subjects/offboard` (Supervisor service identity only):
+ * a disabled account's solely owned projects stop consuming resources.
+ */
+export type OffboardSubject = {
+    issuer: string;
+    subject: string;
+};
+
+/**
  * Strongly typed UUIDv7 identifier for `OperationId`.
  */
 export type OperationId = string;
@@ -1754,6 +1796,62 @@ export type OutputPreview = {
 };
 
 export type OwnerService = 'sandbox' | 'workspace' | 'experiment' | 'project';
+
+export type PersonalToken = {
+    createdAt: UtcTimestamp;
+    expiresAt: UtcTimestamp;
+    id: string;
+    lastUsedAt?: UtcTimestamp | null;
+    name: string;
+    revokedAt?: UtcTimestamp | null;
+    status: PersonalTokenStatus;
+};
+
+/**
+ * PersonalTokenAuthorization
+ *
+ * Keycloak authorization URL the browser navigates to; the grant returns to
+ * `/auth/tokens/callback`, which redirects to `/account/tokens?created=<id>`.
+ */
+export type PersonalTokenAuthorization = {
+    authorizationUrl: string;
+};
+
+/**
+ * PersonalTokenCreate
+ *
+ * `POST /api/v1/me/tokens`: starts the offline grant for one personal access token.
+ */
+export type PersonalTokenCreate = {
+    /**
+     * 1..=90.
+     */
+    expiresInDays: number;
+    /**
+     * 1..=120 characters, no control characters.
+     */
+    name: string;
+};
+
+/**
+ * PersonalTokenList
+ */
+export type PersonalTokenList = {
+    items: Array<PersonalToken>;
+};
+
+/**
+ * PersonalTokenSecret
+ *
+ * The `lwpat_` secret, returned once by `POST /api/v1/me/tokens/{tokenId}/reveal`
+ * within 10 minutes of creation; never stored in clear.
+ */
+export type PersonalTokenSecret = {
+    id: string;
+    token: string;
+};
+
+export type PersonalTokenStatus = 'active' | 'expired' | 'revoked';
 
 /**
  * Strictly non-secret native pi defaults. Unknown fields (including apiKey) are rejected.
@@ -8128,6 +8226,170 @@ export type DeleteSshKeyResponses = {
 
 export type DeleteSshKeyResponse = DeleteSshKeyResponses[keyof DeleteSshKeyResponses];
 
+export type ListPersonalTokensData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/me/tokens';
+};
+
+export type ListPersonalTokensErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListPersonalTokensError = ListPersonalTokensErrors[keyof ListPersonalTokensErrors];
+
+export type ListPersonalTokensResponses = {
+    /**
+     * OK
+     */
+    200: PersonalTokenList;
+};
+
+export type ListPersonalTokensResponse = ListPersonalTokensResponses[keyof ListPersonalTokensResponses];
+
+export type CreatePersonalTokenData = {
+    body: PersonalTokenCreate;
+    headers?: {
+        Origin?: string;
+        'X-CSRF-Token'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/me/tokens';
+};
+
+export type CreatePersonalTokenErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreatePersonalTokenError = CreatePersonalTokenErrors[keyof CreatePersonalTokenErrors];
+
+export type CreatePersonalTokenResponses = {
+    /**
+     * OK
+     */
+    200: PersonalTokenAuthorization;
+};
+
+export type CreatePersonalTokenResponse = CreatePersonalTokenResponses[keyof CreatePersonalTokenResponses];
+
+export type RevokePersonalTokenData = {
+    body?: never;
+    headers?: {
+        Origin?: string;
+        'X-CSRF-Token'?: string;
+    };
+    path: {
+        tokenId: string;
+    };
+    query?: never;
+    url: '/api/v1/me/tokens/{tokenId}';
+};
+
+export type RevokePersonalTokenErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type RevokePersonalTokenError = RevokePersonalTokenErrors[keyof RevokePersonalTokenErrors];
+
+export type RevokePersonalTokenResponses = {
+    /**
+     * Revoked
+     */
+    204: void;
+};
+
+export type RevokePersonalTokenResponse = RevokePersonalTokenResponses[keyof RevokePersonalTokenResponses];
+
+export type RevealPersonalTokenData = {
+    body?: never;
+    headers?: {
+        Origin?: string;
+        'X-CSRF-Token'?: string;
+    };
+    path: {
+        tokenId: string;
+    };
+    query?: never;
+    url: '/api/v1/me/tokens/{tokenId}/reveal';
+};
+
+export type RevealPersonalTokenErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type RevealPersonalTokenError = RevealPersonalTokenErrors[keyof RevealPersonalTokenErrors];
+
+export type RevealPersonalTokenResponses = {
+    /**
+     * OK
+     */
+    200: PersonalTokenSecret;
+};
+
+export type RevealPersonalTokenResponse = RevealPersonalTokenResponses[keyof RevealPersonalTokenResponses];
+
 export type ListNodeGroupsData = {
     body?: never;
     path?: never;
@@ -12542,3 +12804,14 @@ export type LogoutBrowserSessionResponses = {
 };
 
 export type LogoutBrowserSessionResponse2 = LogoutBrowserSessionResponses[keyof LogoutBrowserSessionResponses];
+
+export type CompletePersonalTokenGrantData = {
+    body?: never;
+    path?: never;
+    query: {
+        state: string;
+        code?: string;
+        error?: string;
+    };
+    url: '/auth/tokens/callback';
+};

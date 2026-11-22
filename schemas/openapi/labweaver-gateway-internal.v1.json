@@ -715,6 +715,26 @@
         "title": "AuditPage",
         "type": "object"
       },
+      "AuthorizedEndpoint": {
+        "additionalProperties": false,
+        "description": "Answer of the internal terminal/console/tunnel `authorize` checks: the\nendpoint's owning resource and project (Gateway connection audit events).",
+        "properties": {
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resourceId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "projectId"
+        ],
+        "title": "AuthorizedEndpoint",
+        "type": "object"
+      },
       "BillingBinding": {
         "additionalProperties": false,
         "description": "Authoritative payer binding, served only to the Resource service identity.",
@@ -3521,6 +3541,55 @@
           "created"
         ],
         "title": "NotificationReceipt",
+        "type": "object"
+      },
+      "OffboardReceipt": {
+        "additionalProperties": false,
+        "description": "Idempotent: stops already requested are replayed, finished ones are not counted again.",
+        "properties": {
+          "cancelledTasks": {
+            "description": "Stop operations accepted (or replayed) for queued or running tasks.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "projects": {
+            "description": "Live projects where the subject is the only owner.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stoppedResources": {
+            "description": "Stop operations accepted (or replayed) for containers and VMs.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "projects",
+          "stoppedResources",
+          "cancelledTasks"
+        ],
+        "title": "OffboardReceipt",
+        "type": "object"
+      },
+      "OffboardSubject": {
+        "additionalProperties": false,
+        "description": "`POST /internal/v1/subjects/offboard` (Supervisor service identity only):\na disabled account's solely owned projects stop consuming resources.",
+        "properties": {
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subject"
+        ],
+        "title": "OffboardSubject",
         "type": "object"
       },
       "OperationId": {
@@ -6788,8 +6857,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Authorized connection"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizedEndpoint"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
           },
           "400": {
             "$ref": "#/components/responses/Problem"
@@ -7186,6 +7262,69 @@
         ]
       }
     },
+    "/internal/v1/subjects/offboard": {
+      "post": {
+        "operationId": "offboardSubject",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OffboardSubject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OffboardReceipt"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Resource"
+        ]
+      }
+    },
     "/internal/v1/terminals/{terminalId}/authorize": {
       "post": {
         "operationId": "authorizeResourceTerminal",
@@ -7201,8 +7340,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Authorized connection"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizedEndpoint"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
           },
           "400": {
             "$ref": "#/components/responses/Problem"
@@ -7313,8 +7459,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Authorized connection"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizedEndpoint"
+                }
+              }
+            },
+            "description": "Authoritative Resource result"
           },
           "400": {
             "$ref": "#/components/responses/Problem"

@@ -790,8 +790,9 @@ elif args.action == 'stage':
     realm_evidence = cluster_identity.configure_realm(http, admin_url, token, cluster_identity.realm_smtp_server(smtp, STAGE))
     for role in ('platform_admin', 'teacher'):
         cluster_identity.ensure_role(http, admin_url, role, token)
-    # Campus attributes (IdP import, admin edits) must be declared in the user profile to persist.
-    cluster_identity.ensure_profile_attributes(http, admin_url, token, cluster_identity.CAMPUS_ATTRIBUTES)
+    # Campus attributes (IdP import, admin edits) must be declared in the user profile to persist;
+    # Supervisor-created accounts carry only username/email/firstName, so lastName is optional.
+    cluster_identity.ensure_profile_attributes(http, admin_url, token, cluster_identity.CAMPUS_ATTRIBUTES, optional=('lastName',))
     clients = http(admin_url + '/clients', token=token)
     portal = SITE.portal(STAGE)
     client_defs = [
@@ -815,7 +816,7 @@ elif args.action == 'stage':
     for definition in client_defs:
         cid = definition['clientId']
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
-        definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
+        definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
         edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
@@ -856,7 +857,8 @@ elif args.action == 'stage':
     if not pi['publicClient'] or not pi['standardFlowEnabled'] or pi.get('redirectUris') != ['http://127.0.0.1:8765/callback'] or pi.get('attributes', {}).get('pkce.code.challenge.method') != 'S256':
         raise ValueError('native pi loopback PKCE registration differs from the plan')
     pat = registered[cluster_identity.PAT_CLIENT]
-    if not pat['publicClient'] or not pat['standardFlowEnabled'] or pat.get('directAccessGrantsEnabled') or pat.get('redirectUris') != ['https://' + portal + cluster_identity.PAT_CALLBACK_PATH] or pat.get('attributes', {}).get('pkce.code.challenge.method') != 'S256' or pat.get('attributes', {}).get('client.offline.session.max.lifespan') != str(cluster_identity.PAT_MAX_SECONDS):
+    if not pat['publicClient'] or not pat['standardFlowEnabled'] or pat.get('directAccessGrantsEnabled') or pat.get('consentRequired') or pat.get('redirectUris') != ['https://' + portal + cluster_identity.PAT_CALLBACK_PATH] or pat.get('attributes', {}).get('pkce.code.challenge.method') != 'S256' or pat.get('attributes', {}).get('client.offline.session.max.lifespan') != str(cluster_identity.PAT_MAX_SECONDS) \
+            or not {'basic', 'roles'} <= set(scope_evidence[cluster_identity.PAT_CLIENT]['after']) or scope_evidence[cluster_identity.PAT_CLIENT]['optional']['after'] != ['offline_access']:
         raise ValueError('personal access token PKCE/offline registration differs from the plan')
     save(private / ('oauth-clients-' + STAGE + '.json'), {c['clientId']: {k: c.get(k) for k in ('id', 'publicClient', 'standardFlowEnabled', 'redirectUris', 'attributes')} for c in (cli, pi, pat)})
     invoke_roles = {}

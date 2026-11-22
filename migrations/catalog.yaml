@@ -113,3 +113,6 @@ domains:
       - id: 2
         file: access/0002_gateway_sessions.sql
         sha256: 77f092f6d47527734eaa90d7affc8079de9d5fbb4bbd38041438b279367824fa
+      - id: 3
+        file: access/0003_personal_tokens.sql
+        sha256: feaed52b0919ed824411f839d0cae47889d5d1dabd28c3d61f71b61c08439ca9

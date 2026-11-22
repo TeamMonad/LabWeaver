@@ -91,20 +91,28 @@ pub async fn authenticate(
     method: &Method,
 ) -> Result<Identity, Error> {
     if headers.contains_key(header::AUTHORIZATION) {
+        let mut values = headers.get_all(header::AUTHORIZATION).iter();
+        let token = match (values.next(), values.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .filter(|v| !v.is_empty()),
+            _ => None,
+        }
+        .ok_or_else(Error::unauthenticated)?;
+        // Personal access token: exchanged here for a Keycloak access token.
+        if token.starts_with(crate::tokens::PREFIX) {
+            return crate::tokens::authenticate(app, token).await;
+        }
         let caller = app
             .callers
             .authenticate(headers)
             .await
             .map_err(|_| Error::unauthenticated())?;
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(Error::unauthenticated)?
-            .to_owned();
         return Ok(Identity {
             caller,
-            token,
+            token: token.to_owned(),
             session: None,
         });
     }
@@ -254,7 +262,7 @@ fn return_url(app: &App, path: Option<&str>) -> Result<url::Url, Error> {
     }
     Ok(url)
 }
-fn transaction_cookie(state: &str) -> Result<String, Error> {
+pub(crate) fn transaction_cookie(state: &str) -> Result<String, Error> {
     if state.len() != 64
         || !state
             .bytes()
@@ -312,7 +320,7 @@ async fn complete_login(
     query: &CallbackQuery,
     name: &str,
 ) -> Result<Response, Error> {
-    let transaction = store::consume_transaction(
+    let transaction: OidcTransaction = store::consume_transaction(
         &app.pool,
         &app.keys,
         &query.state,

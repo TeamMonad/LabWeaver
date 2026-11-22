@@ -1,5 +1,5 @@
 //! One-use, cookie-only terminal handoff; the reauthorized bridge lives in `relay`.
-use crate::{Error, State as App, relay};
+use crate::{Error, State as App, relay, supervisor::ClientIp};
 use axum::{
     extract::{Path, State, WebSocketUpgrade},
     http::HeaderMap,
@@ -19,9 +19,10 @@ pub async fn connect(
     State(app): State<Arc<App>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    client: ClientIp,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    relay::connect_browser(app, relay::Kind::Terminal, id, headers, ws).await
+    relay::connect_browser(app, relay::Kind::Terminal, id, headers, client, ws).await
 }
 /// The only terminal text message: `{"type":"resize","cols":1..=1000,"rows":1..=1000}`.
 pub(crate) fn valid_resize(text: &str) -> bool {
