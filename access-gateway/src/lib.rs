@@ -6,7 +6,9 @@ pub mod console;
 pub mod proxy;
 pub mod relay;
 pub mod store;
+pub mod supervisor;
 pub mod terminal;
+pub mod tokens;
 pub mod tunnel;
 
 use auth::{KeyRing, OidcProvider, ServiceTokenClient, caller::CallerTokenVerifier};
@@ -14,7 +16,7 @@ use axum::{
     Json, Router,
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -28,6 +30,10 @@ pub struct State {
     pub tokens: ServiceTokenClient,
     pub http: reqwest::Client,
     pub web_http: reqwest::Client,
+    /// Personal access token client and access-token cache.
+    pub pat: tokens::Pat,
+    pub consent: supervisor::ConsentCache,
+    pub audit: supervisor::Audit,
     pub ws_tls: Arc<rustls::ClientConfig>,
 }
 
@@ -71,6 +77,11 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/auth/logout", post(browser::logout))
         .route("/api/v1/auth/session", get(browser::session))
         .route("/api/v1/auth/csrf", get(browser::csrf))
+        // Served here before route matching: Supervisor owns the `/api/v1/me` prefix.
+        .route("/api/v1/me/tokens", get(tokens::list).post(tokens::create))
+        .route("/api/v1/me/tokens/{id}", delete(tokens::delete))
+        .route("/api/v1/me/tokens/{id}/reveal", post(tokens::reveal))
+        .route("/auth/tokens/callback", get(tokens::callback))
         .route("/api/v1/terminals/{id}/connect", post(terminal::handoff))
         .route("/connect/terminals/{id}", get(terminal::connect))
         .route("/api/v1/consoles/{id}/connect", post(console::handoff))

@@ -4,7 +4,7 @@ use axum::body::to_bytes;
 use scraper::{Html, Selector};
 use serde_json::Value;
 
-async fn provider_callback(
+pub(super) async fn provider_callback(
     client: &reqwest::Client,
     authorization: &str,
     callback_uri: &url::Url,
@@ -62,7 +62,7 @@ async fn provider_callback(
     }
     Err("Keycloak exceeded bounded redirect limit".into())
 }
-fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
+pub(super) fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
     Ok(value
         .to_str()?
         .split(';')

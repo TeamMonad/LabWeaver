@@ -21,7 +21,8 @@ pub async fn connect(
     State(app): State<Arc<App>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    client: crate::supervisor::ClientIp,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    relay::connect_browser(app, relay::Kind::Console, id, headers, ws).await
+    relay::connect_browser(app, relay::Kind::Console, id, headers, client, ws).await
 }
