@@ -5,7 +5,7 @@
 use crate::{
     Error,
     api::{ApiState, MutationJson, authorized},
-    identity::Actor,
+    identity::{Access, Actor},
     network, timestamp,
 };
 use axum::{
@@ -18,8 +18,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use contracts::resource::{
-    Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind, ResourceStatus,
-    Tunnel,
+    AuthorizedEndpoint, Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind,
+    ResourceStatus, Tunnel,
 };
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, StatusCode, header};
@@ -40,8 +40,6 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-/// Consoles and tunnels operate the guest: owner/editor only, never viewer.
-pub const OPERATOR_ACCESS: bool = true;
 /// One-use tunnel credential forwarded by the Gateway only on the stream request.
 pub const TICKET_HEADER: &str = "x-labweaver-tunnel-ticket";
 /// V0 tunnels reach the guest SSH daemon only.
@@ -143,9 +141,17 @@ pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Err
     Ok(())
 }
 async fn operated(s: &ApiState, a: &Actor, id: Uuid) -> Result<Resource, Error> {
-    let resource = authorized(s, a, id, OPERATOR_ACCESS, false).await?;
+    // Consoles and tunnels operate the guest: never viewers.
+    let resource = authorized(s, a, id, Access::Operate, false).await?;
     vm_endpoint(resource.kind, resource.status)?;
     Ok(resource)
+}
+/// `authorize` answer: the endpoint's owner, for the Gateway's connection audit.
+pub fn authorized_endpoint(resource: &Resource) -> Json<AuthorizedEndpoint> {
+    Json(AuthorizedEndpoint {
+        resource_id: resource.resource_id,
+        project_id: resource.project_id,
+    })
 }
 
 /// `POST /api/v1/resources/{id}/consoles`.
@@ -256,14 +262,14 @@ async fn console_target(
     Ok((resource, kind))
 }
 
-/// `POST /internal/v1/consoles/{id}/authorize`: 204 while the caller may still operate the VM.
+/// `POST /internal/v1/consoles/{id}/authorize`: 200 with the owner while the caller may still operate the VM.
 pub async fn console_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
-    console_target(&s, &a, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Json<AuthorizedEndpoint>, Error> {
+    let (resource, _) = console_target(&s, &a, id).await?;
+    Ok(authorized_endpoint(&resource))
 }
 
 /// `GET /internal/v1/consoles/{id}/stream`: VMI `vnc` or `console`, raw binary frames.
@@ -387,7 +393,7 @@ pub async fn tunnel_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<AuthorizedEndpoint>, Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
@@ -406,8 +412,8 @@ pub async fn tunnel_authorize(
     if actor != TicketActor::of(&a) {
         return Err(Error::forbidden());
     }
-    operated(&s, &a, row.try_get("resource_id")?).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let resource = operated(&s, &a, row.try_get("resource_id")?).await?;
+    Ok(authorized_endpoint(&resource))
 }
 
 /// WebSocket to a VMI subresource (`plain.kubevirt.io`: raw bytes in binary frames).
@@ -595,7 +601,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contracts::platform::ProjectRole;
+    use contracts::platform::EffectiveProjectRole;
 
     fn actor(subject: &str, client: &str) -> TicketActor {
         TicketActor {
@@ -692,14 +698,18 @@ mod tests {
     #[test]
     fn viewers_cannot_open_consoles_or_tunnels() -> Result<(), Error> {
         assert_eq!(
-            denied(crate::identity::member_permits(
-                ProjectRole::Viewer,
-                OPERATOR_ACCESS
+            denied(crate::identity::permits(
+                EffectiveProjectRole::Viewer,
+                Access::Operate
             )),
             Some(StatusCode::FORBIDDEN)
         );
-        for role in [ProjectRole::Owner, ProjectRole::Editor] {
-            crate::identity::member_permits(role, OPERATOR_ACCESS)?;
+        for role in [
+            EffectiveProjectRole::Owner,
+            EffectiveProjectRole::Editor,
+            EffectiveProjectRole::OrgAdmin,
+        ] {
+            crate::identity::permits(role, Access::Operate)?;
         }
         Ok(())
     }

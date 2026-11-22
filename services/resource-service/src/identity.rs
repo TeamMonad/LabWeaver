@@ -5,7 +5,7 @@ use auth::{
     caller::{CallerTokenVerifier, VerifiedCaller, forward_caller},
 };
 use contracts::{
-    platform::{Consumer, Page, Project, ProjectMember, ProjectRole},
+    platform::{AccessSnapshot, Consumer, EffectiveProjectRole, Page, Project},
     resource::OwnerService,
 };
 use http::{HeaderMap, StatusCode};
@@ -314,12 +314,38 @@ impl Identity {
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
     }
-    /// Viewers read; owners and editors also mutate and operate (terminals, consoles, tunnels).
+    /// Supervisor's full membership snapshot, read with Resource's own service
+    /// identity (no end user: offboarding is a service-to-service call).
+    pub async fn access_snapshot(&self) -> Result<AccessSnapshot, Error> {
+        let target = self
+            .supervisor
+            .join("/internal/v1/access-snapshot?since=0")
+            .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
+        let mut h = HeaderMap::new();
+        self.tokens
+            .bearer_auth_for(
+                &mut h,
+                "labweaver-supervisor",
+                &BTreeSet::from(["invoke".into()]),
+            )
+            .await
+            .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
+        let response = self.http.get(target).headers(h).send().await?;
+        if !response.status().is_success() {
+            return Err(Error::unavailable(format!(
+                "Supervisor access snapshot returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        Ok(response.json().await?)
+    }
+    /// The project's billing identity once the caller's effective role (the
+    /// Supervisor project read's `access.role`) permits `access`.
     pub async fn authorize(
         &self,
         actor: &Actor,
         project: Uuid,
-        write: bool,
+        access: Access,
     ) -> Result<(Uuid, Option<Uuid>), Error> {
         if let Some(facts) = &actor.continuation {
             if facts["projectId"].as_str() != Some(&project.to_string()) {
@@ -339,17 +365,7 @@ impl Identity {
         if actor.admin || actor.mapped_project == Some(project) {
             return Ok((visible.billing_project_id.as_uuid(), None));
         }
-        let subject =
-            url::form_urlencoded::byte_serialize(actor.subject.as_bytes()).collect::<String>();
-        let issuer =
-            url::form_urlencoded::byte_serialize(actor.issuer.as_bytes()).collect::<String>();
-        let member: ProjectMember = self
-            .supervisor_get(
-                actor,
-                &format!("/api/v1/projects/{project}/members/{subject}?issuer={issuer}"),
-            )
-            .await?;
-        member_permits(member.role, write)?;
+        permits(visible.access.role, access)?;
         Ok((visible.billing_project_id.as_uuid(), None))
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
@@ -433,12 +449,32 @@ impl Identity {
         Ok(())
     }
 }
-/// Project-role gate shared by every authorization: viewers never get write/operate access.
-pub fn member_permits(role: ProjectRole, write: bool) -> Result<(), Error> {
-    if write && role == ProjectRole::Viewer {
-        return Err(Error::forbidden());
+/// What a request does to a project's resources.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// Read state, files, logs, metrics, operations; download artifacts.
+    View,
+    /// Stop, terminals, consoles/VNC/tunnels, file writes and executions:
+    /// operating what exists without creating, starting, changing or deleting it.
+    Operate,
+    /// Create, start, update, delete, manifests, artifact publish/delete, retries.
+    Mutate,
+}
+/// Effective-role gate shared by every authorization: viewers only read;
+/// organization administrators also operate but never mutate.
+pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> {
+    let allowed = match role {
+        EffectiveProjectRole::Owner
+        | EffectiveProjectRole::Editor
+        | EffectiveProjectRole::PlatformAdmin => true,
+        EffectiveProjectRole::OrgAdmin => access != Access::Mutate,
+        EffectiveProjectRole::Viewer => access == Access::View,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
     }
-    Ok(())
 }
 /// Scenario intents never hold clear secrets (they store their own HMACs), so
 /// continuation matching pins `spec.secretEnv` names and ignores the values.
@@ -479,5 +515,32 @@ mod continuation_tests {
         assert_ne!(clear, renamed);
         let plain = request(json!(null));
         assert_eq!(secret_values_blanked(plain.clone()), plain);
+    }
+}
+#[cfg(test)]
+mod access_tests {
+    use super::{Access, permits};
+    use contracts::platform::EffectiveProjectRole as Role;
+    #[test]
+    fn effective_roles_follow_the_permission_table() {
+        let table = [
+            (Role::Owner, [true, true, true]),
+            (Role::Editor, [true, true, true]),
+            (Role::PlatformAdmin, [true, true, true]),
+            (Role::OrgAdmin, [true, true, false]),
+            (Role::Viewer, [true, false, false]),
+        ];
+        for (role, expected) in table {
+            for (access, allowed) in [Access::View, Access::Operate, Access::Mutate]
+                .into_iter()
+                .zip(expected)
+            {
+                let result = permits(role, access);
+                assert_eq!(result.is_ok(), allowed, "{role:?} {access:?}");
+                if let Err(error) = result {
+                    assert_eq!(error.status, http::StatusCode::FORBIDDEN);
+                }
+            }
+        }
     }
 }

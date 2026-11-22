@@ -110,7 +110,9 @@ pub async fn member_get(
     Extension(a): Extension<Actor>,
     Path(project): Path<Uuid>,
 ) -> Result<Json<contracts::resource::ProjectLimits>, Error> {
-    s.identity.authorize(&a, project, false).await?;
+    s.identity
+        .authorize(&a, project, crate::identity::Access::View)
+        .await?;
     Ok(Json(read(&s, project).await?))
 }
 pub async fn admin_put(
