@@ -89,21 +89,15 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
-import {
-  PERSONAL_TOKEN_MAX_DAYS,
-  createPersonalToken,
-  listPersonalTokens,
-  revealPersonalToken,
-  revokePersonalToken,
-  type PersonalToken,
-  type PersonalTokenSecret,
-  type PersonalTokenStatus,
-} from '@/api/personalTokens'
+import { createPersonalToken, listPersonalTokens, revealPersonalToken, revokePersonalToken } from '@labweaver/client-sdk'
+import type { PersonalToken, PersonalTokenSecret, PersonalTokenStatus } from '@labweaver/client-sdk'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp } from '@/utils/format'
 import { navigateTopLevel } from '@/utils/navigation'
 
 const STATUS_LABEL: Record<PersonalTokenStatus, string> = { active: '有效', expired: '已过期', revoked: '已撤销' }
+/** The gateway's upper bound for `expiresInDays`. */
+const PERSONAL_TOKEN_MAX_DAYS = 90
 
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
@@ -160,7 +154,7 @@ async function create() {
   if (formError.value) return
   creating.value = true
   try {
-    const result = await createPersonalToken({ name: name.value, expiresInDays: days.value })
+    const result = await createPersonalToken({ body: { name: name.value, expiresInDays: days.value } })
     if (result.error) {
       createFailure.value = tokenFailure(result.error, 'TOKEN_CREATE_FAILED', '创建令牌失败。')
       return
@@ -185,7 +179,7 @@ async function completeCreation() {
     if (!completionFailure.value.nextStep) completionFailure.value.nextStep = '请重新创建令牌。'
     return
   }
-  const result = await revealPersonalToken(created as string)
+  const result = await revealPersonalToken({ path: { tokenId: created as string } })
   if (result.error) {
     completionFailure.value = tokenFailure(result.error, 'TOKEN_REVEAL_FAILED', '读取新令牌失败。')
     return
@@ -198,7 +192,7 @@ async function revoke() {
   pendingRevoke.value = null
   if (!token) return
   revokeFailure.value = null
-  const result = await revokePersonalToken(token.id)
+  const result = await revokePersonalToken({ path: { tokenId: token.id } })
   if (result.error) {
     revokeFailure.value = tokenFailure(result.error, 'TOKEN_REVOKE_FAILED', '撤销令牌失败。')
     return
