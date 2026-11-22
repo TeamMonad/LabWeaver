@@ -225,6 +225,25 @@ describe('NetworkView', () => {
     wrapper.unmount()
   })
 
+  it('offers no delete for subnets being or already deleted', async () => {
+    const deleting = resource('0198f3a4-0000-7000-8000-0000000000e3', 'network', 'deleting', { subnet: { cidr: '192.168.101.0/24', dns: [], routes: [] } })
+    const deleted = resource('0198f3a4-0000-7000-8000-0000000000e4', 'network', 'deleted', { subnet: { cidr: '192.168.102.0/24', dns: [], routes: [] } })
+    mockLists([subnet, deleting, deleted])
+    const wrapper = mount(NetworkView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('删除中')
+    expect(wrapper.text()).toContain('已删除')
+    expect(wrapper.find(`[data-testid="network-delete-${SUBNET}"]`).exists()).toBe(true)
+    expect(wrapper.find(`[data-testid="network-delete-${deleting.resourceId}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="network-delete-${deleted.resourceId}"]`).exists()).toBe(false)
+
+    wrapper.findComponent(TopologyStub).vm.$emit('select', deleting.resourceId)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="network-selected"]').text()).toContain('192.168.101.0/24')
+    expect(wrapper.find('[data-testid="network-selected-delete"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('is read-only for viewers', async () => {
     projectState.role = 'viewer'
     mockLists()

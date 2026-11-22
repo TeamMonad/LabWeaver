@@ -65,8 +65,8 @@
           <button type="button" class="text-button small" @click="selectedId = null">关闭</button>
         </div>
         <p>{{ networkDetail(selected) }}</p>
-        <div v-if="canWrite" class="actions">
-          <button type="button" class="outlined-button small danger-button" :disabled="selected.status === 'deleting'" data-testid="network-selected-delete" @click="pendingDelete = selected">删除</button>
+        <div v-if="canWrite && networkDeletable(selected)" class="actions">
+          <button type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete" @click="pendingDelete = selected">删除</button>
         </div>
       </div>
     </section>
@@ -97,7 +97,7 @@
             <template #status="{ row }"><GcpStatusPill :state="row.status" :label="statusLabel(row.status)" size="sm" /></template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
             <template #actions="{ row }">
-              <button v-if="canWrite" type="button" class="text-button small error" :disabled="row.status === 'deleting' || Boolean(operation)" :data-testid="`network-delete-${row.resourceId}`" @click="pendingDelete = row">删除</button>
+              <button v-if="canWrite && networkDeletable(row)" type="button" class="text-button small error" :disabled="Boolean(operation)" :data-testid="`network-delete-${row.resourceId}`" @click="pendingDelete = row">删除</button>
             </template>
           </DataTable>
         </template>
@@ -170,6 +170,7 @@ import {
   linkDraftErrors,
   linkOf,
   networkCreateBody,
+  networkDeletable,
   networkInUseIds,
   routeRow,
   subnetOf,
