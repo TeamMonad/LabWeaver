@@ -412,7 +412,8 @@ pub async fn tunnel_authorize(
 
 /// WebSocket to a VMI subresource (`plain.kubevirt.io`: raw bytes in binary frames).
 /// `Client::connect` insists on the `*.channel.k8s.io` subprotocols, so the upgrade is
-/// performed on the authenticated kube client directly.
+/// performed on the authenticated kube client directly: the stream client, whose reads
+/// never time out, because an idle VNC/serial console or SSH tunnel carries no frames.
 async fn connect_vmi(
     s: &ApiState,
     resource: &Resource,
@@ -431,10 +432,11 @@ async fn connect_vmi(
     .header(header::SEC_WEBSOCKET_PROTOCOL, "plain.kubevirt.io")
     .body(kube::client::Body::empty())
     .map_err(|_| Error::invalid("Invalid KubeVirt request"))?;
-    let response = tokio::time::timeout(Duration::from_secs(10), s.worker.kube.send(request))
-        .await
-        .map_err(|_| Error::unavailable("KubeVirt connection timed out"))?
-        .map_err(|_| Error::unavailable("KubeVirt API unavailable"))?;
+    let response =
+        tokio::time::timeout(Duration::from_secs(10), s.worker.stream_kube.send(request))
+            .await
+            .map_err(|_| Error::unavailable("KubeVirt connection timed out"))?
+            .map_err(|_| Error::unavailable("KubeVirt API unavailable"))?;
     match response.status() {
         StatusCode::SWITCHING_PROTOCOLS => {}
         // No running VMI (stopped, starting or migrating away).

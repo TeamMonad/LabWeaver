@@ -30,12 +30,43 @@ use uuid::Uuid;
 pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
 /// A data operation whose retryable failure persists this long becomes terminal.
 const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
+/// Kubernetes clients sharing one selected credential and its connect/write
+/// timeouts; they differ only in how long a read may wait.
+pub struct ClusterClients {
+    /// Ordinary API calls: a read waits at most 20 s.
+    pub request: Client,
+    /// Watches wait up to 290 s for events; a 20 s read timeout would end every
+    /// idle watch, mark objects unknown and relist every 20 s.
+    pub watch: Client,
+    /// Interactive upgraded streams (terminal exec, VM VNC/serial console, SSH
+    /// port-forward) stay open while the user is idle, so reads never time out.
+    pub stream: Client,
+}
+impl ClusterClients {
+    pub fn new(mut connection: kube::Config) -> Result<Self, kube::Error> {
+        connection.connect_timeout = Some(Duration::from_secs(10));
+        connection.write_timeout = Some(Duration::from_secs(20));
+        let mut watch = connection.clone();
+        watch.read_timeout = Some(Duration::from_mins(5));
+        let mut stream = connection.clone();
+        stream.read_timeout = None;
+        connection.read_timeout = Some(Duration::from_secs(20));
+        Ok(Self {
+            request: Client::try_from(connection)?,
+            watch: Client::try_from(watch)?,
+            stream: Client::try_from(stream)?,
+        })
+    }
+}
 #[derive(Clone)]
 pub struct Worker {
     pub store: Store,
     pub kube: Client,
-    /// Same credentials without the short read timeout; only for long watches.
+    /// [`ClusterClients::watch`]; only for long watches.
     pub watch_kube: Client,
+    /// [`ClusterClients::stream`]; only for interactive exec/attach,
+    /// port-forward and console streams, never for ordinary API calls.
+    pub stream_kube: Client,
     pub cluster_id: Uuid,
     pub stage: container::Stage,
     pub namespace: String,
@@ -353,6 +384,15 @@ impl Worker {
                 .advance(operation, id, &action, &request, namespaces)
                 .await;
             if let Err(error) = result {
+                let created: time::OffsetDateTime = sqlx::query_scalar(
+                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
+                )
+                .bind(operation)
+                .fetch_one(&self.store.pool)
+                .await?;
+                let age = time::OffsetDateTime::now_utc() - created;
+                // Shared by every kind: a permanent Kubernetes rejection is terminal.
+                let error = error.for_operation(&action, age);
                 tracing::warn!(
                     event = "resource.operation.attempt_failed",
                     operation = %operation,
@@ -360,17 +400,11 @@ impl Worker {
                     diagnostic_code = %error.code,
                     detail = %error.detail
                 );
-                let created: time::OffsetDateTime = sqlx::query_scalar(
-                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
-                )
-                .bind(operation)
-                .fetch_one(&self.store.pool)
-                .await?;
                 // Runtime data operations (file writes, publications, terminals, pi)
                 // block every later operation of the resource, including its delete:
                 // a cause that persists past the deadline is terminal, not retried.
-                let expired = DATA_ACTIONS.contains(&action.as_str())
-                    && time::OffsetDateTime::now_utc() - created > DATA_OPERATION_DEADLINE;
+                let expired =
+                    DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
                 if error.status.is_server_error() && !expired {
                     sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
                 } else {

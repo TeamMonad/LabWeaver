@@ -936,8 +936,9 @@ async fn bridge_terminal(
     target: crate::execution::ExecutionTarget,
 ) -> Result<(), Error> {
     use kube::api::{AttachParams, TerminalSize};
+    // Idle terminals carry no frames; only the stream client has no read timeout.
     let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
-        kube::Api::namespaced(s.worker.kube.clone(), &target.namespace);
+        kube::Api::namespaced(s.worker.stream_kube.clone(), &target.namespace);
     let mut process = pods
         .exec(
             &target.pod_name,

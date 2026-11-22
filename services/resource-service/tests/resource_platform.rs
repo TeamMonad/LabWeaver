@@ -12,7 +12,7 @@ use contracts::{
 use http::{HeaderMap, HeaderValue, StatusCode, header::AUTHORIZATION};
 use kube::ResourceExt;
 use persistence::mutation::MutationScope;
-use resource_service::{identity::Actor, store::Store};
+use resource_service::{execution::ExecutionTransport, identity::Actor, store::Store};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use support::TestResult;
@@ -283,7 +283,7 @@ impl RuntimeFixture {
             http.clone(),
         )
         .await?;
-        let kube = test_cluster(config.kubeconfig_secret_ref).await?;
+        let clients = test_cluster(config.kubeconfig_secret_ref).await?;
         let prefix = config.s3.object_prefix.clone();
         let artifacts = test_artifact_store(
             config.s3,
@@ -294,8 +294,9 @@ impl RuntimeFixture {
         let staging = tempfile::tempdir_in(config.staging_directory)?;
         let worker = resource_service::worker::Worker {
             store: store.clone(),
-            kube: kube.clone(),
-            watch_kube: kube.clone(),
+            kube: clients.request.clone(),
+            watch_kube: clients.watch,
+            stream_kube: clients.stream,
             cluster_id: cluster,
             stage: config.stage,
             namespace: format!("lw-{}", config.stage.as_str()),
@@ -306,10 +307,7 @@ impl RuntimeFixture {
             facts: config.network,
             endpoints: config.platform_endpoints,
             platform: platform.clone(),
-            transport: resource_service::execution::ExecutionTransport::new(
-                kube,
-                std::time::Duration::from_mins(5),
-            ),
+            transport: ExecutionTransport::new(clients.request, std::time::Duration::from_mins(5)),
             artifacts,
             staging: std::fs::canonicalize(staging.path())?,
             outbound_http: http.clone(),
@@ -823,6 +821,7 @@ async fn scenario_owned_resource_rejects_direct_mutations() -> TestResult {
 
 /// Browser terminal path: open a terminal, then attach through the forwarded-caller
 /// `/internal/v1/terminals/{id}/stream` WebSocket exactly as the access gateway does.
+/// The attach then idles 45 s (past the 20 s request read timeout) and must still run input.
 #[tokio::test]
 async fn real_container_terminal_stream_runs_shell_input() -> TestResult {
     support::run(|pool| async move {
@@ -843,7 +842,7 @@ async fn real_container_terminal_stream_runs_shell_input() -> TestResult {
     .await
 }
 async fn terminal_stream_round_trip(f: &RuntimeFixture, id: Uuid) -> TestResult {
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
     f.ready(id).await?;
     let (status, terminal) = f
@@ -902,27 +901,52 @@ async fn terminal_stream_round_trip(f: &RuntimeFixture, id: Uuid) -> TestResult 
     socket
         .send(Message::binary(b"printf 'lw-terminal-%s\\n' ok\n".to_vec()))
         .await?;
+    terminal_output(&mut socket, "lw-terminal-ok").await?;
+    // No frame in either direction: an idle portal terminal must stay attached.
+    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+    socket
+        .send(Message::binary(
+            b"printf 'lw-terminal-%s\\n' idle-ok\n".to_vec(),
+        ))
+        .await?;
+    terminal_output(&mut socket, "lw-terminal-idle-ok").await?;
+    socket.close(None).await?;
+    Ok(())
+}
+/// Reads terminal frames for at most one minute until `marker` appears.
+async fn terminal_output(
+    socket: &mut (
+             impl futures_util::Stream<
+        Item = Result<
+            tokio_tungstenite::tungstenite::Message,
+            tokio_tungstenite::tungstenite::Error,
+        >,
+    > + Unpin
+         ),
+    marker: &str,
+) -> TestResult {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
     let mut output = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(1);
-    while !String::from_utf8_lossy(&output).contains("lw-terminal-ok") {
+    while !String::from_utf8_lossy(&output).contains(marker) {
         match tokio::time::timeout_at(deadline, socket.next()).await {
             Err(_) => {
                 return Err(format!(
-                    "Terminal output lacked lw-terminal-ok: {}",
+                    "Terminal output lacked {marker}: {}",
                     String::from_utf8_lossy(&output)
                 )
                 .into());
             }
             Ok(Some(Ok(Message::Binary(bytes)))) => output.extend_from_slice(&bytes),
             Ok(Some(Ok(Message::Close(frame)))) => {
-                return Err(format!("Terminal stream closed before output: {frame:?}").into());
+                return Err(format!("Terminal stream closed before {marker}: {frame:?}").into());
             }
             Ok(Some(Ok(_))) => {}
             Ok(Some(Err(error))) => return Err(error.into()),
-            Ok(None) => return Err("Terminal stream ended before output".into()),
+            Ok(None) => return Err(format!("Terminal stream ended before {marker}").into()),
         }
     }
-    socket.close(None).await?;
     Ok(())
 }
 
@@ -1223,7 +1247,10 @@ async fn runtime_artifact_delete(f: &RuntimeFixture, artifact: &str) -> TestResu
     Ok(())
 }
 
-async fn test_cluster(locator: std::path::PathBuf) -> TestResult<kube::Client> {
+/// The production client set (and its read timeouts) for the test credentials.
+async fn test_cluster(
+    locator: std::path::PathBuf,
+) -> TestResult<resource_service::worker::ClusterClients> {
     let credentials = kube::config::Kubeconfig::read_from(locator)?;
     let connection = kube::Config::from_custom_kubeconfig(
         credentials,
@@ -1233,7 +1260,7 @@ async fn test_cluster(locator: std::path::PathBuf) -> TestResult<kube::Client> {
     if connection.accept_invalid_certs {
         return Err("Runtime tests must verify Kubernetes TLS".into());
     }
-    Ok(kube::Client::try_from(connection)?)
+    Ok(resource_service::worker::ClusterClients::new(connection)?)
 }
 async fn test_artifact_store(
     config: artifact_store::S3StoreConfig,
