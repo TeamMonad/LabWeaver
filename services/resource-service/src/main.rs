@@ -15,7 +15,7 @@ use resource_service::{
     identity::Identity,
     settings::Config,
     store::Store,
-    worker::Worker,
+    worker::{ClusterClients, Worker},
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -29,6 +29,7 @@ fn secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
         .trim_end_matches(['\n', '\r'])
         .to_owned())
 }
+#[allow(clippy::too_many_lines, reason = "one linear process wiring sequence")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
@@ -47,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|d| d.name == Domain::Resource)
         .ok_or("Resource migrations absent")?;
     SchemaVerifier::require_ready(&pool, &expected).await?;
-    let (kube, watch_kube) = selected_cluster(&config).await?;
+    let clients = selected_cluster(&config).await?;
     let artifact_prefix = config.s3.object_prefix.clone();
     let (platform, secrets) = (config.platform()?, config.secret_keys()?);
     let artifacts = Arc::new(
@@ -64,8 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store { pool: pool.clone() };
     let worker = Worker {
         store: store.clone(),
-        kube: kube.clone(),
-        watch_kube,
+        kube: clients.request.clone(),
+        watch_kube: clients.watch,
+        stream_kube: clients.stream,
         cluster_id: config.cluster_id,
         stage: config.stage,
         namespace: format!("lw-{}", config.stage.as_str()),
@@ -78,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         facts: config.network,
         endpoints: config.platform_endpoints,
         platform: platform.clone(),
-        transport: ExecutionTransport::new(kube, Duration::from_mins(5)),
+        transport: ExecutionTransport::new(clients.request, Duration::from_mins(5)),
         artifacts,
         staging,
         outbound_http: http.clone(),
@@ -200,16 +202,13 @@ async fn load_authentication(
     .await?;
     Ok((callers, services, tokens))
 }
-/// Request client and watch client for the selected cluster. Watches wait up to
-/// 290 s for events, so their client must not have the 20 s request read timeout
-/// (it would end every idle watch, mark objects unknown and relist every 20 s).
-async fn selected_cluster(
-    config: &Config,
-) -> Result<(kube::Client, kube::Client), Box<dyn std::error::Error>> {
+/// Request, watch and interactive-stream clients for the selected cluster
+/// (timeouts per [`ClusterClients`]).
+async fn selected_cluster(config: &Config) -> Result<ClusterClients, Box<dyn std::error::Error>> {
     // Only explicitly selected credentials; never the host's default admin config.
     secret(&config.kubeconfig_secret_ref)?;
     let credentials = kube::config::Kubeconfig::read_from(&config.kubeconfig_secret_ref)?;
-    let mut connection = kube::Config::from_custom_kubeconfig(
+    let connection = kube::Config::from_custom_kubeconfig(
         credentials,
         &kube::config::KubeConfigOptions::default(),
     )
@@ -220,15 +219,7 @@ async fn selected_cluster(
     {
         return Err("Kubernetes TLS/API identity differs from selected cluster".into());
     }
-    connection.connect_timeout = Some(Duration::from_secs(10));
-    connection.write_timeout = Some(Duration::from_secs(20));
-    let mut watch = connection.clone();
-    connection.read_timeout = Some(Duration::from_secs(20));
-    watch.read_timeout = Some(Duration::from_mins(5));
-    Ok((
-        kube::Client::try_from(connection)?,
-        kube::Client::try_from(watch)?,
-    ))
+    Ok(ClusterClients::new(connection)?)
 }
 fn with_readiness(
     state: Arc<ApiState>,

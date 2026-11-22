@@ -30,12 +30,43 @@ use uuid::Uuid;
 pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
 /// A data operation whose retryable failure persists this long becomes terminal.
 const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
+/// Kubernetes clients sharing one selected credential and its connect/write
+/// timeouts; they differ only in how long a read may wait.
+pub struct ClusterClients {
+    /// Ordinary API calls: a read waits at most 20 s.
+    pub request: Client,
+    /// Watches wait up to 290 s for events; a 20 s read timeout would end every
+    /// idle watch, mark objects unknown and relist every 20 s.
+    pub watch: Client,
+    /// Interactive upgraded streams (terminal exec, VM VNC/serial console, SSH
+    /// port-forward) stay open while the user is idle, so reads never time out.
+    pub stream: Client,
+}
+impl ClusterClients {
+    pub fn new(mut connection: kube::Config) -> Result<Self, kube::Error> {
+        connection.connect_timeout = Some(Duration::from_secs(10));
+        connection.write_timeout = Some(Duration::from_secs(20));
+        let mut watch = connection.clone();
+        watch.read_timeout = Some(Duration::from_mins(5));
+        let mut stream = connection.clone();
+        stream.read_timeout = None;
+        connection.read_timeout = Some(Duration::from_secs(20));
+        Ok(Self {
+            request: Client::try_from(connection)?,
+            watch: Client::try_from(watch)?,
+            stream: Client::try_from(stream)?,
+        })
+    }
+}
 #[derive(Clone)]
 pub struct Worker {
     pub store: Store,
     pub kube: Client,
-    /// Same credentials without the short read timeout; only for long watches.
+    /// [`ClusterClients::watch`]; only for long watches.
     pub watch_kube: Client,
+    /// [`ClusterClients::stream`]; only for interactive exec/attach,
+    /// port-forward and console streams, never for ordinary API calls.
+    pub stream_kube: Client,
     pub cluster_id: Uuid,
     pub stage: container::Stage,
     pub namespace: String,
