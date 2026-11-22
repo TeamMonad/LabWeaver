@@ -679,6 +679,7 @@ async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestRes
             let e=f.execute(id,"test ! -e /workspace/should-not-exist; printf stdout; printf stderr >&2","success",120).await?;assert_eq!(e.state,ExecutionState::Succeeded);assert_eq!(e.stdout.text,"stdout");assert_eq!(e.stderr.text,"stderr");
             let e=f.execute(id,"exit 7","exit-seven",120).await?;assert_eq!(e.state,ExecutionState::Failed);assert_eq!(e.exit_code,Some(7));
             let e=f.execute(id,"sleep 30","timeout",1).await?;assert_eq!(e.state,ExecutionState::TimedOut);
+            manifest_injection_rejected(&f,id).await?;
             runtime_files_and_artifacts(&f,id).await?;Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
         }).catch_unwind().await;
         let cleanup=f.cleanup(id).await;
@@ -686,6 +687,44 @@ async fn real_container_execution_binary_files_artifact_and_cleanup() -> TestRes
         }).catch_unwind().await;
         outcome(run,f.release_lease().await)
     }).await
+}
+/// V0-15: a privilege injection in a native manifest PUT is a synchronous 422 and
+/// never becomes an operation that fails later.
+async fn manifest_injection_rejected(f: &RuntimeFixture, id: Uuid) -> TestResult {
+    let path = format!("/api/v1/resources/{id}/manifest");
+    let (status, current) = f.json(&f.user_a, "GET", &path, None, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    let mut manifest = current["manifest"].clone();
+    manifest["spec"]["template"]["spec"]["hostUsers"] = json!(true);
+    let version = current["resourceVersion"]
+        .as_str()
+        .ok_or("manifest resourceVersion missing")?
+        .to_owned();
+    let body = json!({"manifest":manifest,"resourceVersion":version});
+    let (status, _, response) = f
+        .call(
+            &f.user_a,
+            "PUT",
+            &path,
+            Some("manifest-host-users"),
+            &[
+                ("Content-Type", "application/json".into()),
+                ("If-Match", format!("\"{version}\"")),
+            ],
+            axum::body::Body::from(serde_json::to_vec(&body)?),
+        )
+        .await?;
+    let response: Value = serde_json::from_slice(&response)?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+    assert_eq!(response["diagnosticCode"], "invalid_argument", "{response}");
+    let operations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM resource.operations WHERE object_id=$1 AND action='manifest'",
+    )
+    .bind(id)
+    .fetch_one(&f.state.store.pool)
+    .await?;
+    assert_eq!(operations, 0);
+    Ok(())
 }
 async fn runtime_files_and_artifacts(f: &RuntimeFixture, id: Uuid) -> TestResult {
     let bytes = vec![0, 255, 128, 1, 0, 200];

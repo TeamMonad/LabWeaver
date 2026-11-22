@@ -834,7 +834,7 @@ async fn put_manifest(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<ResourceManifest>,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, true, true).await?;
+    let r = authorized(&s, &a, id, true, true).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -859,6 +859,17 @@ async fn put_manifest(
     if expected != body.resource_version {
         return Err(Error::conflict("Header/body resourceVersion mismatch"));
     }
+    if r.kind == ResourceKind::Container {
+        let plan: Option<Value> =
+            sqlx::query_scalar("SELECT plan FROM resource.resource_locations WHERE resource_id=$1")
+                .bind(id)
+                .fetch_one(&s.store.pool)
+                .await?;
+        let plan: ContainerPlan = serde_json::from_value(
+            plan.ok_or_else(|| Error::conflict("Container is not provisioned yet"))?,
+        )?;
+        manifest_violation(&plan, &body.manifest)?;
+    }
     change(
         &s,
         &a,
@@ -869,6 +880,22 @@ async fn put_manifest(
         json!({"manifest":body.manifest,"resourceVersion":expected,"beforeFingerprint":before}),
     )
     .await
+}
+/// The worker re-validates at apply time; this answers the caller with a
+/// synchronous 422 instead of accepting an operation that can only fail.
+fn manifest_violation(plan: &ContainerPlan, manifest: &Value) -> Result<(), Error> {
+    let unprocessable = |detail: &str| Error::unprocessable("invalid_argument", detail);
+    let manifest: kube::core::DynamicObject = serde_json::from_value(manifest.clone())
+        .map_err(|_| unprocessable("manifest is not a Kubernetes object"))?;
+    match container::validate_manifest(plan, &manifest) {
+        Ok(_) => Ok(()),
+        Err(container::CoreError::Invalid(detail)) => Err(unprocessable(detail)),
+        Err(container::CoreError::IdentityChanged) => Err(unprocessable(
+            "manifest must keep the resource name and namespace",
+        )),
+        Err(container::CoreError::Json(_)) => Err(unprocessable("manifest has malformed fields")),
+        Err(other) => Err(other.into()),
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1199,5 +1226,31 @@ async fn expected_native_fingerprint(
         _ => Err(Error::invalid(
             "Both native preview precondition headers are required",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_injection_is_a_synchronous_422() -> Result<(), container::CoreError> {
+        let plan = container::tests::plan();
+        let canonical = container::render_container(&plan)?;
+        assert!(manifest_violation(&plan, &serde_json::to_value(&canonical)?).is_ok());
+        let mut injected = serde_json::to_value(&canonical)?;
+        injected["spec"]["template"]["spec"]["hostUsers"] = json!(true);
+        let error = manifest_violation(&plan, &injected).err();
+        assert_eq!(
+            error.as_ref().map(|e| (e.status, e.code.as_str())),
+            Some((StatusCode::UNPROCESSABLE_ENTITY, "invalid_argument"))
+        );
+        let mut renamed = serde_json::to_value(&canonical)?;
+        renamed["metadata"]["name"] = json!("other");
+        assert_eq!(
+            manifest_violation(&plan, &renamed).err().map(|e| e.status),
+            Some(StatusCode::UNPROCESSABLE_ENTITY)
+        );
+        Ok(())
     }
 }

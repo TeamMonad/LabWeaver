@@ -928,7 +928,7 @@ pub struct DeleteProgress {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     /// Named mutation of a rendered Pod template.
     type Injection = (&'static str, fn(&mut Value));
@@ -956,7 +956,7 @@ mod tests {
             docker_mirror: "docker-mirror.lw-registry.svc:5000".into(),
         }
     }
-    fn plan() -> ContainerPlan {
+    pub(crate) fn plan() -> ContainerPlan {
         ContainerPlan {
             resource_id: Uuid::nil(),
             cluster_id: Uuid::nil(),
