@@ -230,6 +230,7 @@ fn safe_log_field(name: &str) -> bool {
             | "build_stage"
             | "readiness_gate"
             | "safe_detail"
+            | "problem_detail"
             | "s3_error_code"
             | "s3_request_id"
             | "stdout_preview"

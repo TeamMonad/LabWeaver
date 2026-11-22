@@ -37,9 +37,16 @@ The only client-visible identity is the `requestId` of an RFC 9457
 `application/problem+json` error body: the shared renderer
 (`persistence::HttpError`) generates a fresh UUIDv7 when it renders each error
 response and also uses it as `instance` (`urn:labweaver:request:<requestId>`).
-`traceId` is omitted. The renderer does not write that identity to the log, so a
-`requestId` cannot be looked up in service logs; a `request_id` log field is
-only present where a boundary sets it explicitly from its own operation data.
+`traceId` is omitted.
+
+For a 5xx response the renderer emits one `http.response.failed` event under
+that same id (`WARN` for 503, `ERROR` for other 5xx) with `request_id`,
+`diagnostic_code`, `http_status`, `retryable` and `problem_detail` (the
+client-safe detail of the body; never a request body, token or raw error chain).
+A 5xx `requestId` reported by a client is therefore searchable in that service's
+logs. 4xx responses are client faults and are not logged; their `requestId`
+appears nowhere else. Elsewhere a `request_id` field is only present where a
+boundary sets it explicitly from its own operation data.
 
 Durable operation records retain actor attribution across continuation, restart
 and cleanup decisions; logs are not a second operation or business-event ledger.

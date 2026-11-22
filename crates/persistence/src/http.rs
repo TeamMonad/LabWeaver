@@ -167,9 +167,37 @@ impl From<std::io::Error> for HttpError {
 }
 
 impl IntoResponse for HttpError {
+    /// Renders problem+json. A 5xx response is also logged once, under the same
+    /// `requestId` the client receives, so a reported id can be found in service logs.
+    /// 4xx responses are client faults and are not logged.
     fn into_response(self) -> Response {
         let request_id = uuid::Uuid::now_v7().to_string();
         let diagnostic_code = self.diagnostic_code();
+        if self.status.is_server_error() {
+            // Same request_id as the body: the client-reported id is searchable in logs.
+            // `problem_detail` is the client-safe detail, never a body, token or raw error.
+            if self.status == StatusCode::SERVICE_UNAVAILABLE {
+                tracing::warn!(
+                    event = "http.response.failed",
+                    outcome = "failed",
+                    request_id = %request_id,
+                    diagnostic_code = diagnostic_code.as_str(),
+                    http_status = self.status.as_u16(),
+                    problem_detail = %self.detail,
+                    retryable = true,
+                );
+            } else {
+                tracing::error!(
+                    event = "http.response.failed",
+                    outcome = "failed",
+                    request_id = %request_id,
+                    diagnostic_code = diagnostic_code.as_str(),
+                    http_status = self.status.as_u16(),
+                    problem_detail = %self.detail,
+                    retryable = true,
+                );
+            }
+        }
         let problem = ProblemDetails {
             problem_type: format!("urn:labweaver:problem:{}", self.code),
             title: self.code,
@@ -290,5 +318,78 @@ mod tests {
         assert_eq!(body["type"], "urn:labweaver:problem:quota_exceeded");
         assert_eq!(body["violations"][0]["field"], "cpu");
         assert_eq!(body["retryable"], false);
+    }
+
+    /// Captures JSON events from a scoped subscriber.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn rendered_with_logs(error: HttpError) -> (Response, Vec<Value>) {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let response = tracing::subscriber::with_default(subscriber, || error.into_response());
+        let bytes = captured.0.lock().map(|b| b.clone()).unwrap_or_default();
+        let events = String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        (response, events)
+    }
+
+    #[tokio::test]
+    async fn server_errors_are_logged_under_the_body_request_id() {
+        let (response, events) = rendered_with_logs(HttpError::unavailable("Database unavailable"));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap_or_default();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let fields = &events[0]["fields"];
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(fields["event"], "http.response.failed");
+        assert_eq!(fields["request_id"], body["requestId"]);
+        assert_eq!(fields["diagnostic_code"], "cluster_unavailable");
+        assert_eq!(fields["http_status"], 503);
+        assert_eq!(fields["problem_detail"], "Database unavailable");
+        assert_eq!(
+            body["instance"],
+            format!(
+                "urn:labweaver:request:{}",
+                body["requestId"].as_str().unwrap_or("")
+            ),
+        );
+
+        let (_, events) = rendered_with_logs(HttpError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cluster_unavailable",
+            "Worker crashed",
+        ));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["level"], "ERROR");
+        assert_eq!(events[0]["fields"]["http_status"], 500);
+    }
+
+    #[test]
+    fn client_errors_are_not_logged() {
+        let (response, events) = rendered_with_logs(HttpError::not_found());
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(events.is_empty(), "{events:?}");
     }
 }
