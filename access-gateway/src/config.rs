@@ -64,6 +64,13 @@ pub struct Config {
     pub web: Web,
     #[serde(default)]
     pub web_upstream_plain_http_in_cluster: bool,
+    /// Supervisor origin of the internal consent and audit endpoints; a route with this
+    /// `baseUrl` supplies the service-token audience.
+    pub supervisor_base: url::Url,
+    /// Seconds a Supervisor consent answer is reused per subject.
+    pub consent_cache_seconds: u32,
+    /// Public Keycloak client (PKCE S256, `offline_access`) backing personal access tokens.
+    pub pat_client_id: String,
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -117,7 +124,27 @@ impl Config {
                 return Err("route requires HTTPS origin, audience and absolute prefixes".into());
             }
         }
+        if self.supervisor().is_err() {
+            return Err("supervisorBase must equal the baseUrl of a configured route".into());
+        }
+        if !(1..=300).contains(&self.consent_cache_seconds) || self.pat_client_id.is_empty() {
+            return Err("consent cache must be 1..=300 seconds and the PAT client set".into());
+        }
         Ok(())
+    }
+    /// The Supervisor upstream used for internal consent and audit calls.
+    pub fn supervisor(&self) -> Result<&Route, Error> {
+        self.routes
+            .iter()
+            .rev()
+            .find(|r| r.base_url == self.supervisor_base)
+            .ok_or_else(Error::unavailable)
+    }
+    /// Interactive user clients: the configured allowlist and the PAT client. Service
+    /// clients (consumers, including their delegated end users) are not interactive.
+    #[must_use]
+    pub fn interactive(&self, client_id: &str) -> bool {
+        self.allowed_client_ids.contains(client_id) || client_id == self.pat_client_id
     }
     pub fn route(&self, path: &str) -> Result<&Route, Error> {
         self.routes

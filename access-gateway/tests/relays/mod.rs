@@ -71,6 +71,8 @@ struct Boundary {
     close_after_first: bool,
     /// Resource refuses the stream before upgrading with this status and problem body.
     stream_failure: Option<(u16, Value)>,
+    /// Authorize answers `200 {"resourceId","projectId"}` instead of a bare 204.
+    target: Option<(Uuid, Uuid)>,
 }
 struct Resource {
     callers: CallerTokenVerifier,
@@ -111,15 +113,21 @@ async fn authorize(
     Shared(resource): Shared<Arc<Resource>>,
     Path((kind, id)): Path<(String, Uuid)>,
     headers: HeaderMap,
-) -> StatusCode {
+) -> Response {
     if !matches!(kind.as_str(), "consoles" | "tunnels" | "terminals") {
-        return StatusCode::NOT_FOUND;
+        return StatusCode::NOT_FOUND.into_response();
     }
     if !resource.record(&headers, id, false).await {
-        return StatusCode::UNAUTHORIZED;
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     let code = resource.with(|b| b.authorize.pop_front()).unwrap_or(204);
-    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    match resource.with(|b| b.target) {
+        Some((resource, project)) if status == StatusCode::NO_CONTENT => {
+            axum::Json(json!({"resourceId": resource, "projectId": project})).into_response()
+        }
+        _ => status.into_response(),
+    }
 }
 async fn stream(
     Shared(resource): Shared<Arc<Resource>>,
@@ -224,17 +232,21 @@ impl Drop for Abort {
 struct Harness {
     app: Arc<State>,
     resource: Arc<Resource>,
+    supervisor: super::platform::StandIn,
     gateway: SocketAddr,
     _servers: [Abort; 2],
 }
 async fn harness(pool: sqlx::PgPool) -> TestResult<Harness> {
     let (ca, tls) = tls_material()?;
+    let (supervisor_ca, supervisor_tls) = tls_material()?;
+    let (supervisor_listener, supervisor_base) = super::platform::listen().await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = url::Url::parse(&format!(
         "https://localhost:{}/",
         listener.local_addr()?.port()
     ))?;
-    let app = fixture_with(pool, ca.as_bytes(), |config| {
+    let trust = format!("{ca}\n{supervisor_ca}");
+    let app = fixture_with(pool, trust.as_bytes(), |config| {
         let audience = config.route("/api/v1/resources")?.audience.clone();
         config.routes.push(Route {
             prefixes: vec![
@@ -247,9 +259,10 @@ async fn harness(pool: sqlx::PgPool) -> TestResult<Harness> {
             audience,
             enabled: true,
         });
-        Ok(())
+        super::platform::point(config, &supervisor_base)
     })
     .await?;
+    let supervisor = super::platform::serve(&app, supervisor_listener, supervisor_tls).await?;
     let services = ServiceTokenVerifier::discover(
         ServiceAuthConfig::new(
             &app.config.issuer,
@@ -278,11 +291,16 @@ async fn harness(pool: sqlx::PgPool) -> TestResult<Harness> {
     let gateway = listener.local_addr()?;
     let routes = router(app.clone());
     let downstream = Abort(tokio::spawn(async move {
-        let _ = axum::serve(listener, routes).await;
+        let _ = axum::serve(
+            listener,
+            routes.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     }));
     Ok(Harness {
         app,
         resource,
+        supervisor,
         gateway,
         _servers: [upstream, downstream],
     })
@@ -793,6 +811,79 @@ async fn tunnel_token_frame_keeps_the_relay_past_the_original_token_expiry() -> 
                 && c.at >= expires
                 && c.caller_token == fresh));
         });
+        Ok(())
+    })
+    .await
+}
+
+/// Opening a terminal posts exactly one connection audit event to Supervisor, in the
+/// background, with the verified actor, the TCP client address and Resource's target.
+#[tokio::test]
+async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
+    support::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = mint_user_a(&h.app).await?;
+        let subject = h.subject(&user).await?;
+        let (id, resource, project) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        h.resource.with(|b| b.target = Some((resource, project)));
+        let headers = [
+            (
+                "cookie",
+                h.handoff_cookie("terminals", "terminal", id, &user).await?,
+            ),
+            ("origin", h.origin()),
+        ];
+        let mut socket = h
+            .upgrade(&format!("/connect/terminals/{id}"), &headers)
+            .await?
+            .map_err(|status| format!("terminal upgrade refused with {status}"))?;
+        h.round_trip(&mut socket, b"echo audited\n").await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while h.supervisor.supervisor.events().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                return Err("no connection audit event within 10 s".into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Later reauthorizations (every 3 s for terminals) are not new connections.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        h.round_trip(&mut socket, b"still open\n").await?;
+        let events = h.supervisor.supervisor.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let event = &events[0];
+        assert_eq!(event["kind"], "terminal_connect");
+        assert_eq!(event["object"], id.to_string());
+        assert_eq!(event["resourceId"], resource.to_string());
+        assert_eq!(event["projectId"], project.to_string());
+        assert_eq!(event["actorIssuer"], h.app.config.issuer);
+        assert_eq!(event["actorSubject"], subject);
+        assert_eq!(event["clientIp"], "127.0.0.1");
+        let event_id: Uuid = event["eventId"].as_str().ok_or("eventId")?.parse()?;
+        assert_eq!(event_id.get_version_num(), 7);
+        let at = event["at"].as_str().ok_or("at")?;
+        assert!(at.len() == 24 && at.ends_with('Z'), "{at}");
+        let keys: Vec<_> = event
+            .as_object()
+            .ok_or("event object")?
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "eventId",
+                "at",
+                "kind",
+                "actorIssuer",
+                "actorSubject",
+                "actorClientId",
+                "clientIp",
+                "projectId",
+                "resourceId",
+                "object",
+                "detail",
+            ])
+        );
         Ok(())
     })
     .await

@@ -15,6 +15,7 @@ pub async fn connect(
     State(app): State<Arc<App>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    client: crate::supervisor::ClientIp,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     if headers.contains_key(header::COOKIE) || !headers.contains_key(header::AUTHORIZATION) {
@@ -27,7 +28,13 @@ pub async fn connect(
     };
     let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
     let context = store::TicketCredentials::new(identity.token.clone(), &headers)?.headers()?;
-    let reauthenticate = browser::bearer(&identity.token)?;
+    // The presented credential (a JWT or an `lwpat_` secret) is re-presented on each check.
+    let mut reauthenticate = HeaderMap::new();
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        let mut value = value.clone();
+        value.set_sensitive(true);
+        reauthenticate.insert(header::AUTHORIZATION, value);
+    }
     let upstream = relay::open_upstream(
         &app,
         relay::Kind::Tunnel,
@@ -42,6 +49,7 @@ pub async fn connect(
         reauthenticate,
         session_id: None,
         context,
+        client,
     };
     Ok(relay::upgrade(
         app,

@@ -1,5 +1,5 @@
 //! Credential replacement and backpressured byte-stream proxying.
-use crate::{Error, State as App, browser};
+use crate::{Error, State as App, browser, supervisor};
 use axum::{
     body::Body,
     extract::State,
@@ -82,7 +82,9 @@ pub async fn forward(
             return forward_web(&app.web_http, &app.config.web.upstream, request).await;
         }
     };
-    let public_metadata = path.starts_with("/.well-known/oauth-protected-resource")
+    // Anonymous, read-only public facts: protected-resource metadata and site settings.
+    let public_metadata = (path.starts_with("/.well-known/oauth-protected-resource")
+        || matches!(path, "/api/v1/site" | "/api/v1/site/logo"))
         && request.method() == http::Method::GET;
     let anonymous_mcp = path == "/mcp/sandbox"
         && !request.headers().contains_key(header::AUTHORIZATION)
@@ -90,19 +92,25 @@ pub async fn forward(
     let identity = if public_metadata || anonymous_mcp {
         None
     } else {
-        Some(browser::authenticate(&app, request.headers(), request.method()).await?)
+        let identity = browser::authenticate(&app, request.headers(), request.method()).await?;
+        supervisor::require_consent(&app, path, &identity.caller).await?;
+        Some(identity)
     };
+    let client = supervisor::ClientIp::of(request.extensions());
     let (parts, body) = request.into_parts();
     let mut target = route.base_url.clone();
     target.set_path(parts.uri.path());
     target.set_query(parts.uri.query());
-    let headers = if let Some(identity) = identity {
+    let headers = if let Some(identity) = &identity {
         upstream_headers(&app, &identity.caller, route, parts.headers).await?
     } else {
         let mut headers = parts.headers;
         strip_credentials(&mut headers);
         headers
     };
+    let file = supervisor::file_access(&parts.method, parts.uri.path());
+    let accepts_policy =
+        parts.method == http::Method::POST && parts.uri.path() == "/api/v1/policies/accept";
     let response = app
         .http
         .request(parts.method, target)
@@ -112,6 +120,24 @@ pub async fn forward(
         .await
         .map_err(|_| Error::unavailable())?;
     let status = response.status();
+    if let Some(identity) = identity.as_ref().filter(|_| status.is_success()) {
+        if accepts_policy {
+            app.consent
+                .forget(&identity.caller.issuer, &identity.caller.claims.sub);
+        }
+        if let Some((kind, resource, id)) = file
+            && let Ok(mut event) =
+                supervisor::ConnectionEvent::new(kind, &identity.caller, client, id.to_string())
+        {
+            event.resource_id = resource.then_some(id);
+            event.detail = serde_json::json!({"path": parts.uri.query().and_then(|query| {
+                url::form_urlencoded::parse(query.as_bytes())
+                    .find(|(name, _)| name == "path")
+                    .map(|(_, value)| value.into_owned())
+            })});
+            supervisor::audit(&app, event);
+        }
+    }
     let mut headers = response.headers().clone();
     strip_hop_headers(&mut headers);
     headers.remove(header::SET_COOKIE);

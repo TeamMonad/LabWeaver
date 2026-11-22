@@ -92,6 +92,7 @@ async fn fixture_with(
             .with_root_certificates(roots)
             .with_no_client_auth(),
     );
+    let pat = access_gateway::tokens::Pat::new(&provider, &config).map_err(|e| e.to_string())?;
     Ok(Arc::new(State {
         web_http: config.web.client().map_err(|e| e.to_string())?,
         config,
@@ -101,6 +102,9 @@ async fn fixture_with(
         callers,
         tokens,
         http,
+        pat,
+        consent: access_gateway::supervisor::ConsentCache::default(),
+        audit: access_gateway::supervisor::Audit::default(),
         ws_tls,
     }))
 }
@@ -689,5 +693,6 @@ async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
 }
 
 mod oidc_navigation;
+mod platform;
 mod relays;
 mod session_refresh;

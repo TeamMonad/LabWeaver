@@ -150,7 +150,10 @@ pub async fn serve_tls(
                     }
                 };
             let io = TokioIo::new(stream);
-            let service = TowerToHyperService::new(router);
+            // The TCP peer, readable through `axum::extract::ConnectInfo<SocketAddr>`.
+            let service = TowerToHyperService::new(
+                router.layer(axum::Extension(axum::extract::ConnectInfo(peer))),
+            );
             let connection = Builder::new(TokioExecutor::new())
                 .serve_connection_with_upgrades(io, service)
                 .into_owned();

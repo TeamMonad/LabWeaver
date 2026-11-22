@@ -3,7 +3,7 @@
 //! Resource owns authorization of every endpoint kind; the gateway only binds
 //! the verified caller, forwards it with a service JWT and re-checks both the
 //! caller identity and Resource authorization periodically.
-use crate::{Error, State as App, browser, proxy, store, terminal};
+use crate::{Error, State as App, browser, proxy, store, supervisor, terminal};
 use axum::{
     Json,
     extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
@@ -61,6 +61,13 @@ impl Kind {
             Self::Tunnel => "tunnel",
         }
     }
+    fn audit(self) -> supervisor::ConnectionKind {
+        match self {
+            Self::Terminal => supervisor::ConnectionKind::TerminalConnect,
+            Self::Console => supervisor::ConnectionKind::ConsoleConnect,
+            Self::Tunnel => supervisor::ConnectionKind::TunnelConnect,
+        }
+    }
     fn segment(self) -> &'static str {
         match self {
             Self::Terminal => "terminals",
@@ -103,9 +110,11 @@ pub struct Binding {
     pub session_id: Option<Uuid>,
     /// Delegation headers forwarded with every Resource call.
     pub context: HeaderMap,
+    /// Source of the client connection, reported in the connection audit event.
+    pub client: supervisor::ClientIp,
 }
 impl Binding {
-    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<(), u16> {
+    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, u16> {
         match browser::authenticate(app, &self.reauthenticate, &Method::GET).await {
             Ok(current)
                 if same_caller(&current, &self.identity)
@@ -159,13 +168,22 @@ fn cookie_name(kind: Kind, id: Uuid) -> String {
     format!("__Host-labweaver_{}_{}", kind.name(), id.simple())
 }
 
+/// Owning resource and project of an endpoint, when Resource's authorize answer
+/// carries them (`200 {"resourceId","projectId"}`; a bare 204 leaves both unknown).
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub resource_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+}
+
 async fn authorize(
     app: &App,
     kind: Kind,
     id: Uuid,
     caller: &auth::caller::VerifiedCaller,
     context: &HeaderMap,
-) -> Result<(), Error> {
+) -> Result<Target, Error> {
     let route = app.config.route(kind.route())?;
     let target = route
         .base_url
@@ -190,7 +208,16 @@ async fn authorize(
     };
     let status = response.status();
     if status.is_success() {
-        return Ok(());
+        if status == StatusCode::NO_CONTENT {
+            return Ok(Target::default());
+        }
+        return Ok(
+            tokio::time::timeout(Duration::from_secs(1), response.json::<Target>())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+        );
     }
     let body = tokio::time::timeout(Duration::from_secs(1), response.bytes())
         .await
@@ -264,6 +291,7 @@ pub async fn handoff(
     headers: &HeaderMap,
 ) -> Result<Response, Error> {
     let identity = browser::authenticate(app, headers, &Method::POST).await?;
+    supervisor::require_consent(app, kind.route(), &identity.caller).await?;
     let credentials = store::TicketCredentials::new(identity.token, headers)?;
     authorize(app, kind, id, &identity.caller, &credentials.headers()?).await?;
     let secret = store::issue_ticket(
@@ -294,6 +322,7 @@ pub async fn connect_browser(
     kind: Kind,
     id: Uuid,
     headers: HeaderMap,
+    client: supervisor::ClientIp,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     browser::require_origin(&app, &headers)?;
@@ -332,6 +361,7 @@ pub async fn connect_browser(
         reauthenticate,
         session_id: ticket.session_id,
         context,
+        client,
     };
     let mut response = upgrade(app, kind, id, ws, binding, upstream);
     response
@@ -447,10 +477,23 @@ async fn bridge(
     let (mut resource_sink, mut resource_source) = upstream.split();
     let mut checks = tokio::time::interval(kind.reauthorize_every());
     let mut close = None;
+    // The first check runs at once; its success is the audited connection open.
+    let mut audited = false;
     loop {
         tokio::select! {
             _=checks.tick()=> {
-                if let Err(code)=binding.recheck(&app,kind,id).await {close=Some(code);break;}
+                match binding.recheck(&app,kind,id).await {
+                    Ok(target) if !audited => {
+                        audited = true;
+                        if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
+                            event.resource_id = target.resource_id;
+                            event.project_id = target.project_id;
+                            supervisor::audit(&app, event);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(code) => {close=Some(code);break;}
+                }
             }
             message=client_source.next()=> {
                 let outgoing=match message {
