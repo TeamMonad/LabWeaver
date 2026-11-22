@@ -17,6 +17,7 @@
     />
 
     <main ref="appMain" class="app-main">
+      <AnnouncementBanner v-if="auth.isAuthenticated.value" :key="`announcements:${sessionEpoch}`" />
       <div
         v-if="context.state.value.kind === 'loading'"
         class="project-context-loading"
@@ -85,7 +86,9 @@
              actor's forms while new requests are in flight. -->
         <component :is="Component" :key="viewKey" />
       </RouterView>
+      <AppFooter :signed-in="auth.isAuthenticated.value" />
     </main>
+    <ConsentDialog />
   </div>
 </template>
 
@@ -95,6 +98,9 @@ import { useRoute } from 'vue-router'
 import TopAppBar from './TopAppBar.vue'
 import NavigationDrawer from './NavigationDrawer.vue'
 import ProjectContextRecovery from './ProjectContextRecovery.vue'
+import AnnouncementBanner from './AnnouncementBanner.vue'
+import AppFooter from './AppFooter.vue'
+import ConsentDialog from './ConsentDialog.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import { useAuth } from '@/composables/useAuth'

@@ -1,0 +1,137 @@
+/*
+ * Layout shared by the account and platform administration pages: page
+ * header, cards, form fields, action rows and one-time secrets.
+ */
+.lw-page {
+  display: grid;
+  gap: var(--space-5);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+}
+
+.lw-page-header h1 {
+  font: var(--md-sys-headline-small);
+}
+
+.lw-page-header p,
+.lw-hint {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-body-small);
+}
+
+.lw-card {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+}
+
+.lw-card h2 {
+  font: var(--md-sys-title-medium);
+}
+
+.lw-card h3 {
+  font: var(--md-sys-title-small);
+}
+
+.lw-form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.lw-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.lw-field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 180px;
+}
+
+.lw-field--wide {
+  flex: 1;
+  min-width: min(100%, 320px);
+}
+
+.lw-field-label {
+  font: var(--md-sys-label-medium);
+}
+
+.lw-form-error {
+  color: var(--md-sys-color-error);
+  font: var(--md-sys-body-small);
+}
+
+.lw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lw-mono {
+  font-family: var(--md-sys-font-family-mono);
+  overflow-wrap: anywhere;
+}
+
+.lw-load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-3);
+}
+
+.lw-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.lw-tab {
+  padding: var(--space-2) var(--space-4);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-title-small);
+  cursor: pointer;
+}
+
+.lw-tab.active {
+  border-bottom-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-primary);
+}
+
+.lw-secret {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lw-secret code {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container);
+  font-family: var(--md-sys-font-family-mono);
+  overflow-wrap: anywhere;
+}
+
+.lw-badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-label-small);
+  white-space: nowrap;
+}
+
+.lw-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

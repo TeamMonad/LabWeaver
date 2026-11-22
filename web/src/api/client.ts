@@ -6,6 +6,7 @@ import { createClient, type Client } from '@labweaver/client-sdk/client'
 import { client as defaultSdkClient } from '@labweaver/client-sdk/client.gen'
 import type { ServerSentEventsOptions, ServerSentEventsResult } from '@labweaver/client-sdk/core/serverSentEvents.gen'
 import { REQUEST_ID_HEADER, rememberHeaderRequestId } from './requestId'
+import { isConsentRefusal, reportConsentRequired } from './consent'
 import {
   IdentityWaitInterrupted,
   identityReadPending,
@@ -410,6 +411,8 @@ function attachResponseInterceptor(instance: AxiosInstance, sessionRejected?: ()
       }
       if (startedInEarlierSession(error.config)) return Promise.reject(sessionChanged())
       if (sessionRejected && isSessionRejection(error)) sessionRejected()
+      // Any request refused until the current policies are accepted opens the consent dialog.
+      if (isConsentRefusal(error.response?.status, error.response?.data)) reportConsentRequired()
       if (axios.isCancel(error) || error.code === AxiosError.ERR_CANCELED) {
         return Promise.reject(new LabWeaverApiError('LW_SDK_REQUEST_CANCELLED', 'The API request was cancelled.'))
       }
