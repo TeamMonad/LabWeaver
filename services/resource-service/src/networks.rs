@@ -420,13 +420,146 @@ pub async fn create(worker: &Worker, operation: Uuid, resource: &Resource) -> Re
     crate::vm::complete_create(worker, operation, &target, "ready").await
 }
 
+/// Live containers/VMs whose spec attaches the subnet `$1`.
+macro_rules! spec_users {
+    () => {
+        "SELECT resource_id FROM resource.resource_locations WHERE kind IN ('container','vm') AND lifecycle NOT IN ('deleted','failed') AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(spec->'interfaces')='array' THEN spec->'interfaces' ELSE '[]'::jsonb END) e WHERE e->>'networkId'=$1::text)"
+    };
+}
+
 /// Containers/VMs that keep `network` in use: live compute whose spec
 /// attaches the subnet, and link endpoints that may be running.
 pub async fn in_use(pool: &sqlx::PgPool, network: Uuid) -> Result<Vec<Uuid>, Error> {
-    Ok(sqlx::query_scalar("SELECT resource_id FROM resource.resource_locations WHERE kind IN ('container','vm') AND lifecycle NOT IN ('deleted','failed') AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(spec->'interfaces')='array' THEN spec->'interfaces' ELSE '[]'::jsonb END) e WHERE e->>'networkId'=$1::text) UNION SELECT l.resource_id FROM resource.network_interfaces i JOIN resource.resource_locations l ON l.resource_id=i.resource_id WHERE i.network_id=$1 AND l.lifecycle IN ('creating','ready')")
+    Ok(sqlx::query_scalar(concat!(spec_users!(), " UNION SELECT l.resource_id FROM resource.network_interfaces i JOIN resource.resource_locations l ON l.resource_id=i.resource_id WHERE i.network_id=$1 AND l.lifecycle IN ('creating','ready')"))
         .bind(network)
         .fetch_all(pool)
         .await?)
+}
+
+/// A network delete that cannot finish in this time fails with `network_in_use`
+/// and the blocking cause instead of waiting forever; DELETE may be retried.
+const DELETE_DEADLINE: time::Duration = time::Duration::minutes(15);
+
+/// `Error::unavailable(reason)` (retried, shown as the operation detail) until the
+/// operation is older than [`DELETE_DEADLINE`], then a terminal 409.
+async fn waiting(worker: &Worker, operation: Uuid, reason: String) -> Error {
+    let created: Result<time::OffsetDateTime, sqlx::Error> =
+        sqlx::query_scalar("SELECT created_at FROM resource.operations WHERE operation_id=$1")
+            .bind(operation)
+            .fetch_one(&worker.store.pool)
+            .await;
+    match created {
+        Ok(created) if time::OffsetDateTime::now_utc() - created > DELETE_DEADLINE => Error::new(
+            http::StatusCode::CONFLICT,
+            "network_in_use",
+            format!("Network deletion stopped after 15 minutes. {reason}"),
+        ),
+        Ok(_) => Error::unavailable(reason),
+        Err(error) => error.into(),
+    }
+}
+
+/// Kube-OVN `IP` objects counted against a Subnet. A Subnet finalizer waits until
+/// none remain, and with `--keep-vm-ip` Kube-OVN keeps the addresses of a stopped
+/// VM for as long as the `VirtualMachine` exists, so deleting a link between two
+/// stopped VMs would otherwise never finish.
+#[derive(Debug, PartialEq, Eq)]
+enum AddressHolder {
+    /// A stopped VM of this project: the platform releases the address.
+    StoppedVm,
+    /// A running VM or a Pod: Kube-OVN releases the address when it stops.
+    Running(String),
+}
+
+/// `vm`/`vmi_exists` describe the `VirtualMachine` named by the IP's `podName`
+/// in `namespace`. Only a VM without a VMI and with `runStrategy: Halted` (or
+/// already gone) counts as stopped; anything else, including an address of
+/// another namespace or subnet, keeps waiting.
+fn address_holder(
+    ip: &Value,
+    namespace: &str,
+    subnet: &str,
+    vm: Option<&Value>,
+    vmi_exists: bool,
+) -> AddressHolder {
+    let spec = &ip["spec"];
+    let holder = spec["podName"].as_str().unwrap_or_default();
+    let stopped = spec["podType"] == "VirtualMachine"
+        && spec["namespace"] == namespace
+        && spec["subnet"] == subnet
+        && !vmi_exists
+        && vm.is_none_or(|vm| vm["spec"]["runStrategy"] == "Halted");
+    if stopped {
+        AddressHolder::StoppedVm
+    } else {
+        AddressHolder::Running(format!(
+            "{}/{holder}",
+            spec["namespace"].as_str().unwrap_or_default()
+        ))
+    }
+}
+
+/// Deletes the Kube-OVN addresses that stopped VMs keep in subnet `name`
+/// (UID precondition) and returns the holders that are still running.
+async fn release_stopped_addresses(
+    worker: &Worker,
+    namespace: &str,
+    name: &str,
+) -> Result<Vec<String>, Error> {
+    let ips: Api<DynamicObject> = Api::all_with(
+        worker.kube.clone(),
+        &network::api_resource("kubeovn.io/v1", "IP"),
+    );
+    let vms: Api<DynamicObject> = Api::namespaced_with(
+        worker.kube.clone(),
+        namespace,
+        &network::api_resource("kubevirt.io/v1", "VirtualMachine"),
+    );
+    let vmis: Api<DynamicObject> = Api::namespaced_with(
+        worker.kube.clone(),
+        namespace,
+        &network::api_resource("kubevirt.io/v1", "VirtualMachineInstance"),
+    );
+    let listed = ips
+        .list(&kube::api::ListParams::default().labels(&format!("ovn.kubernetes.io/subnet={name}")))
+        .await
+        .map_err(CoreError::from)?;
+    let mut running = Vec::new();
+    for ip in listed.items {
+        let value = serde_json::to_value(&ip)?;
+        let holder = value["spec"]["podName"].as_str().unwrap_or_default();
+        let same_namespace = value["spec"]["namespace"] == namespace && !holder.is_empty();
+        let (vm, vmi_exists) = if same_namespace {
+            let vm = vms.get_opt(holder).await.map_err(CoreError::from)?;
+            let vmi = vmis.get_opt(holder).await.map_err(CoreError::from)?;
+            (vm.map(|vm| serde_json::to_value(vm)).transpose()?, vmi.is_some())
+        } else {
+            (None, true)
+        };
+        match address_holder(&value, namespace, name, vm.as_ref(), vmi_exists) {
+            AddressHolder::StoppedVm => {
+                match ips
+                    .delete(
+                        &ip.name_any(),
+                        &DeleteParams {
+                            preconditions: Some(Preconditions {
+                                uid: ip.uid(),
+                                resource_version: None,
+                            }),
+                            ..DeleteParams::default()
+                        },
+                    )
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(kube::Error::Api(e)) if e.code == 404 => {}
+                    Err(e) => return Err(CoreError::from(e).into()),
+                }
+            }
+            AddressHolder::Running(holder) => running.push(holder),
+        }
+    }
+    Ok(running)
 }
 
 /// Deletes one platform object of `project` (and of `resource` when given)
@@ -470,20 +603,28 @@ async fn delete_named(
     Ok(false)
 }
 
-/// NAD → Subnet → rows → shared VPC (deleted with the last network, otherwise
-/// its static routes are recompiled). `true` once complete.
-pub async fn delete(worker: &Worker, resource: &Resource) -> Result<bool, Error> {
+/// NAD → addresses stopped VMs keep → Subnet → rows → shared VPC (deleted with
+/// the last network, otherwise its static routes are recompiled). `true` once
+/// complete; a cause that outlives [`DELETE_DEADLINE`] fails the operation.
+pub async fn delete(worker: &Worker, operation: Uuid, resource: &Resource) -> Result<bool, Error> {
     let id = resource.resource_id;
-    let users = in_use(&worker.store.pool, id).await?;
+    // Link endpoints that (re)start after the delete was accepted no longer get
+    // the link (`link_attachments` only takes ready networks); the Kube-OVN
+    // addresses below are the authority on who still holds it.
+    let users: Vec<Uuid> = sqlx::query_scalar(spec_users!())
+        .bind(id)
+        .fetch_all(&worker.store.pool)
+        .await?;
     if !users.is_empty() {
-        return Err(Error::unavailable(format!(
+        let reason = format!(
             "Waiting for attached resources to stop or be deleted: {}",
             users
                 .iter()
                 .map(Uuid::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
-        )));
+        );
+        return Err(waiting(worker, operation, reason).await);
     }
     let name = an::attachment_name(worker.stage, id);
     let namespace = network::namespace_name(worker.stage, resource.project_id);
@@ -496,17 +637,29 @@ pub async fn delete(worker: &Worker, resource: &Resource) -> Result<bool, Error>
         Some(id),
     )
     .await?
-        || !delete_named(
-            worker,
-            ("kubeovn.io/v1", "Subnet"),
-            None,
-            &name,
-            resource.project_id,
-            Some(id),
-        )
-        .await?
     {
         return Ok(false);
+    }
+    let running = release_stopped_addresses(worker, &namespace, &name).await?;
+    if !running.is_empty() {
+        let reason = format!(
+            "Waiting for running endpoints to release the network: {}",
+            running.join(", ")
+        );
+        return Err(waiting(worker, operation, reason).await);
+    }
+    if !delete_named(
+        worker,
+        ("kubeovn.io/v1", "Subnet"),
+        None,
+        &name,
+        resource.project_id,
+        Some(id),
+    )
+    .await?
+    {
+        let reason = format!("Waiting for Kube-OVN to remove Subnet {name}");
+        return Err(waiting(worker, operation, reason).await);
     }
     let mut tx = worker.store.pool.begin().await?;
     an::lock_project(&mut tx, resource.project_id).await?;
@@ -609,4 +762,53 @@ pub async fn container_annotations(
         &all,
         true,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NS: &str = "lw-test-p-0123456789abcdef0123456789abcdef";
+    const SUBNET: &str = "lw-test-net-0123456789abcdef0123456789abcdef";
+
+    fn ip(pod_type: &str, namespace: &str, subnet: &str) -> Value {
+        json!({"spec":{"podName":"r-1","podType":pod_type,"namespace":namespace,"subnet":subnet}})
+    }
+
+    #[test]
+    fn only_stopped_project_vms_release_their_kept_address() {
+        let halted = json!({"spec":{"runStrategy":"Halted"}});
+        let running = json!({"spec":{"runStrategy":"RerunOnFailure"}});
+        let vm = ip("VirtualMachine", NS, SUBNET);
+        // Stopped VM (V0-10): no VMI and Halted, or the VM is already gone.
+        assert_eq!(
+            address_holder(&vm, NS, SUBNET, Some(&halted), false),
+            AddressHolder::StoppedVm
+        );
+        assert_eq!(
+            address_holder(&vm, NS, SUBNET, None, false),
+            AddressHolder::StoppedVm
+        );
+        let busy = AddressHolder::Running(format!("{NS}/r-1"));
+        // A VMI still exists (stopping or running), or the VM is set to run.
+        assert_eq!(address_holder(&vm, NS, SUBNET, Some(&halted), true), busy);
+        assert_eq!(address_holder(&vm, NS, SUBNET, Some(&running), false), busy);
+        // Pods release their own addresses; other namespaces/subnets are never touched.
+        assert_eq!(
+            address_holder(&ip("", NS, SUBNET), NS, SUBNET, None, false),
+            busy
+        );
+        assert_eq!(
+            address_holder(&ip("StatefulSet", NS, SUBNET), NS, SUBNET, None, false),
+            busy
+        );
+        assert!(matches!(
+            address_holder(&ip("VirtualMachine", "lw-test-p-other", SUBNET), NS, SUBNET, None, false),
+            AddressHolder::Running(_)
+        ));
+        assert!(matches!(
+            address_holder(&ip("VirtualMachine", NS, "lw-test-net-other"), NS, SUBNET, None, false),
+            AddressHolder::Running(_)
+        ));
+    }
 }

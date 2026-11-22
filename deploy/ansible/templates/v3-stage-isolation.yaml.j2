@@ -26,13 +26,20 @@ spec:
       expression: request.userInfo.username in ['system:serviceaccount:lw-{{ stage }}:resource-worker', 'system:serviceaccount:lw-{{ stage }}:test-runner']
   validations:
     - expression: >-
-        (object == null || (object.metadata.name.startsWith('lw-{{ stage }}-') &&
+        (request.resource.resource == 'ips' && request.operation == 'DELETE' &&
+        has(oldObject.spec.podType) && oldObject.spec.podType == 'VirtualMachine' &&
+        has(oldObject.spec.subnet) && oldObject.spec.subnet.startsWith('lw-{{ stage }}-net-') &&
+        has(oldObject.spec.namespace) &&
+        oldObject.spec.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$')) ||
+        ((object == null || (object.metadata.name.startsWith('lw-{{ stage }}-') &&
         has(object.metadata.labels) && 'labweaver.io/stage' in object.metadata.labels &&
         object.metadata.labels['labweaver.io/stage'] == '{{ stage }}')) &&
         (oldObject == null || (oldObject.metadata.name.startsWith('lw-{{ stage }}-') &&
         has(oldObject.metadata.labels) && 'labweaver.io/stage' in oldObject.metadata.labels &&
-        oldObject.metadata.labels['labweaver.io/stage'] == '{{ stage }}'))
-      message: Worker cannot create, relabel, update, or delete another stage's objects.
+        oldObject.metadata.labels['labweaver.io/stage'] == '{{ stage }}')))
+      message: >-
+        Worker cannot create, relabel, update, or delete another stage's objects; it may only
+        delete Kube-OVN addresses kept for stopped VMs on its own stage's subnets.
     - expression: >-
         request.resource.resource != 'namespaces' ||
         ((object == null || (object.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&

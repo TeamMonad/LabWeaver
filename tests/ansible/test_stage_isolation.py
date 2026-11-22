@@ -65,6 +65,12 @@ class StageIsolationTemplateTests(unittest.TestCase):
         boundary = objects[("ValidatingAdmissionPolicy", "lw-dev-worker-boundary")]["spec"]["matchConstraints"]["resourceRules"]
         fence = next(r for r in boundary if r["apiGroups"] == ["kubeovn.io"])
         self.assertEqual(set(fence["resources"]), {"vpcs", "subnets", "ips"})
+        rule = objects[("ValidatingAdmissionPolicy", "lw-dev-worker-boundary")]["spec"]["validations"][0]["expression"]
+        # Kube-OVN keeps stopped VMs' addresses; only those of dev subnets/project namespaces may be deleted.
+        self.assertIn("request.resource.resource == 'ips' && request.operation == 'DELETE'", rule)
+        self.assertIn("oldObject.spec.podType == 'VirtualMachine'", rule)
+        self.assertIn("oldObject.spec.subnet.startsWith('lw-dev-net-')", rule)
+        self.assertIn("oldObject.spec.namespace.matches('^lw-dev-p-[0-9a-f]{32}$')", rule)
 
     def test_vm_console_tunnel_and_clone_grants(self):
         rules = render("dev", True)[("ClusterRole", "lw-resource-project")]["rules"]
