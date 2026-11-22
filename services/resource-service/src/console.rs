@@ -484,10 +484,11 @@ pub fn close_code(status: StatusCode) -> u16 {
     }
 }
 /// Periodic reauthorization of an open stream. The caller credentials forwarded at
-/// open re-prove membership while valid; once that access token expires, the Gateway's
-/// 60 s `/authorize` calls (made with the caller's fresh token) carry the permission
-/// check and this side still closes 4404 when the endpoint or VM is gone.
-async fn recheck(s: &ApiState, watch: &Watch) -> Result<(), u16> {
+/// open re-prove membership while valid; once that access token expires (checked
+/// once, then no longer presented), the Gateway's 60 s `/authorize` calls (made with
+/// the caller's fresh token) carry the permission check and this side still closes
+/// 4404 when the endpoint or VM is gone.
+async fn recheck(s: &ApiState, watch: &Watch, forwarded_valid: &mut bool) -> Result<(), u16> {
     let result = async {
         let present: bool = match watch.endpoint {
             Endpoint::Console(id) => {
@@ -504,9 +505,14 @@ async fn recheck(s: &ApiState, watch: &Watch) -> Result<(), u16> {
         if !present {
             return Err(Error::not_found());
         }
+        if !*forwarded_valid {
+            let resource = s.store.resource(watch.resource_id).await?;
+            return vm_endpoint(resource.kind, resource.status);
+        }
         match s.identity.authenticate(&watch.headers).await {
             Ok(actor) => operated(s, &actor, watch.resource_id).await.map(drop),
             Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+                *forwarded_valid = false;
                 let resource = s.store.resource(watch.resource_id).await?;
                 vm_endpoint(resource.kind, resource.status)
             }
@@ -527,12 +533,13 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: 
     let (mut client_sink, mut client_source) = socket.split();
     let (mut vm_sink, mut vm_source) = upstream.split();
     let mut checks = tokio::time::interval(REAUTHORIZE_EVERY);
+    let mut forwarded_valid = true;
     // The first tick is immediate; the stream was authorized when it opened.
     checks.tick().await;
     let code = loop {
         tokio::select! {
             _ = checks.tick() => {
-                if let Err(code) = recheck(&s, &watch).await {
+                if let Err(code) = recheck(&s, &watch, &mut forwarded_valid).await {
                     break code;
                 }
             }
