@@ -1,5 +1,6 @@
 import type { CreateResource, EffectiveProjectRole, Resource, TaskResourceSpec } from '@labweaver/client-sdk'
 import { envRow, validateEnvRows, type EnvRow } from '@/utils/sandboxEnv'
+import { taskPhaseLabel } from '@/utils/queues'
 import { validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
 
 export type TaskClass = 'batch' | 'build'
@@ -155,10 +156,35 @@ export function taskClassLabel(resource: Resource): string {
   return taskSpecOf(resource)?.class === 'build' ? '镜像构建' : '批任务'
 }
 
-/** Submitting and cancelling need owner or editor; viewers only read. */
+/** Submitting, cancelling and deleting need owner or editor; viewers only read. */
 export function canOperateTask(role: EffectiveProjectRole | null | undefined): boolean {
   return role === 'owner' || role === 'editor' || role === 'platform_admin'
 }
+
+const FINISHED_PHASES: Record<string, true> = { succeeded: true, failed: true, cancelled: true }
+
+/**
+ * A task that has finished (succeeded, failed or cancelled), or whose creation
+ * failed, can be deleted; one being deleted or already deleted offers no action.
+ */
+export function taskDeletable(task: Pick<Resource, 'status' | 'observation'>): boolean {
+  if (task.status === 'deleting' || task.status === 'deleted') return false
+  return task.status === 'failed' || FINISHED_PHASES[task.observation?.phase ?? ''] === true
+}
+
+/** The task phase, or the deletion state once the task is being or has been deleted. */
+export function taskStateLabel(task: Pick<Resource, 'status' | 'observation'>): string {
+  if (task.status === 'deleting') return '删除中'
+  if (task.status === 'deleted') return '已删除'
+  return taskPhaseLabel(task.observation?.phase)
+}
+
+/**
+ * What deleting a task removes. Resource deletes the Job, its Pods (and so the
+ * logs) and unpublished outputs; published artifacts keep their own lifecycle
+ * (and still count as project references), and a build's registered image stays.
+ */
+export const TASK_DELETE_DESCRIPTION = '任务及其日志将被删除，不能恢复。已发布的产物不随任务删除：保留期内仍可下载，也会阻止删除项目，需要时请在任务详情的产物列表中单独删除；镜像构建登记的项目镜像也会保留。'
 
 /** The form field a Resource task rejection is about, from its code and fixed detail texts. */
 export function taskProblemField(code: string, detail: string): TaskField | null {

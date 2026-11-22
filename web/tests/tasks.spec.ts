@@ -7,13 +7,14 @@ import TaskListView from '@/views/resources/TaskListView.vue'
 import TaskDetailView from '@/views/resources/TaskDetailView.vue'
 import { ARTIFACT_DELETE_DESCRIPTION } from '@/utils/artifacts'
 import { taskOutcomeLabel, taskQueueReasonLabel } from '@/utils/queues'
-import { emptyTaskForm, inputRow, relativeWorkspacePath, validateTaskForm, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, relativeWorkspacePath, taskDeletable, taskStateLabel, validateTaskForm, type TaskForm } from '@/utils/tasks'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
   createResource: vi.fn(),
   getResource: vi.fn(),
   stopResource: vi.fn(),
+  deleteResource: vi.fn(),
   getResourceOperation: vi.fn(),
   getResourceLogs: vi.fn(),
   listResourceArtifacts: vi.fn(),
@@ -122,6 +123,22 @@ describe('task helpers', () => {
     expect('spec' in result && 'imageId' in result.spec).toBe(false)
     expect(validateTaskForm({ ...build, inputs: [] })).toMatchObject({ errors: { inputsTotal: expect.stringContaining('Containerfile') } })
   })
+
+  it('offers delete only for finished tasks and labels deletion states', () => {
+    expect(taskDeletable({ status: 'stopped', observation: { phase: 'succeeded' } })).toBe(true)
+    expect(taskDeletable({ status: 'stopped', observation: { phase: 'failed' } })).toBe(true)
+    expect(taskDeletable({ status: 'stopped', observation: { phase: 'cancelled' } })).toBe(true)
+    expect(taskDeletable({ status: 'failed', observation: null })).toBe(true)
+    expect(taskDeletable({ status: 'creating', observation: { phase: 'queued' } })).toBe(false)
+    expect(taskDeletable({ status: 'ready', observation: { phase: 'running' } })).toBe(false)
+    expect(taskDeletable({ status: 'deleting', observation: { phase: 'succeeded' } })).toBe(false)
+    expect(taskDeletable({ status: 'deleted', observation: { phase: 'succeeded' } })).toBe(false)
+    expect(taskStateLabel({ status: 'deleted', observation: { phase: 'succeeded' } })).toBe('已删除')
+    expect(taskStateLabel({ status: 'deleting', observation: { phase: 'succeeded' } })).toBe('删除中')
+    expect(taskStateLabel({ status: 'stopped', observation: { phase: 'succeeded' } })).toBe('已完成')
+    // Published artifacts survive the task delete (Resource keeps them until they expire or are deleted).
+    expect(TASK_DELETE_DESCRIPTION).toContain('已发布的产物不随任务删除')
+  })
 })
 
 describe('TaskListView', () => {
@@ -196,6 +213,39 @@ describe('TaskListView', () => {
     expect(wrapper.find('[data-testid="task-submit"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('deletes a finished task from its row after confirmation and follows the operation', async () => {
+    const queued = { ...task, resourceId: '0198f3a4-0000-7000-8000-0000000000f0' }
+    const finished = { ...task, status: 'stopped' as const, observation: { phase: 'succeeded' } }
+    const deleted = { ...finished, resourceId: '0198f3a4-0000-7000-8000-0000000000f2', status: 'deleted' as const }
+    mockOptions()
+    sdk.listResources.mockResolvedValue({ data: { items: [queued, finished, deleted], nextCursor: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'succeeded', result: { resourceId: TASK_ID, deleted: true } }, error: undefined })
+    const wrapper = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="task-delete-${queued.resourceId}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="task-delete-${deleted.resourceId}"]`).exists()).toBe(false)
+    expect(wrapper.text()).toContain('已删除')
+
+    await wrapper.get(`[data-testid="task-delete-${TASK_ID}"]`).trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('.confirm-dialog__description')?.textContent).toBe(TASK_DELETE_DESCRIPTION)
+    expect(sdk.deleteResource).not.toHaveBeenCalled()
+    const listCalls = sdk.listResources.mock.calls.length
+    ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除任务').at(-1)?.click()
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: TASK_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    expect(sdk.listResources.mock.calls.length).toBeGreaterThan(listCalls)
+    wrapper.unmount()
+
+    projectState.role = 'viewer'
+    const readOnly = mount(TaskListView, { attachTo: document.body })
+    await flushPromises()
+    expect(readOnly.find(`[data-testid="task-delete-${TASK_ID}"]`).exists()).toBe(false)
+    readOnly.unmount()
+  })
 })
 
 describe('TaskDetailView', () => {
@@ -246,6 +296,54 @@ describe('TaskDetailView', () => {
     expect(wrapper.get('[data-testid="task-raw"]').text()).toContain('CompletionsReached')
     expect(wrapper.text()).toContain('Task Pod not found')
     wrapper.unmount()
+  })
+
+  it('deletes a finished task after confirmation, keeps its artifacts listed and offers nothing once deleted', async () => {
+    routeState.params = { resourceId: TASK_ID }
+    const finished = { ...task, status: 'stopped' as const, observation: { phase: 'failed', reason: 'BackoffLimitExceeded' } }
+    sdk.getResource.mockResolvedValueOnce({ data: finished, error: undefined })
+    sdk.getResource.mockResolvedValue({ data: { ...finished, status: 'deleted' }, error: undefined })
+    sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'succeeded', result: { resourceId: TASK_ID, deleted: true } }, error: undefined })
+    const wrapper = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="task-delete"]').trigger('click')
+    await flushPromises()
+    expect(sdk.deleteResource).not.toHaveBeenCalled()
+    const dialog = [...document.body.querySelectorAll('.confirm-dialog__description')].map((node) => node.textContent)
+    expect(dialog).toContain(TASK_DELETE_DESCRIPTION)
+    ;[...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '删除任务').at(-1)?.click()
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: TASK_ID }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.getResourceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    expect(wrapper.get('[data-testid="task-phase"]').text()).toContain('已删除')
+    expect(wrapper.find('[data-testid="task-delete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="task-cancel"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('产物')
+    wrapper.unmount()
+  })
+
+  it('offers no task delete while a task runs or to viewers', async () => {
+    routeState.params = { resourceId: TASK_ID }
+    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'ready', observation: { phase: 'running' } }, error: undefined })
+    sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
+    sdk.listResourceArtifacts.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+    const running = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(running.find('[data-testid="task-cancel"]').exists()).toBe(true)
+    expect(running.find('[data-testid="task-delete"]').exists()).toBe(false)
+    running.unmount()
+
+    projectState.role = 'viewer'
+    sdk.getResource.mockResolvedValue({ data: { ...task, status: 'stopped', observation: { phase: 'succeeded' } }, error: undefined })
+    const readOnly = mount(TaskDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(readOnly.find('[data-testid="task-delete"]').exists()).toBe(false)
+    readOnly.unmount()
   })
 
   it('deletes a task artifact after confirmation and hides delete from viewers', async () => {

@@ -137,6 +137,8 @@
         <h2 id="task-list-title">任务列表</h2>
         <button type="button" class="text-button small" @click="load()">刷新</button>
       </div>
+      <OperationTracker v-if="deleting" :status-url="deleting" label="删除任务" @done="onDeleted" />
+      <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
       <AsyncStateView :state="tasks" empty-text="当前项目还没有任务。" @retry="load()">
         <template #success="{ data }">
           <DataTable :columns="columns" :rows="data" aria-label="任务列表" interactive @row-click="open">
@@ -145,10 +147,13 @@
             </template>
             <template #class="{ row }">{{ taskClassLabel(row) }}</template>
             <template #phase="{ row }">
-              <GcpStatusPill :state="row.status" :label="taskPhaseLabel(row.observation?.phase)" size="sm" />
+              <GcpStatusPill :state="row.status" :label="taskStateLabel(row)" size="sm" />
             </template>
             <template #reason="{ row }">{{ row.observation?.phase === 'queued' ? taskQueueReasonLabel(row.observation.reason, row.observation.message) : '—' }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
+            <template #actions="{ row }">
+              <button v-if="canWrite && taskDeletable(row)" type="button" class="text-button small error" :disabled="Boolean(deleting)" :data-testid="`task-delete-${row.resourceId}`" @click.stop="pendingDelete = row">删除任务</button>
+            </template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
             <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
@@ -157,15 +162,27 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="listDiagnostic" :diagnostic="listDiagnostic" />
     </section>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      :title="`删除任务 ${pendingDelete ? shortId(pendingDelete.resourceId) : ''}？`"
+      :description="TASK_DELETE_DESCRIPTION"
+      confirm-text="删除任务"
+      cancel-text="返回"
+      severity="error"
+      @confirm="runDelete"
+      @cancel="pendingDelete = null"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { createResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
+import { createResource, deleteResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
 import type { EgressPolicySummary, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
@@ -178,10 +195,10 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
+import { taskQueueReasonLabel } from '@/utils/queues'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskProblemField, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
 
 const router = useRouter()
 const projects = useProjects()
@@ -201,6 +218,9 @@ const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
+const deleting = ref<string | null>(null)
+const pendingDelete = shallowRef<Resource | null>(null)
+const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
 
 const columns: DataTableColumn[] = [
@@ -209,6 +229,7 @@ const columns: DataTableColumn[] = [
   { key: 'phase', title: '阶段' },
   { key: 'reason', title: '排队原因' },
   { key: 'createdAt', title: '提交时间' },
+  { key: 'actions', title: '操作' },
 ]
 
 /** Queued or running tasks keep the list fresh. */
@@ -313,6 +334,26 @@ function onCreated(snapshot: StatusSnapshot) {
   void load()
 }
 
+async function runDelete() {
+  const task = pendingDelete.value
+  pendingDelete.value = null
+  if (!task) return
+  actionDiagnostic.value = null
+  const result = await deleteResource({ path: { id: task.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
+  if (result.error) {
+    actionDiagnostic.value = adminFailure(result.error, 'TASK_DELETE_FAILED', '删除任务失败。').diagnostic
+    return
+  }
+  deleting.value = result.data.statusUrl
+  void load(true)
+}
+
+function onDeleted(snapshot: StatusSnapshot) {
+  deleting.value = null
+  if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。', false)
+  void load(true)
+}
+
 function detailLink(task: Pick<Resource, 'resourceId' | 'projectId'>) {
   return { path: `/resources/tasks/${task.resourceId}`, query: { projectId: task.projectId } }
 }
@@ -323,6 +364,8 @@ function open(task: Resource) {
 
 watch(projectId, () => {
   creating.value = null
+  deleting.value = null
+  actionDiagnostic.value = null
   void load()
   if (canWrite.value) void loadOptions()
 }, { immediate: true })
