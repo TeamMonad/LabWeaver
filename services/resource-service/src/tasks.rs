@@ -1,7 +1,8 @@
 //! Task kind (M5.1). The API resolves the catalog image (or the deployment
 //! `BuildKit` image), frozen input artifacts, placement and egress into a
 //! trusted `TaskPlan`; the worker applies policy → CA → transfer Secret →
-//! suspended Kueue Job. Kueue alone admits. Tasks always run in gVisor
+//! suspended Kueue Job. Kueue alone admits; a Job whose Kueue requests exceed
+//! every usable `ClusterQueue` quota is refused at create. Tasks always run in gVisor
 //! (`labweaver-task`); GPU tasks are refused because nvproxy fails on the P40.
 use crate::{
     Error,
@@ -315,11 +316,12 @@ pub async fn authorize_create(
             node_selector,
         },
     };
-    if build {
-        task::render_build(&plan, &image)?;
+    let job = if build {
+        task::render_build(&plan, &image)?
     } else {
-        plan.validate()?;
-    }
+        plan.render()?
+    };
+    crate::queues::check_admissible(&s.worker, spec.node_group.as_deref(), &job).await?;
     let record = TaskRecord {
         plan,
         egress_policy: spec.egress_policy.clone(),

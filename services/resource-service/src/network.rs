@@ -44,6 +44,14 @@ pub struct ProjectLimits {
     pub privileged_containers: bool,
 }
 
+/// Project `LimitRange` requests for containers that declare none. Kueue and the
+/// Pod admission both apply them, so task admission arithmetic must too.
+pub const CONTAINER_DEFAULT_REQUEST: [(&str, &str); 3] = [
+    ("cpu", "1"),
+    ("memory", "2Gi"),
+    ("ephemeral-storage", "1Gi"),
+];
+
 #[must_use]
 pub fn namespace_name(stage: Stage, project_id: Uuid) -> String {
     format!("lw-{}-p-{}", stage.as_str(), project_id.simple())
@@ -179,7 +187,7 @@ pub fn project_objects(
             "LimitRange",
             json!({"metadata":{"name":"project","namespace":name,"labels":labels},
             "spec":{"limits":[{"type":"Container","default":{"cpu":"1","memory":"2Gi","ephemeral-storage":"10Gi"},
-            "defaultRequest":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"}}]}}),
+            "defaultRequest":CONTAINER_DEFAULT_REQUEST.into_iter().collect::<BTreeMap<_, _>>()}]}}),
         )?,
         dynamic(
             "networking.k8s.io/v1",
