@@ -5,6 +5,16 @@ export type ClientOptions = {
 };
 
 /**
+ * AcceptPolicies
+ *
+ * Versions being accepted; each must equal the current published version.
+ */
+export type AcceptPolicies = {
+    privacy?: number | null;
+    terms?: number | null;
+};
+
+/**
  * AcceptedOperation
  */
 export type AcceptedOperation = {
@@ -15,10 +25,90 @@ export type AcceptedOperation = {
 
 export type AcceptedStatus = 'accepted';
 
+export type AccessMember = {
+    issuer: string;
+    role: ProjectRole;
+    subjectId: string;
+};
+
+/**
+ * AccessSnapshot
+ *
+ * Changes after `since` up to `revision`, as complete per-object states.
+ * With `full: true` the consumer replaces its whole cache.
+ */
+export type AccessSnapshot = {
+    full: boolean;
+    organizations: Array<OrganizationAccessState>;
+    projects: Array<ProjectAccessState>;
+    revision: number;
+    subjects: Array<SubjectAccessState>;
+};
+
+export type AccessSshKey = {
+    fingerprint: string;
+    id: string;
+    publicKey: string;
+};
+
+export type AccessSubjectRef = {
+    issuer: string;
+    subjectId: string;
+};
+
+export type Account = {
+    createdAt: UtcTimestamp;
+    createdBy: string;
+    disabledAt?: UtcTimestamp | null;
+    displayName: string;
+    email?: string | null;
+    id: string;
+    issuer: string;
+    lastLoginAt?: UtcTimestamp | null;
+    retainUntil?: UtcTimestamp | null;
+    revision: Revision;
+    status: AccountStatus;
+    /**
+     * Realm user ID; absent while provisioning.
+     */
+    subject?: string | null;
+    teacher: boolean;
+    username: string;
+};
+
+/**
+ * Page
+ */
+export type AccountPage = {
+    items: Array<Account>;
+    nextCursor?: string | null;
+};
+
+export type AccountRole = 'student' | 'teacher';
+
+export type AccountStatus = 'active' | 'disabled' | 'provisioning';
+
 /**
  * Strongly typed UUIDv7 identifier for `ActorId`.
  */
 export type ActorId = string;
+
+/**
+ * AddOrganizationSubject
+ */
+export type AddOrganizationSubject = {
+    issuer: string;
+    subjectId: string;
+};
+
+/**
+ * AddSshKey
+ *
+ * OpenSSH public key line: ed25519, ecdsa P-256/P-384 or RSA with at least 3072 bits.
+ */
+export type AddSshKey = {
+    publicKey: string;
+};
 
 export type AdminNode = {
     /**
@@ -48,6 +138,38 @@ export type AdminNodeList = {
      * True when this stage holds node/GPU administration (PATCH allowed).
      */
     nodeAdmin: boolean;
+};
+
+export type Announcement = {
+    body: string;
+    createdAt: UtcTimestamp;
+    createdBy: string;
+    /**
+     * Maintenance that stops or restarts user environments.
+     */
+    disruptive: boolean;
+    emergencyReason?: string | null;
+    endsAt: UtcTimestamp;
+    id: string;
+    startsAt: UtcTimestamp;
+    title: string;
+    /**
+     * Set when an administrator withdrew the announcement.
+     */
+    withdrawnAt?: UtcTimestamp | null;
+};
+
+/**
+ * Array_of_Announcement
+ */
+export type AnnouncementList = Array<Announcement>;
+
+/**
+ * Page
+ */
+export type AnnouncementPage = {
+    items: Array<Announcement>;
+    nextCursor?: string | null;
 };
 
 export type Appeal = {
@@ -97,7 +219,55 @@ export type Assignment = {
     workspaceId?: string | null;
 };
 
+export type AssignmentAttribute = 'department';
+
 export type AssignmentMode = 'individual' | 'group';
+
+/**
+ * First-login rule: a user whose realm attribute equals `value` joins the organization.
+ */
+export type AssignmentRule = {
+    attribute: AssignmentAttribute;
+    createdAt: UtcTimestamp;
+    id: string;
+    organizationId: string;
+    value: string;
+};
+
+/**
+ * Array_of_AssignmentRule
+ */
+export type AssignmentRuleList = Array<AssignmentRule>;
+
+export type AuditActorKind = 'user' | 'org_admin' | 'platform_admin' | 'service';
+
+/**
+ * Login events, connection events and projected user operations (`kind`
+ * `operation`, detail carries the source service, action and status).
+ */
+export type AuditEvent = {
+    actorIssuer: string;
+    actorKind: AuditActorKind;
+    actorSubject: string;
+    at: UtcTimestamp;
+    clientId?: string | null;
+    clientIp?: string | null;
+    detail: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    id: string;
+    kind: string;
+    object?: string | null;
+    projectId?: string | null;
+};
+
+/**
+ * AuditPage
+ */
+export type AuditPage = {
+    items: Array<AuditEvent>;
+    nextCursor?: string | null;
+};
 
 /**
  * AuthSession
@@ -192,6 +362,39 @@ export type ClusterPage = {
 };
 
 export type ClusterStatus = 'ready' | 'unknown';
+
+/**
+ * ConnectionAuditEvent
+ *
+ * Internal gateway connection event; `eventId` (UUIDv7) is the idempotency key.
+ */
+export type ConnectionAuditEvent = {
+    actorClientId: string;
+    actorIssuer: string;
+    actorSubject: string;
+    at: UtcTimestamp;
+    clientIp?: string | null;
+    detail: Array<unknown> | boolean | number | null | number | {
+        [key: string]: unknown;
+    } | string;
+    eventId: string;
+    kind: ConnectionEventKind;
+    object: string;
+    projectId?: string | null;
+    resourceId?: string | null;
+};
+
+export type ConnectionEventKind = 'terminal_connect' | 'console_connect' | 'tunnel_connect' | 'file_read' | 'file_write' | 'staff_access';
+
+/**
+ * `accepted` is true when every published kind's current version was accepted
+ * (true when nothing is published). `terms`/`privacy` are current versions.
+ */
+export type ConsentState = {
+    accepted: boolean;
+    privacy?: number | null;
+    terms?: number | null;
+};
 
 /**
  * Console
@@ -307,6 +510,42 @@ export type CourseMember = {
 export type CourseRole = 'teacher' | 'assistant' | 'student';
 
 /**
+ * CreateAccount
+ */
+export type CreateAccount = {
+    displayName: string;
+    email?: string | null;
+    role: AccountRole;
+    /**
+     * Student or staff number; becomes the realm username.
+     */
+    username: string;
+};
+
+/**
+ * CreateAnnouncement
+ *
+ * A disruptive announcement must start at least 24 hours after publication
+ * unless `emergencyReason` is given.
+ */
+export type CreateAnnouncement = {
+    body: string;
+    disruptive?: boolean;
+    emergencyReason?: string | null;
+    endsAt: UtcTimestamp;
+    startsAt: UtcTimestamp;
+    title: string;
+};
+
+/**
+ * CreateAssignmentRule
+ */
+export type CreateAssignmentRule = {
+    attribute: AssignmentAttribute;
+    value: string;
+};
+
+/**
  * CreateConsole
  */
 export type CreateConsole = {
@@ -350,6 +589,16 @@ export type CreateExecution = {
 };
 
 /**
+ * CreateFeedback
+ */
+export type CreateFeedback = {
+    body: string;
+    category: FeedbackCategory;
+    page?: string | null;
+    resourceRef?: string | null;
+};
+
+/**
  * CreateImage
  */
 export type CreateImage = {
@@ -360,11 +609,52 @@ export type CreateImage = {
 };
 
 /**
+ * CreateNotification
+ *
+ * Internal: idempotent by `dedupeKey` (a repeated key returns the first notification).
+ */
+export type CreateNotification = {
+    body: string;
+    dedupeKey: string;
+    /**
+     * Also send by email when SMTP is configured and the account has an address.
+     */
+    email?: boolean;
+    issuer: string;
+    /**
+     * Lowercase `[a-z][a-z0-9_.]*`, for example `resource.retention`.
+     */
+    kind: string;
+    /**
+     * Portal-relative link starting with `/`.
+     */
+    link?: string | null;
+    subject: string;
+    title: string;
+};
+
+/**
+ * CreateOrganization
+ */
+export type CreateOrganization = {
+    kind: OrganizationKind;
+    name: string;
+    /**
+     * Parent college; organizations are at most two levels deep.
+     */
+    parentId?: string | null;
+};
+
+/**
  * CreatePlatformProject
  */
 export type CreatePlatformProject = {
     description?: string | null;
     name: string;
+    /**
+     * One of the caller's organizations, or absent for a platform project.
+     */
+    organizationId?: string | null;
 };
 
 /**
@@ -429,6 +719,56 @@ export type CsrfTokenResponseSchema = {
     expiresAt: UtcTimestamp;
 };
 
+/**
+ * CsvBatchResult
+ *
+ * Synchronous per-row validation. Accepted rows continue in the background
+ * operation (if any); its final result lists per-row outcomes and, without
+ * SMTP, one-time temporary passwords delivered once to the initiating admin.
+ */
+export type CsvBatchResult = {
+    operationId?: OperationId | null;
+    rows: Array<CsvRowResult>;
+    statusUrl?: string | null;
+};
+
+/**
+ * CsvImport
+ *
+ * CSV text. Account import columns: `username,displayName,email,role`
+ * (role `student|teacher`). Batch disable: `username`. Organization member
+ * import: `username[,organization]`. At most 2000 data rows; an optional
+ * header row whose first cell is `username` is skipped.
+ */
+export type CsvImport = {
+    csv: string;
+};
+
+export type CsvRowResult = {
+    accountId?: string | null;
+    detail?: string | null;
+    diagnosticCode?: string | null;
+    /**
+     * 1-based data row number (the header row is not counted).
+     */
+    row: number;
+    status: CsvRowStatus;
+    username: string;
+};
+
+export type CsvRowStatus = 'accepted' | 'rejected';
+
+/**
+ * CurrentPolicies
+ *
+ * Current versions and whether the caller accepted every published one.
+ */
+export type CurrentPolicies = {
+    consent: ConsentState;
+    privacy?: PolicyDocument | null;
+    terms?: PolicyDocument | null;
+};
+
 export type DeletedObject = {
     deleted: boolean;
     id?: string;
@@ -459,8 +799,11 @@ export type DockerMode = 'none' | 'rootless' | 'privileged';
 
 /**
  * Caller-specific role; platform administration is not a stored membership.
+ * `org_admin` is derived from organization administration of the project's
+ * organization (or its parent): view, stop resources and open terminal/VNC/files,
+ * but never change members or delete.
  */
-export type EffectiveProjectRole = 'owner' | 'editor' | 'viewer' | 'platform_admin';
+export type EffectiveProjectRole = 'owner' | 'editor' | 'viewer' | 'org_admin' | 'platform_admin';
 
 export type EgressMode = 'public' | 'allowlist' | 'none';
 
@@ -982,6 +1325,33 @@ export type ExperimentSubmissionPage = {
     nextCursor?: string | null;
 };
 
+export type Feedback = {
+    body: string;
+    category: FeedbackCategory;
+    createdAt: UtcTimestamp;
+    id: string;
+    page?: string | null;
+    reporterIssuer: string;
+    reporterSubject: string;
+    resolution?: string | null;
+    resolvedAt?: UtcTimestamp | null;
+    resolvedBy?: string | null;
+    resourceRef?: string | null;
+    status: FeedbackStatus;
+};
+
+export type FeedbackCategory = 'feedback' | 'report' | 'personal_info';
+
+/**
+ * Page
+ */
+export type FeedbackPage = {
+    items: Array<Feedback>;
+    nextCursor?: string | null;
+};
+
+export type FeedbackStatus = 'open' | 'resolved';
+
 export type FileEntry = {
     modifiedAt: UtcTimestamp;
     name: string;
@@ -1152,6 +1522,17 @@ export type LinkSpec = {
     ];
 };
 
+export type LogoContentType = 'image/png' | 'image/svg+xml';
+
+/**
+ * At most 256 KiB decoded. SVG is re-serialized without scripts, event
+ * handlers, foreign objects or external references.
+ */
+export type LogoUpload = {
+    contentType: LogoContentType;
+    dataBase64: string;
+};
+
 /**
  * LogoutBrowserSessionResponse
  */
@@ -1185,6 +1566,50 @@ export type LxcImageSource = {
      * Absent selects the latest version at creation time.
      */
     version?: string | null;
+};
+
+/**
+ * MarkNotificationsRead
+ *
+ * Marks the listed notifications (or all with `all: true`) of the caller as read.
+ */
+export type MarkNotificationsRead = {
+    all?: boolean;
+    ids?: Array<string>;
+};
+
+/**
+ * MarkedRead
+ */
+export type MarkedRead = {
+    updated: number;
+};
+
+/**
+ * Me
+ */
+export type Me = {
+    accountStatus?: AccountStatus | null;
+    consent: ConsentState;
+    displayName?: string | null;
+    email?: string | null;
+    issuer: string;
+    organizations: Array<MeOrganization>;
+    /**
+     * Signed realm roles relevant to the portal (`platform_admin`, `teacher`).
+     */
+    roles: Array<string>;
+    subject: string;
+    username?: string | null;
+};
+
+export type MeOrganization = {
+    admin: boolean;
+    id: string;
+    kind: OrganizationKind;
+    member: boolean;
+    name: string;
+    parentId?: string | null;
 };
 
 /**
@@ -1238,12 +1663,89 @@ export type NodeGroupList = {
     items: Array<NodeGroup>;
 };
 
+export type Notification = {
+    body: string;
+    createdAt: UtcTimestamp;
+    id: string;
+    kind: string;
+    link?: string | null;
+    readAt?: UtcTimestamp | null;
+    title: string;
+};
+
+/**
+ * NotificationPage
+ */
+export type NotificationPage = {
+    items: Array<Notification>;
+    nextCursor?: string | null;
+    unreadCount: number;
+};
+
+/**
+ * NotificationReceipt
+ */
+export type NotificationReceipt = {
+    created: boolean;
+    id: string;
+};
+
 /**
  * Strongly typed UUIDv7 identifier for `OperationId`.
  */
 export type OperationId = string;
 
 export type OperationStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export type Organization = {
+    createdAt: UtcTimestamp;
+    id: string;
+    kind: OrganizationKind;
+    name: string;
+    parentId?: string | null;
+    revision: Revision;
+    updatedAt: UtcTimestamp;
+};
+
+/**
+ * Complete current state of one changed organization.
+ */
+export type OrganizationAccessState = {
+    admins: Array<AccessSubjectRef>;
+    deleted: boolean;
+    organizationId: string;
+    parentId?: string | null;
+};
+
+export type OrganizationKind = 'college' | 'group';
+
+/**
+ * Page
+ */
+export type OrganizationPage = {
+    items: Array<Organization>;
+    nextCursor?: string | null;
+};
+
+export type OrganizationSubject = {
+    createdAt: UtcTimestamp;
+    displayName?: string | null;
+    issuer: string;
+    organizationId: string;
+    subjectId: string;
+    /**
+     * Account username when the subject has an account.
+     */
+    username?: string | null;
+};
+
+/**
+ * Page
+ */
+export type OrganizationSubjectPage = {
+    items: Array<OrganizationSubject>;
+    nextCursor?: string | null;
+};
 
 export type OutputPreview = {
     nextOffset: number;
@@ -1288,12 +1790,25 @@ export type PlatformOperation = {
 };
 
 export type PlatformProject = {
+    access: ProjectAccess;
     billingProjectId: ProjectId;
     createdAt: UtcTimestamp;
     description?: string | null;
+    /**
+     * Stable lowercase DNS label generated from the name at creation.
+     */
+    dnsLabel: string;
     effectiveRole: EffectiveProjectRole;
+    /**
+     * Course student projects are hidden from ordinary project pickers.
+     */
+    hidden: boolean;
     id: ProjectId;
     name: string;
+    /**
+     * `None` means the project belongs directly to the platform.
+     */
+    organizationId?: string | null;
     revision: Revision;
     updatedAt: UtcTimestamp;
 };
@@ -1307,6 +1822,21 @@ export type PlatformProjectPage = {
 };
 
 export type PlatformRole = 'platform_admin';
+
+export type PolicyDocument = {
+    body: string;
+    kind: PolicyKind;
+    publishedAt: UtcTimestamp;
+    publishedBy: string;
+    version: number;
+};
+
+/**
+ * Array_of_PolicyDocument
+ */
+export type PolicyDocumentList = Array<PolicyDocument>;
+
+export type PolicyKind = 'terms' | 'privacy';
 
 /**
  * ProblemDetails
@@ -1355,6 +1885,24 @@ export type ProblemDetails = {
      * Bounded field violations.
      */
     violations?: Array<Violation>;
+};
+
+/**
+ * The caller's effective access to one project.
+ */
+export type ProjectAccess = {
+    role: EffectiveProjectRole;
+    viaOrganizationAdmin: boolean;
+};
+
+/**
+ * Complete current state of one changed project; `deleted` projects have no members.
+ */
+export type ProjectAccessState = {
+    deleted: boolean;
+    members: Array<AccessMember>;
+    organizationId?: string | null;
+    projectId: ProjectId;
 };
 
 /**
@@ -1409,6 +1957,14 @@ export type ProjectRole = 'owner' | 'editor' | 'viewer';
 export type PublishArtifacts = {
     paths: Array<string>;
     retentionSeconds?: number | null;
+};
+
+/**
+ * PublishPolicy
+ */
+export type PublishPolicy = {
+    body: string;
+    kind: PolicyKind;
 };
 
 export type PublishRelease = {
@@ -1534,6 +2090,13 @@ export type Release = {
  */
 export type RenewSandbox = {
     idleTimeoutSeconds?: number | null;
+};
+
+/**
+ * ResolveFeedback
+ */
+export type ResolveFeedback = {
+    resolution: string;
 };
 
 export type Resource = {
@@ -1845,8 +2408,61 @@ export type SetProjectMember = {
 
 export type ShellSource = 'image' | 'toolbox';
 
+/**
+ * Site
+ */
+export type Site = {
+    footerContact: string;
+    /**
+     * `/api/v1/site/logo?v=<revision>` when a logo is configured.
+     */
+    logoUrl?: string | null;
+    name: string;
+};
+
+/**
+ * SiteSettings
+ */
+export type SiteSettings = {
+    footerContact: string;
+    logoUrl?: string | null;
+    siteName: string;
+    /**
+     * `staffType` values that grant the realm role `teacher` on first login.
+     */
+    teacherClaimValues: Array<string>;
+};
+
+export type SshKey = {
+    algorithm: string;
+    comment: string;
+    createdAt: UtcTimestamp;
+    /**
+     * `SHA256:<base64>` fingerprint.
+     */
+    fingerprint: string;
+    id: string;
+    publicKey: string;
+};
+
+/**
+ * Array_of_SshKey
+ */
+export type SshKeyList = Array<SshKey>;
+
 export type Subject = {
     issuer: string;
+    subjectId: string;
+};
+
+/**
+ * Complete current state of one changed subject; `accountStatus` is absent
+ * when the subject has no account row.
+ */
+export type SubjectAccessState = {
+    accountStatus?: AccountStatus | null;
+    issuer: string;
+    sshKeys: Array<AccessSshKey>;
     subjectId: string;
 };
 
@@ -1995,6 +2611,13 @@ export type UpdateNode = {
 };
 
 /**
+ * UpdateOrganization
+ */
+export type UpdateOrganization = {
+    name: string;
+};
+
+/**
  * UpdatePlatformProject
  */
 export type UpdatePlatformProject = {
@@ -2009,6 +2632,20 @@ export type UpdateResource = {
     spec: Array<unknown> | boolean | number | null | number | {
         [key: string]: unknown;
     } | string;
+};
+
+/**
+ * UpdateSiteSettings
+ */
+export type UpdateSiteSettings = {
+    footerContact: string;
+    /**
+     * New logo; omitted keeps the current logo.
+     */
+    logo?: LogoUpload | null;
+    removeLogo?: boolean;
+    siteName: string;
+    teacherClaimValues: Array<string>;
 };
 
 export type UploadFormat = 'docker_archive' | 'oci_archive' | 'qcow2' | 'raw';
@@ -2198,6 +2835,661 @@ export type CreateSandboxWritable = {
     };
 };
 
+export type ListAccountsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+        /**
+         * Only active accounts without a login for this many days
+         */
+        inactiveDays?: number;
+        /**
+         * Username, display name or email substring
+         */
+        q?: string;
+    };
+    url: '/api/v1/admin/accounts';
+};
+
+export type ListAccountsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAccountsError = ListAccountsErrors[keyof ListAccountsErrors];
+
+export type ListAccountsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AccountPage;
+};
+
+export type ListAccountsResponse = ListAccountsResponses[keyof ListAccountsResponses];
+
+export type CreateAccountData = {
+    body: CreateAccount;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/accounts';
+};
+
+export type CreateAccountErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateAccountError = CreateAccountErrors[keyof CreateAccountErrors];
+
+export type CreateAccountResponses = {
+    /**
+     * Authoritative result
+     */
+    202: AcceptedOperation;
+};
+
+export type CreateAccountResponse = CreateAccountResponses[keyof CreateAccountResponses];
+
+export type DisableAccountsData = {
+    body: CsvImport;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/accounts/disable';
+};
+
+export type DisableAccountsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DisableAccountsError = DisableAccountsErrors[keyof DisableAccountsErrors];
+
+export type DisableAccountsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: CsvBatchResult;
+};
+
+export type DisableAccountsResponse = DisableAccountsResponses[keyof DisableAccountsResponses];
+
+export type ImportAccountsData = {
+    body: CsvImport;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/accounts/import';
+};
+
+export type ImportAccountsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ImportAccountsError = ImportAccountsErrors[keyof ImportAccountsErrors];
+
+export type ImportAccountsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: CsvBatchResult;
+};
+
+export type ImportAccountsResponse = ImportAccountsResponses[keyof ImportAccountsResponses];
+
+export type GetAccountData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/accounts/{id}';
+};
+
+export type GetAccountErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetAccountError = GetAccountErrors[keyof GetAccountErrors];
+
+export type GetAccountResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Account;
+};
+
+export type GetAccountResponse = GetAccountResponses[keyof GetAccountResponses];
+
+export type DisableAccountData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/accounts/{id}/disable';
+};
+
+export type DisableAccountErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DisableAccountError = DisableAccountErrors[keyof DisableAccountErrors];
+
+export type DisableAccountResponses = {
+    /**
+     * Authoritative result
+     */
+    202: AcceptedOperation;
+};
+
+export type DisableAccountResponse = DisableAccountResponses[keyof DisableAccountResponses];
+
+export type EnableAccountData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/accounts/{id}/enable';
+};
+
+export type EnableAccountErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type EnableAccountError = EnableAccountErrors[keyof EnableAccountErrors];
+
+export type EnableAccountResponses = {
+    /**
+     * Authoritative result
+     */
+    202: AcceptedOperation;
+};
+
+export type EnableAccountResponse = EnableAccountResponses[keyof EnableAccountResponses];
+
+export type ResetAccountPasswordData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/accounts/{id}/reset-password';
+};
+
+export type ResetAccountPasswordErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ResetAccountPasswordError = ResetAccountPasswordErrors[keyof ResetAccountPasswordErrors];
+
+export type ResetAccountPasswordResponses = {
+    /**
+     * Authoritative result
+     */
+    202: AcceptedOperation;
+};
+
+export type ResetAccountPasswordResponse = ResetAccountPasswordResponses[keyof ResetAccountPasswordResponses];
+
+export type ListAnnouncementsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/admin/announcements';
+};
+
+export type ListAnnouncementsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAnnouncementsError = ListAnnouncementsErrors[keyof ListAnnouncementsErrors];
+
+export type ListAnnouncementsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AnnouncementPage;
+};
+
+export type ListAnnouncementsResponse = ListAnnouncementsResponses[keyof ListAnnouncementsResponses];
+
+export type CreateAnnouncementData = {
+    body: CreateAnnouncement;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/announcements';
+};
+
+export type CreateAnnouncementErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateAnnouncementError = CreateAnnouncementErrors[keyof CreateAnnouncementErrors];
+
+export type CreateAnnouncementResponses = {
+    /**
+     * Authoritative result
+     */
+    201: Announcement;
+};
+
+export type CreateAnnouncementResponse = CreateAnnouncementResponses[keyof CreateAnnouncementResponses];
+
+export type WithdrawAnnouncementData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/announcements/{id}';
+};
+
+export type WithdrawAnnouncementErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type WithdrawAnnouncementError = WithdrawAnnouncementErrors[keyof WithdrawAnnouncementErrors];
+
+export type WithdrawAnnouncementResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Announcement;
+};
+
+export type WithdrawAnnouncementResponse = WithdrawAnnouncementResponses[keyof WithdrawAnnouncementResponses];
+
+export type ListAuditEventsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+        /**
+         * Exact event kind
+         */
+        kind?: string;
+        /**
+         * Actor subject
+         */
+        subject?: string;
+        /**
+         * Inclusive lower bound
+         */
+        from?: string;
+        /**
+         * Exclusive upper bound
+         */
+        to?: string;
+    };
+    url: '/api/v1/admin/audit';
+};
+
+export type ListAuditEventsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAuditEventsError = ListAuditEventsErrors[keyof ListAuditEventsErrors];
+
+export type ListAuditEventsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AuditPage;
+};
+
+export type ListAuditEventsResponse = ListAuditEventsResponses[keyof ListAuditEventsResponses];
+
 export type ListConsumersData = {
     body?: never;
     path?: never;
@@ -2229,6 +3521,10 @@ export type ListConsumersErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -2277,6 +3573,10 @@ export type CreateConsumerErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -2330,6 +3630,10 @@ export type DisableConsumerErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -2374,6 +3678,10 @@ export type GetConsumerErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -2431,6 +3739,10 @@ export type UpdateConsumerErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -2478,6 +3790,10 @@ export type RotateConsumerErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -2792,6 +4108,116 @@ export type UpdateEgressPolicyResponses = {
 };
 
 export type UpdateEgressPolicyResponse = UpdateEgressPolicyResponses[keyof UpdateEgressPolicyResponses];
+
+export type ListFeedbackData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+        /**
+         * Feedback status
+         */
+        status?: 'open' | 'resolved';
+    };
+    url: '/api/v1/admin/feedback';
+};
+
+export type ListFeedbackErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListFeedbackError = ListFeedbackErrors[keyof ListFeedbackErrors];
+
+export type ListFeedbackResponses = {
+    /**
+     * Authoritative result
+     */
+    200: FeedbackPage;
+};
+
+export type ListFeedbackResponse = ListFeedbackResponses[keyof ListFeedbackResponses];
+
+export type ResolveFeedbackData = {
+    body: ResolveFeedback;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/feedback/{id}/resolve';
+};
+
+export type ResolveFeedbackErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ResolveFeedbackError = ResolveFeedbackErrors[keyof ResolveFeedbackErrors];
+
+export type ResolveFeedbackResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Feedback;
+};
+
+export type ResolveFeedbackResponse = ResolveFeedbackResponses[keyof ResolveFeedbackResponses];
 
 export type ListAdminImagesData = {
     body?: never;
@@ -3334,6 +4760,922 @@ export type UpdateAdminNodeResponses = {
 
 export type UpdateAdminNodeResponse = UpdateAdminNodeResponses[keyof UpdateAdminNodeResponses];
 
+export type ListOrganizationsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/admin/organizations';
+};
+
+export type ListOrganizationsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListOrganizationsError = ListOrganizationsErrors[keyof ListOrganizationsErrors];
+
+export type ListOrganizationsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: OrganizationPage;
+};
+
+export type ListOrganizationsResponse = ListOrganizationsResponses[keyof ListOrganizationsResponses];
+
+export type CreateOrganizationData = {
+    body: CreateOrganization;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/organizations';
+};
+
+export type CreateOrganizationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateOrganizationError = CreateOrganizationErrors[keyof CreateOrganizationErrors];
+
+export type CreateOrganizationResponses = {
+    /**
+     * Authoritative result
+     */
+    201: Organization;
+};
+
+export type CreateOrganizationResponse = CreateOrganizationResponses[keyof CreateOrganizationResponses];
+
+export type DeleteOrganizationData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+        /**
+         * Current business revision
+         */
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}';
+};
+
+export type DeleteOrganizationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteOrganizationError = DeleteOrganizationErrors[keyof DeleteOrganizationErrors];
+
+export type DeleteOrganizationResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DeletedObject;
+};
+
+export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof DeleteOrganizationResponses];
+
+export type GetOrganizationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}';
+};
+
+export type GetOrganizationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetOrganizationError = GetOrganizationErrors[keyof GetOrganizationErrors];
+
+export type GetOrganizationResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Organization;
+};
+
+export type GetOrganizationResponse = GetOrganizationResponses[keyof GetOrganizationResponses];
+
+export type UpdateOrganizationData = {
+    body: UpdateOrganization;
+    headers: {
+        'Idempotency-Key': string;
+        /**
+         * Current business revision
+         */
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}';
+};
+
+export type UpdateOrganizationErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateOrganizationError = UpdateOrganizationErrors[keyof UpdateOrganizationErrors];
+
+export type UpdateOrganizationResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Organization;
+};
+
+export type UpdateOrganizationResponse = UpdateOrganizationResponses[keyof UpdateOrganizationResponses];
+
+export type ListOrganizationAdminsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/admin/organizations/{id}/admins';
+};
+
+export type ListOrganizationAdminsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListOrganizationAdminsError = ListOrganizationAdminsErrors[keyof ListOrganizationAdminsErrors];
+
+export type ListOrganizationAdminsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: OrganizationSubjectPage;
+};
+
+export type ListOrganizationAdminsResponse = ListOrganizationAdminsResponses[keyof ListOrganizationAdminsResponses];
+
+export type AddOrganizationAdminData = {
+    body: AddOrganizationSubject;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/admins';
+};
+
+export type AddOrganizationAdminErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type AddOrganizationAdminError = AddOrganizationAdminErrors[keyof AddOrganizationAdminErrors];
+
+export type AddOrganizationAdminResponses = {
+    /**
+     * Authoritative result
+     */
+    200: OrganizationSubject;
+};
+
+export type AddOrganizationAdminResponse = AddOrganizationAdminResponses[keyof AddOrganizationAdminResponses];
+
+export type DeleteOrganizationAdminData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        subjectId: string;
+    };
+    query: {
+        issuer: string;
+    };
+    url: '/api/v1/admin/organizations/{id}/admins/{subjectId}';
+};
+
+export type DeleteOrganizationAdminErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteOrganizationAdminError = DeleteOrganizationAdminErrors[keyof DeleteOrganizationAdminErrors];
+
+export type DeleteOrganizationAdminResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DeletedObject;
+};
+
+export type DeleteOrganizationAdminResponse = DeleteOrganizationAdminResponses[keyof DeleteOrganizationAdminResponses];
+
+export type ImportOrganizationMembersData = {
+    body: CsvImport;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/import';
+};
+
+export type ImportOrganizationMembersErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ImportOrganizationMembersError = ImportOrganizationMembersErrors[keyof ImportOrganizationMembersErrors];
+
+export type ImportOrganizationMembersResponses = {
+    /**
+     * Authoritative result
+     */
+    200: CsvBatchResult;
+};
+
+export type ImportOrganizationMembersResponse = ImportOrganizationMembersResponses[keyof ImportOrganizationMembersResponses];
+
+export type ListOrganizationMembersData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/admin/organizations/{id}/members';
+};
+
+export type ListOrganizationMembersErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListOrganizationMembersError = ListOrganizationMembersErrors[keyof ListOrganizationMembersErrors];
+
+export type ListOrganizationMembersResponses = {
+    /**
+     * Authoritative result
+     */
+    200: OrganizationSubjectPage;
+};
+
+export type ListOrganizationMembersResponse = ListOrganizationMembersResponses[keyof ListOrganizationMembersResponses];
+
+export type AddOrganizationMemberData = {
+    body: AddOrganizationSubject;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/members';
+};
+
+export type AddOrganizationMemberErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type AddOrganizationMemberError = AddOrganizationMemberErrors[keyof AddOrganizationMemberErrors];
+
+export type AddOrganizationMemberResponses = {
+    /**
+     * Authoritative result
+     */
+    200: OrganizationSubject;
+};
+
+export type AddOrganizationMemberResponse = AddOrganizationMemberResponses[keyof AddOrganizationMemberResponses];
+
+export type DeleteOrganizationMemberData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        subjectId: string;
+    };
+    query: {
+        issuer: string;
+    };
+    url: '/api/v1/admin/organizations/{id}/members/{subjectId}';
+};
+
+export type DeleteOrganizationMemberErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteOrganizationMemberError = DeleteOrganizationMemberErrors[keyof DeleteOrganizationMemberErrors];
+
+export type DeleteOrganizationMemberResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DeletedObject;
+};
+
+export type DeleteOrganizationMemberResponse = DeleteOrganizationMemberResponses[keyof DeleteOrganizationMemberResponses];
+
+export type ListAssignmentRulesData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/rules';
+};
+
+export type ListAssignmentRulesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListAssignmentRulesError = ListAssignmentRulesErrors[keyof ListAssignmentRulesErrors];
+
+export type ListAssignmentRulesResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AssignmentRuleList;
+};
+
+export type ListAssignmentRulesResponse = ListAssignmentRulesResponses[keyof ListAssignmentRulesResponses];
+
+export type CreateAssignmentRuleData = {
+    body: CreateAssignmentRule;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/rules';
+};
+
+export type CreateAssignmentRuleErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateAssignmentRuleError = CreateAssignmentRuleErrors[keyof CreateAssignmentRuleErrors];
+
+export type CreateAssignmentRuleResponses = {
+    /**
+     * Authoritative result
+     */
+    201: AssignmentRule;
+};
+
+export type CreateAssignmentRuleResponse = CreateAssignmentRuleResponses[keyof CreateAssignmentRuleResponses];
+
+export type DeleteAssignmentRuleData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+        ruleId: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/organizations/{id}/rules/{ruleId}';
+};
+
+export type DeleteAssignmentRuleErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteAssignmentRuleError = DeleteAssignmentRuleErrors[keyof DeleteAssignmentRuleErrors];
+
+export type DeleteAssignmentRuleResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DeletedObject;
+};
+
+export type DeleteAssignmentRuleResponse = DeleteAssignmentRuleResponses[keyof DeleteAssignmentRuleResponses];
+
+export type ListPoliciesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/policies';
+};
+
+export type ListPoliciesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListPoliciesError = ListPoliciesErrors[keyof ListPoliciesErrors];
+
+export type ListPoliciesResponses = {
+    /**
+     * Authoritative result
+     */
+    200: PolicyDocumentList;
+};
+
+export type ListPoliciesResponse = ListPoliciesResponses[keyof ListPoliciesResponses];
+
+export type PublishPolicyData = {
+    body: PublishPolicy;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/policies';
+};
+
+export type PublishPolicyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type PublishPolicyError = PublishPolicyErrors[keyof PublishPolicyErrors];
+
+export type PublishPolicyResponses = {
+    /**
+     * Authoritative result
+     */
+    201: PolicyDocument;
+};
+
+export type PublishPolicyResponse = PublishPolicyResponses[keyof PublishPolicyResponses];
+
 export type GetAdminProjectLimitsData = {
     body?: never;
     path: {
@@ -3621,6 +5963,156 @@ export type GetAdminSandboxUsageResponses = {
 };
 
 export type GetAdminSandboxUsageResponse = GetAdminSandboxUsageResponses[keyof GetAdminSandboxUsageResponses];
+
+export type GetSiteSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/site-settings';
+};
+
+export type GetSiteSettingsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSiteSettingsError = GetSiteSettingsErrors[keyof GetSiteSettingsErrors];
+
+export type GetSiteSettingsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: SiteSettings;
+};
+
+export type GetSiteSettingsResponse = GetSiteSettingsResponses[keyof GetSiteSettingsResponses];
+
+export type UpdateSiteSettingsData = {
+    body: UpdateSiteSettings;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/site-settings';
+};
+
+export type UpdateSiteSettingsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateSiteSettingsError = UpdateSiteSettingsErrors[keyof UpdateSiteSettingsErrors];
+
+export type UpdateSiteSettingsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: SiteSettings;
+};
+
+export type UpdateSiteSettingsResponse = UpdateSiteSettingsResponses[keyof UpdateSiteSettingsResponses];
+
+export type ListCurrentAnnouncementsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/announcements';
+};
+
+export type ListCurrentAnnouncementsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListCurrentAnnouncementsError = ListCurrentAnnouncementsErrors[keyof ListCurrentAnnouncementsErrors];
+
+export type ListCurrentAnnouncementsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AnnouncementList;
+};
+
+export type ListCurrentAnnouncementsResponse = ListCurrentAnnouncementsResponses[keyof ListCurrentAnnouncementsResponses];
 
 export type ExperimentResolveAppealData = {
     body: ExperimentResolveAppeal;
@@ -4384,6 +6876,10 @@ export type SearchDirectoryUsersErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5316,6 +7812,58 @@ export type ExperimentSubmitResponses = {
 
 export type ExperimentSubmitResponse = ExperimentSubmitResponses[keyof ExperimentSubmitResponses];
 
+export type CreateFeedbackData = {
+    body: CreateFeedback;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/feedback';
+};
+
+export type CreateFeedbackErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type CreateFeedbackError = CreateFeedbackErrors[keyof CreateFeedbackErrors];
+
+export type CreateFeedbackResponses = {
+    /**
+     * Authoritative result
+     */
+    201: Feedback;
+};
+
+export type CreateFeedbackResponse = CreateFeedbackResponses[keyof CreateFeedbackResponses];
+
 export type ListImagesData = {
     body?: never;
     path?: never;
@@ -5376,6 +7924,210 @@ export type ListImagesResponses = {
 
 export type ListImagesResponse = ListImagesResponses[keyof ListImagesResponses];
 
+export type GetMeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/me';
+};
+
+export type GetMeErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetMeError = GetMeErrors[keyof GetMeErrors];
+
+export type GetMeResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Me;
+};
+
+export type GetMeResponse = GetMeResponses[keyof GetMeResponses];
+
+export type ListSshKeysData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/me/ssh-keys';
+};
+
+export type ListSshKeysErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListSshKeysError = ListSshKeysErrors[keyof ListSshKeysErrors];
+
+export type ListSshKeysResponses = {
+    /**
+     * Authoritative result
+     */
+    200: SshKeyList;
+};
+
+export type ListSshKeysResponse = ListSshKeysResponses[keyof ListSshKeysResponses];
+
+export type AddSshKeyData = {
+    body: AddSshKey;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/me/ssh-keys';
+};
+
+export type AddSshKeyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type AddSshKeyError = AddSshKeyErrors[keyof AddSshKeyErrors];
+
+export type AddSshKeyResponses = {
+    /**
+     * Authoritative result
+     */
+    201: SshKey;
+};
+
+export type AddSshKeyResponse = AddSshKeyResponses[keyof AddSshKeyResponses];
+
+export type DeleteSshKeyData = {
+    body?: never;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/me/ssh-keys/{id}';
+};
+
+export type DeleteSshKeyErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type DeleteSshKeyError = DeleteSshKeyErrors[keyof DeleteSshKeyErrors];
+
+export type DeleteSshKeyResponses = {
+    /**
+     * Authoritative result
+     */
+    200: DeletedObject;
+};
+
+export type DeleteSshKeyResponse = DeleteSshKeyResponses[keyof DeleteSshKeyResponses];
+
 export type ListNodeGroupsData = {
     body?: never;
     path?: never;
@@ -5432,6 +8184,215 @@ export type ListNodeGroupsResponses = {
 };
 
 export type ListNodeGroupsResponse = ListNodeGroupsResponses[keyof ListNodeGroupsResponses];
+
+export type ListNotificationsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
+        /**
+         * Only unread notifications
+         */
+        unread?: boolean;
+    };
+    url: '/api/v1/notifications';
+};
+
+export type ListNotificationsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListNotificationsError = ListNotificationsErrors[keyof ListNotificationsErrors];
+
+export type ListNotificationsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: NotificationPage;
+};
+
+export type ListNotificationsResponse = ListNotificationsResponses[keyof ListNotificationsResponses];
+
+export type MarkNotificationsReadData = {
+    body: MarkNotificationsRead;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/notifications/read';
+};
+
+export type MarkNotificationsReadErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type MarkNotificationsReadError = MarkNotificationsReadErrors[keyof MarkNotificationsReadErrors];
+
+export type MarkNotificationsReadResponses = {
+    /**
+     * Authoritative result
+     */
+    200: MarkedRead;
+};
+
+export type MarkNotificationsReadResponse = MarkNotificationsReadResponses[keyof MarkNotificationsReadResponses];
+
+export type AcceptPoliciesData = {
+    body: AcceptPolicies;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/policies/accept';
+};
+
+export type AcceptPoliciesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type AcceptPoliciesError = AcceptPoliciesErrors[keyof AcceptPoliciesErrors];
+
+export type AcceptPoliciesResponses = {
+    /**
+     * Authoritative result
+     */
+    200: ConsentState;
+};
+
+export type AcceptPoliciesResponse = AcceptPoliciesResponses[keyof AcceptPoliciesResponses];
+
+export type GetCurrentPoliciesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/policies/current';
+};
+
+export type GetCurrentPoliciesErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetCurrentPoliciesError = GetCurrentPoliciesErrors[keyof GetCurrentPoliciesErrors];
+
+export type GetCurrentPoliciesResponses = {
+    /**
+     * Authoritative result
+     */
+    200: CurrentPolicies;
+};
+
+export type GetCurrentPoliciesResponse = GetCurrentPoliciesResponses[keyof GetCurrentPoliciesResponses];
 
 export type GetProjectLimitsData = {
     body?: never;
@@ -5526,6 +8487,10 @@ export type ListPlatformProjectsErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5574,6 +8539,10 @@ export type CreatePlatformProjectErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5618,6 +8587,10 @@ export type GetPlatformOperationErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5675,6 +8648,10 @@ export type DeletePlatformProjectErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5719,6 +8696,10 @@ export type GetPlatformProjectErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5776,6 +8757,10 @@ export type UpdatePlatformProjectErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5789,6 +8774,76 @@ export type UpdatePlatformProjectResponses = {
 };
 
 export type UpdatePlatformProjectResponse = UpdatePlatformProjectResponses[keyof UpdatePlatformProjectResponses];
+
+export type ListProjectAuditEventsData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        cursor?: string;
+        limit?: number;
+        /**
+         * Exact event kind
+         */
+        kind?: string;
+        /**
+         * Actor subject
+         */
+        subject?: string;
+        /**
+         * Inclusive lower bound
+         */
+        from?: string;
+        /**
+         * Exclusive upper bound
+         */
+        to?: string;
+    };
+    url: '/api/v1/projects/{id}/audit';
+};
+
+export type ListProjectAuditEventsErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type ListProjectAuditEventsError = ListProjectAuditEventsErrors[keyof ListProjectAuditEventsErrors];
+
+export type ListProjectAuditEventsResponses = {
+    /**
+     * Authoritative result
+     */
+    200: AuditPage;
+};
+
+export type ListProjectAuditEventsResponse = ListProjectAuditEventsResponses[keyof ListProjectAuditEventsResponses];
 
 export type SetPlatformBillingData = {
     body: SetBillingProject;
@@ -5827,6 +8882,10 @@ export type SetPlatformBillingErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5880,6 +8939,10 @@ export type ListPlatformMembersErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -5927,6 +8990,10 @@ export type SetPlatformMemberErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -5983,6 +9050,10 @@ export type DeletePlatformMemberErrors = {
     /**
      * RFC 9457 problem detail
      */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
     503: ProblemDetails;
 };
 
@@ -6030,6 +9101,10 @@ export type GetPlatformMemberErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -6081,6 +9156,10 @@ export type UpdatePlatformMemberErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
@@ -8981,6 +12060,109 @@ export type CreateSandboxTerminalResponses = {
 
 export type CreateSandboxTerminalResponse = CreateSandboxTerminalResponses[keyof CreateSandboxTerminalResponses];
 
+export type GetSiteData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/site';
+};
+
+export type GetSiteErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSiteError = GetSiteErrors[keyof GetSiteErrors];
+
+export type GetSiteResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Site;
+};
+
+export type GetSiteResponse = GetSiteResponses[keyof GetSiteResponses];
+
+export type GetSiteLogoData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Cache-busting revision
+         */
+        v?: number;
+    };
+    url: '/api/v1/site/logo';
+};
+
+export type GetSiteLogoErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type GetSiteLogoError = GetSiteLogoErrors[keyof GetSiteLogoErrors];
+
+export type GetSiteLogoResponses = {
+    /**
+     * Sanitized site logo
+     */
+    200: Blob | File;
+};
+
+export type GetSiteLogoResponse = GetSiteLogoResponses[keyof GetSiteLogoResponses];
+
 export type ExperimentGetSubmissionData = {
     body?: never;
     path: {
@@ -9265,6 +12447,10 @@ export type ListUserOperationsErrors = {
      * RFC 9457 problem detail
      */
     409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
     /**
      * RFC 9457 problem detail
      */
