@@ -5,7 +5,7 @@ use auth::{
     caller::{CallerTokenVerifier, VerifiedCaller, forward_caller},
 };
 use contracts::{
-    platform::{AccessSnapshot, Consumer, EffectiveProjectRole, Page, Project},
+    platform::{Consumer, EffectiveProjectRole, Page, Project},
     resource::OwnerService,
 };
 use http::{HeaderMap, StatusCode};
@@ -314,39 +314,15 @@ impl Identity {
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
     }
-    /// Supervisor's full membership snapshot, read with Resource's own service
-    /// identity (no end user: offboarding is a service-to-service call).
-    pub async fn access_snapshot(&self) -> Result<AccessSnapshot, Error> {
-        let target = self
-            .supervisor
-            .join("/internal/v1/access-snapshot?since=0")
-            .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
-        let mut h = HeaderMap::new();
-        self.tokens
-            .bearer_auth_for(
-                &mut h,
-                "labweaver-supervisor",
-                &BTreeSet::from(["invoke".into()]),
-            )
-            .await
-            .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
-        let response = self.http.get(target).headers(h).send().await?;
-        if !response.status().is_success() {
-            return Err(Error::unavailable(format!(
-                "Supervisor access snapshot returned HTTP {}",
-                response.status().as_u16()
-            )));
-        }
-        Ok(response.json().await?)
-    }
     /// The project's billing identity once the caller's effective role (the
-    /// Supervisor project read's `access.role`) permits `access`.
+    /// Supervisor project read's `access.role`) permits `access`. `role` is absent
+    /// for scenario continuations, which act on an accepted operation's facts.
     pub async fn authorize(
         &self,
         actor: &Actor,
         project: Uuid,
         access: Access,
-    ) -> Result<(Uuid, Option<Uuid>), Error> {
+    ) -> Result<Authorized, Error> {
         if let Some(facts) = &actor.continuation {
             if facts["projectId"].as_str() != Some(&project.to_string()) {
                 return Err(Error::not_found());
@@ -357,16 +333,21 @@ impl Identity {
                 .ok_or_else(|| {
                     Error::invalid("Accepted operation lacks billing project snapshot")
                 })?;
-            return Ok((billing, None));
+            return Ok(Authorized {
+                billing,
+                role: None,
+            });
         }
         let visible: Project = self
             .supervisor_get(actor, &format!("/api/v1/projects/{project}"))
             .await?;
-        if actor.admin || actor.mapped_project == Some(project) {
-            return Ok((visible.billing_project_id.as_uuid(), None));
+        if !(actor.admin || actor.mapped_project == Some(project)) {
+            permits(visible.access.role, access)?;
         }
-        permits(visible.access.role, access)?;
-        Ok((visible.billing_project_id.as_uuid(), None))
+        Ok(Authorized {
+            billing: visible.billing_project_id.as_uuid(),
+            role: Some(visible.access.role),
+        })
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
         if let Some(facts) = &actor.continuation {
@@ -448,6 +429,13 @@ impl Identity {
         }
         Ok(())
     }
+}
+/// A permitted project access: the project's billing identity and the caller's
+/// effective role (absent for scenario continuations).
+#[derive(Clone, Copy, Debug)]
+pub struct Authorized {
+    pub billing: Uuid,
+    pub role: Option<EffectiveProjectRole>,
 }
 /// What a request does to a project's resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

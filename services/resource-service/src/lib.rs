@@ -1,5 +1,6 @@
 //! Resource authority: durable operations, Kubernetes projection and runtime data plane.
 #![allow(missing_docs, clippy::missing_errors_doc)]
+pub mod access_sync;
 pub mod api;
 pub mod attached_network;
 pub mod billing;
@@ -24,6 +25,7 @@ pub mod nodes;
 pub mod offboard;
 pub mod profile;
 pub mod project_reclaim;
+pub mod purge;
 pub mod prometheus;
 pub mod queues;
 pub mod secret;

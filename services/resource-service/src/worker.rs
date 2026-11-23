@@ -268,6 +268,7 @@ impl Worker {
             let mut timer = tokio::time::interval(Duration::from_millis(500));
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut next_egress = tokio::time::Instant::now();
+            let mut next_access = tokio::time::Instant::now();
             // Live VM CNPs are re-rendered once per leadership term, so rule changes
             // shipped with a new worker (e.g. tunnel ingress) reach existing VMs.
             let mut vm_policies_converged = false;
@@ -288,6 +289,32 @@ impl Worker {
                 if tokio::time::Instant::now() >= next_egress {
                     next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
                     self.governance_tick(&mut vm_policies_converged).await;
+                }
+                if tokio::time::Instant::now() >= next_access {
+                    next_access = tokio::time::Instant::now() + crate::access_sync::INTERVAL;
+                    // The access copy is stage-global; project-scoped test workers never sync it.
+                    if self.project_scope.is_none()
+                        && let Err(e) = crate::access_sync::sync(
+                            &self.store.pool,
+                            &crate::access_sync::Feed {
+                                http: &self.outbound_http,
+                                tokens: &self.outbound_tokens,
+                                supervisor: &self.supervisor_base,
+                            },
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            event = "resource.access_sync.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                    if let Err(e) = crate::purge::reconcile(self).await {
+                        tracing::error!(
+                            event = "resource.project_purge.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);

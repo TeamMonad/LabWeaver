@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use contracts::platform::EffectiveProjectRole;
 use contracts::resource::{
     CancelExecution, Cluster, ClusterStatus, ContainerResourceSpec, CreateExecution,
     CreateResource, Execution, ExecutionState, ListQuery, OperationStatus, OutputPreview,
@@ -195,6 +196,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/subjects/offboard",
             post(crate::offboard::offboard),
         )
+        .route(
+            "/internal/v1/projects/{id}/purge",
+            get(crate::purge::status).post(crate::purge::request),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -206,10 +211,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 3] = [
+const SERVICE_ONLY: [&str; 4] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
+    "/internal/v1/projects/",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
@@ -264,21 +270,26 @@ pub async fn authorized(
     access: Access,
     owner_mutation: bool,
 ) -> Result<Resource, Error> {
+    Ok(authorized_with_role(s, a, id, access, owner_mutation)
+        .await?
+        .0)
+}
+/// [`authorized`] that also returns the caller's effective project role
+/// (absent for scenario continuations).
+pub async fn authorized_with_role(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+    access: Access,
+    owner_mutation: bool,
+) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
     s.store.owner_visible(a, &r)?;
-    let (_, workspace) = s.identity.authorize(a, r.project_id, access).await?;
-    if workspace.is_some_and(|id| {
-        r.owner.owner_service != OwnerService::Workspace || r.owner.owner_id != id
-    }) {
-        return Err(Error::not_found());
-    }
-    if a.continuation.is_some() {
+    let grant = s.identity.authorize(a, r.project_id, access).await?;
+    if a.continuation.is_some() || owner_mutation {
         s.identity.owner_allowed(a, r.owner.owner_service)?;
     }
-    if owner_mutation {
-        s.identity.owner_allowed(a, r.owner.owner_service)?;
-    }
-    Ok(r)
+    Ok((r, grant.role))
 }
 async fn get_resource(
     State(s): State<Arc<ApiState>>,
@@ -325,15 +336,11 @@ async fn create(
         &raw,
         body.owner.owner_id,
     )?;
-    let (billing, workspace) = s
+    let billing = s
         .identity
         .authorize(&a, body.project_id, Access::Mutate)
-        .await?;
-    if workspace.is_some_and(|id| {
-        body.owner.owner_service != OwnerService::Workspace || body.owner.owner_id != id
-    }) {
-        return Err(Error::forbidden());
-    }
+        .await?
+        .billing;
     // Idempotency digests and replays see secret values only as HMACs.
     let digest_body = s.worker.secrets.redact(&raw);
     let mut body = body;
