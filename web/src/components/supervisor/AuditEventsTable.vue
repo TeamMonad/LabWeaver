@@ -10,6 +10,13 @@
         <input v-model.trim="filters.subject" class="text-input" placeholder="完整的用户标识" />
       </label>
       <label class="lw-field">
+        <span class="lw-field-label">操作者身份</span>
+        <AppSelect v-model="filters.actorKind" aria-label="操作者身份" data-testid="audit-actor-kind">
+          <option value="">全部</option>
+          <option v-for="kind in ACTOR_KINDS" :key="kind" :value="kind">{{ ACTOR_KIND_LABEL[kind] }}</option>
+        </AppSelect>
+      </label>
+      <label class="lw-field">
         <span class="lw-field-label">开始时间</span>
         <input v-model="filters.from" class="text-input" type="datetime-local" />
       </label>
@@ -23,12 +30,8 @@
       <template #success="{ data }">
         <DataTable :columns="columns" :rows="data" aria-label="审计记录">
           <template #at="{ row }">{{ formatTimestamp(row.at) }}</template>
-          <template #actor="{ row }">
-            <span class="audit-events__actor">
-              <span class="lw-badge">{{ ACTOR_KIND_LABEL[row.actorKind as AuditActorKind] ?? row.actorKind }}</span>
-              <code class="lw-mono">{{ row.actorSubject }}</code>
-            </span>
-          </template>
+          <template #actorKind="{ row }"><span class="lw-badge">{{ ACTOR_KIND_LABEL[row.actorKind as AuditActorKind] ?? row.actorKind }}</span></template>
+          <template #actor="{ row }"><code class="lw-mono">{{ row.actorSubject }}</code></template>
           <template #clientIp="{ row }"><code v-if="row.clientIp" class="lw-mono">{{ row.clientIp }}</code><span v-else>—</span></template>
           <template #kind="{ row }"><code class="lw-mono">{{ row.kind }}</code></template>
           <template #target="{ row }">
@@ -55,6 +58,7 @@ import type { AuditActorKind, AuditEvent } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage, type CursorPageResponse } from '@/utils/cursorPagination'
 import { formatTimestamp, shortId } from '@/utils/format'
@@ -64,6 +68,7 @@ export interface AuditQuery {
   cursor?: string
   kind?: string
   subject?: string
+  actorKind?: AuditActorKind
   from?: string
   to?: string
 }
@@ -72,9 +77,11 @@ export interface AuditQuery {
 const props = defineProps<{ fetchPage: (query: AuditQuery) => Promise<CursorPageResponse<AuditEvent>> }>()
 
 const ACTOR_KIND_LABEL: Record<AuditActorKind, string> = { user: '用户', org_admin: '组织管理员', platform_admin: '平台管理员', service: '服务' }
+const ACTOR_KINDS = Object.keys(ACTOR_KIND_LABEL) as AuditActorKind[]
 
 const columns: DataTableColumn[] = [
   { key: 'at', title: '时间' },
+  { key: 'actorKind', title: '操作者身份' },
   { key: 'actor', title: '操作者' },
   { key: 'clientIp', title: '来源 IP' },
   { key: 'kind', title: '事件类型' },
@@ -82,7 +89,7 @@ const columns: DataTableColumn[] = [
   { key: 'detail', title: '详情', truncate: true },
 ]
 
-const filters = reactive({ kind: '', subject: '', from: '', to: '' })
+const filters = reactive<{ kind: string; subject: string; actorKind: AuditActorKind | ''; from: string; to: string }>({ kind: '', subject: '', actorKind: '', from: '', to: '' })
 const events = ref<AsyncState<AuditEvent[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const loadingMore = ref(false)
@@ -106,6 +113,7 @@ function readPage(cursor: string | undefined) {
   const query: AuditQuery = { limit: 50 }
   if (filters.kind) query.kind = filters.kind
   if (filters.subject) query.subject = filters.subject
+  if (filters.actorKind) query.actorKind = filters.actorKind
   const from = instant(filters.from)
   const to = instant(filters.to)
   if (from) query.from = from
@@ -156,7 +164,6 @@ onMounted(load)
   gap: var(--space-3);
 }
 
-.audit-events__actor,
 .audit-events__target {
   display: grid;
   gap: 2px;

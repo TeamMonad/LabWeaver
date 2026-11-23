@@ -100,7 +100,20 @@
             <template #username="{ row }"><code class="lw-mono">{{ row.username }}</code></template>
             <template #email="{ row }">{{ row.email || '—' }}</template>
             <template #status="{ row }"><span class="lw-badge">{{ STATUS_LABEL[row.status as AccountStatus] }}</span></template>
-            <template #teacher="{ row }">{{ row.teacher ? '是' : '否' }}</template>
+            <template #teacher="{ row }">
+              <span class="account-teacher">
+                <span>{{ row.teacher ? '是' : '否' }}</span>
+                <button
+                  v-if="row.status === 'active' && !operations[row.id]"
+                  type="button"
+                  class="text-button small"
+                  :data-testid="`account-teacher-${row.username}`"
+                  @click="pending = { kind: 'teacher', account: row }"
+                >
+                  {{ row.teacher ? '取消教师' : '设为教师' }}
+                </button>
+              </span>
+            </template>
             <template #lastLoginAt="{ row }">{{ row.lastLoginAt ? formatTimestamp(row.lastLoginAt) : '从未登录' }}</template>
             <template #retention="{ row }">
               <span v-if="row.disabledAt" class="account-retention">
@@ -128,14 +141,15 @@
           </div>
         </template>
       </AsyncStateView>
-      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" />
+      <p v-if="actionNotice" class="lw-hint" role="status" data-testid="account-action-notice">{{ actionNotice }}</p>
+      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" />
     </section>
 
     <ConfirmDialog
       :open="Boolean(pending)"
       :title="pendingTitle"
       :description="pendingDescription"
-      :confirm-text="pending?.kind === 'disable' ? '停用' : pending?.kind === 'enable' ? '启用' : '重置密码'"
+      :confirm-text="pendingConfirmText"
       :severity="pending?.kind === 'disable' ? 'error' : 'warning'"
       @confirm="runPending"
       @cancel="pending = null"
@@ -162,6 +176,7 @@ import {
   importAccounts,
   listAccounts,
   resetAccountPassword,
+  updateAccount,
 } from '@labweaver/client-sdk'
 import type { Account, AccountRole, AccountStatus } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
@@ -176,11 +191,12 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { accountResultRows, mergeAccountRows, type AccountResultRow } from '@/utils/accounts'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
-import { formatTimestamp, idempotencyKey } from '@/utils/format'
+import { formatTimestamp, idempotencyKey, ifMatch } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
 const STATUS_LABEL: Record<AccountStatus, string> = { active: '正常', disabled: '已停用', provisioning: '开通中' }
 const DISABLE_IMPACT = '停用后账号立即不能登录，全部会话和个人访问令牌失效；该用户为唯一 owner 的项目中运行的资源会被停止，这些项目和账号保留 90 天后删除；该用户在其他项目中的成员资格会被移除。保留期内可以重新启用，但被移除的成员资格不会恢复。'
+const TEACHER_EFFECT = '角色变化在该用户下一次登录时生效；已登录的页面在退出并重新登录之前保持原角色。'
 
 const columns: DataTableColumn[] = [
   { key: 'username', title: '用户名' },
@@ -193,7 +209,7 @@ const columns: DataTableColumn[] = [
   { key: 'actions', title: '操作' },
 ]
 
-type PendingAction = { kind: 'disable' | 'enable' | 'reset'; account: Account }
+type PendingAction = { kind: 'disable' | 'enable' | 'reset' | 'teacher'; account: Account }
 interface ResultCard {
   title: string
   rows: AccountResultRow[]
@@ -218,14 +234,40 @@ const result = ref<ResultCard | null>(null)
 const operations = reactive<Record<string, { label: string; statusUrl: string }>>({})
 const pending = shallowRef<PendingAction | null>(null)
 const actionFailure = ref<DiagnosticViewModel | null>(null)
+const actionNotice = ref('')
 let seen = new Set<string>()
 let generation = 0
+
+/** Button and progress label of an account action; the teacher toggle names its direction. */
+function actionLabel(action: PendingAction): string {
+  switch (action.kind) {
+    case 'disable':
+      return '停用'
+    case 'enable':
+      return '启用'
+    case 'reset':
+      return '重置密码'
+    case 'teacher':
+      return action.account.teacher ? '取消教师' : '设为教师'
+  }
+}
+
+const pendingConfirmText = computed(() => (pending.value ? actionLabel(pending.value) : ''))
 
 const pendingTitle = computed(() => {
   const action = pending.value
   if (!action) return ''
   const who = `${action.account.displayName}（${action.account.username}）`
-  return action.kind === 'disable' ? `停用 ${who}？` : action.kind === 'enable' ? `启用 ${who}？` : `重置 ${who} 的密码？`
+  switch (action.kind) {
+    case 'disable':
+      return `停用 ${who}？`
+    case 'enable':
+      return `启用 ${who}？`
+    case 'reset':
+      return `重置 ${who} 的密码？`
+    case 'teacher':
+      return action.account.teacher ? `取消 ${who} 的教师角色？` : `把 ${who} 设为教师？`
+  }
 })
 
 const pendingDescription = computed(() => {
@@ -236,6 +278,10 @@ const pendingDescription = computed(() => {
       return '启用后该账号可以重新登录。停用时被移除的项目成员资格不会恢复，需要项目 owner 重新添加。'
     case 'reset':
       return '有邮件配置且账号有邮箱时，平台给本人发送设置密码的邮件；否则生成一次性临时密码，只在完成后显示一次。'
+    case 'teacher':
+      return pending.value.account.teacher
+        ? `平台在身份系统中移除该账号的 teacher 角色。${TEACHER_EFFECT}`
+        : `平台在身份系统中授予该账号 teacher 角色。${TEACHER_EFFECT}`
     default:
       return ''
   }
@@ -346,18 +392,41 @@ async function runPending() {
   pending.value = null
   if (!action) return
   actionFailure.value = null
+  actionNotice.value = ''
+  const label = actionLabel(action)
+  if (action.kind === 'teacher') {
+    await setTeacher(action.account, label)
+    return
+  }
   const request = { path: { id: action.account.id }, headers: { 'Idempotency-Key': idempotencyKey() } }
   const response = action.kind === 'disable'
     ? await disableAccount(request)
     : action.kind === 'enable'
       ? await enableAccount(request)
       : await resetAccountPassword(request)
-  const label = action.kind === 'disable' ? '停用' : action.kind === 'enable' ? '启用' : '重置密码'
   if (response.error) {
     actionFailure.value = adminFailure(response.error, 'ACCOUNT_ACTION_FAILED', `${label}失败。`).diagnostic
     return
   }
   operations[action.account.id] = { label, statusUrl: response.data.statusUrl }
+}
+
+/** The answer is the updated account; Keycloak receives the realm role change in the background. */
+async function setTeacher(account: Account, label: string) {
+  const teacher = !account.teacher
+  const response = await updateAccount({
+    path: { id: account.id },
+    headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(account.revision) },
+    body: { teacher },
+  })
+  if (response.error) {
+    actionFailure.value = adminFailure(response.error, 'ACCOUNT_UPDATE_FAILED', `${label}失败。`).diagnostic
+    return
+  }
+  const updated = response.data
+  const loaded = accounts.value
+  if (loaded.kind === 'success') accounts.value = { kind: 'success', data: loaded.data.map((row) => (row.id === updated.id ? updated : row)) }
+  actionNotice.value = `${updated.displayName}（${updated.username}）${updated.teacher ? '已设为教师' : '已取消教师角色'}。${TEACHER_EFFECT}`
 }
 
 /** A finished reset shows its one-time password; any rejected command shows why. */
@@ -390,5 +459,11 @@ onMounted(load)
 .account-retention {
   display: grid;
   gap: 2px;
+}
+
+.account-teacher {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 </style>
