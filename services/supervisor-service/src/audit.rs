@@ -8,7 +8,8 @@ use crate::{
     store::{self, timestamp},
 };
 use contracts::platform::{
-    AuditEvent, AuditPage, AuditQuery, ConnectionAuditEvent, ConnectionEventKind, ListQuery,
+    AuditActorKind, AuditEvent, AuditPage, AuditQuery, ConnectionAuditEvent, ConnectionEventKind,
+    ListQuery,
 };
 use http::StatusCode;
 use persistence::mutation;
@@ -53,11 +54,12 @@ async fn query(pool: &PgPool, project: Option<Uuid>, q: &AuditQuery) -> Result<A
         .as_deref()
         .map(mutation::decode_position)
         .transpose()?;
-    let rows = sqlx::query("SELECT * FROM (SELECT id,at,actor_issuer,actor_subject,actor_kind,client_id,host(client_ip) AS client_ip,kind,project_id,object,detail FROM platform.audit_events UNION ALL SELECT source_operation_id,created_at,actor_issuer,actor,'user',client_id,NULL,'operation',project_id,object_id::text,jsonb_build_object('sourceService',source_service,'action',action,'status',status) FROM platform.user_operations) e WHERE ($1::uuid IS NULL OR e.project_id=$1) AND ($2::text IS NULL OR e.kind=$2) AND ($3::text IS NULL OR e.actor_subject=$3) AND ($4::timestamptz IS NULL OR e.at>=$4) AND ($5::timestamptz IS NULL OR e.at<$5) AND ($6::timestamptz IS NULL OR (e.at,e.id)<($6,$7)) ORDER BY e.at DESC,e.id DESC LIMIT $8")
+    let rows = sqlx::query("SELECT * FROM (SELECT id,at,actor_issuer,actor_subject,actor_kind,client_id,host(client_ip) AS client_ip,kind,project_id,object,detail FROM platform.audit_events UNION ALL SELECT source_operation_id,created_at,actor_issuer,actor,actor_kind,client_id,NULL,'operation',project_id,object_id::text,jsonb_build_object('sourceService',source_service,'action',action,'status',status) FROM platform.user_operations) e WHERE ($1::uuid IS NULL OR e.project_id=$1) AND ($2::text IS NULL OR e.kind=$2) AND ($3::text IS NULL OR e.actor_subject=$3) AND ($4::timestamptz IS NULL OR e.at>=$4) AND ($5::timestamptz IS NULL OR e.at<$5) AND ($6::timestamptz IS NULL OR (e.at,e.id)<($6,$7)) AND ($9::text IS NULL OR e.actor_kind=$9) ORDER BY e.at DESC,e.id DESC LIMIT $8")
         .bind(project).bind(&q.kind).bind(&q.subject)
         .bind(q.from.map(contracts::UtcTimestamp::get)).bind(q.to.map(contracts::UtcTimestamp::get))
         .bind(position.as_ref().map(|p| p.created_at.get())).bind(position.as_ref().map(|p| p.id))
         .bind(i64::from(limit) + 1)
+        .bind(q.actor_kind.map(actor_kind))
         .fetch_all(pool).await?;
     let mut items = rows.iter().map(event).collect::<Result<Vec<_>, _>>()?;
     let next_cursor = page_cursor(&mut items, limit, |e| (e.at, e.id))?;
@@ -81,7 +83,19 @@ pub async fn list_project(
     query(pool, Some(project), q).await
 }
 
-/// Gateway connection events; `eventId` makes retries idempotent.
+/// Stored form of an actor kind.
+const fn actor_kind(kind: AuditActorKind) -> &'static str {
+    match kind {
+        AuditActorKind::User => "user",
+        AuditActorKind::OrgAdmin => "org_admin",
+        AuditActorKind::PlatformAdmin => "platform_admin",
+        AuditActorKind::Service => "service",
+    }
+}
+
+/// Gateway connection events; `eventId` makes retries idempotent. Without a
+/// project the event's resource (or, for file access, sandbox) supplies it;
+/// without an `actorKind` the authority is derived for that project.
 pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Result<(), Error> {
     if e.event_id.get_version_num() != 7 {
         return Err(Error::invalid("eventId must be UUIDv7"));
@@ -129,9 +143,17 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
         ConnectionEventKind::FileWrite => "file_write",
         ConnectionEventKind::StaffAccess => "staff_access",
     };
-    sqlx::query("INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,project_id,object,detail) VALUES($1,$2,$3,$4,'user',$5,$6::inet,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
+    let file = matches!(
+        e.kind,
+        ConnectionEventKind::FileRead | ConnectionEventKind::FileWrite
+    );
+    let sandbox = (file && e.resource_id.is_none())
+        .then(|| e.object.parse::<Uuid>().ok())
+        .flatten();
+    sqlx::query("WITH target AS (SELECT COALESCE($8::uuid,(SELECT project_id FROM resource.project_references WHERE object_id=$11 AND kind IN ('container','vm','task','volume','network') LIMIT 1),(SELECT project_id FROM sandbox.project_references WHERE object_id=$12 AND kind='sandbox' LIMIT 1)) AS project_id) INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,project_id,object,detail) SELECT $1,$2,$3,$4,COALESCE($13,platform.actor_kind($3,$4,$5,t.project_id)),$5,$6::inet,$7,t.project_id,$9,$10 FROM target t ON CONFLICT DO NOTHING")
         .bind(e.event_id).bind(e.at.get()).bind(&e.actor_issuer).bind(&e.actor_subject).bind(&e.actor_client_id)
         .bind(client_ip).bind(kind).bind(e.project_id).bind(&e.object).bind(&detail)
+        .bind(e.resource_id).bind(sandbox).bind(e.actor_kind.map(actor_kind))
         .execute(pool).await?;
     Ok(())
 }

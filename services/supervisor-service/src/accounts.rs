@@ -14,8 +14,9 @@ use contracts::{
     OperationId,
     platform::{
         Account, AccountQuery, AccountRole, CreateAccount, CsvBatchResult, CsvRowResult,
-        CsvRowStatus, Page, PagePosition,
+        CsvRowStatus, Page, PagePosition, UpdateAccount,
     },
+    resource::{ProjectPurge, ProjectPurgeStatus},
 };
 use http::StatusCode;
 use persistence::mutation;
@@ -377,6 +378,50 @@ pub(crate) async fn act(
     })
 }
 
+/// Changes the account's `teacher` flag at once; a `set_teacher` command then
+/// grants or revokes the realm role. Accounts still provisioning are refused
+/// (their create command applies the flag it finds when it runs).
+pub(crate) async fn update(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    revision: u64,
+    body: &UpdateAccount,
+    operation: OperationId,
+) -> Result<ChangeResult, Error> {
+    let row = sqlx::query("SELECT * FROM platform.accounts WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(Error::not_found)?;
+    if row.try_get::<i64, _>("revision")? != store::revision_i64(revision)? {
+        return Err(Error::conflict("Account revision changed"));
+    }
+    if row.try_get::<Option<String>, _>("subject")?.is_none() {
+        return Err(Error::conflict(
+            "The account is still being provisioned; retry once it is active",
+        ));
+    }
+    let changed = row.try_get::<bool, _>("teacher")? != body.teacher;
+    let row = if changed {
+        let row = sqlx::query("UPDATE platform.accounts SET teacher=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *")
+            .bind(id).bind(body.teacher).fetch_one(&mut **tx).await?;
+        sqlx::query("INSERT INTO platform.account_commands(id,operation_id,account_id,username,kind,payload) VALUES($1,$2,$3,$4,'set_teacher',jsonb_build_object('teacher',$5::boolean))")
+            .bind(Uuid::now_v7()).bind(operation.as_uuid()).bind(id)
+            .bind(row.try_get::<String, _>("username")?).bind(body.teacher)
+            .execute(&mut **tx).await?;
+        row
+    } else {
+        row
+    };
+    Ok(ChangeResult {
+        status: 200,
+        project_id: None,
+        object_id: id,
+        body: json!(account(&row)?),
+        background: changed,
+    })
+}
+
 /// Applies the immediate state change; the error is a conflict explanation.
 async fn transition(
     tx: &mut Transaction<'_, Postgres>,
@@ -655,7 +700,8 @@ pub(crate) async fn reveal_passwords(
     Ok(())
 }
 
-/// Resource's offboarding endpoint, called with the Supervisor service identity.
+/// Resource's offboarding and project purge endpoints, called with the
+/// Supervisor service identity.
 #[derive(Clone)]
 pub struct ResourceClient {
     pub http: reqwest::Client,
@@ -663,7 +709,14 @@ pub struct ResourceClient {
     pub base: reqwest::Url,
 }
 impl ResourceClient {
-    pub async fn offboard(&self, issuer: &str, subject: &str) -> Result<(), Error> {
+    /// POSTs `body` to `path`; any answer but 2xx (also 404: a missing endpoint
+    /// must not be mistaken for success) is a retryable 503.
+    async fn post(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<reqwest::Response, Error> {
         let unavailable = |detail: String| {
             Error::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -673,7 +726,7 @@ impl ResourceClient {
         };
         let url = self
             .base
-            .join("internal/v1/subjects/offboard")
+            .join(path)
             .map_err(|_| Error::invalid("Invalid Resource base URL"))?;
         let mut headers = http::HeaderMap::new();
         self.tokens
@@ -683,25 +736,55 @@ impl ResourceClient {
                 &BTreeSet::from(["invoke".into()]),
             )
             .await
-            .map_err(|_| unavailable("Resource offboarding authentication unavailable".into()))?;
-        let response = self
+            .map_err(|_| unavailable(format!("Resource {what} authentication unavailable")))?;
+        let request = self
             .http
             .post(url)
             .headers(headers)
-            .timeout(std::time::Duration::from_mins(1))
-            .json(&json!({"issuer": issuer, "subject": subject}))
-            .send()
-            .await
-            .map_err(|_| unavailable("Resource offboarding unreachable".into()))?;
-        // 404 means the endpoint is missing: offboarding must not be skipped.
+            .timeout(std::time::Duration::from_mins(1));
+        let response = match body {
+            Some(body) => request.json(body),
+            None => request,
+        }
+        .send()
+        .await
+        .map_err(|_| unavailable(format!("Resource {what} unreachable")))?;
         if response.status().is_success() {
-            Ok(())
+            Ok(response)
         } else {
             Err(unavailable(format!(
-                "Resource offboarding returned HTTP {}",
+                "Resource {what} returned HTTP {}",
                 response.status().as_u16()
             )))
         }
+    }
+    pub async fn offboard(&self, issuer: &str, subject: &str) -> Result<(), Error> {
+        self.post(
+            "internal/v1/subjects/offboard",
+            Some(&json!({"issuer": issuer, "subject": subject})),
+            "offboarding",
+        )
+        .await?;
+        Ok(())
+    }
+    /// Requests (idempotently) that Resource delete every resource and artifact of
+    /// `project`; the answer says whether anything is left.
+    pub async fn purge(&self, project: Uuid) -> Result<ProjectPurge, Error> {
+        self.post(
+            &format!("internal/v1/projects/{project}/purge"),
+            None,
+            "project purge",
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|_| {
+            Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cluster_unavailable",
+                "Resource project purge answered an invalid body",
+            )
+        })
     }
 }
 
@@ -816,7 +899,6 @@ impl AccountWorker {
         let id: Uuid = command.try_get("id")?;
         let kind: String = command.try_get("kind")?;
         let username: String = command.try_get("username")?;
-        let payload: Value = command.try_get("payload")?;
         let mut step: i16 = command.try_get("step")?;
         let Some(account_id) = command.try_get::<Option<Uuid>, _>("account_id")? else {
             return Ok(Outcome::Rejected(
@@ -847,7 +929,8 @@ impl AccountWorker {
                     },
                 };
                 if step < 1 {
-                    if payload["teacher"].as_bool() == Some(true) {
+                    // The flag as it is now: an administrator may have changed it since import.
+                    if account.try_get::<bool, _>("teacher")? {
                         self.admin.grant_realm_role(&subject, "teacher").await?;
                     }
                     step = 1;
@@ -869,9 +952,21 @@ impl AccountWorker {
             "provision" => {
                 let subject =
                     subject.ok_or_else(|| Error::conflict("Account is not provisioned"))?;
-                if payload["teacher"].as_bool() == Some(true) {
+                if account.try_get::<bool, _>("teacher")? {
                     self.admin.grant_realm_role(&subject, "teacher").await?;
                 }
+            }
+            "set_teacher" => {
+                let subject =
+                    subject.ok_or_else(|| Error::conflict("Account is not provisioned"))?;
+                // Commands may run out of order; the account's current flag decides.
+                let teacher: bool = account.try_get("teacher")?;
+                if teacher {
+                    self.admin.grant_realm_role(&subject, "teacher").await?;
+                } else {
+                    self.admin.revoke_realm_role(&subject, "teacher").await?;
+                }
+                result["teacher"] = json!(teacher);
             }
             "enable" => {
                 let subject =
@@ -1019,7 +1114,8 @@ impl AccountWorker {
     }
 
     /// Retention: warns administrators 14 days before a retained project expires
-    /// (and emails its disabled owner), then deletes expired empty projects.
+    /// (and emails its disabled owner); at expiry Resource purges the project's
+    /// resources and artifacts, then the project is deleted once nothing refers to it.
     pub async fn retention(&self, pool: &PgPool, smtp: bool) -> Result<(), Error> {
         let warn = sqlx::query("SELECT p.id,p.name,p.retain_until,m.issuer,m.subject_id FROM platform.projects p JOIN platform.memberships m ON m.project_id=p.id AND m.role='owner' WHERE p.deleted_at IS NULL AND p.retain_until IS NOT NULL AND p.retain_until<=now()+interval '14 days' AND p.retain_until>now()")
             .fetch_all(pool).await?;
@@ -1056,25 +1152,47 @@ impl AccountWorker {
         let expired: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM platform.projects WHERE deleted_at IS NULL AND retain_until IS NOT NULL AND retain_until<=now()")
             .fetch_all(pool).await?;
         for project in expired {
-            let mut tx = pool.begin().await?;
-            sqlx::query("SELECT id FROM platform.projects WHERE id=$1 FOR UPDATE")
+            // Resource first deletes everything the project owns; the project is
+            // deleted on a later pass once the purge succeeded. A project whose
+            // owner was re-enabled meanwhile is no longer expired and is skipped.
+            let still_expired: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL AND retain_until<=now())")
                 .bind(project)
-                .execute(&mut *tx)
+                .fetch_one(pool)
                 .await?;
-            if !store::project_references(&mut tx, project)
-                .await?
-                .is_empty()
-            {
+            if !still_expired {
+                continue;
+            }
+            match self.resource.purge(project).await {
+                Ok(purge) if purge.status == ProjectPurgeStatus::Succeeded => {}
+                Ok(purge) => {
+                    tracing::info!(event = "supervisor.retention.purging", project_id = %project, remaining_resources = purge.remaining_resources, remaining_artifacts = purge.remaining_artifacts);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(event = "supervisor.retention.purge_failed", project_id = %project, diagnostic_code = error.code);
+                    continue;
+                }
+            }
+            let mut tx = pool.begin().await?;
+            let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM platform.projects WHERE id=$1 AND deleted_at IS NULL AND retain_until<=now() FOR UPDATE")
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if live.is_none() {
+                // Re-enabled owner or concurrent deletion.
+                continue;
+            }
+            let references = store::project_references(&mut tx, project).await?;
+            if !references.is_empty() {
                 tx.rollback().await?;
-                tracing::warn!(event = "supervisor.retention.blocked", project_id = %project);
+                // Left after the purge: unsettled usage, a credit balance, billing
+                // bindings of other projects or scenario objects still ending.
+                let kinds: BTreeSet<&str> = references.iter().map(|r| r.kind.as_str()).collect();
+                tracing::warn!(event = "supervisor.retention.blocked", project_id = %project, references = ?kinds);
                 continue;
             }
             let operation = OperationId::new();
-            sqlx::query("DELETE FROM platform.memberships WHERE project_id=$1")
-                .bind(project)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("UPDATE platform.projects SET deleted_at=now(),revision=revision+1,updated_at=now() WHERE id=$1").bind(project).execute(&mut *tx).await?;
+            crate::mutations::soft_delete_project(&mut tx, project).await?;
             sqlx::query("INSERT INTO platform.operations(operation_id,project_id,actor,client_id,object_id,action,status,result,sync_pending,actor_issuer) VALUES($1,$2,'supervisor','supervisor-service',$2,'deleteProject','succeeded',$3,false,$4)")
                 .bind(operation.as_uuid()).bind(project).bind(json!({"id":project,"deleted":true,"reason":"retention_expired"})).bind(&self.issuer).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO platform.user_operations(source_service,source_operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer) SELECT 'supervisor',operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer FROM platform.operations WHERE operation_id=$1")

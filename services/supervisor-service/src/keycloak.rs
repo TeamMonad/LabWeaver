@@ -405,6 +405,26 @@ impl KeycloakAdmin {
         .await?;
         Ok(())
     }
+    /// Removes a directly assigned realm role; absent is already done.
+    pub async fn revoke_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let assigned: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm"))
+            .await?;
+        let Some(representation) = assigned
+            .into_iter()
+            .find(|r| r["name"].as_str() == Some(role))
+        else {
+            return Ok(());
+        };
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("users/{id}/role-mappings/realm"),
+            Some(&json!([representation])),
+        )
+        .await?;
+        Ok(())
+    }
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), Error> {
         let path = format!("users/{}", user_id(id)?);
         let response = self.send(reqwest::Method::GET, &path, None).await?;
