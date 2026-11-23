@@ -10,10 +10,14 @@ COPY . .
 ARG SERVICE
 ARG SOURCE_COMMIT
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+# The target cache is shared by builds of different checkouts; cargo trusts source
+# mtimes, so an older checkout's files would look fresh against newer artifacts.
+# Touching the workspace sources forces its own crates to rebuild (dependencies stay cached).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/workspace/target \
-    cargo build --release --locked --package "${SERVICE}" \
+    find /workspace -path /workspace/target -prune -o -type f -exec touch {} + \
+    && cargo build --release --locked --package "${SERVICE}" \
     && install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service
 RUN rustc --edition=2024 -O containers/config-install.rs -o /out/lw-config-install
 FROM ${RUST_RUNTIME} AS service
@@ -55,7 +59,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/workspace/target \
-    cargo build --release --locked -p persistence --bin lw-migrate \
+    find /workspace -path /workspace/target -prune -o -type f -exec touch {} + \
+    && cargo build --release --locked -p persistence --bin lw-migrate \
     && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
 # Keep all sources, migrations, fixtures and package directories at their original /workspace paths.
 RUN chmod -R a+rX /workspace && mkdir -p /home/runner && chown 1000:1000 /home/runner
