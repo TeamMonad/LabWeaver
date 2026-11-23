@@ -344,6 +344,15 @@ pub struct CreateAccount {
     pub role: AccountRole,
 }
 
+/// Administrator change of an account's realm role `teacher` (`If-Match` revision).
+/// The account view answers at once; the durable account command grants or
+/// revokes the realm role in Keycloak afterwards.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAccount {
+    pub teacher: bool,
+}
+
 /// CSV text. Account import columns: `username,displayName,email,role`
 /// (role `student|teacher`). Batch disable: `username`. Organization member
 /// import: `username[,organization]`. At most 2000 data rows; an optional
@@ -518,14 +527,25 @@ pub struct AcceptPolicies {
     pub privacy: Option<u32>,
 }
 
+/// Account standing reported to the Gateway with the consent answer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentAccountStatus {
+    Active,
+    Disabled,
+}
+
 /// `accepted` is true when every published kind's current version was accepted
 /// (true when nothing is published). `terms`/`privacy` are current versions.
+/// `accountStatus` is `disabled` once an administrator disabled the account; a
+/// subject without an account row (a service client) is `active`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConsentState {
     pub accepted: bool,
     pub terms: Option<u32>,
     pub privacy: Option<u32>,
+    pub account_status: ConsentAccountStatus,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -635,6 +655,10 @@ pub struct CreateAnnouncement {
     pub emergency_reason: Option<String>,
 }
 
+/// Authority behind an audited act: `user` (own project membership or personal
+/// data), `org_admin` (administrator of the project's organization without a
+/// membership), `platform_admin` (platform administration) or `service` (a
+/// service client or internal service identity).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditActorKind {
@@ -676,6 +700,9 @@ pub struct AuditQuery {
     pub kind: Option<String>,
     /// Actor subject.
     pub subject: Option<String>,
+    /// Authority the actor used: own membership, organization administration,
+    /// platform administration or a service identity.
+    pub actor_kind: Option<AuditActorKind>,
     pub from: Option<UtcTimestamp>,
     pub to: Option<UtcTimestamp>,
     pub cursor: Option<String>,
@@ -694,6 +721,9 @@ pub enum ConnectionEventKind {
 }
 
 /// Internal gateway connection event; `eventId` (UUIDv7) is the idempotency key.
+/// `actorKind` comes from the owning service's authorization answer (relays);
+/// when absent (proxied file reads and writes) Supervisor derives it from the
+/// project of `resourceId`, or of the sandbox named by `object`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectionAuditEvent {
@@ -703,6 +733,7 @@ pub struct ConnectionAuditEvent {
     pub actor_issuer: String,
     pub actor_subject: String,
     pub actor_client_id: String,
+    pub actor_kind: Option<AuditActorKind>,
     pub client_ip: Option<String>,
     pub project_id: Option<uuid::Uuid>,
     pub resource_id: Option<uuid::Uuid>,

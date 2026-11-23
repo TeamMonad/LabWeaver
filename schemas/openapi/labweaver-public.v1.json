@@ -743,6 +743,7 @@
         "type": "array"
       },
       "AuditActorKind": {
+        "description": "Authority behind an audited act: `user` (own project membership or personal\ndata), `org_admin` (administrator of the project's organization without a\nmembership), `platform_admin` (platform administration) or `service` (a\nservice client or internal service identity).",
         "enum": [
           "user",
           "org_admin",
@@ -916,7 +917,7 @@
       },
       "AuthorizedEndpoint": {
         "additionalProperties": false,
-        "description": "Answer of the internal terminal/console/tunnel `authorize` checks: the\nendpoint's owning resource and project (Gateway connection audit events).",
+        "description": "Answer of the internal terminal/console/tunnel `authorize` checks: the\nendpoint's owning resource and project and the caller's effective role in\nthat project (Gateway connection audit events).",
         "properties": {
           "projectId": {
             "format": "uuid",
@@ -925,11 +926,15 @@
           "resourceId": {
             "format": "uuid",
             "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/EffectiveProjectRole"
           }
         },
         "required": [
           "resourceId",
-          "projectId"
+          "projectId",
+          "role"
         ],
         "title": "AuthorizedEndpoint",
         "type": "object"
@@ -1121,13 +1126,23 @@
       },
       "ConnectionAuditEvent": {
         "additionalProperties": false,
-        "description": "Internal gateway connection event; `eventId` (UUIDv7) is the idempotency key.",
+        "description": "Internal gateway connection event; `eventId` (UUIDv7) is the idempotency key.\n`actorKind` comes from the owning service's authorization answer (relays);\nwhen absent (proxied file reads and writes) Supervisor derives it from the\nproject of `resourceId`, or of the sandbox named by `object`.",
         "properties": {
           "actorClientId": {
             "type": "string"
           },
           "actorIssuer": {
             "type": "string"
+          },
+          "actorKind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditActorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "actorSubject": {
             "type": "string"
@@ -1201,12 +1216,23 @@
         ],
         "type": "string"
       },
+      "ConsentAccountStatus": {
+        "description": "Account standing reported to the Gateway with the consent answer.",
+        "enum": [
+          "active",
+          "disabled"
+        ],
+        "type": "string"
+      },
       "ConsentState": {
         "additionalProperties": false,
-        "description": "`accepted` is true when every published kind's current version was accepted\n(true when nothing is published). `terms`/`privacy` are current versions.",
+        "description": "`accepted` is true when every published kind's current version was accepted\n(true when nothing is published). `terms`/`privacy` are current versions.\n`accountStatus` is `disabled` once an administrator disabled the account; a\nsubject without an account row (a service client) is `active`.",
         "properties": {
           "accepted": {
             "type": "boolean"
+          },
+          "accountStatus": {
+            "$ref": "#/components/schemas/ConsentAccountStatus"
           },
           "privacy": {
             "format": "uint32",
@@ -1226,7 +1252,8 @@
           }
         },
         "required": [
-          "accepted"
+          "accepted",
+          "accountStatus"
         ],
         "type": "object"
       },
@@ -6126,6 +6153,80 @@
         ],
         "type": "object"
       },
+      "ProjectPurge": {
+        "additionalProperties": false,
+        "description": "`POST /internal/v1/projects/{id}/purge` (Supervisor service identity only):\ndeletes every resource and published artifact of a project the Supervisor is\nabout to delete. Idempotent: repeated calls return the same purge, and the\nResource worker keeps requesting deletes until nothing is left. `statusUrl`\n(`GET`) reports progress.",
+        "properties": {
+          "completedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "projectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "remainingArtifacts": {
+            "description": "Staging or published artifacts of the project not yet deleted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remainingResources": {
+            "description": "Resources of the project that are not yet deleted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestedAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProjectPurgeStatus"
+          },
+          "statusUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "operationId",
+          "status",
+          "statusUrl",
+          "remainingResources",
+          "remainingArtifacts",
+          "requestedAt"
+        ],
+        "title": "ProjectPurge",
+        "type": "object"
+      },
+      "ProjectPurgeStatus": {
+        "oneOf": [
+          {
+            "description": "Deletes are being requested or are still running.",
+            "enum": [
+              "running"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No resource of the project is left and every artifact is deleted.",
+            "enum": [
+              "succeeded"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ProjectRole": {
         "description": "Project roles, independent of course roles.",
         "enum": [
@@ -8139,6 +8240,20 @@
         "title": "Tunnel",
         "type": "object"
       },
+      "UpdateAccount": {
+        "additionalProperties": false,
+        "description": "Administrator change of an account's realm role `teacher` (`If-Match` revision).\nThe account view answers at once; the durable account command grants or\nrevokes the realm role in Keycloak afterwards.",
+        "properties": {
+          "teacher": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "teacher"
+        ],
+        "title": "UpdateAccount",
+        "type": "object"
+      },
       "UpdateEgressPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -9092,6 +9207,94 @@
         "tags": [
           "Supervisor"
         ]
+      },
+      "patch": {
+        "description": "Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.",
+        "operationId": "updateAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Current business revision",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Authoritative result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bffSession": []
+          },
+          {
+            "bearerJwt": []
+          }
+        ],
+        "tags": [
+          "Supervisor"
+        ]
       }
     },
     "/api/v1/admin/accounts/{id}/disable": {
@@ -9560,6 +9763,21 @@
             "required": false,
             "schema": {
               "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Authority the actor used",
+            "in": "query",
+            "name": "actorKind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "user",
+                "org_admin",
+                "platform_admin",
+                "service"
+              ],
               "type": "string"
             }
           },
@@ -16842,6 +17060,21 @@
             "required": false,
             "schema": {
               "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Authority the actor used",
+            "in": "query",
+            "name": "actorKind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "user",
+                "org_admin",
+                "platform_admin",
+                "service"
+              ],
               "type": "string"
             }
           },
