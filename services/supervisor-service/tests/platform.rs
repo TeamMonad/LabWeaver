@@ -18,6 +18,9 @@ use test_support::{TestResult, postgres};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+mod account_worker;
+mod fake_keycloak;
+
 struct Fixture {
     app: Router,
     keys: auth::KeyRing,
