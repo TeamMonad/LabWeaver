@@ -3,11 +3,11 @@
 //! audit events.
 use crate::{Error, State as App, browser::Identity, store};
 use auth::caller::VerifiedCaller;
-use contracts::platform::{AuditActorKind, EffectiveProjectRole};
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
     http::{HeaderMap, StatusCode, request::Parts},
 };
+use contracts::platform::{AuditActorKind, EffectiveProjectRole};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -165,8 +165,7 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<Standin
     match outcome {
         Ok(Ok(Ok(consent))) => Ok(Standing {
             accepted: consent.accepted,
-            disabled: consent.account_status
-                == contracts::platform::ConsentAccountStatus::Disabled,
+            disabled: consent.account_status == contracts::platform::ConsentAccountStatus::Disabled,
         }),
         failure => {
             let (class, status) = match failure {
@@ -250,9 +249,9 @@ pub fn actor_kind(
         return Some(AuditActorKind::Service);
     }
     role.map(|role| match role {
-        EffectiveProjectRole::Owner | EffectiveProjectRole::Editor | EffectiveProjectRole::Viewer => {
-            AuditActorKind::User
-        }
+        EffectiveProjectRole::Owner
+        | EffectiveProjectRole::Editor
+        | EffectiveProjectRole::Viewer => AuditActorKind::User,
         EffectiveProjectRole::OrgAdmin => AuditActorKind::OrgAdmin,
         EffectiveProjectRole::PlatformAdmin => AuditActorKind::PlatformAdmin,
     })

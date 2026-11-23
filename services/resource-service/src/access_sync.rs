@@ -4,7 +4,7 @@
 //! offboarding syncs once more before it reads sole owners from the copy. M10
 //! distributes SSH keys from `resource.access_ssh_keys`.
 use crate::Error;
-use contracts::platform::{AccessSnapshot, ProjectRole};
+use contracts::platform::{AccessSnapshot, ProjectRole, SubjectAccessState};
 use http::HeaderMap;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -83,10 +83,9 @@ pub async fn apply(
 ) -> Result<(), Error> {
     let revision = i64::try_from(snapshot.revision)
         .map_err(|_| Error::invalid("Access revision exceeds range"))?;
-    let stored: i64 =
-        sqlx::query_scalar("SELECT revision FROM resource.access_cursor FOR UPDATE")
-            .fetch_one(&mut **tx)
-            .await?;
+    let stored: i64 = sqlx::query_scalar("SELECT revision FROM resource.access_cursor FOR UPDATE")
+        .fetch_one(&mut **tx)
+        .await?;
     if !snapshot.full && stored >= revision {
         sqlx::query("UPDATE resource.access_cursor SET synced_at=now()")
             .execute(&mut **tx)
@@ -113,21 +112,17 @@ pub async fn apply(
         if project.deleted {
             continue;
         }
-        sqlx::query("INSERT INTO resource.access_projects(project_id,organization_id) VALUES($1,$2)")
-            .bind(id)
-            .bind(project.organization_id)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO resource.access_projects(project_id,organization_id) VALUES($1,$2)",
+        )
+        .bind(id)
+        .bind(project.organization_id)
+        .execute(&mut **tx)
+        .await?;
         let (issuers, subjects, roles): (Vec<&str>, Vec<&str>, Vec<&str>) = project
             .members
             .iter()
-            .map(|m| {
-                (
-                    m.issuer.as_str(),
-                    m.subject_id.as_str(),
-                    role_text(m.role),
-                )
-            })
+            .map(|m| (m.issuer.as_str(), m.subject_id.as_str(), role_text(m.role)))
             .collect();
         sqlx::query("INSERT INTO resource.access_members(project_id,issuer,subject_id,role) SELECT $1,m.issuer,m.subject_id,m.role FROM unnest($2::text[],$3::text[],$4::text[]) AS m(issuer,subject_id,role)")
             .bind(id).bind(&issuers).bind(&subjects).bind(&roles)
@@ -157,7 +152,20 @@ pub async fn apply(
             .bind(organization.organization_id).bind(&issuers).bind(&subjects)
             .execute(&mut **tx).await?;
     }
-    for subject in &snapshot.subjects {
+    apply_subjects(tx, &snapshot.subjects).await?;
+    sqlx::query("UPDATE resource.access_cursor SET revision=$1,synced_at=now()")
+        .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Replaces each subject's account status and SSH keys; a subject with neither is removed.
+async fn apply_subjects(
+    tx: &mut Transaction<'_, Postgres>,
+    subjects: &[SubjectAccessState],
+) -> Result<(), Error> {
+    for subject in subjects {
         sqlx::query("DELETE FROM resource.access_subjects WHERE issuer=$1 AND subject_id=$2")
             .bind(&subject.issuer)
             .bind(&subject.subject_id)
@@ -168,8 +176,7 @@ pub async fn apply(
         }
         let status = subject
             .account_status
-            .map(|s| json!(s).as_str().map(str::to_owned))
-            .unwrap_or_default();
+            .and_then(|s| json!(s).as_str().map(str::to_owned));
         sqlx::query(
             "INSERT INTO resource.access_subjects(issuer,subject_id,account_status) VALUES($1,$2,$3)",
         )
@@ -187,10 +194,6 @@ pub async fn apply(
             .bind(&subject.issuer).bind(&subject.subject_id).bind(&ids).bind(&keys).bind(&fingerprints)
             .execute(&mut **tx).await?;
     }
-    sqlx::query("UPDATE resource.access_cursor SET revision=$1,synced_at=now()")
-        .bind(revision)
-        .execute(&mut **tx)
-        .await?;
     Ok(())
 }
 

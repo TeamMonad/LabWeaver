@@ -54,9 +54,7 @@ pub fn error(status: StatusCode, code: &'static str) -> Error {
     let detail = match code {
         "unauthenticated" => "Sign in again or present a valid access token",
         "token_expired" => "The personal access token has expired; create a new one",
-        "account_disabled" => {
-            "This account is disabled; contact a platform administrator"
-        }
+        "account_disabled" => "This account is disabled; contact a platform administrator",
         "forbidden" => "The caller is not allowed to perform this action",
         "consent_required" => {
             "Accept the current terms of service and privacy policy before using the platform"

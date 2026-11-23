@@ -235,6 +235,36 @@ impl Worker {
             result?;
         }
     }
+    /// Every [`crate::access_sync::INTERVAL`]: pull the access feed (stage-global,
+    /// so never in project-scoped test workers) and advance running project purges.
+    async fn access_tick(&self) {
+        if self.project_scope.is_none()
+            && let Err(e) = crate::access_sync::sync(
+                &self.store.pool,
+                &crate::access_sync::Feed {
+                    http: &self.outbound_http,
+                    tokens: &self.outbound_tokens,
+                    supervisor: &self.supervisor_base,
+                },
+            )
+            .await
+        {
+            tracing::warn!(
+                event = "resource.access_sync.failed",
+                diagnostic_code = e.code
+            );
+        }
+        if let Err(e) = crate::purge::reconcile(self).await {
+            tracing::error!(
+                event = "resource.project_purge.failed",
+                diagnostic_code = e.code
+            );
+        }
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one leadership term wires every loop"
+    )]
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
         owned.reconcile(self.live_projects().await?);
@@ -292,29 +322,7 @@ impl Worker {
                 }
                 if tokio::time::Instant::now() >= next_access {
                     next_access = tokio::time::Instant::now() + crate::access_sync::INTERVAL;
-                    // The access copy is stage-global; project-scoped test workers never sync it.
-                    if self.project_scope.is_none()
-                        && let Err(e) = crate::access_sync::sync(
-                            &self.store.pool,
-                            &crate::access_sync::Feed {
-                                http: &self.outbound_http,
-                                tokens: &self.outbound_tokens,
-                                supervisor: &self.supervisor_base,
-                            },
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            event = "resource.access_sync.failed",
-                            diagnostic_code = e.code
-                        );
-                    }
-                    if let Err(e) = crate::purge::reconcile(self).await {
-                        tracing::error!(
-                            event = "resource.project_purge.failed",
-                            diagnostic_code = e.code
-                        );
-                    }
+                    self.access_tick().await;
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);

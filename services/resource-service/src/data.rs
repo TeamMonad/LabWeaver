@@ -892,14 +892,9 @@ pub async fn terminal_authorize(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let (resource, role) = crate::api::authorized_with_role(
-        &s,
-        &a,
-        terminal.resource_id,
-        Access::Operate,
-        false,
-    )
-    .await?;
+    let (resource, role) =
+        crate::api::authorized_with_role(&s, &a, terminal.resource_id, Access::Operate, false)
+            .await?;
     if matches!(
         resource.status,
         ResourceStatus::Deleting | ResourceStatus::Deleted

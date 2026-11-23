@@ -86,18 +86,18 @@ async fn consent(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     match answer {
-        Answer::Accepted => Json(
-            json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "active"}),
-        )
-        .into_response(),
-        Answer::Pending => Json(
-            json!({"accepted": false, "terms": 2, "privacy": 1, "accountStatus": "active"}),
-        )
-        .into_response(),
-        Answer::Disabled => Json(
-            json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "disabled"}),
-        )
-        .into_response(),
+        Answer::Accepted => {
+            Json(json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "active"}))
+                .into_response()
+        }
+        Answer::Pending => {
+            Json(json!({"accepted": false, "terms": 2, "privacy": 1, "accountStatus": "active"}))
+                .into_response()
+        }
+        Answer::Disabled => {
+            Json(json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "disabled"}))
+                .into_response()
+        }
         Answer::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }

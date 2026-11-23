@@ -4,11 +4,7 @@
 //! ordinary resource deletes and deletes published artifacts until no resource
 //! row and no staging/ready artifact of the project is left.
 use crate::{
-    Error,
-    api::ApiState,
-    identity::Actor,
-    offboard::SUPERVISOR_CLIENT_ID,
-    timestamp,
+    Error, api::ApiState, identity::Actor, offboard::SUPERVISOR_CLIENT_ID, timestamp,
     worker::Worker,
 };
 use axum::{
@@ -41,7 +37,11 @@ pub async fn request(
     supervisor_only(&a)?;
     start(&s.store.pool, &a, project).await?;
     advance(&s.worker, project).await?;
-    Ok((StatusCode::ACCEPTED, Json(state(&s.store.pool, project).await?)).into_response())
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(state(&s.store.pool, project).await?),
+    )
+        .into_response())
 }
 
 /// Records the purge of `project` requested by `actor` (once; later requests reuse it).

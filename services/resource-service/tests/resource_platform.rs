@@ -1340,7 +1340,10 @@ async fn purged(f: &RuntimeFixture) -> TestResult {
         purge::advance(&f.state.worker, f.project).await?;
         let state = purge::state(pool, f.project).await?;
         if state.status == ProjectPurgeStatus::Succeeded {
-            assert_eq!((state.remaining_resources, state.remaining_artifacts), (0, 0));
+            assert_eq!(
+                (state.remaining_resources, state.remaining_artifacts),
+                (0, 0)
+            );
             assert!(state.completed_at.is_some());
             break;
         }
