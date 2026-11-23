@@ -892,10 +892,15 @@ elif args.action == 'stage':
     management_id = registered['realm-management']['id']
     management_client = registered['labweaver-supervisor-admin']['id']
     management_user = http(admin_url + '/clients/' + management_client + '/service-account-user', token=token)['id']
-    # Client registration (consumers) plus M8 account lifecycle: users, login events, campus IdP mappers.
-    management_roles = [http(admin_url + '/clients/' + management_id + '/roles/' + role, token=token) for role in ('manage-clients', 'view-clients', 'manage-users', 'view-events', 'manage-identity-providers')]
+    # Client registration (consumers) plus M8 account lifecycle: users, realm roles, login events.
+    management_roles = [http(admin_url + '/clients/' + management_id + '/roles/' + role, token=token) for role in ('manage-clients', 'view-clients', 'manage-users', 'view-events')]
     http(admin_url + '/users/' + management_user + '/role-mappings/clients/' + management_id, 'POST', management_roles, token=token)
     http(admin_url + '/clients/' + management_client + '/scope-mappings/clients/' + management_id, 'POST', management_roles, token=token)
+    # Grants no service uses are removed from realms bootstrapped while they existed.
+    for mapping in ('/users/' + management_user + '/role-mappings/clients/', '/clients/' + management_client + '/scope-mappings/clients/'):
+        retired = [r for r in http(admin_url + mapping + management_id, token=token) if r['name'] == 'manage-identity-providers']
+        if retired:
+            http(admin_url + mapping + management_id, 'DELETE', retired, token=token)
     save(private / ('v3-' + STAGE + '-clients.json'), client_secrets)
     users = [('admin', account['adminPassword'])]
     if STAGE != 'prod':
