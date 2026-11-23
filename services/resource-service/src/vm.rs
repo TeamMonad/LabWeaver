@@ -1040,10 +1040,21 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
                 .collect::<Vec<_>>()
         })
         .collect();
+    // A launcher Pod the scheduler cannot place (for example every passthrough GPU
+    // is in use) leaves the VMI in `Scheduling`; `KubeVirt` copies the Pod's
+    // `PodScheduled=False` condition, whose message names what is missing. The VM
+    // starts by itself once the scheduler finds room.
+    let unschedulable = status["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["type"] == "PodScheduled" && c["status"] == "False");
     ResourceObservation {
         phase: text(&status["phase"]),
-        reason: text(&status["reason"]),
-        message: None,
+        reason: unschedulable
+            .and_then(|c| text(&c["reason"]))
+            .or_else(|| text(&status["reason"])),
+        message: unschedulable.and_then(|c| text(&c["message"])),
         node_name: text(&status["nodeName"]),
         ip_addresses: ips.into_iter().collect(),
     }
@@ -1488,6 +1499,23 @@ mod tests {
         let observed = vmi_observation(&vmi);
         assert_eq!(observed.phase.as_deref(), Some("Running"));
         assert_eq!(observed.ip_addresses, vec!["10.0.1.5".to_owned()]);
+        Ok(())
+    }
+    #[test]
+    fn unschedulable_vmi_reports_what_is_missing() -> Result<(), CoreError> {
+        let message =
+            "0/3 nodes are available: 1 Insufficient nvidia.com/GV100GL_Tesla_V100_SXM2_32GB.";
+        let vmi = network::dynamic(
+            "kubevirt.io/v1",
+            "VirtualMachineInstance",
+            json!({"metadata":{},"status":{"phase":"Scheduling","conditions":[
+                {"type":"Ready","status":"False","reason":"GuestNotRunning"},
+                {"type":"PodScheduled","status":"False","reason":"Unschedulable","message":message}
+            ]}}),
+        )?;
+        let observed = vmi_observation(&vmi);
+        assert_eq!(observed.reason.as_deref(), Some("Unschedulable"));
+        assert_eq!(observed.message.as_deref(), Some(message));
         Ok(())
     }
 }

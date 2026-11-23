@@ -13,7 +13,7 @@
   tasks:
     - name: Require this host in the deployment-site nodes
       ansible.builtin.assert:
-        that: [nodes | selectattr('address', 'equalto', ansible_host) | list | length == 1]
+        that: ["nodes | selectattr('address', 'equalto', ansible_host) | list | length == 1"]
     - name: Only the data-disk worker carries the data disk
       ansible.builtin.meta: end_host
       when: "'data-disk' not in v3_site_node.roles"

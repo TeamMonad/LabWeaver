@@ -1,7 +1,8 @@
 //! Task kind (M5.1). The API resolves the catalog image (or the deployment
 //! `BuildKit` image), frozen input artifacts, placement and egress into a
 //! trusted `TaskPlan`; the worker applies policy → CA → transfer Secret →
-//! suspended Kueue Job. Kueue alone admits. Tasks always run in gVisor
+//! suspended Kueue Job. Kueue alone admits; a Job whose Kueue requests exceed
+//! every usable `ClusterQueue` quota is refused at create. Tasks always run in gVisor
 //! (`labweaver-task`); GPU tasks are refused because nvproxy fails on the P40.
 use crate::{
     Error,
@@ -326,11 +327,13 @@ pub async fn authorize_create(
             node_selector,
         },
     };
-    if build {
-        task::render_build(&plan, &image)?;
+    let job = if build {
+        task::render_build(&plan, &image)?
     } else {
-        plan.validate()?;
-    }
+        plan.render()?
+    };
+    crate::queues::check_admissible(&s.worker, spec.node_group.as_deref(), &job).await?;
+    crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
     let record = TaskRecord {
         plan,
         egress_policy: spec.egress_policy.clone(),
@@ -714,6 +717,23 @@ pub async fn cancel(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// DELETE guard: a succeeded task whose outputs the worker tick has not yet
+/// published (`settled`) would lose them, since deletion removes unsettled
+/// staged outputs. Same selection as `tick`, restricted to succeeded tasks with
+/// outputs; failed, cancelled, running and output-less tasks stay deletable.
+pub async fn ensure_outputs_settled(pool: &sqlx::PgPool, id: Uuid) -> Result<(), Error> {
+    let publishing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.resource_locations l JOIN resource.resource_projection p USING(resource_id) WHERE l.resource_id=$1 AND l.kind='task' AND l.lifecycle='ready' AND COALESCE((l.plan->>'settled')::boolean,false)=false AND COALESCE((l.plan->>'cancelRequested')::boolean,false)=false AND p.observation->>'phase'='succeeded' AND jsonb_array_length(COALESCE(l.plan->'plan'->'spec'->'outputPaths','[]'::jsonb))>0)")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    if publishing {
+        let detail = "Task outputs are still being published; retry shortly";
+        return Err(Error::new(StatusCode::CONFLICT, "conflict", detail)
+            .with_references([("taskOutputs".to_owned(), detail.to_owned())]));
+    }
     Ok(())
 }
 

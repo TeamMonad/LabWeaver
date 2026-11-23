@@ -120,7 +120,7 @@ metadata: {name: lw-{{ stage }}-worker-bootstrap}
 rules:
   - apiGroups: [node.k8s.io]
     resources: [runtimeclasses]
-    resourceNames: [labweaver-sandbox, labweaver-user, labweaver-privileged, labweaver-task]
+    resourceNames: [labweaver-user, labweaver-privileged, labweaver-task]
     verbs: [get]
   - apiGroups: [""]
     resources: [namespaces]

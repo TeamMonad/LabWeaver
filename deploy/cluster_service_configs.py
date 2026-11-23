@@ -18,10 +18,12 @@ def render(root, stage, private, config, get, kubectl, save):
     ns = 'lw-' + stage
     site = Site(config)
     profile = site.stage_values(yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text()), stage)
-    manifest = json.loads((root / '.tmp/cluster' / stage / 'digests.json').read_text())
-    images = manifest['images']
+    # The images of the apply in progress: `cluster apply` and `cluster promote` write
+    # release-values.json before this step; digests.json is only saved after a
+    # successful apply, so a first promotion has none yet.
+    images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
     runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check', 'buildkit']
-    if manifest['stage'] != stage or any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
+    if any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
         raise ValueError('stage runtime image digest receipt required')
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
     clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())

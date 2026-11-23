@@ -312,8 +312,13 @@ pub fn observe_task(
     let admitted = conditions
         .iter()
         .any(|c| c["type"] == "Admitted" && c["status"] == "True");
-    let queue_condition = conditions.iter().rev().find(|c| {
-        c["status"] == "False" && (c["type"] == "Admitted" || c["type"] == "QuotaReserved")
+    // `QuotaReserved=False` carries Kueue's flavor-assignment message (which
+    // resource is short and by how much); `Admitted=False` alone only says
+    // `NoReservation` while quota is pending, so it is the fallback.
+    let queue_condition = ["QuotaReserved", "Admitted"].iter().find_map(|kind| {
+        conditions
+            .iter()
+            .find(|c| c["type"] == *kind && c["status"] == "False")
     });
     let job_conditions = job
         .data
@@ -795,6 +800,74 @@ mod tests {
             observe_task(&job, Some(&admitted), &[], true).phase,
             TaskPhase::Cancelling
         );
+        Ok(())
+    }
+    #[test]
+    fn queued_task_reports_the_quota_reservation_message() -> Result<(), CoreError> {
+        let job = plan().render()?;
+        // Condition order as observed on dev: Admitted=False follows QuotaReserved=False.
+        let pending = network::dynamic(
+            "kueue.x-k8s.io/v1beta2",
+            "Workload",
+            json!({"metadata":{},"status":{"conditions":[
+                {"type":"QuotaReserved","status":"False","reason":"ExceedsMaxQuota","message":"couldn't assign flavors to pod set main: insufficient quota for cpu in flavor lw-dev-general, previously considered podsets requests (0) + current podset request (1100m) > maximum capacity (1)"},
+                {"type":"Admitted","status":"False","reason":"NoReservation","message":"The workload has no reservation"},
+                {"type":"PodsReady","status":"False","reason":"WaitForStart","message":"Not all pods are ready or succeeded"}]}}),
+        )?;
+        let observation = observe_task(&job, Some(&pending), &[], false);
+        assert_eq!(observation.phase, TaskPhase::Queued);
+        assert_eq!(observation.reason.as_deref(), Some("ExceedsMaxQuota"));
+        assert!(
+            observation
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("insufficient quota for cpu in flavor lw-dev-general"))
+        );
+        // Quota reserved but admission checks pending: Admitted=False is the reason.
+        let checks = network::dynamic(
+            "kueue.x-k8s.io/v1beta2",
+            "Workload",
+            json!({"metadata":{},"status":{"conditions":[
+                {"type":"QuotaReserved","status":"True","reason":"QuotaReserved","message":"Quota reserved"},
+                {"type":"Admitted","status":"False","reason":"AdmissionChecksPending","message":"waiting for admission checks"}]}}),
+        )?;
+        let observation = observe_task(&job, Some(&checks), &[], false);
+        assert_eq!(
+            observation.reason.as_deref(),
+            Some("AdmissionChecksPending")
+        );
+        assert_eq!(
+            observation.message.as_deref(),
+            Some("waiting for admission checks")
+        );
+        Ok(())
+    }
+    #[test]
+    fn rendered_job_kueue_requests_include_sidecar_and_init_defaults() -> Result<(), CoreError> {
+        let job = plan().render()?;
+        let demand = crate::queues::pod_demand(&job.data["spec"]["template"]["spec"]);
+        // task 1 + results 100m; init containers default to the LimitRange 1 cpu.
+        assert_eq!(demand["cpu"].total(), 1100);
+        // task 1Gi + results 64Mi is below the 2Gi init-container default.
+        assert_eq!(demand["memory"].total(), 2 * (1 << 30) * 1000);
+        assert_eq!(demand["ephemeral-storage"].total(), 2 * (1 << 30) * 1000);
+        let queue = json!({"spec":{"resourceGroups":[{"flavors":[{"name":"lw-test-general","resources":[
+            {"name":"cpu","nominalQuota":"1"},{"name":"memory","nominalQuota":"64Gi"},
+            {"name":"ephemeral-storage","nominalQuota":"100Gi"},{"name":"nvidia.com/gpu","nominalQuota":0}]}]}]}});
+        let limits = crate::queues::nominal_limits(Stage::Test, &queue, Some("general"))
+            .ok_or(CoreError::Invalid("no flavor"))?;
+        let violations = crate::queues::admission_violations("lw-test-tasks", &demand, &limits);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].0, "cpu");
+        assert_eq!(
+            violations[0].1,
+            "cpu needs 1100m in total (task 1 + results sidecar 100m) but ClusterQueue lw-test-tasks allows at most 1"
+        );
+        let mut fits = plan();
+        fits.spec.resources.cpu = "900m".into();
+        let demand = crate::queues::pod_demand(&fits.render()?.data["spec"]["template"]["spec"]);
+        assert_eq!(demand["cpu"].total(), 1000);
+        assert!(crate::queues::admission_violations("lw-test-tasks", &demand, &limits).is_empty());
         Ok(())
     }
     #[test]

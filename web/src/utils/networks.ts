@@ -154,6 +154,11 @@ export function attachableSubnets(networks: readonly Resource[]): Resource[] {
   return networks.filter((network) => network.status === 'ready' && subnetOf(network) !== null)
 }
 
+/** A network being or already deleted offers no delete. */
+export function networkDeletable(network: Pick<Resource, 'status'>): boolean {
+  return network.status !== 'deleting' && network.status !== 'deleted'
+}
+
 /** Resource IDs a `network_in_use` detail names (“Stop or delete the attached resources first: <id>, <id>”). */
 export function networkInUseIds(detail: string): string[] {
   return detail.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? []

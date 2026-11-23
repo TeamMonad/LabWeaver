@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import ssl
 import subprocess
+import socket
 import time
 import sys
 import traceback
@@ -428,7 +429,6 @@ elif args.action in ('prepare', 'prepare-stage'):
             namespace(ns)
 
 elif args.action == 'runtimeclass':
-    apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': 'labweaver-sandbox'}, 'handler': 'labweaver-sandbox', 'scheduling': {'nodeSelector': {'labweaver.io/runsc-verified': 'true'}}})
     # Keep all other KubeVirt configuration, adopting only the recorded KubeVirt UID.
     virt = json.loads(kubectl('get', 'kubevirt', '-A', '-o', 'json'))['items']
     if len(virt) != 1:
@@ -442,6 +442,11 @@ elif args.action == 'runtimeclass':
         raise ValueError('existing V100 hostDevice configuration differs from the authorized mapping')
     if existing is None:
         permitted.append(entry)
+    # VM passthrough renders spec.domain.devices.hostDevices, which KubeVirt's admission
+    # webhook rejects unless the HostDevices feature gate is on.
+    gates = current['spec']['configuration'].setdefault('developerConfiguration', {}).setdefault('featureGates', [])
+    if 'HostDevices' not in gates:
+        gates.append('HostDevices')
     apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
     from cluster_platform import runtimeclasses, node_labels
     runtimeclasses(apply)
@@ -660,12 +665,19 @@ elif args.action == 's3-cors':
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     def probe(method, path, request_origin, requested='GET'):
         request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': requested})
-        try:
-            response = opener.open(request, timeout=30)
-        except urllib.error.HTTPError as response:
-            return response.code, dict(response.headers)
-        with response:
-            return response.status, dict(response.headers)
+        # The site resolver intermittently fails lookups; only that is retried.
+        for attempt in range(5):
+            try:
+                response = opener.open(request, timeout=30)
+            except urllib.error.HTTPError as response:
+                return response.code, dict(response.headers)
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, socket.gaierror) or attempt == 4:
+                    raise
+                time.sleep(5)
+                continue
+            with response:
+                return response.status, dict(response.headers)
     status, headers = probe('OPTIONS', '/artifacts/_verification_probe', origin)
     headers = {key.lower(): value for key, value in headers.items()}
     if status != 204 or headers.get('access-control-allow-origin') != origin or {value.strip() for value in headers.get('access-control-allow-methods', '').split(',')} != {'GET', 'HEAD'}:
@@ -917,6 +929,12 @@ elif args.action == 'stage':
         # Acceptance reads delivered mail from the Mailpit API and signs in through the campus mock.
         verification['mailpit'] = {'apiBase': cluster_identity.mailpit_api_base(STAGE), 'username': mailbox['apiUsername'], 'password': mailbox['apiPassword']}
         verification['campus'] = {'identityProvider': cluster_identity.CAMPUS_ALIAS, 'issuer': upstream['issuer'], 'users': campus_users}
+        # cluster-verification.py owns the consumer credentials and billing fields; dropping
+        # them here would force a rotation that revokes secrets other runs still hold.
+        current = get('secret', 'lw-verification-auth', NS)
+        if current and 'auth.json' in current.get('data', {}):
+            stored = json.loads(base64.b64decode(current['data']['auth.json']))
+            verification.update({key: stored[key] for key in ('consumers', 'billingProjectId', 'defaultClusterId') if key in stored})
         secret('lw-verification-auth', NS, {'auth.json': json.dumps(verification)})
     directory_client()
 

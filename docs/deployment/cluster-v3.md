@@ -44,8 +44,8 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
   管理员/robot、Keycloak 管理员、分环境 DB/S3/用户密码只保存于这里和 Kubernetes Secret。
 - `cleanupReceipt`：维护完成后保存的 JSON，含 `clusterUid`（kube-system UID）、
   `oldBusinessCleared: true`、`retainedObjects: [{kind,namespace?,name,uid}]`。
-  必须包括现有 `labweaver-public-entry` ConfigMap/DaemonSet、`labweaver-sandbox`
-  RuntimeClass、KubeVirt，以及需要接管的既有 operator/Helm 对象。没有该证据即拒绝接管。
+  必须包括现有 `labweaver-public-entry` ConfigMap/DaemonSet、KubeVirt，以及需要接管的既有
+  operator/Helm 对象。没有该证据即拒绝接管。
   本工具不会制造清理凭证，也不会把 Terminating 当作已删除。
 - `cloudflareTokenFile`：保留的 DNS-01 凭据文件，支持纯 token 或
   `CLOUDFLARE_API_TOKEN=...` dotenv；不执行文件中的 shell。
@@ -132,10 +132,16 @@ cargo xtask cluster bootstrap --stage dev
 
 1. 校验私有输入、kube-system UID、权威 cleanup receipt、API `/readyz`、三个 Ready
    节点和 Cilium/CoreDNS/cert-manager。旧业务 Namespace 或 `lw-env-*` 仍存在就停止。
+   保留的 cert-manager 控制器直连出网（ACME 与 Cloudflare DNS-01）：原 Deployment 中的
+   `HTTP(S)_PROXY=49.52.27.95:7897` 已失效（CONNECT 返回 EOF），2026-11-23 经确认移除；
+   该 Deployment 不由 bootstrap 管理，重新安装 cert-manager 时不要再配置该代理。
    只建立当前 stage Namespace 及共享 `lw-ingress/lw-registry/lw-identity/lw-monitoring`。
    随后仅对既有 Cilium 1.19.8 release 执行 `helm upgrade --reuse-values`，增加
    `policyCIDRMatchMode: [nodes]`；滚动 agent 并探测全部节点间健康连接，失败恢复原值。
-   RuntimeClass 保留 UID/handler，scheduling 只选择实际验证 handler 的两 worker 标签。
+   RuntimeClass `labweaver-task` 使用同名 runsc handler（M7 由旧 handler `labweaver-sandbox`
+   改名：handler 不可变，先删除再由 bootstrap 重建）；scheduling 只选择实际验证 handler 的两 worker 标签。
+   worker 原有 `/etc/containerd/config.toml` 中的 `labweaver-sandbox` handler 定义保留未用
+   （不改写既有 handler 配置），已没有 RuntimeClass 指向它。
 2. 从唯一版本锁校验 CNPG 和 kube-prometheus-stack **93.1.1** chart SHA-256，安装
    一次共享 operator/真实 Prometheus 指标栈。监控镜像也按 lock digest 固定，未使用 latest。
    `lw-monitoring` 是唯一允许 hostNetwork/hostPath 的新基础设施 Namespace，以运行
@@ -267,7 +273,7 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
 2. **`v3-user-runtime.yml`（两 worker，逐台）**：`v3-node-config.py runtime` 是
    `/etc/containerd/labweaver-v3.toml` 的唯一写者，写 `labweaver-user`、
    `labweaver-privileged`（runc v2、SystemdCgroup、后者 `privileged_without_host_devices`）和
-   带 `TypeUrl/ConfigPath` 的 `labweaver-sandbox`；`/etc/containerd/runsc-labweaver.toml` 只在
+   带 `TypeUrl/ConfigPath` 的 runsc handler `labweaver-task`；`/etc/containerd/runsc-labweaver.toml` 只在
    有宿主驱动 GPU 的节点写 `nvproxy = "true"`。配置有变化时才经两分钟 `cri-restart` 门重启。
    Localhost seccomp `labweaver/user-nested.json` 由锁定的 moby profile 生成（追加
    unshare/setns/mount/umount2/pivot_root/keyctl/add_key/request_key/clone/clone3 以及嵌套 runc
@@ -278,8 +284,8 @@ ConfigMap，单文件只读挂载为 `/usr/share/nginx/html/runtime-config.json`
    打标签：`labweaver.io/user-runtime=true`；`gpu-node=true` 只给 `.158`（检测结果与清单不符即
    STOP）；直连 `https://pypi.org/simple/pip/` 返回 200 才保留 `egress-direct=true`；
    `node-group` 只在缺失时设为 `general`。RuntimeClass：`labweaver-user`、
-   `labweaver-privileged`（选 `user-runtime`）、`labweaver-task`（handler `labweaver-sandbox`，
-   选 `runsc-verified`）；旧 `labweaver-sandbox` 与 `nvidia` 保留到 M7。
+   `labweaver-privileged`（选 `user-runtime`）、`labweaver-task`（handler `labweaver-task`，
+   选 `runsc-verified`）；保留 `nvidia`。旧 handler/RuntimeClass `labweaver-sandbox` 已在 M7 删除。
 3. **`v3-rawfile.yml`**：OpenEBS chart 4.6.2（sha256 与全部 `helm.sh/images` 摘要在
    `platform_foundation.openebs`）只启用 Rawfile；lvm/zfs/hostpath/mayastor、loki、alloy
    与快照全部关闭。安装前先 `helm template`，渲染出任何非 Rawfile 对象或未锁定镜像即
@@ -359,6 +365,29 @@ dev 与 test 的 bootstrap 撤销其绑定，最后用
 - 有任何 stage 的 Pod 占用 `nvidia.com/gpu*` 时 Resource 返回 409 `gpu_in_use`；时间片
   没有显存隔离。站点 `vfio-gpu` 节点的 V100 绑定 vfio-pci，只用于 VM 直通，不提供切换。
 - 手工核对：`kubectl get node <gpu 角色节点名> -o jsonpath='{.status.allocatable}'`。
+
+### V100 直通 VM 的来宾驱动
+
+平台只把 V100（`nvidia.com/Tesla_V100`）经 KubeVirt hostDevices 交给 VM，来宾驱动由用户
+在 VM 内安装；VM 创建没有用户 cloud-init 字段，步骤经 `lw vm ssh` 执行。2026-11-22 dev
+验收（Ubuntu 24.04 cloud 镜像，VM 出网策略允许访问 Ubuntu 软件源）实测可用：
+
+```sh
+lw vm ssh <id> -- -l ubuntu sudo ubuntu-drivers install --gpgpu nvidia:580-server
+lw vm ssh <id> -- -l ubuntu 'sudo apt-get install -y linux-modules-nvidia-580-server-$(uname -r)'
+lw vm ssh <id> -- -l ubuntu sudo modprobe nvidia
+lw vm ssh <id> -- -l ubuntu nvidia-smi   # 实测输出 Tesla V100-SXM2-32GB
+```
+
+- `ubuntu-drivers` 装的是 `linux-modules-nvidia-580-server-6.8.0-151-generic`，而来宾运行
+  `linux-image-virtual` 的 `6.8.0-147-generic`（镜像中没有 151 内核），因此必须再装与
+  `uname -r` 一致的模块包，否则 `modprobe nvidia` 报模块不存在。
+- 实测第一次从 `security.ubuntu.com` 下载超时，重试成功。
+- 已知问题（实测一次）：一台 V100 直通 VM 首次启动后约 10 分钟 VMI
+  `status.interfaces[0]` 没有 `ipAddress`，`lw vm ssh` 均为 `tunnel_upstream_unavailable`
+  （close 1011，virt-api 拨 `:22` connection refused），virt-handler 首次 SyncVMI 报
+  `DeadlineExceeded`；经业务 API 停止再启动后取得 IP（`10.0.1.179`），SSH 与驱动安装正常。
+  原因未查明。
 
 ### 残余风险
 
@@ -587,7 +616,7 @@ test name，返回首个真实非零退出码，不因第一个失败而伪称�
 ```sh
 export LABWEAVER_BOOTSTRAP_VARS=<受保护站点文件>        # 脚本从 site.stages.<stage>.portal 校验 BASE_URL
 export LABWEAVER_BASE_URL=https://<site.stages.<stage>.portal>
-export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-<stage>.json   # cluster-verification.py --seed-profile 写出，0600
+export LABWEAVER_CREDENTIALS_FILE=<privateDir>/cli-consumer-<stage>.json   # cluster-verification.py --seed-profile 写出，0600；之后每次运行（含轮换 consumer-1）都改写已有文件
 export PATH=$HOME/.local/share/labweaver/pi-acceptance/<node 目录>/node-v22.19.0-linux-x64/bin:$PATH
 python3 -I deploy/cluster-cli-verify.py --stage <dev|test> --lw <built lw path> --output <受保护 0700 目录>/cli-evidence.json \
   --vm-image <ready vm_disk 镜像 UUID> [--project <项目 UUID>]
@@ -632,7 +661,7 @@ Worker leadership 的实际 Lease 名为 `resource-<clusterUuidSimple>`；bootst
 只授予本 stage Namespace 的 Lease get/create/update/patch，测试的独立 clusterId
 不会争抢业务 leader。旧固定 `resource-worker` Lease 已不被服务消费，协调时仅在
 归属校验后按实际 UID precondition 删除。RuntimeClass 权限为只读 GET 且限定
-`labweaver-sandbox`，不是开放任意 RuntimeClass 修改。
+`labweaver-user`、`labweaver-privileged`、`labweaver-task`，不是开放任意 RuntimeClass 修改。
 测试 SA 的 Lease 必须为 `test-resource-<runUuidSimple>`，不能抢占生产 worker 的
 `resource-<clusterUuidSimple>`；VAP 同时检查 Namespace 与各自前缀。项目 RoleBinding
 也只允许调用者绑定自己的 SA，不能借测试身份授权 resource-worker 或其他主体。

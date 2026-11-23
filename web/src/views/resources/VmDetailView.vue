@@ -32,6 +32,7 @@
             <div><dt>IP</dt><dd><code>{{ data.observation?.ipAddresses?.join(', ') || '—' }}</code></dd></div>
             <div v-if="data.observation?.message && !vmWaitingForQuota(data)"><dt>观察</dt><dd>{{ data.observation.message }}</dd></div>
             <div v-if="vmWaitingForQuota(data)"><dt>等待配额</dt><dd><VmQuotaReason :message="data.observation?.message" :role="role" /></dd></div>
+            <div v-if="vmWaitingForNodes(data)"><dt>等待资源</dt><dd>{{ vmCapacitySummary(data.observation?.message) }}</dd></div>
             <div v-if="data.diagnosticCode"><dt>诊断码</dt><dd><code>{{ data.diagnosticCode }}</code></dd></div>
           </dl>
           <div class="ssh-hint" data-testid="vm-ssh-hint">
@@ -86,7 +87,7 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, canOperate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { sshHint, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForQuota } from '@/utils/vms'
+import { sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
 
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [

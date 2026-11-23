@@ -41,6 +41,17 @@
                 <span class="fact-note">{{ data.observedAt ? `观察于 ${formatTimestamp(data.observedAt)}` : '尚无观察记录' }}</span>
               </dd>
             </div>
+            <template v-if="data.status === 'ready'">
+              <div><dt>CPU</dt><dd data-testid="sandbox-cpu">{{ metrics?.cpu ?? '读取中…' }}</dd></div>
+              <div>
+                <dt>内存</dt>
+                <dd>
+                  <span data-testid="sandbox-memory">{{ metrics?.memory ?? '读取中…' }}</span>
+                  <span v-if="metrics?.observedAt" class="fact-note" data-testid="sandbox-metrics-read-at">读取于 {{ formatTimestamp(metrics.observedAt) }}，每 30 秒刷新</span>
+                  <span v-if="metrics && (metrics.cpu === METRIC_UNAVAILABLE || metrics.memory === METRIC_UNAVAILABLE)" class="fact-note" data-testid="sandbox-metrics-unavailable">监控暂无样本或读取失败，30 秒后自动重试。</span>
+                </dd>
+              </div>
+            </template>
             <div><dt>空闲到期</dt><dd>{{ formatTimestamp(data.idleExpiresAt) }}（空闲 {{ formatSeconds(data.idleTimeoutSeconds) }} 后回收）</dd></div>
             <div><dt>最长到期</dt><dd data-testid="sandbox-max-expires">{{ formatTimestamp(data.maxExpiresAt) }}（不能续期）</dd></div>
             <div><dt>最近活动</dt><dd>{{ formatTimestamp(data.lastActivityAt) }}</dd></div>
@@ -114,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { deleteSandbox, getSandbox, renewSandbox } from '@labweaver/client-sdk'
 import type { Sandbox } from '@labweaver/client-sdk'
@@ -136,7 +147,9 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
 import { canMutate, canOperate } from '@/utils/projectAccess'
-import { SANDBOX_STATUS_LABEL, formatSeconds, resourceStatusLabel } from '@/utils/sandbox'
+import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, formatSeconds, readSandboxMetrics, resourceStatusLabel, type MetricsView } from '@/utils/sandbox'
+
+const METRICS_REFRESH_MS = 30_000
 
 const route = useRoute()
 const auth = useAuth()
@@ -166,6 +179,10 @@ const deletion = useOperationFollower(() => { void load() })
 
 const sandbox = computed(() => (sandboxState.value.kind === 'success' ? sandboxState.value.data : null))
 const transitional = computed(() => sandbox.value?.status === 'creating' || sandbox.value?.status === 'deleting')
+/** CPU and memory of a running session's container, read again every 30 s while the tab is visible. */
+const metrics = ref<MetricsView | null>(null)
+const metricsResource = computed(() => (sandbox.value?.status === 'ready' ? sandbox.value.resourceId ?? null : null))
+const metricsActive = computed(() => metricsResource.value !== null)
 
 let generation = 0
 async function load() {
@@ -182,6 +199,15 @@ async function load() {
   }
   refreshDiagnostic.value = null
   sandboxState.value = { kind: 'success', data: result.data }
+}
+
+let metricsGeneration = 0
+async function loadMetrics() {
+  const current = sandbox.value
+  if (!current || metricsResource.value === null) return
+  const run = ++metricsGeneration
+  const view = await readSandboxMetrics(current)
+  if (run === metricsGeneration && metricsResource.value === current.resourceId) metrics.value = view
 }
 
 async function renew(data: Sandbox) {
@@ -233,6 +259,12 @@ async function remove(data: Sandbox) {
 }
 
 useVisiblePolling(load, transitional, 3_000, 15_000)
+useVisiblePolling(loadMetrics, metricsActive, METRICS_REFRESH_MS, METRICS_REFRESH_MS)
+watch(metricsResource, (id) => {
+  metricsGeneration++
+  metrics.value = null
+  if (id) void loadMetrics()
+})
 void load()
 </script>
 

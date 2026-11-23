@@ -138,6 +138,22 @@ export function vmQuotaSummary(message: string | null | undefined): string {
   return `项目${/^[A-Za-z]/.test(names) ? ' ' : ''}${names}${/[A-Za-z]$/.test(names) ? ' ' : ''}配额不足`
 }
 
+/** A VM whose launcher Pod no node can take right now (KubeVirt `PodScheduled=False`, reason `Unschedulable`). */
+export function vmWaitingForNodes(resource: Resource): boolean {
+  return resource.status === 'creating' && resource.observation?.reason === 'Unschedulable'
+}
+
+/** Chinese summary of a scheduler wait from the `Insufficient …` items of its message. */
+export function vmCapacitySummary(message: string | null | undefined): string {
+  const text = message ?? ''
+  const missing: string[] = []
+  if (/Insufficient nvidia\.com\/(?!gpu)/.test(text)) missing.push('直通 GPU 都在使用中')
+  if (/Insufficient cpu\b/.test(text)) missing.push('CPU 不足')
+  if (/Insufficient memory\b/.test(text)) missing.push('内存不足')
+  const reason = missing.length > 0 ? missing.join('、') : '暂时没有满足要求的节点'
+  return `${reason}，资源释放后自动启动；也可以删除这台 VM。`
+}
+
 export const LXC_VM_DISK_REASON = 'LXC 虚拟机磁盘不含 SSH 服务且需要 UEFI，请使用官方 Ubuntu cloud 镜像'
 
 /** VM disks imported from Linux Containers, which Resource refuses for VMs (`vm::check_image_source`). */
@@ -150,6 +166,7 @@ export function vmStateLabel(resource: Resource): string {
   const phase = resource.observation?.phase
   if (resource.status === 'ready' && phase) return phase === 'Running' ? '运行中' : phase
   if (vmWaitingForQuota(resource)) return '等待配额'
+  if (vmWaitingForNodes(resource)) return '等待资源'
   switch (resource.status) {
     case 'creating': return '创建中'
     case 'ready': return '运行中'

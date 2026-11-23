@@ -45,7 +45,7 @@
         <template #resourceId="{ row }"><code :title="row.resourceId">{{ shortId(row.resourceId) }}</code></template>
         <template #projectId="{ row }">{{ projectName(row.projectId) }}</template>
         <template #phase="{ row }">{{ taskPhaseLabel(row.phase) }}</template>
-        <template #reason="{ row }">{{ row.reason || '—' }}</template>
+        <template #reason="{ row }"><span v-if="row.reason" :title="row.reason">{{ taskQueueReasonLabel(row.reason, null) }}</span><template v-else>—</template></template>
         <template #actions="{ row }">
           <OperationTracker v-if="cancelling[row.resourceId]" :status-url="cancelling[row.resourceId]" label="取消" @done="(snapshot) => onCancelled(row.resourceId, snapshot)" />
           <button v-else type="button" class="text-button small error" :disabled="!taskCancellable(row.phase)" :data-testid="`queue-cancel-${row.resourceId}`" @click="pendingCancel = row">取消</button>
@@ -125,7 +125,7 @@ import { useProjects } from '@/composables/useProjects'
 import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
-import { QUEUE_RESOURCES, emptyQueueQuotaForm, flavorUsage, quotaToForm, taskCancellable, taskPhaseLabel, validateQueueQuotaForm, type QueueQuotaErrors, type QueueQuotaForm } from '@/utils/queues'
+import { QUEUE_RESOURCES, emptyQueueQuotaForm, flavorUsage, quotaToForm, taskCancellable, taskPhaseLabel, taskQueueReasonLabel, validateQueueQuotaForm, type QueueQuotaErrors, type QueueQuotaForm } from '@/utils/queues'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
 const projects = useProjects()
@@ -150,7 +150,7 @@ const workloadColumns: DataTableColumn[] = [
   { key: 'resourceId', title: '任务' },
   { key: 'projectId', title: '项目' },
   { key: 'phase', title: '阶段' },
-  { key: 'reason', title: 'Kueue 原因' },
+  { key: 'reason', title: '排队原因' },
   { key: 'actions', title: '操作' },
 ]
 

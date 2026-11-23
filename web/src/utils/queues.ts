@@ -96,6 +96,8 @@ export function taskCancellable(phase: string | null | undefined): boolean {
 const QUEUE_REASON_LABEL: Record<string, string> = {
   Pending: '等待队列配额',
   NoReservation: '等待队列配额',
+  WaitingForQuota: '等待队列配额',
+  ExceedsMaxQuota: '超出队列配额，无法准入',
   Inadmissible: '队列暂时不能准入，请联系平台管理员',
   Evicted: '被队列收回，等待重新准入',
   Preempted: '被其他任务抢占，等待重新准入',

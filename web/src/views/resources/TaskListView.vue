@@ -6,8 +6,8 @@
     </header>
 
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
-      <p v-if="isOrgAdmin(role)" class="hint" data-testid="task-readonly">你以组织管理员身份访问当前项目：可以查看任务、日志和产物，也可以取消运行中的任务，不能提交任务或删除产物。</p>
-      <p v-else class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交或取消任务。</p>
+      <p v-if="isOrgAdmin(role)" class="hint" data-testid="task-readonly">你以组织管理员身份访问当前项目：可以查看任务、日志和产物，也可以取消运行中的任务，不能提交或删除任务，也不能删除产物。</p>
+      <p v-else class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交、取消或删除任务。</p>
     </section>
     <section v-else class="md-card form-card" aria-labelledby="task-create-title">
       <h2 id="task-create-title">提交任务</h2>
@@ -138,6 +138,8 @@
         <h2 id="task-list-title">任务列表</h2>
         <button type="button" class="text-button small" @click="load()">刷新</button>
       </div>
+      <OperationTracker v-if="deleting" :status-url="deleting.statusUrl" label="删除任务" @done="onDeleted" />
+      <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
       <AsyncStateView :state="tasks" empty-text="当前项目还没有任务。" @retry="load()">
         <template #success="{ data }">
           <DataTable :columns="columns" :rows="data" aria-label="任务列表" interactive @row-click="open">
@@ -146,10 +148,14 @@
             </template>
             <template #class="{ row }">{{ taskClassLabel(row) }}</template>
             <template #phase="{ row }">
-              <GcpStatusPill :state="row.status" :label="taskPhaseLabel(row.observation?.phase)" size="sm" />
+              <GcpStatusPill :state="row.status" :label="taskStateLabel(row)" size="sm" />
             </template>
             <template #reason="{ row }">{{ row.observation?.phase === 'queued' ? taskQueueReasonLabel(row.observation.reason, row.observation.message) : '—' }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
+            <template #actions="{ row }">
+              <button v-if="canWrite && taskDeletable(row)" type="button" class="text-button small error" :disabled="Boolean(deleting)" :data-testid="`task-delete-${row.resourceId}`" @click.stop="pendingDelete = row">删除任务</button>
+              <button v-else-if="canWrite && deleteRetryable(row, deleting?.resourceId)" type="button" class="text-button small error" :disabled="Boolean(deleting)" :data-testid="`task-delete-retry-${row.resourceId}`" @click.stop="runDelete(row)">重试删除</button>
+            </template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
             <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
@@ -158,15 +164,27 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="listDiagnostic" :diagnostic="listDiagnostic" />
     </section>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      :title="`删除任务 ${pendingDelete ? shortId(pendingDelete.resourceId) : ''}？`"
+      :description="TASK_DELETE_DESCRIPTION"
+      confirm-text="删除任务"
+      cancel-text="返回"
+      severity="error"
+      @confirm="confirmDelete"
+      @cancel="pendingDelete = null"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { createResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
+import { createResource, deleteResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
 import type { EgressPolicySummary, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
@@ -180,16 +198,17 @@ import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
-import { taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
+import { taskQueueReasonLabel } from '@/utils/queues'
+import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskProblemField, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskDeleteFailure, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
 
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Submitting is Mutate; organization administrators and viewers get the read-only notice. */
+/** Submitting and deleting are Mutate; organization administrators and viewers get the read-only notice. */
 const canWrite = computed(() => canMutate(role.value))
 
 const tasks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
@@ -205,6 +224,10 @@ const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
+/** The delete followed in the tracker above the list, and the task it deletes. */
+const deleting = ref<{ statusUrl: string; resourceId: string } | null>(null)
+const pendingDelete = shallowRef<Resource | null>(null)
+const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
 
 const columns: DataTableColumn[] = [
@@ -213,6 +236,7 @@ const columns: DataTableColumn[] = [
   { key: 'phase', title: '阶段' },
   { key: 'reason', title: '排队原因' },
   { key: 'createdAt', title: '提交时间' },
+  { key: 'actions', title: '操作' },
 ]
 
 /** Queued or running tasks keep the list fresh. */
@@ -298,7 +322,7 @@ async function submit() {
     if (created.error) {
       const failure = adminFailure(created.error, 'TASK_CREATE_FAILED', '提交任务失败；表单内容已保留。')
       const problem = extractProblemDetails(created.error)
-      const field = problem ? taskProblemField(problem.diagnosticCode, problem.detail) : null
+      const field = problem ? taskProblemField(problem.diagnosticCode, problem.detail, failure.references) : null
       if (field) errors.value = { [field]: failure.diagnostic.message }
       else submitDiagnostic.value = failure.diagnostic
       return
@@ -317,6 +341,30 @@ function onCreated(snapshot: StatusSnapshot) {
   void load()
 }
 
+function confirmDelete() {
+  const task = pendingDelete.value
+  pendingDelete.value = null
+  if (task) void runDelete(task)
+}
+
+/** Also the retry of a delete that did not finish (the task stays `deleting`). */
+async function runDelete(task: Resource) {
+  actionDiagnostic.value = null
+  const result = await deleteResource({ path: { id: task.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
+  if (result.error) {
+    actionDiagnostic.value = taskDeleteFailure(result.error)
+    return
+  }
+  deleting.value = { statusUrl: result.data.statusUrl, resourceId: task.resourceId }
+  void load(true)
+}
+
+function onDeleted(snapshot: StatusSnapshot) {
+  deleting.value = null
+  if (!snapshot.succeeded) actionDiagnostic.value = deleteIncomplete(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。')
+  void load(true)
+}
+
 function detailLink(task: Pick<Resource, 'resourceId' | 'projectId'>) {
   return { path: `/resources/tasks/${task.resourceId}`, query: { projectId: task.projectId } }
 }
@@ -327,6 +375,8 @@ function open(task: Resource) {
 
 watch(projectId, () => {
   creating.value = null
+  deleting.value = null
+  actionDiagnostic.value = null
   void load()
   if (canWrite.value) void loadOptions()
 }, { immediate: true })

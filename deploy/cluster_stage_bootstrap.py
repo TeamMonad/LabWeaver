@@ -21,8 +21,8 @@ def check_shared(kubectl, get, run, save, private, lock, config, stage, compare=
     config_data = get('configmap', 'cilium-config', 'kube-system')['data']
     if cilium.get('policyCIDRMatchMode') != ['nodes'] or config_data.get('policy-cidr-match-mode') != 'nodes' or config_data.get('cni-exclusive') != 'false':
         raise ValueError('STOP: stage bootstrap would require a Cilium value change')
-    runtime = get('runtimeclass', 'labweaver-sandbox')
-    if runtime.get('handler') != 'labweaver-sandbox' or runtime.get('scheduling', {}).get('nodeSelector') != {'labweaver.io/runsc-verified': 'true'}:
+    runtime = get('runtimeclass', 'labweaver-task')
+    if runtime.get('handler') != 'labweaver-task' or runtime.get('scheduling', {}).get('nodeSelector') != {'labweaver.io/runsc-verified': 'true'}:
         raise ValueError('STOP: shared RuntimeClass is not already prepared')
     namespaces = ('lw-registry', 'lw-identity', 'lw-monitoring', 'cnpg-system')
     shared = {'namespaces': {}, 'ciliumValuesSha256': hashlib.sha256(json.dumps(cilium, sort_keys=True).encode()).hexdigest(), 'runtimeClassUid': runtime['metadata']['uid'], 'cri': []}
@@ -53,7 +53,7 @@ if not all(host in env.get(key, '').split(',') for key in ('NO_PROXY','no_proxy'
 if service == 'containerd':
     cfg = toml.loads(subprocess.check_output(['containerd','config','dump'], text=True))
     runtime = cfg['plugins']['io.containerd.cri.v1.runtime']['containerd']
-    if runtime['runtimes']['labweaver-sandbox']['runtime_type'] != 'io.containerd.runsc.v1' or cfg['plugins']['io.containerd.cri.v1.images']['registry']['config_path'] != '/etc/containerd/certs.d':
+    if runtime['runtimes']['labweaver-task']['runtime_type'] != 'io.containerd.runsc.v1' or cfg['plugins']['io.containerd.cri.v1.images']['registry']['config_path'] != '/etc/containerd/certs.d':
         raise SystemExit('STOP: containerd would need a runtime configuration change')
     version = subprocess.check_output(['/usr/local/bin/runsc','--version'], text=True)
     if expected['runscVersion'] not in version:

@@ -59,6 +59,10 @@ pub fn catalog(
     authorization: &GpuAuthorization,
 ) -> Vec<GpuCapability> {
     let permitted = &kubevirt["spec"]["configuration"]["permittedHostDevices"];
+    // KubeVirt's admission webhook rejects VM host devices and vGPUs without this gate.
+    let host_devices = kubevirt["spec"]["configuration"]["developerConfiguration"]["featureGates"]
+        .as_array()
+        .is_some_and(|gates| gates.iter().any(|gate| gate == "HostDevices"));
     let mut entries = Vec::new();
     for node in nodes {
         let name = node.metadata.name.as_deref().unwrap_or_default();
@@ -113,6 +117,8 @@ pub fn catalog(
                 )
             } else if resource.is_empty() {
                 Some("KubeVirt permittedHostDevices does not allow this mode".into())
+            } else if matches!(mode, GpuMode::VmPassthrough | GpuMode::VmVgpu) && !host_devices {
+                Some("KubeVirt HostDevices feature gate is not enabled".into())
             } else if count == 0 {
                 Some("no positive Node allocatable for this exact resource".into())
             } else if model == "unknown"
@@ -267,13 +273,53 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn vm_modes_require_the_host_devices_feature_gate() -> Result<(), Box<dyn std::error::Error>> {
+        const GATE: &str = "KubeVirt HostDevices feature gate is not enabled";
+        let nodes: Vec<Node> = serde_json::from_str(include_str!("gpu_nodes_sample.json"))?;
+        let mut kubevirt: Value = serde_json::from_str(include_str!("gpu_kubevirt_sample.json"))?;
+        kubevirt["spec"]["configuration"]["permittedHostDevices"]["pciHostDevices"] =
+            json!([{"pciVendorSelector":"10de:1db5","resourceName":"nvidia.com/Tesla_V100"}]);
+        let auth = GpuAuthorization {
+            vgpu_license_secret_ref: Some("licensed-vendor-secret".into()),
+            ..Default::default()
+        };
+        let reasons = |kubevirt: &Value, mode| -> Vec<Option<String>> {
+            catalog(Uuid::now_v7(), &nodes, kubevirt, &auth)
+                .into_iter()
+                .filter(|e| {
+                    e.mode == mode && e.node_selector["kubernetes.io/hostname"] == "node-vfio"
+                })
+                .map(|e| e.reason)
+                .collect()
+        };
+        for mode in [GpuMode::VmPassthrough, GpuMode::VmVgpu] {
+            assert_eq!(
+                reasons(&kubevirt, mode),
+                [Some(GATE.to_owned())],
+                "{mode:?}"
+            );
+        }
+        kubevirt["spec"]["configuration"]["developerConfiguration"]["featureGates"] =
+            json!(["HostDevices"]);
+        for mode in [GpuMode::VmPassthrough, GpuMode::VmVgpu] {
+            assert_eq!(
+                reasons(&kubevirt, mode),
+                [Some(
+                    "no positive Node allocatable for this exact resource".to_owned()
+                )],
+                "{mode:?}"
+            );
+        }
+        Ok(())
+    }
+    #[test]
     fn operator_formats_map_five_modes_without_conflation() -> Result<(), Box<dyn std::error::Error>>
     {
         // Real NVIDIA GFD/plugin field formats; software-only modes, not hardware evidence.
         let node: Node = serde_json::from_value(
             json!({"metadata":{"name":"software-sample","labels":{"nvidia.com/gpu.product":"NVIDIA-A100-SXM4-40GB","nvidia.com/gpu.memory":"40960","nvidia.com/cuda.driver-version.full":"550.90.07","nvidia.com/gpu.replicas":"4"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"nvidia.com/gpu":"1","nvidia.com/gpu.shared":"4","nvidia.com/mig-1g.5gb":"7","nvidia.com/Tesla_V100":"1","nvidia.com/GRID_V100DX-2Q":"1"}}}),
         )?;
-        let kv = json!({"spec":{"configuration":{"permittedHostDevices":{"pciHostDevices":[{"pciVendorSelector":"10de:1db5","resourceName":"nvidia.com/Tesla_V100"}],"mediatedDevices":[{"mdevNameSelector":"GRID V100DX-2Q","resourceName":"nvidia.com/GRID_V100DX-2Q"}]}}}});
+        let kv = json!({"spec":{"configuration":{"developerConfiguration":{"featureGates":["HostDevices"]},"permittedHostDevices":{"pciHostDevices":[{"pciVendorSelector":"10de:1db5","resourceName":"nvidia.com/Tesla_V100"}],"mediatedDevices":[{"mdevNameSelector":"GRID V100DX-2Q","resourceName":"nvidia.com/GRID_V100DX-2Q"}]}}}});
         let auth = GpuAuthorization {
             vgpu_license_secret_ref: Some("licensed-vendor-secret".into()),
             ..Default::default()

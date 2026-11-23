@@ -96,6 +96,14 @@ impl Kind {
             Self::Console | Self::Tunnel => Duration::from_mins(1),
         }
     }
+    /// A reauthorization that failed for a transient reason (timeout, transport, 5xx,
+    /// identity provider unavailable) keeps the stream open while the last successful
+    /// check is recent: two missed periods plus 30 s. Definitive answers (401/403/404)
+    /// close at once.
+    fn keep_after_failed_check(self, code: u16, since_authorized: Duration) -> bool {
+        code == CLOSE_UPSTREAM
+            && since_authorized < self.reauthorize_every() * 2 + Duration::from_secs(30)
+    }
 }
 
 pub type Upstream =
@@ -478,6 +486,7 @@ async fn bridge(
     let (mut client_sink, mut client_source) = socket.split();
     let (mut resource_sink, mut resource_source) = upstream.split();
     let mut checks = tokio::time::interval(kind.reauthorize_every());
+    let mut last_authorized = tokio::time::Instant::now();
     let mut close = None;
     // The first check runs at once; its success is the audited connection open.
     let mut audited = false;
@@ -485,16 +494,19 @@ async fn bridge(
         tokio::select! {
             _=checks.tick()=> {
                 match binding.recheck(&app,kind,id).await {
-                    Ok(target) if !audited => {
-                        audited = true;
-                        if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
-                            event.resource_id = target.resource_id;
-                            event.project_id = target.project_id;
-                            supervisor::audit(&app, event);
+                    Ok(target) => {
+                        last_authorized = tokio::time::Instant::now();
+                        if !audited {
+                            audited = true;
+                            if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
+                                event.resource_id = target.resource_id;
+                                event.project_id = target.project_id;
+                                supervisor::audit(&app, event);
+                            }
                         }
                     }
-                    Ok(_) => {}
-                    Err(code) => {close=Some(code);break;}
+                    Err(code) if kind.keep_after_failed_check(code,last_authorized.elapsed())=>{}
+                    Err(code)=>{close=Some(code);break;}
                 }
             }
             message=client_source.next()=> {
@@ -582,8 +594,25 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, StatusCode, Uuid, log_upstream_failure};
+    use super::{
+        CLOSE_FORBIDDEN, CLOSE_GONE, CLOSE_UNAUTHENTICATED, CLOSE_UPSTREAM, Kind, StatusCode, Uuid,
+        log_upstream_failure,
+    };
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    #[test]
+    fn transient_reauthorization_failures_close_only_after_the_grace() {
+        let terminal = Kind::Terminal;
+        assert!(terminal.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_secs(5)));
+        assert!(!terminal.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_secs(36)));
+        for definitive in [CLOSE_UNAUTHENTICATED, CLOSE_FORBIDDEN, CLOSE_GONE] {
+            assert!(!terminal.keep_after_failed_check(definitive, Duration::from_secs(3)));
+        }
+        // A tunnel checks every minute, so one missed check is still within the grace.
+        assert!(Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(2)));
+        assert!(!Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(3)));
+    }
 
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);

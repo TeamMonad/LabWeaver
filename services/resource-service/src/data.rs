@@ -952,8 +952,9 @@ async fn bridge_terminal(
     target: crate::execution::ExecutionTarget,
 ) -> Result<(), Error> {
     use kube::api::{AttachParams, TerminalSize};
+    // Idle terminals carry no frames; only the stream client has no read timeout.
     let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
-        kube::Api::namespaced(s.worker.kube.clone(), &target.namespace);
+        kube::Api::namespaced(s.worker.stream_kube.clone(), &target.namespace);
     let mut process = pods
         .exec(
             &target.pod_name,
@@ -984,11 +985,28 @@ async fn bridge_terminal(
     let (mut sink, mut source) = socket.split();
     let mut timer = tokio::time::interval(Duration::from_secs(2));
     let mut buffer = [0u8; 8 * 1024];
+    let mut forwarded_valid = true;
     let result=async {
         loop {tokio::select!{
             message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
             count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
-            _=timer.tick()=>{let actor=s.identity.authenticate(&headers).await?;let current=authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?;if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}let generation=s.worker.target(resource.resource_id).await?;if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}}
+            _=timer.tick()=>{
+                // Like console streams: the forwarded credentials re-prove access while
+                // valid; once they expire (checked once, not re-logged every tick), the
+                // Gateway's 3 s /authorize calls (with the caller's fresh token) carry the
+                // permission check and this side only ends the stream when the resource
+                // or its runtime is gone.
+                let current=if forwarded_valid{
+                    match s.identity.authenticate(&headers).await{
+                        Ok(actor)=>authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?,
+                        Err(error) if error.status==http::StatusCode::UNAUTHORIZED=>{forwarded_valid=false;s.store.resource(resource.resource_id).await?}
+                        Err(error)=>return Err(error),
+                    }
+                }else{s.store.resource(resource.resource_id).await?};
+                if matches!(current.status,ResourceStatus::Deleting|ResourceStatus::Deleted){break;}
+                let generation=s.worker.target(resource.resource_id).await?;
+                if generation.pod_uid!=target.pod_uid||generation.container_id!=target.container_id{break;}
+            }
         }}Ok::<(),Error>(())
     }.await;
     // Closing the attach process detaches tmux; it never kills the persistent session.

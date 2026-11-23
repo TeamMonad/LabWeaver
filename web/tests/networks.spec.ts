@@ -16,6 +16,7 @@ import {
   subnetCidrError,
   validateSubnetForm,
 } from '@/utils/networks'
+import { DELETE_RETRY_NEXT_STEP } from '@/utils/resourceDelete'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -222,6 +223,33 @@ describe('NetworkView', () => {
     expect(panel).toContain(VM_B)
     expect(panel).toContain('运行中')
     expect(panel).toContain('已停止')
+    wrapper.unmount()
+  })
+
+  it('offers no delete for deleted subnets and a delete retry for one left deleting', async () => {
+    const deleting = resource('0198f3a4-0000-7000-8000-0000000000e3', 'network', 'deleting', { subnet: { cidr: '192.168.101.0/24', dns: [], routes: [] } })
+    const deleted = resource('0198f3a4-0000-7000-8000-0000000000e4', 'network', 'deleted', { subnet: { cidr: '192.168.102.0/24', dns: [], routes: [] } })
+    mockLists([subnet, deleting, deleted])
+    sdk.deleteResource.mockResolvedValue({ data: { operationId: OP, status: 'accepted', statusUrl: `/api/v1/resources/operations/${OP}` }, error: undefined })
+    sdk.getResourceOperation.mockResolvedValue({ data: { status: 'failed', diagnosticCode: 'cluster_unavailable', detail: 'NAD delete failed', result: null }, error: undefined })
+    const wrapper = mount(NetworkView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="network-delete-${SUBNET}"]`).exists()).toBe(true)
+    expect(wrapper.find(`[data-testid="network-delete-${deleting.resourceId}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="network-delete-${deleted.resourceId}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="network-delete-retry-${deleted.resourceId}"]`).exists()).toBe(false)
+
+    wrapper.findComponent(TopologyStub).vm.$emit('select', deleting.resourceId)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="network-selected"]').text()).toContain('192.168.101.0/24')
+    expect(wrapper.find('[data-testid="network-selected-delete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="network-selected-delete-retry"]').exists()).toBe(true)
+
+    await wrapper.get(`[data-testid="network-delete-retry-${deleting.resourceId}"]`).trigger('click')
+    await flushPromises()
+    expect(sdk.deleteResource).toHaveBeenCalledWith({ path: { id: deleting.resourceId }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(wrapper.text()).toContain(DELETE_RETRY_NEXT_STEP)
+    expect(wrapper.find(`[data-testid="network-delete-retry-${deleting.resourceId}"]`).exists()).toBe(true)
     wrapper.unmount()
   })
 

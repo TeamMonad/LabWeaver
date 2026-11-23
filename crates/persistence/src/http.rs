@@ -24,6 +24,9 @@ pub struct HttpError {
     pub detail: String,
     /// Field-level references, each under this error's diagnostic code.
     pub violations: Vec<Violation>,
+    /// HTTP status of the upstream API answer behind this error (e.g. Kubernetes), if
+    /// any; never rendered. Lets a caller decide whether a retry can succeed.
+    pub upstream_status: Option<u16>,
 }
 
 impl HttpError {
@@ -34,6 +37,7 @@ impl HttpError {
             code: code.into(),
             detail: detail.into(),
             violations: Vec::new(),
+            upstream_status: None,
         }
     }
     /// 400 `invalid_argument`: the request shape or a value is malformed.

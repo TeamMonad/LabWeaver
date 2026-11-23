@@ -4,6 +4,7 @@ import type * as Sdk from '@labweaver/client-sdk'
 import type * as VueRouter from 'vue-router'
 import type { Sandbox } from '@labweaver/client-sdk'
 import SandboxDetailView from '@/views/sandbox/SandboxDetailView.vue'
+import { METRIC_UNAVAILABLE } from '@/utils/sandbox'
 import SandboxArtifactsPanel from '@/components/sandbox/SandboxArtifactsPanel.vue'
 import SandboxFilesPanel from '@/components/sandbox/SandboxFilesPanel.vue'
 import SandboxTerminalPanel from '@/components/sandbox/SandboxTerminalPanel.vue'
@@ -11,11 +12,12 @@ import SandboxExecutionsPanel from '@/components/sandbox/SandboxExecutionsPanel.
 
 const getSandbox = vi.hoisted(() => vi.fn())
 const getSandboxFiles = vi.hoisted(() => vi.fn())
+const getResourceMetrics = vi.hoisted(() => vi.fn())
 const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof Sdk>()
-  return { ...actual, getSandbox, getSandboxFiles }
+  return { ...actual, getSandbox, getSandboxFiles, getResourceMetrics }
 })
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof VueRouter>()
@@ -28,6 +30,7 @@ vi.mock('@/composables/useProjects', () => ({
 
 const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
 const SANDBOX = '0198f3a4-0000-7000-8000-0000000000d1'
+const RESOURCE = '0198f3a4-0000-7000-8000-0000000000d2'
 
 const sandbox: Sandbox = {
   sandboxId: SANDBOX,
@@ -58,8 +61,10 @@ const sandbox: Sandbox = {
 const stubs = { SandboxExecutionsPanel: true, SandboxFilesPanel: true, SandboxTerminalPanel: true, SandboxArtifactsPanel: true }
 
 afterEach(() => {
+  vi.useRealTimers()
   getSandbox.mockReset()
   getSandboxFiles.mockReset()
+  getResourceMetrics.mockReset()
   projectState.role = 'editor'
   document.body.innerHTML = ''
 })
@@ -89,6 +94,51 @@ describe('SandboxDetailView', () => {
     const artifacts = wrapper.findComponent(SandboxArtifactsPanel)
     expect(artifacts.props('canDelete')).toBe(true)
     expect(artifacts.props('canPublish')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows the container CPU and memory of a running session and reads them again every 30 seconds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    getSandbox.mockResolvedValue({ data: { ...sandbox, resourceId: RESOURCE }, error: undefined })
+    getResourceMetrics.mockResolvedValueOnce({ data: { available: true, cpuCores: 0.25, memoryBytes: 512 * 1024 * 1024, observedAt: '2026-11-14T08:31:00.000Z' }, error: undefined })
+    getResourceMetrics.mockResolvedValueOnce({ data: { available: true, cpuCores: 1.5, memoryBytes: 1024 ** 3, observedAt: '2026-11-14T08:31:30.000Z' }, error: undefined })
+    const wrapper = mount(SandboxDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+
+    expect(getResourceMetrics).toHaveBeenCalledWith({ path: { id: RESOURCE } })
+    expect(wrapper.get('[data-testid="sandbox-cpu"]').text()).toBe('0.25 核')
+    expect(wrapper.get('[data-testid="sandbox-memory"]').text()).toBe('512.00 MiB')
+    expect(wrapper.find('[data-testid="sandbox-metrics-read-at"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sandbox-metrics-unavailable"]').exists()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(getResourceMetrics).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await flushPromises()
+    expect(getResourceMetrics).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="sandbox-cpu"]').text()).toBe('1.5 核')
+    expect(wrapper.get('[data-testid="sandbox-memory"]').text()).toBe('1.00 GiB')
+    wrapper.unmount()
+  })
+
+  it('shows unavailable, never zero, when the metrics source has no data', async () => {
+    getSandbox.mockResolvedValue({ data: { ...sandbox, resourceId: RESOURCE }, error: undefined })
+    getResourceMetrics.mockResolvedValue({ data: { available: false, cpuCores: null, memoryBytes: null }, error: undefined })
+    const wrapper = mount(SandboxDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="sandbox-cpu"]').text()).toBe(METRIC_UNAVAILABLE)
+    expect(wrapper.find('[data-testid="sandbox-metrics-unavailable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sandbox-metrics-read-at"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="sandbox-memory"]').text()).toBe(METRIC_UNAVAILABLE)
+    wrapper.unmount()
+  })
+
+  it('reads no metrics for a session that is not running', async () => {
+    getSandbox.mockResolvedValue({ data: { ...sandbox, resourceId: RESOURCE, status: 'failed' }, error: undefined })
+    const wrapper = mount(SandboxDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    expect(getResourceMetrics).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="sandbox-cpu"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

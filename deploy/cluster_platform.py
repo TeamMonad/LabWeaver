@@ -10,11 +10,11 @@ MONITORING = {'release': 'monitoring'}
 
 
 def runtimeclasses(apply):
-    """The three V0 RuntimeClasses; legacy labweaver-sandbox and nvidia are retained until M7."""
+    """The three V0 RuntimeClasses."""
     for name, handler, selector in (
         ('labweaver-user', 'labweaver-user', USER_RUNTIME),
         ('labweaver-privileged', 'labweaver-privileged', USER_RUNTIME),
-        ('labweaver-task', 'labweaver-sandbox', {'labweaver.io/runsc-verified': 'true'}),
+        ('labweaver-task', 'labweaver-task', {'labweaver.io/runsc-verified': 'true'}),
     ):
         apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': name}, 'handler': handler, 'scheduling': {'nodeSelector': selector}})
 
