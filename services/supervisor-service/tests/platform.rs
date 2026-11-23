@@ -1,4 +1,6 @@
 //! Supervisor behavior with real Keycloak identities and an isolated `PostgreSQL` database.
+//! The account, retention and event-pull workers call the loopback realm and Resource
+//! stand-in in `fake_keycloak` instead of the stage realm's administration API.
 use auth::{ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode};
 use axum::{
     Router,
@@ -19,6 +21,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 mod account_worker;
+mod audit_access;
 mod fake_keycloak;
 
 struct Fixture {
