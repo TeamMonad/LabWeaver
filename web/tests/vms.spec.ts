@@ -6,7 +6,7 @@ import type { NodeGroup, Resource } from '@labweaver/client-sdk'
 import VmListView from '@/views/resources/VmListView.vue'
 import VmDetailView from '@/views/resources/VmDetailView.vue'
 import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
-import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
+import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmCapacitySummary, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -122,6 +122,14 @@ describe('vm helpers', () => {
     expect(vmStateLabel(waitingVm)).toBe('等待配额')
     expect(vmStateLabel({ ...waitingVm, observation: { phase: 'Pending' } })).toBe('创建中')
     expect(vmStateLabel(vm)).toBe('运行中')
+  })
+
+  it('labels a VM no node can take yet and names the busy passthrough GPU', () => {
+    const message = '0/3 nodes are available: 1 Insufficient nvidia.com/GV100GL_Tesla_V100_SXM2_32GB, 2 node(s) didn\'t match selector.'
+    const pending = { ...waitingVm, observation: { phase: 'Scheduling', reason: 'Unschedulable', message } }
+    expect(vmStateLabel(pending)).toBe('等待资源')
+    expect(vmCapacitySummary(message)).toMatch(/^直通 GPU 都在使用中，资源释放后自动启动/)
+    expect(vmCapacitySummary('0/3 nodes are available: 3 Insufficient memory.')).toMatch(/^内存不足/)
   })
 
   it('names the short project quota without the raw KubeVirt text', () => {
