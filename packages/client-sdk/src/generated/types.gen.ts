@@ -239,6 +239,12 @@ export type AssignmentRule = {
  */
 export type AssignmentRuleList = Array<AssignmentRule>;
 
+/**
+ * Authority behind an audited act: `user` (own project membership or personal
+ * data), `org_admin` (administrator of the project's organization without a
+ * membership), `platform_admin` (platform administration) or `service` (a
+ * service client or internal service identity).
+ */
 export type AuditActorKind = 'user' | 'org_admin' | 'platform_admin' | 'service';
 
 /**
@@ -293,11 +299,13 @@ export type AuthorizationScope = {
  * AuthorizedEndpoint
  *
  * Answer of the internal terminal/console/tunnel `authorize` checks: the
- * endpoint's owning resource and project (Gateway connection audit events).
+ * endpoint's owning resource and project and the caller's effective role in
+ * that project (Gateway connection audit events).
  */
 export type AuthorizedEndpoint = {
     projectId: string;
     resourceId: string;
+    role: EffectiveProjectRole;
 };
 
 /**
@@ -378,10 +386,14 @@ export type ClusterStatus = 'ready' | 'unknown';
  * ConnectionAuditEvent
  *
  * Internal gateway connection event; `eventId` (UUIDv7) is the idempotency key.
+ * `actorKind` comes from the owning service's authorization answer (relays);
+ * when absent (proxied file reads and writes) Supervisor derives it from the
+ * project of `resourceId`, or of the sandbox named by `object`.
  */
 export type ConnectionAuditEvent = {
     actorClientId: string;
     actorIssuer: string;
+    actorKind?: AuditActorKind | null;
     actorSubject: string;
     at: UtcTimestamp;
     clientIp?: string | null;
@@ -398,11 +410,19 @@ export type ConnectionAuditEvent = {
 export type ConnectionEventKind = 'terminal_connect' | 'console_connect' | 'tunnel_connect' | 'file_read' | 'file_write' | 'staff_access';
 
 /**
+ * Account standing reported to the Gateway with the consent answer.
+ */
+export type ConsentAccountStatus = 'active' | 'disabled';
+
+/**
  * `accepted` is true when every published kind's current version was accepted
  * (true when nothing is published). `terms`/`privacy` are current versions.
+ * `accountStatus` is `disabled` once an administrator disabled the account; a
+ * subject without an account row (a service client) is `active`.
  */
 export type ConsentState = {
     accepted: boolean;
+    accountStatus: ConsentAccountStatus;
     privacy?: number | null;
     terms?: number | null;
 };
@@ -2035,6 +2055,34 @@ export type ProjectMember = {
 };
 
 /**
+ * ProjectPurge
+ *
+ * `POST /internal/v1/projects/{id}/purge` (Supervisor service identity only):
+ * deletes every resource and published artifact of a project the Supervisor is
+ * about to delete. Idempotent: repeated calls return the same purge, and the
+ * Resource worker keeps requesting deletes until nothing is left. `statusUrl`
+ * (`GET`) reports progress.
+ */
+export type ProjectPurge = {
+    completedAt?: UtcTimestamp | null;
+    operationId: string;
+    projectId: string;
+    /**
+     * Staging or published artifacts of the project not yet deleted.
+     */
+    remainingArtifacts: number;
+    /**
+     * Resources of the project that are not yet deleted.
+     */
+    remainingResources: number;
+    requestedAt: UtcTimestamp;
+    status: ProjectPurgeStatus;
+    statusUrl: string;
+};
+
+export type ProjectPurgeStatus = 'running' | 'succeeded';
+
+/**
  * Project roles, independent of course roles.
  */
 export type ProjectRole = 'owner' | 'editor' | 'viewer';
@@ -2668,6 +2716,17 @@ export type Tunnel = {
 };
 
 /**
+ * UpdateAccount
+ *
+ * Administrator change of an account's realm role `teacher` (`If-Match` revision).
+ * The account view answers at once; the durable account command grants or
+ * revokes the realm role in Keycloak afterwards.
+ */
+export type UpdateAccount = {
+    teacher: boolean;
+};
+
+/**
  * UpdateEgressPolicy
  */
 export type UpdateEgressPolicy = {
@@ -3190,6 +3249,64 @@ export type GetAccountResponses = {
 
 export type GetAccountResponse = GetAccountResponses[keyof GetAccountResponses];
 
+export type UpdateAccountData = {
+    body: UpdateAccount;
+    headers: {
+        'Idempotency-Key': string;
+        /**
+         * Current business revision
+         */
+        'If-Match': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/accounts/{id}';
+};
+
+export type UpdateAccountErrors = {
+    /**
+     * RFC 9457 problem detail
+     */
+    400: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    401: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    403: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    404: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    409: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    422: ProblemDetails;
+    /**
+     * RFC 9457 problem detail
+     */
+    503: ProblemDetails;
+};
+
+export type UpdateAccountError = UpdateAccountErrors[keyof UpdateAccountErrors];
+
+export type UpdateAccountResponses = {
+    /**
+     * Authoritative result
+     */
+    200: Account;
+};
+
+export type UpdateAccountResponse = UpdateAccountResponses[keyof UpdateAccountResponses];
+
 export type DisableAccountData = {
     body?: never;
     headers: {
@@ -3524,6 +3641,10 @@ export type ListAuditEventsData = {
          * Actor subject
          */
         subject?: string;
+        /**
+         * Authority the actor used
+         */
+        actorKind?: 'user' | 'org_admin' | 'platform_admin' | 'service';
         /**
          * Inclusive lower bound
          */
@@ -9043,6 +9164,10 @@ export type ListProjectAuditEventsData = {
          * Actor subject
          */
         subject?: string;
+        /**
+         * Authority the actor used
+         */
+        actorKind?: 'user' | 'org_admin' | 'platform_admin' | 'service';
         /**
          * Inclusive lower bound
          */
