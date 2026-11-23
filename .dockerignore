@@ -17,6 +17,7 @@
 !packages/**
 !tests/fixtures/**
 !runtime-images/**
+!docs/usage/**
 **/node_modules
 web/dist
 packages/*/dist
