@@ -25,6 +25,9 @@ domains:
       - id: 6
         file: platform/0006_consent_notifications_audit.sql
         sha256: fb294cfcb4738fb65995429537383bf11feaefb6ee19f50265f74cd75d53ba7d
+      - id: 7
+        file: platform/0007_teacher_and_actor_kind.sql
+        sha256: fefde922c4dcb96a3a5f0c8370ab0392ca9b6a1711be24c01c16d8024f2968b7
   - name: resource
     migrations:
       - id: 1
@@ -72,6 +75,9 @@ domains:
       - id: 15
         file: resource/0015_artifact_delete.sql
         sha256: 6df3679dec606e74debaffe22d289f09ceae477d790719f0b967f9d02c40c8da
+      - id: 16
+        file: resource/0016_access_feed_and_purge.sql
+        sha256: 6fbb610fd7eabee3c6755d99fa694bcbcfab590e3739269efa74e58d155341c6
   - name: sandbox
     migrations:
       - id: 1

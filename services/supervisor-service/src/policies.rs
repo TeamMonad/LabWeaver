@@ -6,7 +6,8 @@ use crate::{
 use contracts::{
     OperationId,
     platform::{
-        AcceptPolicies, ConsentState, CurrentPolicies, PolicyDocument, PolicyKind, PublishPolicy,
+        AcceptPolicies, ConsentAccountStatus, ConsentState, CurrentPolicies, PolicyDocument,
+        PolicyKind, PublishPolicy,
     },
 };
 use serde_json::json;
@@ -74,9 +75,10 @@ async fn latest(pool: &PgPool) -> Result<(Option<PolicyDocument>, Option<PolicyD
     Ok((terms, privacy))
 }
 
-/// Consent of one subject to every currently published kind (true when none is published).
+/// Consent of one subject to every currently published kind (true when none is
+/// published) and its account standing (a subject without an account is active).
 pub async fn consent(pool: &PgPool, issuer: &str, subject: &str) -> Result<ConsentState, Error> {
-    let row = sqlx::query("WITH current AS (SELECT DISTINCT ON (kind) kind,version FROM platform.policy_documents ORDER BY kind,version DESC) SELECT (SELECT version FROM current WHERE kind='terms') AS terms,(SELECT version FROM current WHERE kind='privacy') AS privacy,NOT EXISTS(SELECT 1 FROM current c WHERE NOT EXISTS(SELECT 1 FROM platform.policy_acceptances a WHERE a.issuer=$1 AND a.subject=$2 AND a.kind=c.kind AND a.version=c.version)) AS accepted")
+    let row = sqlx::query("WITH current AS (SELECT DISTINCT ON (kind) kind,version FROM platform.policy_documents ORDER BY kind,version DESC) SELECT (SELECT version FROM current WHERE kind='terms') AS terms,(SELECT version FROM current WHERE kind='privacy') AS privacy,NOT EXISTS(SELECT 1 FROM current c WHERE NOT EXISTS(SELECT 1 FROM platform.policy_acceptances a WHERE a.issuer=$1 AND a.subject=$2 AND a.kind=c.kind AND a.version=c.version)) AS accepted,EXISTS(SELECT 1 FROM platform.accounts a WHERE a.issuer=$1 AND a.subject=$2 AND a.status='disabled') AS disabled")
         .bind(issuer).bind(subject).fetch_one(pool).await?;
     let version = |name: &str| -> Result<Option<u32>, Error> {
         row.try_get::<Option<i32>, _>(name)?
@@ -87,6 +89,11 @@ pub async fn consent(pool: &PgPool, issuer: &str, subject: &str) -> Result<Conse
         accepted: row.try_get("accepted")?,
         terms: version("terms")?,
         privacy: version("privacy")?,
+        account_status: if row.try_get("disabled")? {
+            ConsentAccountStatus::Disabled
+        } else {
+            ConsentAccountStatus::Active
+        },
     })
 }
 
@@ -98,6 +105,7 @@ pub async fn current(pool: &PgPool, actor: &Actor) -> Result<CurrentPolicies, Er
             accepted: true,
             terms: terms.as_ref().map(|d| d.version),
             privacy: privacy.as_ref().map(|d| d.version),
+            account_status: ConsentAccountStatus::Active,
         }
     } else {
         consent(pool, &actor.issuer, &actor.subject).await?

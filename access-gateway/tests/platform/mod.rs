@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 pub(super) enum Answer {
     Accepted,
     Pending,
+    Disabled,
     Unavailable,
 }
 /// Supervisor's consent and audit boundary as seen by the gateway.
@@ -86,10 +87,16 @@ async fn consent(
         .unwrap_or_else(PoisonError::into_inner);
     match answer {
         Answer::Accepted => {
-            Json(json!({"accepted": true, "terms": 1, "privacy": 1})).into_response()
+            Json(json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "active"}))
+                .into_response()
         }
         Answer::Pending => {
-            Json(json!({"accepted": false, "terms": 2, "privacy": 1})).into_response()
+            Json(json!({"accepted": false, "terms": 2, "privacy": 1, "accountStatus": "active"}))
+                .into_response()
+        }
+        Answer::Disabled => {
+            Json(json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "disabled"}))
+                .into_response()
         }
         Answer::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -315,6 +322,71 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
         let (status, _, problem) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
         assert_eq!(problem["diagnosticCode"], "cluster_unavailable");
+        Ok(())
+    })
+    .await
+}
+
+/// A disabled account is 401 `account_disabled` on every `/api/v1` path, also
+/// exempt ones and within its token lifetime; its browser session is revoked.
+#[tokio::test]
+async fn disabled_account_is_unauthenticated_and_loses_its_session() -> TestResult {
+    postgres::run(|pool| async move {
+        let (ca, tls) = tls_material()?;
+        let (listener, base) = listen().await?;
+        let app = fixture_with(pool, ca.as_bytes(), |config| {
+            point(config, &base)?;
+            config.consent_cache_seconds = 2;
+            Ok(())
+        })
+        .await?;
+        let stand_in = serve(&app, listener, tls).await?;
+        let supervisor = &stand_in.supervisor;
+        let routes = router(app.clone());
+        let ids = Identities::new(&app)?;
+        let bearer = ids.token(0).await?;
+        let (cookie, csrf) = session(&app, bearer.clone()).await?;
+        let browser_get = |path: &'static str| {
+            let (app, routes, cookie, csrf) = (&app, &routes, &cookie, &csrf);
+            async move { browser_call(app, routes, cookie, csrf, Method::GET, path, None).await }
+        };
+        let (status, _, clusters) = browser_get("/api/v1/clusters").await?;
+        assert_eq!(status, StatusCode::OK, "{clusters}");
+
+        supervisor.answer(Answer::Disabled);
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        let (status, _, problem) = browser_get("/api/v1/me").await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled");
+        let (status, problem) = call(
+            &app,
+            &routes,
+            &bearer,
+            Method::GET,
+            "/api/v1/clusters",
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled");
+        // The browser session stays revoked even once the account is enabled again.
+        supervisor.answer(Answer::Accepted);
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        let (status, _, problem) = browser_get("/api/v1/clusters").await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "unauthenticated");
+        let (status, clusters) = call(
+            &app,
+            &routes,
+            &bearer,
+            Method::GET,
+            "/api/v1/clusters",
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{clusters}");
         Ok(())
     })
     .await

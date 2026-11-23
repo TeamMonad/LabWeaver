@@ -62,8 +62,9 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor
 管理 client `labweaver-supervisor-admin` 持有 realm-management 的 manage-clients/
-view-clients（consumer 注册）与 manage-users/view-events/manage-identity-providers
-（M8 账号生命周期、登录事件同步、IdP mapper），不授予 manage-realm。
+view-clients（consumer 注册）与 manage-users/view-events（M8 账号生命周期、教师
+realm 角色授予与撤销、登录事件同步），不授予 manage-realm 或
+manage-identity-providers；bootstrap 会撤销早期版本授予的 manage-identity-providers。
 
 ### M8 身份部署输入（SMTP、统一认证）
 
@@ -533,6 +534,23 @@ client 的受保护凭据。dev/test-only verification client 允许 password gr
 `POST /api/v1/policies/accept`。gateway 用例的同意检查查询的就是该 stage Supervisor，
 因此管理员在 dev/test 发布新版使用规范不会让 suite 以 `consent_required` 失败。
 Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页面当业务验收。
+
+### M8 账号停用、保留期与访问快照
+
+- Gateway 每次处理交互用户的 `/api/v1/*` 请求时，经 Supervisor `/internal/v1/consent`
+  （缓存 `consentCacheSeconds`）同时读取同意状态与 `accountStatus`。账号已停用时返回
+  401 `account_disabled`（包括 `/api/v1/me` 等免同意路径），撤销该浏览器会话并丢弃该主体
+  缓存的个人访问令牌 access token。
+- Resource worker 每 15 秒以 `since=<已存 revision>` 拉取 `/internal/v1/access-snapshot`，
+  写入 `resource.access_*` 表（`resource.access_cursor` 记 revision；`full` 快照整体替换）。
+  offboarding 先同步一次，再从该副本找出唯一 owner 的项目。
+- Supervisor 每 5 分钟执行保留期检查：到期项目先调用 Resource
+  `POST /internal/v1/projects/{id}/purge`（仅 Supervisor 服务身份，幂等），Resource worker
+  为项目全部资源发起普通 delete、删除已发布工件，直到 `GET` 同一路径返回 `succeeded`；
+  之后项目无引用时由 Supervisor 软删除。非零 Credits 余额、未结算用量等仍会阻止删除，
+  日志事件 `supervisor.retention.blocked` 列出引用类型。
+- 审计事件的 `actorKind` 由 `platform.actor_kind()` 推导（服务身份 / 项目成员 / 组织管理员 /
+  平台管理员）；终端、VNC、隧道连接取 Resource authorize 返回的有效角色。
 
 ## 有界生产 canary
 

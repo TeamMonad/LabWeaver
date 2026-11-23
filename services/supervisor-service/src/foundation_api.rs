@@ -20,7 +20,7 @@ use contracts::platform::{
     CurrentPolicies, Feedback, FeedbackQuery, ListQuery, MarkNotificationsRead, MarkedRead, Me,
     NotificationPage, NotificationQuery, NotificationReceipt, Organization, OrganizationSubject,
     Page, PolicyDocument, PublishPolicy, ResolveFeedback, Site, SiteSettings, SshKey,
-    UpdateOrganization, UpdateSiteSettings,
+    UpdateAccount, UpdateOrganization, UpdateSiteSettings,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use std::sync::Arc;
@@ -38,7 +38,10 @@ pub fn authenticated() -> Router<Arc<ApiState>> {
         )
         .route("/api/v1/admin/accounts/import", post(import_accounts))
         .route("/api/v1/admin/accounts/disable", post(disable_accounts))
-        .route("/api/v1/admin/accounts/{id}", get(get_account))
+        .route(
+            "/api/v1/admin/accounts/{id}",
+            get(get_account).patch(update_account),
+        )
         .route(
             "/api/v1/admin/accounts/{id}/reset-password",
             post(reset_password),
@@ -184,6 +187,26 @@ async fn get_account(
     Ok(Json(
         crate::accounts::get(&s.store.pool, &a, id(value)?).await?,
     ))
+}
+async fn update_account(
+    State(s): S,
+    Extension(a): A,
+    Path(value): Path<Uuid>,
+    h: HeaderMap,
+    MutationJson { typed, raw }: MutationJson<UpdateAccount>,
+) -> Result<Response, Error> {
+    change(
+        &s,
+        &a,
+        &h,
+        F::UpdateAccount {
+            id: id(value)?,
+            revision: revision(&h)?,
+            body: typed,
+        },
+        &raw,
+    )
+    .await
 }
 async fn account_action(
     s: &ApiState,

@@ -577,12 +577,14 @@ pub struct Terminal {
     pub created_at: UtcTimestamp,
 }
 /// Answer of the internal terminal/console/tunnel `authorize` checks: the
-/// endpoint's owning resource and project (Gateway connection audit events).
+/// endpoint's owning resource and project and the caller's effective role in
+/// that project (Gateway connection audit events).
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthorizedEndpoint {
     pub resource_id: Uuid,
     pub project_id: Uuid,
+    pub role: crate::platform::EffectiveProjectRole,
 }
 /// Gateway-issued, cookie-bound one-use terminal connection location (never a credential URL).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]

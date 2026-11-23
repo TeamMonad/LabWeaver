@@ -1204,7 +1204,10 @@ async fn verified_subject(f: &RuntimeFixture, token: &str) -> TestResult<(String
     Ok((caller.issuer.clone(), caller.claims.sub.clone()))
 }
 async fn offboarded(f: &RuntimeFixture) -> TestResult {
-    use resource_service::offboard::{sole_owned, stop_projects};
+    use resource_service::{
+        access_sync::{self, Feed, sole_owned},
+        offboard::stop_projects,
+    };
     let id = f.create().await?;
     f.ready(id).await?;
     let (issuer, subject) = verified_subject(f, &f.user_a).await?;
@@ -1216,12 +1219,23 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
     assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
     let (status, denied) = f.json(&f.user_a, "POST", path, None, body).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{denied}");
-    // The Supervisor's real membership snapshot, read with Resource's service identity.
-    let snapshot = f.state.identity.access_snapshot().await?;
-    let projects = sole_owned(&snapshot, &issuer, &subject);
+    // The Supervisor's real access feed, read with Resource's service identity
+    // into this case's copy; sole owners are answered from the copy.
+    let identity = &f.state.identity;
+    let feed = Feed {
+        http: &identity.http,
+        tokens: &identity.tokens,
+        supervisor: &identity.supervisor,
+    };
+    let pool = &f.state.store.pool;
+    let revision = access_sync::sync(pool, &feed).await?;
+    assert!(revision > 0);
+    let projects = sole_owned(pool, &issuer, &subject).await?;
     assert_eq!(projects, vec![f.project]);
     let (other_issuer, other) = verified_subject(f, &f.user_b).await?;
-    assert!(sole_owned(&snapshot, &other_issuer, &other).is_empty());
+    assert!(sole_owned(pool, &other_issuer, &other).await?.is_empty());
+    // A repeated pull is incremental and never moves the copy backwards.
+    assert!(access_sync::sync(pool, &feed).await? >= revision);
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
@@ -1261,6 +1275,88 @@ async fn offboarded(f: &RuntimeFixture) -> TestResult {
     let after = stop_projects(&f.state.store, &actor, &projects).await?;
     assert_eq!(after.stopped_resources, 0);
     f.cleanup(id).await
+}
+/// Project purge (retention of a disabled sole owner's project): only the
+/// Supervisor service may request it; the worker deletes the running container
+/// through an ordinary delete operation and the purge reports success.
+#[tokio::test]
+async fn project_purge_deletes_every_resource_then_succeeds() -> TestResult {
+    postgres::run(|pool| async move {
+        use futures_util::FutureExt;
+        let f = Box::pin(RuntimeFixture::new(pool)).await?;
+        let result = std::panic::AssertUnwindSafe(purged(&f))
+            .catch_unwind()
+            .await;
+        let namespace = f.delete_namespace().await;
+        let lease = f.release_lease().await;
+        outcome(result, namespace.and(lease))
+    })
+    .await
+}
+async fn purged(f: &RuntimeFixture) -> TestResult {
+    use contracts::resource::ProjectPurgeStatus;
+    use resource_service::purge;
+    let id = f.create().await?;
+    f.ready(id).await?;
+    let service = test_support::secret("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?;
+    let path = format!("/internal/v1/projects/{}/purge", f.project);
+    // A verified service other than the Supervisor, and an end user, are refused.
+    let (status, denied) = f.json(&service, "POST", &path, None, Value::Null).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, denied) = f.json(&f.user_a, "POST", &path, None, Value::Null).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{denied}");
+    let pool = &f.state.store.pool;
+    assert_eq!(
+        purge::state(pool, f.project).await.err().map(|e| e.status),
+        Some(StatusCode::NOT_FOUND)
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {service}"))?,
+    );
+    let actor = f.state.identity.authenticate_service(&headers).await?;
+    purge::start(pool, &actor, f.project).await?;
+    purge::advance(&f.state.worker, f.project).await?;
+    let first = purge::state(pool, f.project).await?;
+    assert_eq!(first.status, ProjectPurgeStatus::Running);
+    assert_eq!(first.remaining_resources, 1);
+    // Repeated requests reuse the purge and its single delete operation.
+    purge::start(pool, &actor, f.project).await?;
+    purge::advance(&f.state.worker, f.project).await?;
+    assert_eq!(
+        purge::state(pool, f.project).await?.operation_id,
+        first.operation_id
+    );
+    let deletes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM resource.operations WHERE object_id=$1 AND action='delete'",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(deletes, 1);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_mins(3);
+    loop {
+        purge::advance(&f.state.worker, f.project).await?;
+        let state = purge::state(pool, f.project).await?;
+        if state.status == ProjectPurgeStatus::Succeeded {
+            assert_eq!(
+                (state.remaining_resources, state.remaining_artifacts),
+                (0, 0)
+            );
+            assert!(state.completed_at.is_some());
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("Purge did not finish: {}", f.diagnostics(id).await).into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        f.state.store.resource(id).await?.status,
+        ResourceStatus::Deleted
+    );
+    Ok(())
 }
 /// Organization administrators (real Supervisor `access.role = org_admin`) may
 /// view and stop a project's resources but never create, change or delete them.

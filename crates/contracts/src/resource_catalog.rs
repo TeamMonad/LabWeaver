@@ -740,6 +740,28 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!(
+        "purgeProject",
+        "post",
+        "/internal/v1/projects/{id}/purge",
+        None,
+        "ProjectPurge",
+        202,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "getProjectPurge",
+        "get",
+        "/internal/v1/projects/{id}/purge",
+        None,
+        "ProjectPurge",
+        200,
+        false,
+        false,
+        true
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -804,6 +826,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("OffboardSubject", crate::resource::OffboardSubject);
     schema!("OffboardReceipt", crate::resource::OffboardReceipt);
     schema!("AuthorizedEndpoint", crate::resource::AuthorizedEndpoint);
+    schema!("ProjectPurge", crate::resource::ProjectPurge);
     for route in RESOURCE_ROUTES.iter().filter(|r| r.internal == internal) {
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {

@@ -6,8 +6,8 @@ use contracts::{
     OperationId,
     platform::{
         AddOrganizationSubject, AddSshKey, CreateAccount, CreateAnnouncement, CreateAssignmentRule,
-        CreateFeedback, CreateOrganization, PublishPolicy, ResolveFeedback, UpdateOrganization,
-        UpdateSiteSettings,
+        CreateFeedback, CreateOrganization, PublishPolicy, ResolveFeedback, UpdateAccount,
+        UpdateOrganization, UpdateSiteSettings,
     },
 };
 use serde_json::{Value, json};
@@ -27,6 +27,11 @@ pub enum FoundationChange {
     Account {
         id: Uuid,
         action: AccountAction,
+    },
+    UpdateAccount {
+        id: Uuid,
+        revision: u64,
+        body: UpdateAccount,
     },
     DisableAccounts(String),
     CreateOrganization(CreateOrganization),
@@ -108,6 +113,12 @@ impl FoundationChange {
                 };
                 (operation, "POST", route, json!({"id":id}))
             }
+            Self::UpdateAccount { id, .. } => (
+                "updateAccount",
+                "PATCH",
+                "/api/v1/admin/accounts/{id}",
+                json!({"id":id}),
+            ),
             Self::DisableAccounts(_) => (
                 "disableAccounts",
                 "POST",
@@ -249,6 +260,9 @@ pub(crate) async fn apply(
         }
         FoundationChange::DisableAccounts(csv) => {
             accounts::disable_batch(tx, actor, &csv, operation).await
+        }
+        FoundationChange::UpdateAccount { id, revision, body } => {
+            accounts::update(tx, id, revision, &body, operation).await
         }
         FoundationChange::CreateOrganization(body) => orgs::create(tx, body).await,
         FoundationChange::UpdateOrganization { id, revision, body } => {

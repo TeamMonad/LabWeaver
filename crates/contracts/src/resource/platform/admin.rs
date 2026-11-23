@@ -502,3 +502,30 @@ pub struct OffboardReceipt {
     /// Stop operations accepted (or replayed) for queued or running tasks.
     pub cancelled_tasks: u32,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPurgeStatus {
+    /// Deletes are being requested or are still running.
+    Running,
+    /// No resource of the project is left and every artifact is deleted.
+    Succeeded,
+}
+/// `POST /internal/v1/projects/{id}/purge` (Supervisor service identity only):
+/// deletes every resource and published artifact of a project the Supervisor is
+/// about to delete. Idempotent: repeated calls return the same purge, and the
+/// Resource worker keeps requesting deletes until nothing is left. `statusUrl`
+/// (`GET`) reports progress.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectPurge {
+    pub project_id: Uuid,
+    pub operation_id: Uuid,
+    pub status: ProjectPurgeStatus,
+    pub status_url: String,
+    /// Resources of the project that are not yet deleted.
+    pub remaining_resources: u32,
+    /// Staging or published artifacts of the project not yet deleted.
+    pub remaining_artifacts: u32,
+    pub requested_at: UtcTimestamp,
+    pub completed_at: Option<UtcTimestamp>,
+}

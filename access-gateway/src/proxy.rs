@@ -93,7 +93,7 @@ pub async fn forward(
         None
     } else {
         let identity = browser::authenticate(&app, request.headers(), request.method()).await?;
-        supervisor::require_consent(&app, path, &identity.caller).await?;
+        supervisor::require_consent(&app, path, &identity).await?;
         Some(identity)
     };
     let client = supervisor::ClientIp::of(request.extensions());
@@ -130,6 +130,8 @@ pub async fn forward(
                 supervisor::ConnectionEvent::new(kind, &identity.caller, client, id.to_string())
         {
             event.resource_id = resource.then_some(id);
+            // Proxied file access has no role answer; only service clients are known.
+            event.actor_kind = supervisor::actor_kind(&app, &identity.caller, None);
             event.detail = serde_json::json!({"path": parts.uri.query().and_then(|query| {
                 url::form_urlencoded::parse(query.as_bytes())
                     .find(|(name, _)| name == "path")

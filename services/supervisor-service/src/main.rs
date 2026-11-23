@@ -346,7 +346,8 @@ async fn serve(
                     log("supervisor.keycloak_events.failed", error);
                 }
             }
-            if due(retention_at, Duration::from_hours(1)) {
+            // Expired projects advance purge → delete across passes, so the pass is frequent.
+            if due(retention_at, Duration::from_mins(5)) {
                 retention_at = Some(Instant::now());
                 if let Err(error) = workers
                     .accounts

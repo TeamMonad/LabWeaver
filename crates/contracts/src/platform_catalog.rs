@@ -355,6 +355,17 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false
     ),
     route!(
+        "updateAccount",
+        "patch",
+        "/api/v1/admin/accounts/{id}",
+        Some("UpdateAccount"),
+        "Account",
+        200,
+        true,
+        false,
+        false
+    ),
+    route!(
         "resetAccountPassword",
         "post",
         "/api/v1/admin/accounts/{id}/reset-password",
@@ -989,6 +1000,11 @@ fn query_parameters(id: &str) -> Vec<Value> {
                 "Actor subject",
             ),
             optional(
+                "actorKind",
+                json!({"type":"string","enum":["user","org_admin","platform_admin","service"]}),
+                "Authority the actor used",
+            ),
+            optional(
                 "from",
                 json!({"type":"string","format":"date-time"}),
                 "Inclusive lower bound",
@@ -1035,6 +1051,7 @@ fn register_foundation(document: &mut Value) -> Result<(), serde_json::Error> {
     register!("Account", p::Account);
     register!("AccountPage", Page<p::Account>);
     register!("CreateAccount", p::CreateAccount);
+    register!("UpdateAccount", p::UpdateAccount);
     register!("CsvImport", p::CsvImport);
     register!("CsvBatchResult", p::CsvBatchResult);
     register!("Organization", p::Organization);

@@ -185,18 +185,26 @@ async fn delete_project(
             &references,
         ));
     }
+    soft_delete_project(tx, id).await?;
+    Ok(project_result(id, json!({"id":id,"deleted":true}), 200))
+}
+/// Removes the members and marks an unreferenced project deleted. The row stays
+/// (soft delete): Resource tombstones and billing history keep referencing it;
+/// every Supervisor read treats `deleted_at` as absent.
+pub(crate) async fn soft_delete_project(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), Error> {
     sqlx::query("DELETE FROM platform.memberships WHERE project_id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
-    // The row stays (soft delete): Resource tombstones and billing history keep
-    // referencing it; every Supervisor read treats `deleted_at` as absent.
     sqlx::query("UPDATE platform.projects SET deleted_at=now(),revision=revision+1,updated_at=now() WHERE id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE platform.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut **tx).await?;
-    Ok(project_result(id, json!({"id":id,"deleted":true}), 200))
+    Ok(())
 }
 async fn set_member(
     tx: &mut Transaction<'_, Postgres>,
