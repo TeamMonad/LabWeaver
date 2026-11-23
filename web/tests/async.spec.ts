@@ -34,6 +34,19 @@ describe('diagnostic messages', () => {
     expect(diagnostic.status).toBe(403)
   })
 
+  it('explains a 401 for a disabled account instead of asking to sign in again', () => {
+    const diagnostic = diagnosticFromError(
+      { diagnosticCode: 'account_disabled', detail: 'Account is disabled', status: 401, retryable: false, requestId: 'req-401' },
+      'FALLBACK',
+      'fallback',
+    )
+
+    expect(diagnostic.message).toBe('该账号已被平台管理员停用。')
+    expect(diagnostic.nextStep).toBe('账号停用后不能登录或调用接口。如需恢复，请联系平台管理员。')
+    expect(diagnostic.helpLink).toBe('/help/student#account_disabled')
+    expect(diagnostic.status).toBe(401)
+  })
+
   it('falls back to the HTTP status next step for a v3 diagnostic code', () => {
     const diagnostic = diagnosticFromError(
       { diagnosticCode: 'conflict', detail: '项目已被其他操作修改。', status: 409, retryable: false, requestId: 'req-409' },
