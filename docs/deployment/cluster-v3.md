@@ -96,10 +96,16 @@ cargo xtask cluster bootstrap --stage dev
 
 1. 校验私有输入、kube-system UID、权威 cleanup receipt、API `/readyz`、三个 Ready
    节点和 Cilium/CoreDNS/cert-manager。旧业务 Namespace 或 `lw-env-*` 仍存在就停止。
+   保留的 cert-manager 控制器直连出网（ACME 与 Cloudflare DNS-01）：原 Deployment 中的
+   `HTTP(S)_PROXY=49.52.27.95:7897` 已失效（CONNECT 返回 EOF），2026-11-23 经确认移除；
+   该 Deployment 不由 bootstrap 管理，重新安装 cert-manager 时不要再配置该代理。
    只建立当前 stage Namespace 及共享 `lw-ingress/lw-registry/lw-identity/lw-monitoring`。
    随后仅对既有 Cilium 1.19.8 release 执行 `helm upgrade --reuse-values`，增加
    `policyCIDRMatchMode: [nodes]`；滚动 agent 并探测全部节点间健康连接，失败恢复原值。
-   RuntimeClass 保留 UID/handler，scheduling 只选择实际验证 handler 的两 worker 标签。
+   RuntimeClass `labweaver-task` 使用同名 runsc handler（M7 由旧 handler `labweaver-sandbox`
+   改名：handler 不可变，先删除再由 bootstrap 重建）；scheduling 只选择实际验证 handler 的两 worker 标签。
+   worker 原有 `/etc/containerd/config.toml` 中的 `labweaver-sandbox` handler 定义保留未用
+   （不改写既有 handler 配置），已没有 RuntimeClass 指向它。
 2. 从唯一版本锁校验 CNPG 和 kube-prometheus-stack **93.1.1** chart SHA-256，安装
    一次共享 operator/真实 Prometheus 指标栈。监控镜像也按 lock digest 固定，未使用 latest。
    `lw-monitoring` 是唯一允许 hostNetwork/hostPath 的新基础设施 Namespace，以运行
