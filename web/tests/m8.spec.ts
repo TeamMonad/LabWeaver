@@ -6,6 +6,7 @@ import type * as Sdk from '@labweaver/client-sdk'
 import { chapters } from 'virtual:labweaver-manual'
 import { consentRequired, isConsentRefusal, reportConsentRequired } from '@/api/consent'
 import { DIAGNOSTIC_HELP } from '@/types/async'
+import AuditEventsTable from '@/components/supervisor/AuditEventsTable.vue'
 import ConsentDialog from '@/components/layout/ConsentDialog.vue'
 import NotificationBell from '@/components/layout/NotificationBell.vue'
 import AccountsAdminView from '@/views/supervisor/AccountsAdminView.vue'
@@ -22,6 +23,7 @@ const sdk = vi.hoisted(() => ({
   listNotifications: vi.fn(),
   listAccounts: vi.fn(),
   importAccounts: vi.fn(),
+  updateAccount: vi.fn(),
   listSshKeys: vi.fn(),
   addSshKey: vi.fn(),
   deleteSshKey: vi.fn(),
@@ -134,6 +136,110 @@ describe('account CSV import', () => {
     expect(results.get('[data-testid="csv-results-summary"]').text()).toContain('受理 2 行，拒绝 1 行')
     expect(results.findAll('tbody tr')).toHaveLength(3)
     expect(results.text()).toContain('与已有账号冲突：Username already exists')
+    wrapper.unmount()
+  })
+})
+
+describe('account teacher role', () => {
+  const account = {
+    id: ID,
+    username: '2024001',
+    displayName: '张三',
+    email: null,
+    status: 'active',
+    teacher: false,
+    revision: 3,
+    issuer: 'https://id.example.edu/realms/labweaver',
+    subject: 'kc-2024001',
+    createdAt: '2026-11-01T00:00:00Z',
+    createdBy: 'admin',
+  }
+
+  function confirmButton(text: string) {
+    return [...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent?.trim() === text)
+  }
+
+  it('grants the role after confirmation with the row revision and says it applies at the next login', async () => {
+    sdk.listAccounts.mockResolvedValue(ok({ items: [account], nextCursor: null }))
+    sdk.updateAccount.mockResolvedValue(ok({ ...account, teacher: true, revision: 4 }))
+    const wrapper = mount(AccountsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="account-teacher-2024001"]').trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector('[role="alertdialog"]')
+    expect(dialog?.textContent).toContain('把 张三（2024001） 设为教师？')
+    expect(dialog?.textContent).toContain('下一次登录时生效')
+    expect(sdk.updateAccount).not.toHaveBeenCalled()
+
+    confirmButton('设为教师')?.click()
+    await flushPromises()
+    expect(sdk.updateAccount).toHaveBeenCalledWith(expect.objectContaining({
+      path: { id: ID },
+      headers: expect.objectContaining({ 'If-Match': '"3"' }),
+      body: { teacher: true },
+    }))
+    expect(wrapper.get('[data-testid="account-action-notice"]').text()).toContain('张三（2024001）已设为教师。角色变化在该用户下一次登录时生效')
+    expect(wrapper.get('[data-testid="account-teacher-2024001"]').text()).toBe('取消教师')
+
+    sdk.updateAccount.mockResolvedValue(ok({ ...account, teacher: false, revision: 5 }))
+    await wrapper.get('[data-testid="account-teacher-2024001"]').trigger('click')
+    await flushPromises()
+    confirmButton('取消教师')?.click()
+    await flushPromises()
+    expect(sdk.updateAccount).toHaveBeenLastCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ 'If-Match': '"4"' }),
+      body: { teacher: false },
+    }))
+    expect(wrapper.get('[data-testid="account-action-notice"]').text()).toContain('已取消教师角色')
+    wrapper.unmount()
+  })
+
+  it('explains a refusal and leaves the row unchanged', async () => {
+    sdk.listAccounts.mockResolvedValue(ok({ items: [account], nextCursor: null }))
+    sdk.updateAccount.mockResolvedValue({ data: undefined, error: { status: 409, retryable: false, diagnosticCode: 'conflict', detail: 'Account revision is stale' } })
+    const wrapper = mount(AccountsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="account-teacher-2024001"]').trigger('click')
+    await flushPromises()
+    confirmButton('设为教师')?.click()
+    await flushPromises()
+    const failure = wrapper.get('[data-testid="account-action-failure"]')
+    expect(failure.text()).toContain('Account revision is stale')
+    expect(failure.text()).toContain('数据已被其他操作更新')
+    expect(wrapper.find('[data-testid="account-action-notice"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="account-teacher-2024001"]').text()).toBe('设为教师')
+    wrapper.unmount()
+  })
+})
+
+describe('audit actor kind', () => {
+  it('shows which authority the actor used and filters by it', async () => {
+    const event = {
+      id: ID,
+      at: '2026-11-20T08:00:00Z',
+      kind: 'connection.terminal',
+      actorKind: 'org_admin',
+      actorIssuer: 'https://id.example.edu/realms/labweaver',
+      actorSubject: 'kc-dean',
+      clientIp: null,
+      projectId: null,
+      object: 'r-01',
+      detail: null,
+    }
+    const fetchPage = vi.fn().mockResolvedValue(ok({ items: [event], nextCursor: null }))
+    const wrapper = mount(AuditEventsTable, { props: { fetchPage }, attachTo: document.body })
+    await flushPromises()
+
+    expect(fetchPage).toHaveBeenLastCalledWith({ limit: 50 })
+    expect(wrapper.get('table thead').text()).toContain('操作者身份')
+    expect(wrapper.get('table tbody').text()).toContain('组织管理员')
+
+    await wrapper.get('select[data-testid="audit-actor-kind"]').setValue('platform_admin')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(fetchPage).toHaveBeenLastCalledWith({ limit: 50, actorKind: 'platform_admin' })
     wrapper.unmount()
   })
 })
