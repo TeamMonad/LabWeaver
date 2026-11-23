@@ -176,13 +176,15 @@ fn cookie_name(kind: Kind, id: Uuid) -> String {
     format!("__Host-labweaver_{}_{}", kind.name(), id.simple())
 }
 
-/// Owning resource and project of an endpoint, when Resource's authorize answer
-/// carries them (`200 {"resourceId","projectId"}`; a bare 204 leaves both unknown).
+/// Owning resource and project of an endpoint and the caller's effective role,
+/// when Resource's authorize answer carries them
+/// (`200 {"resourceId","projectId","role"}`; a bare 204 leaves them unknown).
 #[derive(Clone, Copy, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
     pub resource_id: Option<Uuid>,
     pub project_id: Option<Uuid>,
+    pub role: Option<contracts::platform::EffectiveProjectRole>,
 }
 
 async fn authorize(
@@ -299,7 +301,7 @@ pub async fn handoff(
     headers: &HeaderMap,
 ) -> Result<Response, Error> {
     let identity = browser::authenticate(app, headers, &Method::POST).await?;
-    supervisor::require_consent(app, kind.route(), &identity.caller).await?;
+    supervisor::require_consent(app, kind.route(), &identity).await?;
     let credentials = store::TicketCredentials::new(identity.token, headers)?;
     authorize(app, kind, id, &identity.caller, &credentials.headers()?).await?;
     let secret = store::issue_ticket(
@@ -501,6 +503,7 @@ async fn bridge(
                             if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
                                 event.resource_id = target.resource_id;
                                 event.project_id = target.project_id;
+                                event.actor_kind = supervisor::actor_kind(&app, &binding.identity.caller, target.role);
                                 supervisor::audit(&app, event);
                             }
                         }

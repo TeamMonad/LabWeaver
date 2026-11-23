@@ -71,7 +71,7 @@ struct Boundary {
     close_after_first: bool,
     /// Resource refuses the stream before upgrading with this status and problem body.
     stream_failure: Option<(u16, Value)>,
-    /// Authorize answers `200 {"resourceId","projectId"}` instead of a bare 204.
+    /// Authorize answers `200 {"resourceId","projectId","role":"org_admin"}` instead of a bare 204.
     target: Option<(Uuid, Uuid)>,
 }
 struct Resource {
@@ -124,7 +124,8 @@ async fn authorize(
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     match resource.with(|b| b.target) {
         Some((resource, project)) if status == StatusCode::NO_CONTENT => {
-            axum::Json(json!({"resourceId": resource, "projectId": project})).into_response()
+            axum::Json(json!({"resourceId": resource, "projectId": project, "role": "org_admin"}))
+                .into_response()
         }
         _ => status.into_response(),
     }
@@ -825,6 +826,8 @@ async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
         assert_eq!(event["object"], id.to_string());
         assert_eq!(event["resourceId"], resource.to_string());
         assert_eq!(event["projectId"], project.to_string());
+        // The authorize answer's effective role becomes the audited authority.
+        assert_eq!(event["actorKind"], "org_admin");
         assert_eq!(event["actorIssuer"], h.app.config.issuer);
         assert_eq!(event["actorSubject"], subject);
         assert_eq!(event["clientIp"], "127.0.0.1");
@@ -847,6 +850,7 @@ async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
                 "actorIssuer",
                 "actorSubject",
                 "actorClientId",
+                "actorKind",
                 "clientIp",
                 "projectId",
                 "resourceId",

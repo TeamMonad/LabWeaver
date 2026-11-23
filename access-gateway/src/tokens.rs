@@ -91,6 +91,13 @@ impl Pat {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
     }
+    /// Drops every cached access token of a subject (its account was disabled).
+    pub fn forget_subject(&self, issuer: &str, subject: &str) {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, c| c.caller.issuer != issuer || c.caller.claims.sub != subject);
+    }
 }
 
 /// `Authorization: Bearer lwpat_...`: unknown or revoked → 401, expired → 401
@@ -191,7 +198,7 @@ async fn user(app: &App, headers: &HeaderMap, method: &Method) -> Result<Identit
     if !app.config.interactive(identity.caller.client_id()) {
         return Err(Error::forbidden());
     }
-    supervisor::require_consent(app, PATH, &identity.caller).await?;
+    supervisor::require_consent(app, PATH, &identity).await?;
     Ok(identity)
 }
 

@@ -1,7 +1,9 @@
 //! Supervisor facts the gateway enforces or reports with its own service JWT:
-//! policy consent of interactive users and connection audit events.
-use crate::{Error, State as App, store};
+//! account standing and policy consent of interactive users, and connection
+//! audit events.
+use crate::{Error, State as App, browser::Identity, store};
 use auth::caller::VerifiedCaller;
+use contracts::platform::{AuditActorKind, EffectiveProjectRole};
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
     http::{HeaderMap, StatusCode, request::Parts},
@@ -63,25 +65,32 @@ pub fn consent_exempt(path: &str) -> bool {
         || path.starts_with("/api/v1/policies/")
 }
 
+/// Supervisor's answer for one subject: current policies accepted, account disabled.
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    accepted: bool,
+    disabled: bool,
+}
+
 /// Per-subject Supervisor consent answers, reused for `consentCacheSeconds`.
 #[derive(Default)]
-pub struct ConsentCache(Mutex<HashMap<Uuid, (bool, Instant)>>);
+pub struct ConsentCache(Mutex<HashMap<Uuid, (Standing, Instant)>>);
 const CONSENT_CACHE_LIMIT: usize = 65_536;
 impl ConsentCache {
-    fn get(&self, key: Uuid, ttl: Duration) -> Option<bool> {
+    fn get(&self, key: Uuid, ttl: Duration) -> Option<Standing> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .filter(|(_, at)| at.elapsed() < ttl)
-            .map(|(accepted, _)| *accepted)
+            .map(|(standing, _)| *standing)
     }
-    fn put(&self, key: Uuid, accepted: bool, ttl: Duration) {
+    fn put(&self, key: Uuid, standing: Standing, ttl: Duration) {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.len() >= CONSENT_CACHE_LIMIT {
             entries.retain(|_, (_, at)| at.elapsed() < ttl);
         }
-        entries.insert(key, (accepted, Instant::now()));
+        entries.insert(key, (standing, Instant::now()));
     }
     /// Drops a subject's answer after it accepted through this gateway replica.
     pub fn forget(&self, issuer: &str, subject: &str) {
@@ -92,32 +101,48 @@ impl ConsentCache {
     }
 }
 
-/// 403 `consent_required` unless `caller` is a service client (consumer, incl. its
-/// delegated end users), `path` is exempt, or the subject accepted the current policies.
-/// An unreachable Supervisor is 503: consent never fails open.
-pub async fn require_consent(app: &App, path: &str, caller: &VerifiedCaller) -> Result<(), Error> {
-    if consent_exempt(path) || !app.config.interactive(caller.client_id()) {
+/// Interactive users on `/api/v1/*` (service clients, consumers and their delegated
+/// end users are the application's responsibility):
+/// - a disabled account is 401 `account_disabled` on every path; its browser session
+///   is revoked and its cached personal-token access tokens are dropped;
+/// - otherwise 403 `consent_required` unless `path` is exempt or the subject accepted
+///   the current policies.
+///
+/// An unreachable Supervisor is 503: the check never fails open.
+pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Result<(), Error> {
+    let caller = &identity.caller;
+    if !path.starts_with("/api/v1/") || !app.config.interactive(caller.client_id()) {
         return Ok(());
     }
     let key = store::actor_id(&caller.issuer, &caller.claims.sub);
     let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
-    let accepted = if let Some(accepted) = app.consent.get(key, ttl) {
-        accepted
+    let standing = if let Some(standing) = app.consent.get(key, ttl) {
+        standing
     } else {
-        let accepted = fetch_consent(app, &caller.issuer, &caller.claims.sub).await?;
-        app.consent.put(key, accepted, ttl);
-        accepted
+        let standing = fetch_consent(app, &caller.issuer, &caller.claims.sub).await?;
+        app.consent.put(key, standing, ttl);
+        standing
     };
-    if accepted {
+    if standing.disabled {
+        if let Some(session) = &identity.session {
+            store::revoke(&app.pool, session.id).await?;
+        }
+        app.pat.forget_subject(&caller.issuer, &caller.claims.sub);
+        tracing::warn!(event = "gateway.account_disabled", actor_id = %key);
+        return Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+    }
+    if standing.accepted || consent_exempt(path) {
         Ok(())
     } else {
         Err(crate::error(StatusCode::FORBIDDEN, "consent_required"))
     }
 }
-async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
+async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<Standing, Error> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Consent {
         accepted: bool,
+        account_status: contracts::platform::ConsentAccountStatus,
     }
     let (route, headers) = service_headers(app).await?;
     let mut target = route
@@ -138,7 +163,11 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, E
     })
     .await;
     match outcome {
-        Ok(Ok(Ok(consent))) => Ok(consent.accepted),
+        Ok(Ok(Ok(consent))) => Ok(Standing {
+            accepted: consent.accepted,
+            disabled: consent.account_status
+                == contracts::platform::ConsentAccountStatus::Disabled,
+        }),
         failure => {
             let (class, status) = match failure {
                 Ok(Ok(Err(status))) => ("status", Some(status.as_u16())),
@@ -170,6 +199,9 @@ pub struct ConnectionEvent {
     actor_issuer: String,
     actor_subject: String,
     actor_client_id: String,
+    /// Absent when no authorization answer named the caller's role (proxied file
+    /// access); Supervisor then derives it.
+    pub actor_kind: Option<AuditActorKind>,
     client_ip: Option<IpAddr>,
     pub project_id: Option<Uuid>,
     pub resource_id: Option<Uuid>,
@@ -196,6 +228,7 @@ impl ConnectionEvent {
             actor_issuer: caller.issuer.clone(),
             actor_subject: caller.claims.sub.clone(),
             actor_client_id: caller.client_id().to_owned(),
+            actor_kind: None,
             client_ip: client.0,
             project_id: None,
             resource_id: None,
@@ -203,6 +236,26 @@ impl ConnectionEvent {
             detail: serde_json::json!({}),
         })
     }
+}
+
+/// Authority behind a connection: `service` for service clients (consumers and
+/// their delegated end users), otherwise the owning service's effective `role`.
+#[must_use]
+pub fn actor_kind(
+    app: &App,
+    caller: &VerifiedCaller,
+    role: Option<EffectiveProjectRole>,
+) -> Option<AuditActorKind> {
+    if !app.config.interactive(caller.client_id()) {
+        return Some(AuditActorKind::Service);
+    }
+    role.map(|role| match role {
+        EffectiveProjectRole::Owner | EffectiveProjectRole::Editor | EffectiveProjectRole::Viewer => {
+            AuditActorKind::User
+        }
+        EffectiveProjectRole::OrgAdmin => AuditActorKind::OrgAdmin,
+        EffectiveProjectRole::PlatformAdmin => AuditActorKind::PlatformAdmin,
+    })
 }
 
 /// Bounds in-flight audit deliveries; a full gateway drops (and logs) instead of queueing.
