@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import ssl
 import subprocess
+import socket
 import time
 import sys
 import traceback
@@ -674,12 +675,19 @@ elif args.action == 's3-cors':
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     def probe(method, path, request_origin, requested='GET'):
         request = urllib.request.Request('https://' + hostname + path, method=method, headers={'Origin': request_origin, 'Access-Control-Request-Method': requested})
-        try:
-            response = opener.open(request, timeout=30)
-        except urllib.error.HTTPError as response:
-            return response.code, dict(response.headers)
-        with response:
-            return response.status, dict(response.headers)
+        # The site resolver intermittently fails lookups; only that is retried.
+        for attempt in range(5):
+            try:
+                response = opener.open(request, timeout=30)
+            except urllib.error.HTTPError as response:
+                return response.code, dict(response.headers)
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, socket.gaierror) or attempt == 4:
+                    raise
+                time.sleep(5)
+                continue
+            with response:
+                return response.status, dict(response.headers)
     status, headers = probe('OPTIONS', '/artifacts/_verification_probe', origin)
     headers = {key.lower(): value for key, value in headers.items()}
     if status != 204 or headers.get('access-control-allow-origin') != origin or {value.strip() for value in headers.get('access-control-allow-methods', '').split(',')} != {'GET', 'HEAD'}:
