@@ -252,9 +252,14 @@ export type AuditActorKind = 'user' | 'org_admin' | 'platform_admin' | 'service'
  * `operation`, detail carries the source service, action and status).
  */
 export type AuditEvent = {
+    actorDisplayName?: string | null;
     actorIssuer: string;
     actorKind: AuditActorKind;
     actorSubject: string;
+    /**
+     * Account username of the actor; `None` without an account row (service identities).
+     */
+    actorUsername?: string | null;
     at: UtcTimestamp;
     clientId?: string | null;
     clientIp?: string | null;
@@ -1362,8 +1367,13 @@ export type Feedback = {
     createdAt: UtcTimestamp;
     id: string;
     page?: string | null;
+    reporterDisplayName?: string | null;
     reporterIssuer: string;
     reporterSubject: string;
+    /**
+     * Account username of the reporter; `None` without an account row.
+     */
+    reporterUsername?: string | null;
     resolution?: string | null;
     resolvedAt?: UtcTimestamp | null;
     resolvedBy?: string | null;

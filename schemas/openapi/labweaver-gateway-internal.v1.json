@@ -627,6 +627,12 @@
         "additionalProperties": false,
         "description": "Login events, connection events and projected user operations (`kind`\n`operation`, detail carries the source service, action and status).",
         "properties": {
+          "actorDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "actorIssuer": {
             "type": "string"
           },
@@ -635,6 +641,13 @@
           },
           "actorSubject": {
             "type": "string"
+          },
+          "actorUsername": {
+            "description": "Account username of the actor; `None` without an account row (service identities).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "at": {
             "$ref": "#/components/schemas/UtcTimestamp"
@@ -2563,11 +2576,24 @@
               "null"
             ]
           },
+          "reporterDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reporterIssuer": {
             "type": "string"
           },
           "reporterSubject": {
             "type": "string"
+          },
+          "reporterUsername": {
+            "description": "Account username of the reporter; `None` without an account row.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resolution": {
             "type": [

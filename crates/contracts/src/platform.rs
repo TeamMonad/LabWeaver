@@ -677,6 +677,9 @@ pub struct AuditEvent {
     pub at: UtcTimestamp,
     pub actor_issuer: String,
     pub actor_subject: String,
+    /// Account username of the actor; `None` without an account row (service identities).
+    pub actor_username: Option<String>,
+    pub actor_display_name: Option<String>,
     pub actor_kind: AuditActorKind,
     pub client_id: Option<String>,
     pub client_ip: Option<String>,
@@ -856,6 +859,9 @@ pub struct Feedback {
     pub id: uuid::Uuid,
     pub reporter_issuer: String,
     pub reporter_subject: String,
+    /// Account username of the reporter; `None` without an account row.
+    pub reporter_username: Option<String>,
+    pub reporter_display_name: Option<String>,
     pub category: FeedbackCategory,
     pub page: Option<String>,
     pub resource_ref: Option<String>,

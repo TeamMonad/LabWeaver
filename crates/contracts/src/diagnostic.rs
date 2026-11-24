@@ -142,6 +142,10 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "ssh_key_invalid",
     "token_expired",
     "method_not_allowed",
+    "username_taken",
+    "ssh_key_duplicate",
+    "org_rule_duplicate",
+    "organization_not_empty",
 ];
 
 macro_rules! diagnostic_codes {

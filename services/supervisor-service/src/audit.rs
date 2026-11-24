@@ -27,6 +27,8 @@ fn event(row: &PgRow) -> Result<AuditEvent, Error> {
         at: timestamp(row.try_get("at")?)?,
         actor_issuer: row.try_get("actor_issuer")?,
         actor_subject: row.try_get("actor_subject")?,
+        actor_username: row.try_get("actor_username")?,
+        actor_display_name: row.try_get("actor_display_name")?,
         actor_kind: serde_json::from_value(json!(row.try_get::<String, _>("actor_kind")?))?,
         client_id: row.try_get("client_id")?,
         client_ip: row.try_get("client_ip")?,
@@ -54,7 +56,7 @@ async fn query(pool: &PgPool, project: Option<Uuid>, q: &AuditQuery) -> Result<A
         .as_deref()
         .map(mutation::decode_position)
         .transpose()?;
-    let rows = sqlx::query("SELECT * FROM (SELECT id,at,actor_issuer,actor_subject,actor_kind,client_id,host(client_ip) AS client_ip,kind,project_id,object,detail FROM platform.audit_events UNION ALL SELECT source_operation_id,created_at,actor_issuer,actor,actor_kind,client_id,NULL,'operation',project_id,object_id::text,jsonb_build_object('sourceService',source_service,'action',action,'status',status) FROM platform.user_operations) e WHERE ($1::uuid IS NULL OR e.project_id=$1) AND ($2::text IS NULL OR e.kind=$2) AND ($3::text IS NULL OR e.actor_subject=$3) AND ($4::timestamptz IS NULL OR e.at>=$4) AND ($5::timestamptz IS NULL OR e.at<$5) AND ($6::timestamptz IS NULL OR (e.at,e.id)<($6,$7)) AND ($9::text IS NULL OR e.actor_kind=$9) ORDER BY e.at DESC,e.id DESC LIMIT $8")
+    let rows = sqlx::query("SELECT e.*,a.username AS actor_username,NULLIF(a.display_name,'') AS actor_display_name FROM (SELECT id,at,actor_issuer,actor_subject,actor_kind,client_id,host(client_ip) AS client_ip,kind,project_id,object,detail FROM platform.audit_events UNION ALL SELECT source_operation_id,created_at,actor_issuer,actor,actor_kind,client_id,NULL,'operation',project_id,object_id::text,jsonb_build_object('sourceService',source_service,'action',action,'status',status) FROM platform.user_operations) e LEFT JOIN platform.accounts a ON a.issuer=e.actor_issuer AND a.subject=e.actor_subject WHERE ($1::uuid IS NULL OR e.project_id=$1) AND ($2::text IS NULL OR e.kind=$2) AND ($3::text IS NULL OR e.actor_subject=$3) AND ($4::timestamptz IS NULL OR e.at>=$4) AND ($5::timestamptz IS NULL OR e.at<$5) AND ($6::timestamptz IS NULL OR (e.at,e.id)<($6,$7)) AND ($9::text IS NULL OR e.actor_kind=$9) ORDER BY e.at DESC,e.id DESC LIMIT $8")
         .bind(project).bind(&q.kind).bind(&q.subject)
         .bind(q.from.map(contracts::UtcTimestamp::get)).bind(q.to.map(contracts::UtcTimestamp::get))
         .bind(position.as_ref().map(|p| p.created_at.get())).bind(position.as_ref().map(|p| p.id))

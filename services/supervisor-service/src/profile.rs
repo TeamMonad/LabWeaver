@@ -312,11 +312,19 @@ pub(crate) async fn update_site(
     ))
 }
 
+/// Reporter account columns for a `platform.feedback` row (`RETURNING` or `SELECT` list).
+macro_rules! reporter_columns {
+    () => {
+        "(SELECT a.username FROM platform.accounts a WHERE a.issuer=reporter_issuer AND a.subject=reporter_subject) AS reporter_username,(SELECT NULLIF(a.display_name,'') FROM platform.accounts a WHERE a.issuer=reporter_issuer AND a.subject=reporter_subject) AS reporter_display_name"
+    };
+}
 fn feedback(row: &PgRow) -> Result<Feedback, Error> {
     Ok(Feedback {
         id: row.try_get("id")?,
         reporter_issuer: row.try_get("reporter_issuer")?,
         reporter_subject: row.try_get("reporter_subject")?,
+        reporter_username: row.try_get("reporter_username")?,
+        reporter_display_name: row.try_get("reporter_display_name")?,
         category: serde_json::from_value(json!(row.try_get::<String, _>("category")?))?,
         page: row.try_get("page")?,
         resource_ref: row.try_get("resource_ref")?,
@@ -348,7 +356,7 @@ pub(crate) async fn create_feedback(
         FeedbackCategory::PersonalInfo => "personal_info",
     };
     let id = Uuid::now_v7();
-    let row = sqlx::query("INSERT INTO platform.feedback(id,reporter_issuer,reporter_subject,category,page,resource_ref,body) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *")
+    let row = sqlx::query(concat!("INSERT INTO platform.feedback(id,reporter_issuer,reporter_subject,category,page,resource_ref,body) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *,", reporter_columns!()))
         .bind(id).bind(&actor.issuer).bind(&actor.subject).bind(category).bind(&body.page).bind(&body.resource_ref).bind(body.body.trim())
         .fetch_one(&mut **tx).await?;
     Ok(object_result(id, json!(feedback(&row)?), 201))
@@ -364,7 +372,7 @@ pub(crate) async fn resolve_feedback(
     if resolution.is_empty() || resolution.chars().count() > 10_000 {
         return Err(Error::invalid("Resolution must contain 1–10000 characters"));
     }
-    let row = sqlx::query("UPDATE platform.feedback SET status='resolved',resolution=$2,resolved_by=$3,resolved_at=now() WHERE id=$1 AND status='open' RETURNING *")
+    let row = sqlx::query(concat!("UPDATE platform.feedback SET status='resolved',resolution=$2,resolved_by=$3,resolved_at=now() WHERE id=$1 AND status='open' RETURNING *,", reporter_columns!()))
         .bind(id).bind(resolution).bind(&actor.subject)
         .fetch_optional(&mut **tx).await?;
     let Some(row) = row else {
@@ -418,7 +426,7 @@ pub async fn list_feedback(
         FeedbackStatus::Open => "open",
         FeedbackStatus::Resolved => "resolved",
     });
-    let rows = sqlx::query("SELECT * FROM platform.feedback WHERE ($1::text IS NULL OR status=$1) AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4")
+    let rows = sqlx::query(concat!("SELECT *,", reporter_columns!(), " FROM platform.feedback WHERE ($1::text IS NULL OR status=$1) AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4"))
         .bind(status).bind(position.as_ref().map(|p| p.created_at.get())).bind(position.as_ref().map(|p| p.id)).bind(i64::from(limit) + 1)
         .fetch_all(pool).await?;
     let mut items = rows.iter().map(feedback).collect::<Result<Vec<_>, _>>()?;
