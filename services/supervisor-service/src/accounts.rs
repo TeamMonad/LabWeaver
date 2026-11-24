@@ -259,7 +259,7 @@ async fn insert_new(
             results.push(rejected(
                 row.row,
                 &row.username,
-                "conflict",
+                "username_taken",
                 format!("Duplicate username; row {first} already uses it"),
             ));
             continue;
@@ -269,7 +269,7 @@ async fn insert_new(
             results.push(rejected(
                 row.row,
                 &row.username,
-                "conflict",
+                "username_taken",
                 "The username already has an account",
             ));
             continue;
@@ -318,7 +318,12 @@ pub(crate) async fn create(
         .next()
         .ok_or_else(|| Error::invalid("No account"))?;
     if accepted == 0 {
-        return Err(Error::conflict(first.detail.unwrap_or_default()));
+        return Err(Error::new(
+            http::StatusCode::CONFLICT,
+            "username_taken",
+            first.detail.unwrap_or_default(),
+        )
+        .with_field("username", first.username));
     }
     Ok(ChangeResult {
         status: 202,

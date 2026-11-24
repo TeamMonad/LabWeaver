@@ -530,7 +530,7 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{body}");
         let rows = body["rows"].as_array().ok_or("rows")?;
         let summary: Vec<(u64, &str, Option<&str>)> = rows.iter().map(|r| (r["row"].as_u64().unwrap_or(0), r["status"].as_str().unwrap_or(""), r["diagnosticCode"].as_str())).collect();
-        assert_eq!(summary, vec![(1, "accepted", None), (2, "rejected", Some("conflict")), (3, "rejected", Some("invalid_argument")), (4, "accepted", None)], "{body}");
+        assert_eq!(summary, vec![(1, "accepted", None), (2, "rejected", Some("username_taken")), (3, "rejected", Some("invalid_argument")), (4, "accepted", None)], "{body}");
         assert!(rows[1]["detail"].as_str().is_some_and(|d| d.contains("row 1")), "{body}");
         let (status, replay) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import"), None, json!({"csv":csv})).await?;
         assert_eq!((status, &replay), (StatusCode::OK, &body));
@@ -543,7 +543,11 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
         // A second import sees the provisioning accounts as taken.
         let (status, body) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-again"), None, json!({"csv":format!("m8a{tag},Alice,,")})).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["rows"][0]["diagnosticCode"], "conflict");
+        assert_eq!(body["rows"][0]["diagnosticCode"], "username_taken");
+        let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts", Some("m8-create-taken"), None, json!({"username":format!("M8A{tag}"),"displayName":"Alice","email":null,"role":"student"})).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "username_taken");
+        assert_eq!(problem["violations"][0]["field"], "username", "{problem}");
         let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-big"), None, json!({"csv":"x\n".repeat(2001)})).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
         assert_eq!(problem["diagnosticCode"], "csv_invalid");
@@ -740,6 +744,8 @@ async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
             )
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "ssh_key_duplicate");
+        assert_eq!(problem["violations"][0]["message"], key["fingerprint"], "{problem}");
         for (n, bad) in [RSA_1024, "ssh-ed25519 AAAA", "not a key"]
             .iter()
             .enumerate()

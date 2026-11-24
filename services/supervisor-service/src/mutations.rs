@@ -181,6 +181,7 @@ async fn delete_project(
     let references = store::project_references(tx, id).await?;
     if !references.is_empty() {
         return Err(crate::still_referenced(
+            "conflict",
             "Project is not empty; delete its referenced objects explicitly",
             &references,
         ));

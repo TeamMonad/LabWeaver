@@ -21,13 +21,15 @@ mod svg;
 
 pub use persistence::HttpError as Error;
 
-/// 409 `conflict` naming every object that still refers to the project or organization.
+/// 409 under `code` (`conflict` for projects, `organization_not_empty` for
+/// organizations) naming every object that still refers to the project or organization.
 pub(crate) fn still_referenced(
+    code: &'static str,
     detail: &'static str,
     references: &[contracts::platform::ProjectReference],
 ) -> Error {
-    let code = contracts::DiagnosticCode::registered("conflict");
-    let mut error = Error::conflict(detail);
+    let mut error = Error::new(http::StatusCode::CONFLICT, code, detail);
+    let code = contracts::DiagnosticCode::registered(code);
     error.violations = references
         .iter()
         .map(|reference| reference.violation(&code))

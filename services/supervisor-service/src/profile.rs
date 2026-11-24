@@ -132,7 +132,14 @@ pub(crate) async fn add_ssh_key(
     let row = sqlx::query("INSERT INTO platform.ssh_keys(id,issuer,subject,public_key,fingerprint,comment) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (issuer,subject,fingerprint) DO NOTHING RETURNING *")
         .bind(id).bind(&actor.issuer).bind(&actor.subject).bind(&key.public_key).bind(&key.fingerprint).bind(&key.comment)
         .fetch_optional(&mut **tx).await?
-        .ok_or_else(|| Error::conflict("This SSH key is already registered"))?;
+        .ok_or_else(|| {
+            Error::new(
+                StatusCode::CONFLICT,
+                "ssh_key_duplicate",
+                "This SSH key is already registered",
+            )
+            .with_field("publicKey", &key.fingerprint)
+        })?;
     Ok(object_result(id, json!(ssh_key(&row)?), 201))
 }
 pub(crate) async fn delete_ssh_key(
