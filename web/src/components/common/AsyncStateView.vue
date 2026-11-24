@@ -17,13 +17,10 @@
       </div>
     </slot>
 
+    <!-- Pass the whole diagnostic so the manual link (helpLink) is kept. -->
     <DiagnosticBanner
       v-else-if="state.kind === 'error' || isFailureState(state.kind)"
-      :code="state.diagnostic.code"
-      :request-id="state.diagnostic.requestId"
-      :next-step="state.diagnostic.nextStep"
-      :message="state.diagnostic.message"
-      :retryable="state.diagnostic.retryable"
+      :diagnostic="state.diagnostic"
       :severity="bannerSeverity(state.kind)"
       @retry="$emit('retry')"
     />
