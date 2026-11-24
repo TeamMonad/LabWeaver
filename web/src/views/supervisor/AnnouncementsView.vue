@@ -91,6 +91,7 @@ import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import { useCurrentAnnouncements } from '@/composables/useAccount'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
@@ -113,6 +114,8 @@ const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel
 const items = ref<AsyncState<Announcement[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const pendingWithdraw = shallowRef<Announcement | null>(null)
+// The site banner shows the same announcements; it follows a publish or withdraw at once.
+const { refresh: refreshBanner } = useCurrentAnnouncements()
 let seen = new Set<string>()
 
 const needsReason = computed(() => {
@@ -185,7 +188,7 @@ async function create() {
     }
     outcome.value = { kind: 'success', diagnostic: makeDiagnostic('ANNOUNCEMENT_CREATED', `公告「${result.data.title}」已发布。`) }
     Object.assign(form, { title: '', body: '', startsAt: '', endsAt: '', disruptive: false, emergencyReason: '' })
-    await load()
+    await Promise.all([load(), refreshBanner()])
   } finally {
     sending.value = false
   }
@@ -200,7 +203,7 @@ async function withdraw() {
     outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'ANNOUNCEMENT_WITHDRAW_FAILED', '撤回公告失败。').diagnostic }
     return
   }
-  await load()
+  await Promise.all([load(), refreshBanner()])
 }
 
 onMounted(load)

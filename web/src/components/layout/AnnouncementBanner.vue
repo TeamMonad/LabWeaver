@@ -24,15 +24,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { listCurrentAnnouncements } from '@labweaver/client-sdk'
-import type { Announcement } from '@labweaver/client-sdk'
 import SvgIcon from '@/components/common/SvgIcon.vue'
+import { useCurrentAnnouncements } from '@/composables/useAccount'
 import { formatTimestamp } from '@/utils/format'
 
 /** Site-wide banner of the current announcements; a dismissed one stays hidden for this browser session. */
 const DISMISSED_KEY = 'labweaver_dismissed_announcements'
 
-const announcements = ref<Announcement[]>([])
+const { announcements, refresh } = useCurrentAnnouncements()
 const dismissed = ref<string[]>(readDismissed())
 
 const visible = computed(() => announcements.value.filter((announcement) => !dismissed.value.includes(announcement.id)))
@@ -51,10 +50,7 @@ function dismiss(id: string) {
   sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
 }
 
-onMounted(async () => {
-  const result = await listCurrentAnnouncements()
-  if (!result.error) announcements.value = result.data
-})
+onMounted(refresh)
 </script>
 
 <style scoped>

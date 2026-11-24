@@ -1,6 +1,6 @@
 import { ref } from 'vue'
-import { getMe, getSite, listNotifications } from '@labweaver/client-sdk'
-import type { Me, Site } from '@labweaver/client-sdk'
+import { getMe, getSite, listCurrentAnnouncements, listNotifications } from '@labweaver/client-sdk'
+import type { Announcement, Me, Site } from '@labweaver/client-sdk'
 import { sessionEpoch } from '@/api/session'
 import { diagnosticFromError, type AsyncState } from '@/types/async'
 
@@ -67,4 +67,24 @@ export function useUnreadNotifications() {
     unreadCount.value = result.data.unreadCount
   }
   return { unreadCount, refresh }
+}
+
+const currentAnnouncements = ref<Announcement[]>([])
+let announcementsEpoch = -1
+
+/**
+ * Announcements in effect for the signed-in user, shared by the site banner and
+ * the notifications page; the announcements page refreshes them after it
+ * publishes or withdraws one, so the banner follows without a reload.
+ */
+export function useCurrentAnnouncements() {
+  async function refresh(): Promise<void> {
+    const epoch = sessionEpoch.value
+    if (epoch !== announcementsEpoch) currentAnnouncements.value = []
+    announcementsEpoch = epoch
+    const result = await listCurrentAnnouncements()
+    if (epoch !== sessionEpoch.value || result.error) return
+    currentAnnouncements.value = result.data
+  }
+  return { announcements: currentAnnouncements, refresh }
 }
