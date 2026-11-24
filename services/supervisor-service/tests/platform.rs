@@ -663,7 +663,7 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
             .request(&service_token()?, "GET", &consent, None, None, Value::Null)
             .await?;
         assert_eq!(status, StatusCode::OK, "{state}");
-        assert_eq!(state, json!({"accepted":true,"terms":null,"privacy":null}));
+        assert_eq!(state, json!({"accepted":true,"terms":null,"privacy":null,"accountStatus":"active"}));
         let (status, published) = f
             .request(
                 &f.admin,
@@ -681,7 +681,7 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
             .await?;
         assert_eq!(
             state,
-            json!({"accepted":false,"terms":version,"privacy":null})
+            json!({"accepted":false,"terms":version,"privacy":null,"accountStatus":"active"})
         );
         let (status, problem) = f
             .request(
