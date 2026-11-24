@@ -677,6 +677,9 @@ pub struct AuditEvent {
     pub at: UtcTimestamp,
     pub actor_issuer: String,
     pub actor_subject: String,
+    /// Account username of the actor; `None` without an account row (service identities).
+    pub actor_username: Option<String>,
+    pub actor_display_name: Option<String>,
     pub actor_kind: AuditActorKind,
     pub client_id: Option<String>,
     pub client_ip: Option<String>,
@@ -856,6 +859,9 @@ pub struct Feedback {
     pub id: uuid::Uuid,
     pub reporter_issuer: String,
     pub reporter_subject: String,
+    /// Account username of the reporter; `None` without an account row.
+    pub reporter_username: Option<String>,
+    pub reporter_display_name: Option<String>,
     pub category: FeedbackCategory,
     pub page: Option<String>,
     pub resource_ref: Option<String>,
@@ -893,7 +899,9 @@ pub struct FeedbackQuery {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessSnapshotQuery {
-    /// Last applied revision; `0` requests a full snapshot.
+    /// Last applied revision, or `0` when nothing was applied yet. Revisions
+    /// start at 1, so `0` is never a held revision and always answers a full
+    /// snapshot.
     pub since: u64,
 }
 
@@ -951,8 +959,10 @@ pub struct SubjectAccessState {
     pub ssh_keys: Vec<AccessSshKey>,
 }
 
-/// Changes after `since` up to `revision`, as complete per-object states.
-/// With `full: true` the consumer replaces its whole cache.
+/// Changes after `since` up to `revision` (always ≥ 1), as complete per-object
+/// states. `full` is true exactly when `since` is `0` or ahead of `revision`
+/// (for example after a Supervisor restore); the consumer then replaces its
+/// whole cache. Otherwise only objects changed after `since` are listed.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessSnapshot {

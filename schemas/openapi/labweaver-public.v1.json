@@ -86,7 +86,7 @@
       },
       "AccessSnapshot": {
         "additionalProperties": false,
-        "description": "Changes after `since` up to `revision`, as complete per-object states.\nWith `full: true` the consumer replaces its whole cache.",
+        "description": "Changes after `since` up to `revision` (always ≥ 1), as complete per-object\nstates. `full` is true exactly when `since` is `0` or ahead of `revision`\n(for example after a Supervisor restore); the consumer then replaces its\nwhole cache. Otherwise only objects changed after `since` are listed.",
         "properties": {
           "full": {
             "type": "boolean"
@@ -756,6 +756,12 @@
         "additionalProperties": false,
         "description": "Login events, connection events and projected user operations (`kind`\n`operation`, detail carries the source service, action and status).",
         "properties": {
+          "actorDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "actorIssuer": {
             "type": "string"
           },
@@ -764,6 +770,13 @@
           },
           "actorSubject": {
             "type": "string"
+          },
+          "actorUsername": {
+            "description": "Account username of the actor; `None` without an account row (service identities).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "at": {
             "$ref": "#/components/schemas/UtcTimestamp"
@@ -4144,11 +4157,24 @@
               "null"
             ]
           },
+          "reporterDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reporterIssuer": {
             "type": "string"
           },
           "reporterSubject": {
             "type": "string"
+          },
+          "reporterUsername": {
+            "description": "Account username of the reporter; `None` without an account row.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resolution": {
             "type": [

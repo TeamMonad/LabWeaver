@@ -171,6 +171,57 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         Ok(())
     }).await
 }
+/// V0 stored the Project of a receipt without `access`, `organizationId`, `hidden`
+/// and `dnsLabel`. Upgraded databases keep those receipts, and Resource replays its
+/// stable resolve key on every consumer request, so replays must answer in the
+/// current shape.
+#[tokio::test]
+async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let billing = f.create("v0-billing", "v0-billing").await?;
+        // B's own client becomes a ready consumer, so B's token is a consumer caller.
+        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(f.b.split('.').nth(1).ok_or("payload")?)?)?;
+        let client = claims["azp"].as_str().ok_or("azp")?;
+        let cluster = register_cluster(&pool).await?;
+        sqlx::query("INSERT INTO platform.service_clients(consumer_id,client_id,allowed_tenants,allowed_profiles,default_cluster_id,billing_project_id,can_delegate_subject,enabled,provisioning_state) VALUES($1,$2,ARRAY[$2],ARRAY['ubuntu-24.04'],$3,$4,false,true,'ready')")
+            .bind(Uuid::now_v7()).bind(client).bind(cluster).bind(Uuid::parse_str(billing["id"].as_str().ok_or("id")?)?).execute(&pool).await?;
+        let resolve = || async {
+            let mut service = HeaderValue::from_str(&format!("Bearer {}", service_token()?))?;
+            service.set_sensitive(true);
+            let mut caller = HeaderValue::from_str(&f.b)?;
+            caller.set_sensitive(true);
+            let response = f.app.clone().oneshot(Request::builder().method("POST").uri("/internal/v1/external-subjects/resolve")
+                .header(AUTHORIZATION, service).header(auth::caller::CALLER_TOKEN, caller)
+                .header("idempotency-key", "resource-resolve-v0").body(Body::empty())?).await?;
+            let status = response.status();
+            let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1_048_576).await?)?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((status, body))
+        };
+        let (status, first) = resolve().await?;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let project: contracts::platform::Project = serde_json::from_value(first.clone())?;
+        // Rewrite both receipts to the exact V0 body shape found on upgraded stages.
+        let created = f.create("v0-created", "v0-create").await?;
+        let v0 = |p: &Value| json!({"status": 0, "body": {"id": p["id"], "name": p["name"], "revision": p["revision"], "createdAt": p["createdAt"], "updatedAt": p["updatedAt"], "description": p["description"], "effectiveRole": p["effectiveRole"], "billingProjectId": p["billingProjectId"]}});
+        for (operation, key, body, status) in [("resolveExternalSubject", "resource-resolve-v0", &first, 200), ("createProject", "v0-create", &created, 201)] {
+            let mut stored = v0(body);
+            stored["status"] = json!(status);
+            let updated = sqlx::query("UPDATE platform.mutation_receipts SET response=$3 WHERE operation=$1 AND idempotency_key=$2").bind(operation).bind(key).bind(&stored).execute(&pool).await?;
+            assert_eq!(updated.rows_affected(), 1, "{operation}");
+        }
+        let (status, replayed) = resolve().await?;
+        assert_eq!((status, &replayed), (StatusCode::OK, &first));
+        let decoded: contracts::platform::Project = serde_json::from_value(replayed)?;
+        assert_eq!(decoded.id, project.id);
+        let (status, replayed) = f.request(&f.a, "POST", "/api/v1/projects", Some("v0-create"), None, json!({"name":"v0-created","description":null})).await?;
+        assert_eq!((status, &replayed), (StatusCode::CREATED, &created));
+        assert!(replayed["dnsLabel"].is_string() && replayed["access"]["role"] == "owner", "{replayed}");
+        Ok(())
+    })
+    .await
+}
 /// Resource state is written at its persistence boundary (resource-service is
 /// not part of this binary); Supervisor reads it only through the shared view.
 #[tokio::test]
@@ -530,7 +581,7 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{body}");
         let rows = body["rows"].as_array().ok_or("rows")?;
         let summary: Vec<(u64, &str, Option<&str>)> = rows.iter().map(|r| (r["row"].as_u64().unwrap_or(0), r["status"].as_str().unwrap_or(""), r["diagnosticCode"].as_str())).collect();
-        assert_eq!(summary, vec![(1, "accepted", None), (2, "rejected", Some("conflict")), (3, "rejected", Some("invalid_argument")), (4, "accepted", None)], "{body}");
+        assert_eq!(summary, vec![(1, "accepted", None), (2, "rejected", Some("username_taken")), (3, "rejected", Some("invalid_argument")), (4, "accepted", None)], "{body}");
         assert!(rows[1]["detail"].as_str().is_some_and(|d| d.contains("row 1")), "{body}");
         let (status, replay) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import"), None, json!({"csv":csv})).await?;
         assert_eq!((status, &replay), (StatusCode::OK, &body));
@@ -543,7 +594,11 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
         // A second import sees the provisioning accounts as taken.
         let (status, body) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-again"), None, json!({"csv":format!("m8a{tag},Alice,,")})).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["rows"][0]["diagnosticCode"], "conflict");
+        assert_eq!(body["rows"][0]["diagnosticCode"], "username_taken");
+        let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts", Some("m8-create-taken"), None, json!({"username":format!("M8A{tag}"),"displayName":"Alice","email":null,"role":"student"})).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "username_taken");
+        assert_eq!(problem["violations"][0]["field"], "username", "{problem}");
         let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-big"), None, json!({"csv":"x\n".repeat(2001)})).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
         assert_eq!(problem["diagnosticCode"], "csv_invalid");
@@ -608,7 +663,10 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
             .request(&service_token()?, "GET", &consent, None, None, Value::Null)
             .await?;
         assert_eq!(status, StatusCode::OK, "{state}");
-        assert_eq!(state, json!({"accepted":true,"terms":null,"privacy":null}));
+        assert_eq!(
+            state,
+            json!({"accepted":true,"terms":null,"privacy":null,"accountStatus":"active"})
+        );
         let (status, published) = f
             .request(
                 &f.admin,
@@ -626,7 +684,7 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
             .await?;
         assert_eq!(
             state,
-            json!({"accepted":false,"terms":version,"privacy":null})
+            json!({"accepted":false,"terms":version,"privacy":null,"accountStatus":"active"})
         );
         let (status, problem) = f
             .request(
@@ -740,6 +798,11 @@ async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
             )
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "ssh_key_duplicate");
+        assert_eq!(
+            problem["violations"][0]["message"], key["fingerprint"],
+            "{problem}"
+        );
         for (n, bad) in [RSA_1024, "ssh-ed25519 AAAA", "not a key"]
             .iter()
             .enumerate()
@@ -822,6 +885,8 @@ async fn access_snapshot_revision_is_monotonic() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{full}");
         assert_eq!(full["full"], true);
         let r0 = full["revision"].as_u64().ok_or("revision")?;
+        // Revisions start at 1: `since=0` is reserved for "nothing applied yet".
+        assert!(r0 >= 1, "{full}");
         let project = f.create("m8-snapshot", "m8-snapshot-project").await?;
         let id = project["id"].as_str().ok_or("id")?.to_owned();
         let (status, _) = f

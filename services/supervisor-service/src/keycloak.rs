@@ -69,9 +69,12 @@ impl KeycloakAdmin {
         .send()
         .await
         .map_err(|_| unavailable())?;
-        // Never expose Keycloak response bodies, token errors or request headers.
+        // Never expose Keycloak response bodies, token errors or request headers;
+        // the status alone tells a missing realm-management grant (403) from an outage.
         if !response.status().is_success() {
-            return Err(unavailable());
+            let mut error = unavailable();
+            error.upstream_status = Some(response.status().as_u16());
+            return Err(error);
         }
         Ok(response)
     }
@@ -358,10 +361,14 @@ impl KeycloakAdmin {
         if let Some(existing) = self.find_user(username).await? {
             return adopt(&existing, not_before_ms);
         }
+        let (first, last) = realm_names(display_name, username);
         let mut user = json!({
-            "username": username, "enabled": true, "firstName": display_name,
+            "username": username, "enabled": true, "firstName": first,
             "requiredActions": ["UPDATE_PASSWORD"],
         });
+        if let Some(last) = last {
+            user["lastName"] = json!(last);
+        }
         if let Some(email) = email {
             user["email"] = json!(email);
         }
@@ -524,6 +531,18 @@ fn adopt(user: &Value, not_before_ms: i64) -> Result<String, Error> {
         .map(str::to_owned)
         .ok_or_else(unavailable)
 }
+/// `firstName`/`lastName` for a display name: split at the first whitespace so
+/// Keycloak's "first last" rendering reproduces it. Characters Keycloak's
+/// `person-name-prohibited-characters` validator rejects are dropped (the platform
+/// keeps the display name verbatim); an empty result falls back to the username.
+fn realm_names(display_name: &str, username: &str) -> (String, Option<String>) {
+    let allowed = |c: &char| !c.is_control() && !"<>&\"$%!#?§;*~/\\|^=[]{}()".contains(*c);
+    let cleaned: String = display_name.chars().filter(allowed).collect();
+    let mut parts = cleaned.trim().splitn(2, char::is_whitespace);
+    let first = parts.next().filter(|p| !p.is_empty()).unwrap_or(username);
+    let last = parts.next().map(str::trim).filter(|p| !p.is_empty());
+    (first.to_owned(), last.map(str::to_owned))
+}
 fn user_id(id: &str) -> Result<&str, Error> {
     if !id.is_empty()
         && id.len() <= 64
@@ -544,5 +563,26 @@ fn client_segment(id: &str) -> Result<&str, Error> {
         Ok(id)
     } else {
         Err(unavailable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::realm_names;
+
+    #[test]
+    fn realm_names_reproduce_the_display_name_without_prohibited_characters() {
+        let names = |display: &str| realm_names(display, "u2024001");
+        assert_eq!(names("张三"), ("张三".to_owned(), None));
+        assert_eq!(
+            names("Alice  van Dyke"),
+            ("Alice".to_owned(), Some("van Dyke".to_owned()))
+        );
+        assert_eq!(
+            names("M8B 学生"),
+            ("M8B".to_owned(), Some("学生".to_owned()))
+        );
+        assert_eq!(names("Bob (TA)"), ("Bob".to_owned(), Some("TA".to_owned())));
+        assert_eq!(names("<$>"), ("u2024001".to_owned(), None));
     }
 }

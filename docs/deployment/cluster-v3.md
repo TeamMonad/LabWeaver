@@ -92,8 +92,9 @@ dev/test 忽略上述键：邮件一律发往本 stage 的 Mailpit，统一认�
 RESET_PASSWORD、SEND_RESET_PASSWORD、EXECUTE_ACTIONS、IDENTITY_PROVIDER_FIRST_LOGIN、
 IDENTITY_PROVIDER_LOGIN）；暴力破解防护 failureFactor 10、最长锁定 15 分钟；密码策略
 `length(10) and notUsername`；offline session 最长与空闲上限均为 90 天；realm 角色
-`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`（`lastName` 改为
-非必填，Supervisor 建号只写用户名、邮箱和名字），并作为同名 claim 发给
+`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`（`email`、`firstName`、
+`lastName` 均为非必填，首次登录只要求 UPDATE_PASSWORD，不触发 VERIFY_PROFILE；Supervisor
+建号写用户名、可选邮箱，以及由显示名拆出的名字/姓氏），并作为同名 claim 发给
 web/cli/pi/pat/verification client。个人访问令牌 client `labweaver-pat`：
 public、`consentRequired=false`、仅授权码 + PKCE S256、默认 scope 含 `basic`/`roles`、
 可选 scope 只有 `offline_access`、`labweaver-api`

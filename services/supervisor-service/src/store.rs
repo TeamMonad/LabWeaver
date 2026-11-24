@@ -213,6 +213,8 @@ impl Store {
         {
             MutationDecision::Replay(response) => {
                 crate::mutations::authorize_replay(&mut tx, actor, &change, &response.body).await?;
+                let response =
+                    crate::mutations::replay_response(&mut tx, actor, &change, response).await?;
                 tx.rollback().await?;
                 return Ok(response);
             }

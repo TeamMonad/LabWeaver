@@ -601,3 +601,33 @@ async fn disruptive_maintenance_needs_24_hours_notice_or_an_emergency_reason() -
     })
     .await
 }
+
+#[tokio::test]
+async fn organization_conflicts_have_specific_diagnostics() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool).await?;
+        let tag = Uuid::now_v7().simple().to_string();
+        let (status, college) = f.request(&f.admin, "POST", "/api/v1/admin/organizations", Some("conflict-college"), None,
+            json!({"parentId": null, "name": format!("学院 {tag}"), "kind": "college"})).await?;
+        assert_eq!(status, StatusCode::CREATED, "{college}");
+        let (status, group) = f.request(&f.admin, "POST", "/api/v1/admin/organizations", Some("conflict-group"), None,
+            json!({"parentId": id_of(&college)?, "name": format!("课题组 {tag}"), "kind": "group"})).await?;
+        assert_eq!(status, StatusCode::CREATED, "{group}");
+        let (college_id, group_id) = (id_of(&college)?, id_of(&group)?);
+        let revision = college["revision"].as_u64().ok_or("revision")?;
+        let (status, problem) = f.request(&f.admin, "DELETE", &format!("/api/v1/admin/organizations/{college_id}"), Some("conflict-delete"), Some(revision), Value::Null).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "organization_not_empty");
+        assert_eq!(problem["violations"][0]["field"], "projectReference", "{problem}");
+        assert_eq!(problem["violations"][0]["message"], format!("supervisor organization {group_id}"), "{problem}");
+        let rule = json!({"attribute": "department", "value": format!("dept-{tag}")});
+        let (status, created) = f.request(&f.admin, "POST", &format!("/api/v1/admin/organizations/{college_id}/rules"), Some("conflict-rule"), None, rule.clone()).await?;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let (status, problem) = f.request(&f.admin, "POST", &format!("/api/v1/admin/organizations/{group_id}/rules"), Some("conflict-rule-again"), None, rule).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "org_rule_duplicate");
+        assert_eq!(problem["violations"][0], json!({"field": "value", "code": "org_rule_duplicate", "message": college_id.to_string()}));
+        Ok(())
+    })
+    .await
+}

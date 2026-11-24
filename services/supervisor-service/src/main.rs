@@ -299,8 +299,16 @@ async fn serve(
     // One allocation for the process-long HTTP/SQL worker state machine keeps
     // the supervisor's polling stack bounded; there is no per-tick boxing.
     let worker = Box::pin(async move {
+        // `problem_detail` is the client-safe detail; `http_status` is the upstream
+        // answer (for example 403 from the Keycloak admin API before the stage
+        // bootstrap granted `view-events`), which separates a missing grant from an outage.
         let log = |event: &'static str, error: supervisor_service::Error| {
-            tracing::error!(event, diagnostic_code = error.code);
+            tracing::error!(
+                event,
+                diagnostic_code = error.code,
+                problem_detail = error.detail,
+                http_status = error.upstream_status
+            );
         };
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         let (mut events_at, mut retention_at, mut maintenance_at) =

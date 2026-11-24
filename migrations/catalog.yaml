@@ -28,6 +28,9 @@ domains:
       - id: 7
         file: platform/0007_teacher_and_actor_kind.sql
         sha256: fefde922c4dcb96a3a5f0c8370ab0392ca9b6a1711be24c01c16d8024f2968b7
+      - id: 8
+        file: platform/0008_access_revision_from_one.sql
+        sha256: 699ea996942c80530634d1377af725c55c89772af7ceaf4e2ec730d322297395
   - name: resource
     migrations:
       - id: 1

@@ -139,6 +139,7 @@ pub(crate) async fn delete(
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
         return Err(crate::still_referenced(
+            "organization_not_empty",
             "Organization still has groups or projects",
             &references,
         ));
@@ -219,8 +220,19 @@ pub(crate) async fn create_rule(
     }
     lock(tx, id).await?;
     let rule_id = Uuid::now_v7();
-    let row = sqlx::query("INSERT INTO platform.org_assignment_rules(id,attribute,value,org_id) VALUES($1,'department',$2,$3) RETURNING *")
-        .bind(rule_id).bind(value).bind(id).fetch_one(&mut **tx).await?;
+    let row = sqlx::query("INSERT INTO platform.org_assignment_rules(id,attribute,value,org_id) VALUES($1,'department',$2,$3) ON CONFLICT (attribute,value) DO NOTHING RETURNING *")
+        .bind(rule_id).bind(value).bind(id).fetch_optional(&mut **tx).await?;
+    let Some(row) = row else {
+        // A department value maps to exactly one organization platform-wide.
+        let owner: Uuid = sqlx::query_scalar("SELECT org_id FROM platform.org_assignment_rules WHERE attribute='department' AND value=$1")
+            .bind(value).fetch_one(&mut **tx).await?;
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "org_rule_duplicate",
+            "This department value is already assigned to an organization",
+        )
+        .with_field("value", owner.to_string()));
+    };
     Ok(object_result(rule_id, json!(rule(&row)?), 201))
 }
 pub(crate) async fn delete_rule(

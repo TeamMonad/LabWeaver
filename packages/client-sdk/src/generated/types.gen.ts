@@ -34,8 +34,10 @@ export type AccessMember = {
 /**
  * AccessSnapshot
  *
- * Changes after `since` up to `revision`, as complete per-object states.
- * With `full: true` the consumer replaces its whole cache.
+ * Changes after `since` up to `revision` (always ≥ 1), as complete per-object
+ * states. `full` is true exactly when `since` is `0` or ahead of `revision`
+ * (for example after a Supervisor restore); the consumer then replaces its
+ * whole cache. Otherwise only objects changed after `since` are listed.
  */
 export type AccessSnapshot = {
     full: boolean;
@@ -252,9 +254,14 @@ export type AuditActorKind = 'user' | 'org_admin' | 'platform_admin' | 'service'
  * `operation`, detail carries the source service, action and status).
  */
 export type AuditEvent = {
+    actorDisplayName?: string | null;
     actorIssuer: string;
     actorKind: AuditActorKind;
     actorSubject: string;
+    /**
+     * Account username of the actor; `None` without an account row (service identities).
+     */
+    actorUsername?: string | null;
     at: UtcTimestamp;
     clientId?: string | null;
     clientIp?: string | null;
@@ -1362,8 +1369,13 @@ export type Feedback = {
     createdAt: UtcTimestamp;
     id: string;
     page?: string | null;
+    reporterDisplayName?: string | null;
     reporterIssuer: string;
     reporterSubject: string;
+    /**
+     * Account username of the reporter; `None` without an account row.
+     */
+    reporterUsername?: string | null;
     resolution?: string | null;
     resolvedAt?: UtcTimestamp | null;
     resolvedBy?: string | null;
