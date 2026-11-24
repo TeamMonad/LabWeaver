@@ -52,4 +52,15 @@ describe('announcement banner', () => {
     banner.unmount()
     page.unmount()
   })
+
+  it('marks maintenance announced before it starts as not started, and not one already running', async () => {
+    const upcoming = { ...announcement, id: '0198f3a4-0000-7000-8000-0000000000a2', startsAt: '2099-11-24T00:00:00Z' }
+    sdk.listCurrentAnnouncements.mockResolvedValue(ok([upcoming, announcement]))
+    const banner = mount(AnnouncementBanner, { attachTo: document.body })
+    await flushPromises()
+
+    expect(banner.get(`[data-testid="announcement-pending-${upcoming.id}"]`).text()).toMatch(/^未开始，将于 .+ 开始$/)
+    expect(banner.find(`[data-testid="announcement-pending-${announcement.id}"]`).exists()).toBe(false)
+    banner.unmount()
+  })
 })

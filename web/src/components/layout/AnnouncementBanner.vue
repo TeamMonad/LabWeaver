@@ -15,6 +15,10 @@
           {{ announcement.title }}
         </strong>
         <span class="announcement-banner__time">{{ formatTimestamp(announcement.startsAt) }} – {{ formatTimestamp(announcement.endsAt) }}</span>
+        <!-- Maintenance is announced before it starts; say so, so it is not read as already running. -->
+        <span v-if="Date.parse(announcement.startsAt) > Date.now()" class="announcement-banner__pending" :data-testid="`announcement-pending-${announcement.id}`">
+          未开始，将于 {{ formatTimestamp(announcement.startsAt) }} 开始
+        </span>
         <span class="announcement-banner__body">{{ announcement.body }}</span>
       </div>
       <button type="button" class="text-button small" @click="dismiss(announcement.id)">知道了</button>
@@ -85,6 +89,11 @@ onMounted(refresh)
 
 .announcement-banner__time {
   font: var(--md-sys-body-small);
+}
+
+.announcement-banner__pending {
+  font: var(--md-sys-label-medium);
+  color: var(--md-sys-color-warning);
 }
 
 .announcement-banner__body {
