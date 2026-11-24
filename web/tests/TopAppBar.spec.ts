@@ -1,8 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import type * as Sdk from '@labweaver/client-sdk'
+import { advanceSessionEpoch } from '@/api/session'
 import TopAppBar from '@/components/layout/TopAppBar.vue'
+
+const sdk = vi.hoisted(() => ({
+  getMe: vi.fn(),
+  getSite: vi.fn(),
+  listNotifications: vi.fn(),
+}))
+
+vi.mock('@labweaver/client-sdk', async (importOriginal) => ({ ...(await importOriginal<typeof Sdk>()), ...sdk }))
 
 const authState = vi.hoisted(() => ({
   user: { value: null as { expired: boolean; profile: Record<string, unknown> } | null },
@@ -58,6 +68,11 @@ async function createWrapper() {
 
 describe('TopAppBar', () => {
   beforeEach(() => {
+    // A new epoch drops the profile the previous test read.
+    advanceSessionEpoch()
+    sdk.getMe.mockReset().mockResolvedValue({ data: { issuer: 'i', subject: 's', roles: [], organizations: [], consent: { accepted: true } }, error: undefined })
+    sdk.getSite.mockResolvedValue({ data: { siteName: 'LabWeaver' }, error: undefined })
+    sdk.listNotifications.mockResolvedValue({ data: { items: [], unreadCount: 0 }, error: undefined })
     authState.user.value = null
     authState.isLoading.value = false
     authState.error.value = null
@@ -86,21 +101,34 @@ describe('TopAppBar', () => {
     expect(authState.logout).not.toHaveBeenCalled()
   })
 
-  it('names the signed-in user from the session profile', async () => {
-    authState.user.value = { expired: false, profile: { roles: [], name: '张老师' } }
+  it('names the signed-in browser session from /api/v1/me', async () => {
+    sdk.getMe.mockResolvedValue({ data: { issuer: 'i', subject: 'kc-1', username: '2024001', displayName: '张老师', roles: [], organizations: [], consent: { accepted: true } }, error: undefined })
     authState.isAuthenticated.value = true
     const wrapper = await createWrapper()
+    await flushPromises()
 
-    expect(wrapper.text()).toContain('张老师')
+    expect(sdk.getMe).toHaveBeenCalledOnce()
+    expect(wrapper.get('.user-name').text()).toBe('张老师')
+    expect(wrapper.text()).not.toContain('已登录用户')
   })
 
-  it('does not show an internal actor id as the display name', async () => {
-    authState.user.value = { expired: false, profile: { roles: [], actor_id: 'actor-1234567890' } }
+  it('falls back to the username, and never shows the subject', async () => {
+    sdk.getMe.mockResolvedValue({ data: { issuer: 'i', subject: 'kc-1234567890', username: '2024001', displayName: null, roles: [], organizations: [], consent: { accepted: true } }, error: undefined })
     authState.isAuthenticated.value = true
     const wrapper = await createWrapper()
+    await flushPromises()
 
-    expect(wrapper.text()).toContain('已登录用户')
-    expect(wrapper.text()).not.toContain('actor-1234567890')
+    expect(wrapper.get('.user-name').text()).toBe('2024001')
+    expect(wrapper.text()).not.toContain('kc-1234567890')
+  })
+
+  it('shows a neutral name while the profile cannot be read', async () => {
+    sdk.getMe.mockResolvedValue({ data: undefined, error: { status: 503, retryable: true, diagnosticCode: 'cluster_unavailable', detail: 'down' } })
+    authState.isAuthenticated.value = true
+    const wrapper = await createWrapper()
+    await flushPromises()
+
+    expect(wrapper.get('.user-name').text()).toBe('已登录用户')
   })
 
   it('shows authentication errors instead of hiding a failed logout', async () => {
