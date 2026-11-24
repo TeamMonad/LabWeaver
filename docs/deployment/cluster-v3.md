@@ -99,6 +99,10 @@ cargo xtask cluster bootstrap --stage dev
    保留的 cert-manager 控制器直连出网（ACME 与 Cloudflare DNS-01）：原 Deployment 中的
    `HTTP(S)_PROXY=49.52.27.95:7897` 已失效（CONNECT 返回 EOF），2026-11-23 经确认移除；
    该 Deployment 不由 bootstrap 管理，重新安装 cert-manager 时不要再配置该代理。
+   两 worker 的 containerd 同样移除了指向该代理的 `containerd.service.d/99-proxy.conf`
+   （2026-11-24 经确认，备份于 `/root/containerd-99-proxy.conf.bak-20261124`），改为直连
+   `docker.1ms.run` 等镜像源；bootstrap 管理的 `zz-labweaver-v3-registry-proxy.conf`
+   （Harbor 的 NO_PROXY）不变。`.63` 的 CRI-O 仍配置该代理。
    只建立当前 stage Namespace 及共享 `lw-ingress/lw-registry/lw-identity/lw-monitoring`。
    随后仅对既有 Cilium 1.19.8 release 执行 `helm upgrade --reuse-values`，增加
    `policyCIDRMatchMode: [nodes]`；滚动 agent 并探测全部节点间健康连接，失败恢复原值。
