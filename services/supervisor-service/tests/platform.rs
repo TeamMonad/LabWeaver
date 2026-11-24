@@ -879,6 +879,8 @@ async fn access_snapshot_revision_is_monotonic() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{full}");
         assert_eq!(full["full"], true);
         let r0 = full["revision"].as_u64().ok_or("revision")?;
+        // Revisions start at 1: `since=0` is reserved for "nothing applied yet".
+        assert!(r0 >= 1, "{full}");
         let project = f.create("m8-snapshot", "m8-snapshot-project").await?;
         let id = project["id"].as_str().ok_or("id")?.to_owned();
         let (status, _) = f

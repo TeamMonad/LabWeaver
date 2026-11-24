@@ -34,8 +34,10 @@ export type AccessMember = {
 /**
  * AccessSnapshot
  *
- * Changes after `since` up to `revision`, as complete per-object states.
- * With `full: true` the consumer replaces its whole cache.
+ * Changes after `since` up to `revision` (always ≥ 1), as complete per-object
+ * states. `full` is true exactly when `since` is `0` or ahead of `revision`
+ * (for example after a Supervisor restore); the consumer then replaces its
+ * whole cache. Otherwise only objects changed after `since` are listed.
  */
 export type AccessSnapshot = {
     full: boolean;
