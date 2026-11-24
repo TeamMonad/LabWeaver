@@ -4,7 +4,19 @@
       <h1>组织</h1>
       <p>两级组织：学院，以及学院下的课题组或班级。组织管理员对本组织及下级组织的项目拥有查看、停止资源和打开终端/VNC/文件的权限，不能修改成员或删除项目。</p>
     </header>
-    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" data-testid="org-outcome" />
+    <div v-if="outcome && outcome.target === 'page'" class="org-outcome">
+      <DiagnosticBanner :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" data-testid="org-outcome" />
+      <ul v-if="outcome.references.length" class="org-references" data-testid="org-references">
+        <li v-for="reference in outcome.references" :key="`${reference.kind}:${reference.objectId}`" :data-testid="`org-reference-${reference.kind}`">
+          <button v-if="reference.kind === 'organization' && organizationName(reference.objectId)" type="button" class="text-button small" @click="select(reference.objectId)">
+            下级组织「{{ organizationName(reference.objectId) }}」
+          </button>
+          <span v-else>{{ projectReferenceLabel(reference) }}</span>
+          <code class="lw-mono">{{ shortId(reference.objectId) }}</code>
+          <CopyButton :text="reference.objectId" label="复制 ID" />
+        </li>
+      </ul>
+    </div>
 
     <div class="org-layout">
       <section class="md-card lw-card" aria-labelledby="org-list-title">
@@ -80,10 +92,17 @@
           <form class="lw-form-row" @submit.prevent="addRule">
             <label class="lw-field lw-field--wide">
               <span class="lw-field-label">department 等于</span>
-              <input v-model.trim="ruleValue" class="text-input" maxlength="200" data-testid="org-rule-value" />
+              <input
+                v-model.trim="ruleValue"
+                class="text-input"
+                maxlength="200"
+                :aria-invalid="outcome?.target === 'rule'"
+                data-testid="org-rule-value"
+              />
             </label>
             <button type="submit" class="tonal-button small" :disabled="!ruleValue || acting">添加规则</button>
           </form>
+          <DiagnosticBanner v-if="outcome?.target === 'rule'" :diagnostic="outcome.diagnostic" data-testid="org-rule-failure" />
           <AsyncStateView :state="rules" empty-text="还没有自动加入规则。" @retry="loadRules">
             <template #success="{ data }">
               <ul class="org-rules">
@@ -125,17 +144,19 @@ import {
 import type { AssignmentRule, Organization, OrganizationKind } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import CopyButton from '@/components/common/CopyButton.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import CsvResultsTable from '@/components/supervisor/CsvResultsTable.vue'
 import CsvTextInput from '@/components/supervisor/CsvTextInput.vue'
 import OrganizationSubjectsPanel from '@/components/supervisor/OrganizationSubjectsPanel.vue'
-import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { accountResultRows, mergeAccountRows, type AccountResultRow } from '@/utils/accounts'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
-import { idempotencyKey, ifMatch } from '@/utils/format'
+import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
+import { projectReferenceLabel, projectReferencesOf, type ProjectReference } from '@/utils/projectReferences'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
 const TABS = { members: '成员', admins: '管理员', import: 'CSV 导入', rules: '自动加入规则' } as const
@@ -147,7 +168,17 @@ const detailTab = ref<Tab>('members')
 const draft = reactive<{ name: string; kind: OrganizationKind; parentId: string }>({ name: '', kind: 'college', parentId: '' })
 const editName = ref('')
 const acting = ref(false)
-const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
+/**
+ * Result of the last action. A `rule` failure is shown under the rule input;
+ * `references` are the groups and projects that keep an organization from being deleted.
+ */
+interface Outcome {
+  kind: 'success' | 'error'
+  diagnostic: DiagnosticViewModel
+  target: 'page' | 'rule'
+  references: ProjectReference[]
+}
+const outcome = ref<Outcome | null>(null)
 const confirmDelete = ref(false)
 const csvText = ref('')
 const importResult = ref<{ rows: AccountResultRow[]; statusUrl: string | null } | null>(null)
@@ -162,8 +193,17 @@ function groupsOf(parentId: string) {
   return all.value.filter((organization) => organization.parentId === parentId)
 }
 
-function fail(error: unknown, code: string, message: string) {
-  outcome.value = { kind: 'error', diagnostic: adminFailure(error, code, message).diagnostic }
+function fail(error: unknown, code: string, message: string, target: Outcome['target'] = 'page') {
+  const failure = adminFailure(error, code, message)
+  outcome.value = { kind: 'error', diagnostic: failure.diagnostic, target, references: projectReferencesOf(failure.references) }
+}
+
+function succeed(code: string, message: string) {
+  outcome.value = { kind: 'success', diagnostic: makeDiagnostic(code, message), target: 'page', references: [] }
+}
+
+function organizationName(id: string): string | undefined {
+  return all.value.find((organization) => organization.id === id)?.name
 }
 
 async function load() {
@@ -200,7 +240,7 @@ const create = () => run(async () => {
     body: { name: draft.name, kind: draft.kind, parentId: draft.kind === 'group' ? draft.parentId : null },
   })
   if (result.error) return fail(result.error, 'ORG_CREATE_FAILED', '新建组织失败。')
-  outcome.value = { kind: 'success', diagnostic: makeDiagnostic('ORG_CREATED', `组织 ${result.data.name} 已创建。`) }
+  succeed('ORG_CREATED', `组织 ${result.data.name} 已创建。`)
   draft.name = ''
   await load()
   selectedId.value = result.data.id
@@ -215,7 +255,7 @@ const rename = () => run(async () => {
     body: { name: editName.value },
   })
   if (result.error) return fail(result.error, 'ORG_UPDATE_FAILED', '保存组织失败。')
-  outcome.value = { kind: 'success', diagnostic: makeDiagnostic('ORG_UPDATED', '组织名称已保存。') }
+  succeed('ORG_UPDATED', '组织名称已保存。')
   await load()
 })
 
@@ -228,7 +268,7 @@ const remove = () => run(async () => {
     headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(organization.revision) },
   })
   if (result.error) return fail(result.error, 'ORG_DELETE_FAILED', '删除组织失败。')
-  outcome.value = { kind: 'success', diagnostic: makeDiagnostic('ORG_DELETED', `组织 ${organization.name} 已删除。`) }
+  succeed('ORG_DELETED', `组织 ${organization.name} 已删除。`)
   selectedId.value = null
   await load()
 })
@@ -267,7 +307,16 @@ const addRule = () => run(async () => {
   const organization = selected.value
   if (!organization) return
   const result = await createAssignmentRule({ path: { id: organization.id }, headers: { 'Idempotency-Key': idempotencyKey() }, body: { attribute: 'department', value: ruleValue.value } })
-  if (result.error) return fail(result.error, 'ORG_RULE_CREATE_FAILED', '添加规则失败。')
+  if (result.error) {
+    fail(result.error, 'ORG_RULE_CREATE_FAILED', '添加规则失败。', 'rule')
+    // The server names the organization that already owns the value.
+    const owner = extractProblemDetails(result.error)?.violations?.find((violation) => violation.field === 'value')?.message
+    const ownerName = owner && organizationName(owner)
+    if (outcome.value?.diagnostic.code === 'org_rule_duplicate' && ownerName) {
+      outcome.value.diagnostic.message = `这个 department 值已经是「${ownerName}」的自动加入规则。`
+    }
+    return
+  }
   ruleValue.value = ''
   await loadRules()
 })
@@ -345,5 +394,24 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+}
+
+.org-outcome {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.org-references {
+  display: grid;
+  gap: var(--space-1);
+  padding-left: var(--space-5);
+  font: var(--md-sys-body-small);
+}
+
+.org-references li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 </style>

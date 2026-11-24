@@ -14,6 +14,13 @@
         <span v-if="row.status === 'rejected'" class="csv-results__reason">
           {{ rejectionReason(row) }}
           <code v-if="row.diagnosticCode" class="lw-mono">{{ row.diagnosticCode }}</code>
+          <a
+            v-if="row.diagnosticCode && DIAGNOSTIC_HELP[row.diagnosticCode]"
+            :href="DIAGNOSTIC_HELP[row.diagnosticCode]"
+            target="_blank"
+            rel="noopener"
+            :data-testid="`csv-help-${row.row}`"
+          >查看手册说明</a>
         </span>
         <span v-else-if="row.temporaryPassword" class="lw-secret" :data-testid="`csv-password-${row.row}`">
           <span>临时密码</span>
@@ -34,6 +41,7 @@
 import { computed } from 'vue'
 import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
+import { DIAGNOSTIC_HELP } from '@/types/async'
 import { DELIVERY_LABEL, type AccountResultRow } from '@/utils/accounts'
 
 const props = defineProps<{ rows: AccountResultRow[]; title: string; pending?: boolean }>()
@@ -50,6 +58,7 @@ const accepted = computed(() => props.rows.filter((row) => row.status === 'accep
 const CODE_REASON: Record<string, string> = {
   invalid_argument: '内容不符合要求',
   conflict: '与已有账号冲突',
+  username_taken: '学号或工号已有账号',
   not_found: '找不到对应的账号或组织',
 }
 

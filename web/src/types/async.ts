@@ -51,11 +51,20 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '个人访问令牌已过期。'
     case 'organization_pool_exhausted':
       return '所选组织的资源池余量不足，项目没有创建。'
+    case 'ssh_key_duplicate':
+      return '你已经登记过这把 SSH 公钥。'
+    case 'org_rule_duplicate':
+      return '这个 department 值已经有自动加入规则。'
+    case 'organization_not_empty':
+      return '组织仍有下级组织或项目，没有删除。'
     // The server detail names the offending row or key, so it is kept after the reason.
     case 'csv_invalid':
       return withServerDetail('CSV 内容无法处理：格式、列数或行数不符合要求。', code, message)
     case 'ssh_key_invalid':
       return withServerDetail('SSH 公钥无效或类型不受支持。', code, message)
+    // In a CSV the detail names the row that already uses the username.
+    case 'username_taken':
+      return withServerDetail('该学号或工号已有账号。', code, message)
     default:
       return message
   }
@@ -73,8 +82,13 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   consent_required: '/help/student#consent_required',
   account_disabled: '/help/student#account_disabled',
   ssh_key_invalid: '/help/student#ssh_key_invalid',
+  ssh_key_duplicate: '/help/student#ssh_key_duplicate',
   token_expired: '/help/student#token_expired',
+  last_owner_required: '/help/teacher#last_owner_required',
   csv_invalid: '/help/admin#csv_invalid',
+  username_taken: '/help/admin#username_taken',
+  org_rule_duplicate: '/help/admin#org_rule_duplicate',
+  organization_not_empty: '/help/admin#organization_not_empty',
 }
 
 /** Next step tied to a specific diagnostic code; it takes precedence over the HTTP-status fallback. */
@@ -105,6 +119,14 @@ function codeNextStep(code: string): string | undefined {
       return '请按手册中的列格式修改 CSV（不超过 2000 行数据），再重新提交。'
     case 'ssh_key_invalid':
       return '请粘贴一行 OpenSSH 公钥：ed25519、ECDSA P-256/P-384，或不少于 3072 位的 RSA。'
+    case 'ssh_key_duplicate':
+      return '列表中已有指纹相同的公钥，无需再次添加；要登记另一台电脑，请粘贴那台电脑的公钥。'
+    case 'username_taken':
+      return '请在“账号列表”中搜索该学号或工号：账号已停用时点击“启用”恢复，不要重复新建；CSV 中同一用户名只保留一行。'
+    case 'org_rule_duplicate':
+      return '每个 department 值只能对应一个组织。请先在已有该规则的组织中删除它，再在这里添加。'
+    case 'organization_not_empty':
+      return '请先删除下列下级组织和项目，再删除该组织。'
     default:
       return undefined
   }
