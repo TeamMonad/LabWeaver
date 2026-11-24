@@ -101,7 +101,9 @@ impl Pat {
 }
 
 /// `Authorization: Bearer lwpat_...`: unknown or revoked → 401, expired → 401
-/// `token_expired`; a refused refresh revokes the token; provider/JWKS trouble → 503.
+/// `token_expired`; a refused refresh → 401 `account_disabled` while the owner's
+/// account is disabled (the token is kept for that answer), otherwise it revokes the
+/// token → 401; provider/JWKS trouble → 503.
 pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
     let found = store::personal_token(&app.pool, &app.keys, secret)
         .await?
@@ -129,6 +131,10 @@ pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
     {
         Ok(Ok(tokens)) => tokens,
         Ok(Err(OidcProviderError::RefreshRejected)) => {
+            if supervisor::account_disabled(app, &found.issuer, &found.subject).await? {
+                refused("account_disabled");
+                return Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+            }
             refused("rejected");
             store::revoke_personal_token(&app.pool, found.id).await?;
             return Err(Error::unauthenticated());

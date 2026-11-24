@@ -115,14 +115,7 @@ pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Resu
         return Ok(());
     }
     let key = store::actor_id(&caller.issuer, &caller.claims.sub);
-    let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
-    let standing = if let Some(standing) = app.consent.get(key, ttl) {
-        standing
-    } else {
-        let standing = fetch_consent(app, &caller.issuer, &caller.claims.sub).await?;
-        app.consent.put(key, standing, ttl);
-        standing
-    };
+    let standing = standing(app, &caller.issuer, &caller.claims.sub).await?;
     if standing.disabled {
         if let Some(session) = &identity.session {
             store::revoke(&app.pool, session.id).await?;
@@ -136,6 +129,23 @@ pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Resu
     } else {
         Err(crate::error(StatusCode::FORBIDDEN, "consent_required"))
     }
+}
+/// Whether the subject's account is disabled, from the same cached Supervisor answer
+/// the consent gate uses. A personal token whose refresh the realm refuses asks this
+/// first: disabling an account logs out its offline sessions, and the caller must see
+/// `account_disabled` rather than a bare `unauthenticated`.
+pub async fn account_disabled(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
+    Ok(standing(app, issuer, subject).await?.disabled)
+}
+async fn standing(app: &App, issuer: &str, subject: &str) -> Result<Standing, Error> {
+    let key = store::actor_id(issuer, subject);
+    let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
+    if let Some(standing) = app.consent.get(key, ttl) {
+        return Ok(standing);
+    }
+    let standing = fetch_consent(app, issuer, subject).await?;
+    app.consent.put(key, standing, ttl);
+    Ok(standing)
 }
 async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<Standing, Error> {
     #[derive(Deserialize)]
