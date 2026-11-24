@@ -49,6 +49,9 @@ const KIND_LABEL: Record<string, string> = {
   consumer: '应用接入',
   billing_project: '以本项目计费的项目',
   external_subject: '外部用户映射',
+  // References that keep an organization from being deleted.
+  organization: '下级组织',
+  project: '项目',
 }
 
 export function projectReferenceLabel(reference: ProjectReference): string {

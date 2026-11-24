@@ -39,7 +39,8 @@
 
         <section class="md-card lw-card" aria-labelledby="profile-consent-title">
           <h2 id="profile-consent-title">使用规范与个人信息说明</h2>
-          <p>
+          <p v-if="!data.consent.terms && !data.consent.privacy" data-testid="profile-consent">尚未发布使用规范和个人信息说明，不需要同意。</p>
+          <p v-else data-testid="profile-consent">
             {{ data.consent.accepted ? '已同意当前版本。' : '尚未同意当前版本。' }}
             <span v-if="data.consent.terms" class="lw-hint">使用规范第 {{ data.consent.terms }} 版</span>
             <span v-if="data.consent.privacy" class="lw-hint">个人信息说明第 {{ data.consent.privacy }} 版</span>

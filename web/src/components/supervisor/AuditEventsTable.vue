@@ -31,7 +31,14 @@
         <DataTable :columns="columns" :rows="data" aria-label="审计记录">
           <template #at="{ row }">{{ formatTimestamp(row.at) }}</template>
           <template #actorKind="{ row }"><span class="lw-badge">{{ ACTOR_KIND_LABEL[row.actorKind as AuditActorKind] ?? row.actorKind }}</span></template>
-          <template #actor="{ row }"><code class="lw-mono">{{ row.actorSubject }}</code></template>
+          <!-- The account name when the actor has one; the subject stays in the tooltip for the subject filter. -->
+          <template #actor="{ row }">
+            <span v-if="row.actorDisplayName || row.actorUsername" class="audit-events__actor" :title="row.actorSubject" :data-testid="`audit-actor-${row.id}`">
+              <span>{{ row.actorDisplayName || row.actorUsername }}</span>
+              <code v-if="row.actorDisplayName && row.actorUsername" class="lw-mono lw-hint">{{ row.actorUsername }}</code>
+            </span>
+            <code v-else class="lw-mono" :data-testid="`audit-actor-${row.id}`">{{ row.actorSubject }}</code>
+          </template>
           <template #clientIp="{ row }"><code v-if="row.clientIp" class="lw-mono">{{ row.clientIp }}</code><span v-else>—</span></template>
           <template #kind="{ row }"><code class="lw-mono">{{ row.kind }}</code></template>
           <template #target="{ row }">
@@ -164,7 +171,8 @@ onMounted(load)
   gap: var(--space-3);
 }
 
-.audit-events__target {
+.audit-events__target,
+.audit-events__actor {
   display: grid;
   gap: 2px;
 }

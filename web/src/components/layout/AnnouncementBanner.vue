@@ -15,6 +15,10 @@
           {{ announcement.title }}
         </strong>
         <span class="announcement-banner__time">{{ formatTimestamp(announcement.startsAt) }} – {{ formatTimestamp(announcement.endsAt) }}</span>
+        <!-- Maintenance is announced before it starts; say so, so it is not read as already running. -->
+        <span v-if="Date.parse(announcement.startsAt) > Date.now()" class="announcement-banner__pending" :data-testid="`announcement-pending-${announcement.id}`">
+          未开始，将于 {{ formatTimestamp(announcement.startsAt) }} 开始
+        </span>
         <span class="announcement-banner__body">{{ announcement.body }}</span>
       </div>
       <button type="button" class="text-button small" @click="dismiss(announcement.id)">知道了</button>
@@ -24,15 +28,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { listCurrentAnnouncements } from '@labweaver/client-sdk'
-import type { Announcement } from '@labweaver/client-sdk'
 import SvgIcon from '@/components/common/SvgIcon.vue'
+import { useCurrentAnnouncements } from '@/composables/useAccount'
 import { formatTimestamp } from '@/utils/format'
 
 /** Site-wide banner of the current announcements; a dismissed one stays hidden for this browser session. */
 const DISMISSED_KEY = 'labweaver_dismissed_announcements'
 
-const announcements = ref<Announcement[]>([])
+const { announcements, refresh } = useCurrentAnnouncements()
 const dismissed = ref<string[]>(readDismissed())
 
 const visible = computed(() => announcements.value.filter((announcement) => !dismissed.value.includes(announcement.id)))
@@ -51,10 +54,7 @@ function dismiss(id: string) {
   sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
 }
 
-onMounted(async () => {
-  const result = await listCurrentAnnouncements()
-  if (!result.error) announcements.value = result.data
-})
+onMounted(refresh)
 </script>
 
 <style scoped>
@@ -89,6 +89,11 @@ onMounted(async () => {
 
 .announcement-banner__time {
   font: var(--md-sys-body-small);
+}
+
+.announcement-banner__pending {
+  font: var(--md-sys-label-medium);
+  color: var(--md-sys-color-warning);
 }
 
 .announcement-banner__body {

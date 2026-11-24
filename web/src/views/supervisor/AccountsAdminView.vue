@@ -23,13 +23,21 @@
           <div class="lw-form-row">
             <label class="lw-field">
               <span class="lw-field-label">学号或工号</span>
-              <input v-model.trim="form.username" class="text-input" maxlength="64" data-testid="account-username" />
+              <input
+                v-model.trim="form.username"
+                class="text-input"
+                maxlength="64"
+                :aria-invalid="usernameTaken"
+                data-testid="account-username"
+              />
             </label>
             <label class="lw-field">
               <span class="lw-field-label">姓名</span>
               <input v-model.trim="form.displayName" class="text-input" maxlength="120" data-testid="account-display-name" />
             </label>
           </div>
+          <!-- The username is the field at fault, so its explanation stays next to it. -->
+          <DiagnosticBanner v-if="createFailure && usernameTaken" :diagnostic="createFailure" data-testid="account-username-taken" />
           <div class="lw-form-row">
             <label class="lw-field lw-field--wide">
               <span class="lw-field-label">邮箱（可选）</span>
@@ -47,7 +55,7 @@
           <div class="lw-actions">
             <button type="submit" class="filled-button" :disabled="creating" data-testid="account-create">新建账号</button>
           </div>
-          <DiagnosticBanner v-if="createFailure" :diagnostic="createFailure" />
+          <DiagnosticBanner v-if="createFailure && !usernameTaken" :diagnostic="createFailure" data-testid="account-create-failure" />
         </form>
       </section>
 
@@ -225,6 +233,7 @@ const form = reactive<{ username: string; displayName: string; email: string; ro
 const formError = ref('')
 const creating = ref(false)
 const createFailure = ref<DiagnosticViewModel | null>(null)
+const usernameTaken = computed(() => createFailure.value?.code === 'username_taken')
 const csvMode = ref<'import' | 'disable'>('import')
 const csvText = ref('')
 const csvSending = ref(false)
@@ -328,9 +337,17 @@ async function loadMore() {
   }
 }
 
-async function create() {
+/** Every action replaces the outcome of the previous one, so no earlier error stays on the page. */
+function clearOutcome() {
   formError.value = ''
   createFailure.value = null
+  csvFailure.value = null
+  actionFailure.value = null
+  actionNotice.value = ''
+}
+
+async function create() {
+  clearOutcome()
   if (!form.username || !form.displayName) {
     formError.value = '请填写学号或工号和姓名。'
     return
@@ -358,7 +375,7 @@ async function create() {
 
 async function submitCsv() {
   confirmBatchDisable.value = false
-  csvFailure.value = null
+  clearOutcome()
   csvSending.value = true
   const mode = csvMode.value
   try {
@@ -391,8 +408,7 @@ async function runPending() {
   const action = pending.value
   pending.value = null
   if (!action) return
-  actionFailure.value = null
-  actionNotice.value = ''
+  clearOutcome()
   const label = actionLabel(action)
   if (action.kind === 'teacher') {
     await setTeacher(action.account, label)

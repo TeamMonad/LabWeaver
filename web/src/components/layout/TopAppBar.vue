@@ -81,13 +81,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import GcpProjectSelector from '@/components/layout/GcpProjectSelector.vue'
 import GcpSearchBar from '@/components/layout/GcpSearchBar.vue'
 import NotificationBell from '@/components/layout/NotificationBell.vue'
-import { useSite } from '@/composables/useAccount'
+import { sessionEpoch } from '@/api/session'
+import { useMe, useSite } from '@/composables/useAccount'
 import { useAuth } from '@/composables/useAuth'
 import { useThemeStore } from '@/stores/theme'
 import { OIDC_ENABLED } from '@/config'
@@ -106,15 +107,17 @@ onMounted(() => void loadSite())
 const themeStore = useThemeStore()
 const oidcEnabled = OIDC_ENABLED
 
-const userDisplayName = computed(() => {
-  const profile = auth.user.value?.profile
-  if (!profile) return '已登录用户'
-  const claims = profile as Record<string, unknown>
-  return (typeof claims.name === 'string' && claims.name)
-    || (typeof claims.preferred_username === 'string' && claims.preferred_username)
-    || (typeof claims.email === 'string' && claims.email)
-    || '已登录用户'
-})
+// Browser (BFF) sessions carry no profile claims in the page; `/api/v1/me` names the account.
+const { me, load: loadMe } = useMe()
+watch(
+  () => [auth.isAuthenticated.value, sessionEpoch.value] as const,
+  ([authenticated]) => {
+    if (authenticated) void loadMe()
+  },
+  { immediate: true },
+)
+
+const userDisplayName = computed(() => (me.value.kind === 'success' && (me.value.data.displayName || me.value.data.username)) || '已登录用户')
 
 const themeIcon = computed(() => {
   switch (themeStore.preference) {

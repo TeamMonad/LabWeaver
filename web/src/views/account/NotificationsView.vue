@@ -63,17 +63,17 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { listCurrentAnnouncements, listNotifications, markNotificationsRead } from '@labweaver/client-sdk'
-import type { Announcement, MarkNotificationsRead, Notification } from '@labweaver/client-sdk'
+import { listNotifications, markNotificationsRead } from '@labweaver/client-sdk'
+import type { MarkNotificationsRead, Notification } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
-import { useUnreadNotifications } from '@/composables/useAccount'
+import { useCurrentAnnouncements, useUnreadNotifications } from '@/composables/useAccount'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 
 const { unreadCount, refresh: refreshUnread } = useUnreadNotifications()
-const announcements = ref<Announcement[]>([])
+const { announcements, refresh: refreshAnnouncements } = useCurrentAnnouncements()
 const items = ref<AsyncState<Notification[]>>({ kind: 'idle' })
 const unreadOnly = ref(false)
 const nextCursor = ref<string | null>(null)
@@ -143,10 +143,9 @@ async function markRead(body: MarkNotificationsRead) {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   void refreshUnread()
-  const current = await listCurrentAnnouncements()
-  if (!current.error) announcements.value = current.data
+  void refreshAnnouncements()
 })
 onMounted(load)
 </script>

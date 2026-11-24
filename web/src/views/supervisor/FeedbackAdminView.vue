@@ -21,7 +21,14 @@
               <div class="feedback-item__head">
                 <span class="lw-badge">{{ CATEGORY_LABEL[item.category] }}</span>
                 <span class="lw-badge">{{ item.status === 'open' ? '待处理' : '已处理' }}</span>
-                <span class="lw-hint">{{ formatTimestamp(item.createdAt) }} · 提交人 <code class="lw-mono">{{ item.reporterSubject }}</code></span>
+                <span class="lw-hint" :data-testid="`feedback-reporter-${item.id}`">
+                  {{ formatTimestamp(item.createdAt) }} · 提交人
+                  <template v-if="item.reporterDisplayName || item.reporterUsername">
+                    <span :title="item.reporterSubject">{{ item.reporterDisplayName || item.reporterUsername }}</span>
+                    <span v-if="item.reporterDisplayName && item.reporterUsername">（<code class="lw-mono">{{ item.reporterUsername }}</code>）</span>
+                  </template>
+                  <code v-else class="lw-mono">{{ item.reporterSubject }}</code>
+                </span>
               </div>
               <p class="lw-pre">{{ item.body }}</p>
               <p v-if="item.page || item.resourceRef" class="lw-hint">
