@@ -141,7 +141,8 @@ def ensure_role(http, admin_url, name, token):
 
 def ensure_profile_attributes(http, admin_url, token, names, optional=()):
     """Declare admin-managed user-profile attributes (Keycloak drops undeclared ones) and
-    drop the `required` rule of the `optional` built-ins."""
+    drop the `required` rule of the `optional` built-ins, so VERIFY_PROFILE never stops
+    a first login for an attribute the platform does not require."""
     profile = http(admin_url + '/users/profile', token=token)
     declared = {attribute['name'] for attribute in profile['attributes']}
     missing = [name for name in names if name not in declared]
@@ -151,6 +152,9 @@ def ensure_profile_attributes(http, admin_url, token, names, optional=()):
     if missing or relaxed:
         profile['attributes'] += [{'name': name, 'displayName': name, 'multivalued': False, 'permissions': {'view': ['admin'], 'edit': ['admin']}, 'validations': {'length': {'max': 255}}} for name in missing]
         http(admin_url + '/users/profile', 'PUT', profile, token=token)
+        current = http(admin_url + '/users/profile', token=token)['attributes']
+        if not set(names) <= {a['name'] for a in current} or any(a['name'] in optional and 'required' in a for a in current):
+            raise ValueError('Keycloak did not retain the user profile attributes')
 
 
 def ensure_named(http, collection, token, desired, kind):

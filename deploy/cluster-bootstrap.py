@@ -802,9 +802,10 @@ elif args.action == 'stage':
     realm_evidence = cluster_identity.configure_realm(http, admin_url, token, cluster_identity.realm_smtp_server(smtp, STAGE))
     for role in ('platform_admin', 'teacher'):
         cluster_identity.ensure_role(http, admin_url, role, token)
-    # Campus attributes (IdP import, admin edits) must be declared in the user profile to persist;
-    # Supervisor-created accounts carry only username/email/firstName, so lastName is optional.
-    cluster_identity.ensure_profile_attributes(http, admin_url, token, cluster_identity.CAMPUS_ATTRIBUTES, optional=('lastName',))
+    # Campus attributes (IdP import, admin edits) must be declared in the user profile to persist.
+    # Email is optional for platform accounts and Supervisor derives the names from the display
+    # name, so none of the three may force VERIFY_PROFILE; first login only requires UPDATE_PASSWORD.
+    cluster_identity.ensure_profile_attributes(http, admin_url, token, cluster_identity.CAMPUS_ATTRIBUTES, optional=('email', 'firstName', 'lastName'))
     clients = http(admin_url + '/clients', token=token)
     portal = SITE.portal(STAGE)
     client_defs = [
