@@ -38,36 +38,41 @@ fn disabled() -> Error {
 
 /// Records the caller's account on first sight and refuses disabled accounts.
 /// First provisioning applies department rules and, through the account worker,
-/// the `teacher_claim_values` site setting; later changes are administrator-owned.
+/// the `teacher_claim_values` site setting; later changes are administrator-owned,
+/// except the email the user maintains in the realm, which follows the token's
+/// `email` claim when one is present.
 pub async fn ensure_account(
     pool: &PgPool,
     actor: &Actor,
     claims: &Map<String, Value>,
 ) -> Result<(), Error> {
-    let existing: Option<(String, bool)> = sqlx::query_as(
-        "SELECT status,platform_admin FROM platform.accounts WHERE issuer=$1 AND subject=$2",
+    let claim = |name: &str| claims.get(name).and_then(Value::as_str).map(str::trim);
+    let email = claim("email").filter(|e| valid_email(e));
+    let existing: Option<(String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT status,platform_admin,email FROM platform.accounts WHERE issuer=$1 AND subject=$2",
     )
     .bind(&actor.issuer)
     .bind(&actor.subject)
     .fetch_optional(pool)
     .await?;
-    if let Some((status, admin)) = existing {
+    if let Some((status, admin, stored_email)) = existing {
         if status == "disabled" {
             return Err(disabled());
         }
-        if admin != actor.admin {
+        let email_changed = email.is_some_and(|e| stored_email.as_deref() != Some(e));
+        if admin != actor.admin || email_changed {
             sqlx::query(
-                "UPDATE platform.accounts SET platform_admin=$3 WHERE issuer=$1 AND subject=$2",
+                "UPDATE platform.accounts SET platform_admin=$3,email=COALESCE($4,email),updated_at=now() WHERE issuer=$1 AND subject=$2",
             )
             .bind(&actor.issuer)
             .bind(&actor.subject)
             .bind(actor.admin)
+            .bind(email)
             .execute(pool)
             .await?;
         }
         return Ok(());
     }
-    let claim = |name: &str| claims.get(name).and_then(Value::as_str).map(str::trim);
     let username = claim("preferred_username")
         .filter(|v| !v.is_empty())
         .unwrap_or(&actor.subject);
@@ -82,7 +87,6 @@ pub async fn ensure_account(
         .filter(|c| !c.is_control())
         .take(255)
         .collect();
-    let email = claim("email").filter(|e| valid_email(e));
     let mut tx = pool.begin().await?;
     let id = Uuid::now_v7();
     let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO platform.accounts(id,issuer,subject,username,display_name,email,status,teacher,platform_admin,created_by) VALUES($1,$2,$3,$4,$5,$6,'active',$7,$8,'self') ON CONFLICT DO NOTHING RETURNING id")
@@ -174,7 +178,9 @@ struct NewAccount {
     teacher: bool,
 }
 fn validate_new(row: u32, cells: &[String]) -> Result<NewAccount, String> {
-    if cells.is_empty() || cells.len() > 4 {
+    // Every row names all four columns (cells may be empty), so a shifted or
+    // truncated row is rejected instead of silently becoming a student account.
+    if cells.len() != 4 {
         return Err("Expected columns: username, display name, email, role".into());
     }
     let cell = |i: usize| cells.get(i).map_or("", String::as_str);
@@ -1242,6 +1248,8 @@ mod tests {
         assert!(validate_new(1, &cells(&["s1", "x", "not-mail", ""])).is_err());
         assert!(validate_new(1, &cells(&["s1", "x", "", "admin"])).is_err());
         assert!(validate_new(1, &cells(&["a", "b", "c", "d", "e"])).is_err());
+        assert!(validate_new(1, &cells(&["m8b-bad", "only-two-cols"])).is_err());
+        assert!(validate_new(1, &cells(&["s1"])).is_err());
         assert!(normalize_username("service-account-x").is_err());
         assert!(normalize_username("bad name").is_err());
         assert!(valid_email("a@b.cn") && !valid_email("a@b") && !valid_email("a b@c.cn"));

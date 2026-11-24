@@ -114,7 +114,7 @@
 
 “导入账号”和“批量停用”都接受 CSV 文本（可以粘贴，也可以选择 `.csv` 文件），最多 2000 行数据。第一行第一个单元格为 `username` 时作为表头跳过。
 
-- 导入账号：每行 `username,displayName,email,role`，即学号或工号、姓名、邮箱（可留空）、`student` 或 `teacher`。
+- 导入账号：每行 `username,displayName,email,role`，即学号或工号、姓名、邮箱（可留空）、`student` 或 `teacher`（留空为 `student`）。每行必须正好四列，留空的列也要保留逗号（如 `s2024001,张三,,`）；列数不对的行会被拒绝并给出行号。
 - 批量停用：每行一个 `username`。
 - 组织成员导入（在“组织”页）：每行 `username` 或 `username,organization`；第二列为所选组织或其下级组织的名称，留空时加入所选组织。
 
