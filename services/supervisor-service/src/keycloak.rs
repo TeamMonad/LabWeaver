@@ -69,9 +69,12 @@ impl KeycloakAdmin {
         .send()
         .await
         .map_err(|_| unavailable())?;
-        // Never expose Keycloak response bodies, token errors or request headers.
+        // Never expose Keycloak response bodies, token errors or request headers;
+        // the status alone tells a missing realm-management grant (403) from an outage.
         if !response.status().is_success() {
-            return Err(unavailable());
+            let mut error = unavailable();
+            error.upstream_status = Some(response.status().as_u16());
+            return Err(error);
         }
         Ok(response)
     }
