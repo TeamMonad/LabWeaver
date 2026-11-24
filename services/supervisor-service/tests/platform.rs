@@ -663,7 +663,10 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
             .request(&service_token()?, "GET", &consent, None, None, Value::Null)
             .await?;
         assert_eq!(status, StatusCode::OK, "{state}");
-        assert_eq!(state, json!({"accepted":true,"terms":null,"privacy":null,"accountStatus":"active"}));
+        assert_eq!(
+            state,
+            json!({"accepted":true,"terms":null,"privacy":null,"accountStatus":"active"})
+        );
         let (status, published) = f
             .request(
                 &f.admin,
@@ -796,7 +799,10 @@ async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
         assert_eq!(problem["diagnosticCode"], "ssh_key_duplicate");
-        assert_eq!(problem["violations"][0]["message"], key["fingerprint"], "{problem}");
+        assert_eq!(
+            problem["violations"][0]["message"], key["fingerprint"],
+            "{problem}"
+        );
         for (n, bad) in [RSA_1024, "ssh-ed25519 AAAA", "not a key"]
             .iter()
             .enumerate()

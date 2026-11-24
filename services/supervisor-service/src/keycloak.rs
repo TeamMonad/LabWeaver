@@ -574,8 +574,14 @@ mod tests {
     fn realm_names_reproduce_the_display_name_without_prohibited_characters() {
         let names = |display: &str| realm_names(display, "u2024001");
         assert_eq!(names("张三"), ("张三".to_owned(), None));
-        assert_eq!(names("Alice  van Dyke"), ("Alice".to_owned(), Some("van Dyke".to_owned())));
-        assert_eq!(names("M8B 学生"), ("M8B".to_owned(), Some("学生".to_owned())));
+        assert_eq!(
+            names("Alice  van Dyke"),
+            ("Alice".to_owned(), Some("van Dyke".to_owned()))
+        );
+        assert_eq!(
+            names("M8B 学生"),
+            ("M8B".to_owned(), Some("学生".to_owned()))
+        );
         assert_eq!(names("Bob (TA)"), ("Bob".to_owned(), Some("TA".to_owned())));
         assert_eq!(names("<$>"), ("u2024001".to_owned(), None));
     }

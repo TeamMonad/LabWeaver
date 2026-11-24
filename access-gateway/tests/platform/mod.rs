@@ -544,7 +544,18 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
         let token = grant(&app, &routes, &keycloak, (&cookie, &csrf), "disabled owner").await?;
         let clusters = |secret: &str| {
             let (app, routes, secret) = (&app, &routes, secret.to_owned());
-            async move { call(app, routes, &secret, Method::GET, "/api/v1/clusters", &[], None).await }
+            async move {
+                call(
+                    app,
+                    routes,
+                    &secret,
+                    Method::GET,
+                    "/api/v1/clusters",
+                    &[],
+                    None,
+                )
+                .await
+            }
         };
         let (status, body) = clusters(&token.secret).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -554,7 +565,8 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
         // The realm no longer knows the offline session: Keycloak answers invalid_grant
         // for the stored refresh token just as after its logout of a disabled user.
         let id = uuid::Uuid::parse_str(&token.id)?;
-        store::save_personal_refresh(&app.pool, &app.keys, id, "logged-out-offline-session").await?;
+        store::save_personal_refresh(&app.pool, &app.keys, id, "logged-out-offline-session")
+            .await?;
         app.pat.forget_subject(&owner.issuer, &owner.claims.sub);
         for _ in 0..2 {
             let (status, problem) = clusters(&token.secret).await?;
@@ -568,7 +580,10 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
         let (status, problem) = clusters(&token.secret).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "unauthenticated");
-        assert!(stored(&app, &token.id).await?.0, "revoked once refused for an active account");
+        assert!(
+            stored(&app, &token.id).await?.0,
+            "revoked once refused for an active account"
+        );
         Ok(())
     })
     .await
