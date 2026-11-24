@@ -11,6 +11,7 @@ use contracts::{
         UpdateProject,
     },
 };
+use persistence::mutation::MutationResponse;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -82,6 +83,53 @@ async fn project_exists(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<
     .bind(id)
     .fetch_one(&mut **tx)
     .await?)
+}
+/// The body a receipt replay answers with. A stored project body is the Project
+/// contract as it was when the mutation committed; older receipts (V0 rows lack
+/// `access`, `organizationId`, `hidden` and `dnsLabel`) no longer decode as the
+/// current DTO, and Resource replays its stable resolve key on every consumer
+/// request. Project-returning changes therefore re-render the stored project row
+/// in the current shape, with the access the mutation itself reports. Projects
+/// are only soft-deleted, so the row is always there.
+pub(crate) async fn replay_response(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    change: &Change,
+    stored: MutationResponse,
+) -> Result<MutationResponse, Error> {
+    let (id, access) = match change {
+        Change::UpdateProject { id, .. } | Change::SetBilling { id, .. } => {
+            (*id, owner_access(actor))
+        }
+        Change::CreateProject(_) | Change::ResolveExternal => {
+            let id = stored.body["id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| Error::invalid("Invalid replay project ID"))?;
+            let access = if matches!(change, Change::ResolveExternal) {
+                resolved_access()
+            } else {
+                owner_access(actor)
+            };
+            (id, access)
+        }
+        _ => return Ok(stored),
+    };
+    let row = sqlx::query("SELECT * FROM platform.projects WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(MutationResponse {
+        status: stored.status,
+        body: json!(store::project(&row, access)?),
+    })
+}
+/// A consumer's mapped project is always edited through the consumer.
+const fn resolved_access() -> contracts::platform::ProjectAccess {
+    contracts::platform::ProjectAccess {
+        role: contracts::platform::EffectiveProjectRole::Editor,
+        via_organization_admin: false,
+    }
 }
 
 pub(crate) async fn apply(
@@ -310,13 +358,7 @@ async fn resolve_external(
         .await?;
     Ok(project_result(
         id,
-        json!(store::project(
-            &row,
-            contracts::platform::ProjectAccess {
-                role: contracts::platform::EffectiveProjectRole::Editor,
-                via_organization_admin: false,
-            }
-        )?),
+        json!(store::project(&row, resolved_access())?),
         200,
     ))
 }
