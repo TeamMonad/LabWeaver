@@ -146,6 +146,7 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "ssh_key_duplicate",
     "org_rule_duplicate",
     "organization_not_empty",
+    "account_disabling",
 ];
 
 macro_rules! diagnostic_codes {

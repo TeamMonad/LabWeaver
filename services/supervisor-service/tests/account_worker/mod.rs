@@ -395,7 +395,7 @@ async fn account_disable_runs_its_steps_in_order_resumes_and_enable_cancels_rete
                 let path = format!("/api/v1/admin/accounts/{account}/enable");
                 let (status, problem) = f.request(&f.admin, "POST", &path, Some(key), None, Value::Null).await?;
                 assert_eq!(status, StatusCode::CONFLICT, "{problem}");
-                assert_eq!(problem["diagnosticCode"], "conflict");
+                assert_eq!(problem["diagnosticCode"], "account_disabling");
                 assert!(problem["detail"].as_str().is_some_and(|d| d.contains("sessions have not been ended")), "{problem}");
                 TestResult::Ok(())
             }
