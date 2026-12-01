@@ -12,29 +12,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
-import { useUnreadNotifications } from '@/composables/useAccount'
+import { ACCOUNT_POLL_MS, useUnreadNotifications } from '@/composables/useAccount'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 
 /** Unread notifications of the signed-in user, read every 60 seconds while the tab is visible. */
-const BELL_POLL_MS = 60_000
-
 const { unreadCount, refresh } = useUnreadNotifications()
-let timer: ReturnType<typeof setInterval> | undefined
 
 const label = computed(() => (unreadCount.value ? `通知：${unreadCount.value} 条未读` : '通知'))
 
-function tick() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-  void refresh()
-}
-
-onMounted(() => {
-  void refresh()
-  timer = setInterval(tick, BELL_POLL_MS)
-})
-onBeforeUnmount(() => clearInterval(timer))
+useVisiblePolling(refresh, ref(true), ACCOUNT_POLL_MS, ACCOUNT_POLL_MS)
+onMounted(refresh)
 </script>
 
 <style scoped>
