@@ -28,9 +28,10 @@ use uuid::Uuid;
 const RETENTION_DAYS: i32 = 90;
 const MAX_ATTEMPTS: i32 = 10;
 
+/// 401 like the gateway: the caller's credential belongs to a disabled account.
 fn disabled() -> Error {
     Error::new(
-        StatusCode::FORBIDDEN,
+        StatusCode::UNAUTHORIZED,
         "account_disabled",
         "This account is disabled; contact a platform administrator",
     )

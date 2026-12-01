@@ -639,8 +639,11 @@ async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult 
         assert_eq!(command, ("disable".into(), 0, true, Some(account)));
         let status_now: String = sqlx::query_scalar("SELECT status FROM platform.accounts WHERE id=$1").bind(account).fetch_one(&pool).await?;
         assert_eq!(status_now, "disabled");
+        // The gateway refuses the account from this commit on, through the view it reads.
+        let seen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.disabled_accounts WHERE issuer=$1 AND subject=$2)").bind(&f.issuer).bind(&subject_b).fetch_one(&pool).await?;
+        assert!(seen, "disable is visible to the gateway when the command is accepted");
         let (status, problem) = f.request(&f.b, "GET", "/api/v1/projects", None, None, Value::Null).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "account_disabled");
         let (status, snapshot) = f.request(&service_token()?, "GET", &format!("/internal/v1/access-snapshot?since={revision}"), None, None, Value::Null).await?;
         assert_eq!(status, StatusCode::OK, "{snapshot}");

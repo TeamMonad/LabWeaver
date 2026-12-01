@@ -27,7 +27,6 @@ use tokio::net::TcpListener;
 pub(super) enum Answer {
     Accepted,
     Pending,
-    Disabled,
     Unavailable,
 }
 /// Supervisor's consent and audit boundary as seen by the gateway.
@@ -92,10 +91,6 @@ async fn consent(
         }
         Answer::Pending => {
             Json(json!({"accepted": false, "terms": 2, "privacy": 1, "accountStatus": "active"}))
-                .into_response()
-        }
-        Answer::Disabled => {
-            Json(json!({"accepted": true, "terms": 1, "privacy": 1, "accountStatus": "disabled"}))
                 .into_response()
         }
         Answer::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -327,65 +322,72 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
     .await
 }
 
-/// A disabled account is 401 `account_disabled` on every `/api/v1` path, also
-/// exempt ones and within its token lifetime; its browser session is revoked.
+/// Supervisor's disable as the gateway sees it: the account row's status, committed in
+/// the same transaction that accepts the disable command, read through the real
+/// `platform.disabled_accounts` view.
+async fn set_account(
+    pool: &sqlx::PgPool,
+    issuer: &str,
+    subject: &str,
+    disabled: bool,
+) -> TestResult {
+    sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,disabled_at,created_by) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN 'disabled' ELSE 'active' END,CASE WHEN $5 THEN now() END,'gateway-test') ON CONFLICT(issuer,subject) DO UPDATE SET status=excluded.status,disabled_at=excluded.disabled_at")
+        .bind(Uuid::now_v7()).bind(issuer).bind(subject).bind(format!("gw-{}", Uuid::now_v7().simple())).bind(disabled)
+        .execute(pool).await?;
+    Ok(())
+}
+
+/// A disabled account is 401 `account_disabled` on every `/api/v1` path, exempt ones
+/// too, from the moment the disable commits — no wait for the consent cache or the
+/// access token's lifetime; its browser session is revoked for good.
 #[tokio::test]
-async fn disabled_account_is_unauthenticated_and_loses_its_session() -> TestResult {
+async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> TestResult {
     postgres::run(|pool| async move {
+        // The gateway's runtime role reads only the narrow view, never the account table.
+        let grants: (bool, bool, bool) = sqlx::query_as("SELECT has_schema_privilege('lw_access_runtime','platform','USAGE'),has_table_privilege('lw_access_runtime','platform.disabled_accounts','SELECT'),has_table_privilege('lw_access_runtime','platform.accounts','SELECT')")
+            .fetch_one(&pool).await?;
+        assert_eq!(grants, (true, true, false));
         let (ca, tls) = tls_material()?;
         let (listener, base) = listen().await?;
-        let app = fixture_with(pool, ca.as_bytes(), |config| {
+        let app = fixture_with(pool.clone(), ca.as_bytes(), |config| {
             point(config, &base)?;
-            config.consent_cache_seconds = 2;
+            config.consent_cache_seconds = 300;
             Ok(())
         })
         .await?;
-        let stand_in = serve(&app, listener, tls).await?;
-        let supervisor = &stand_in.supervisor;
+        let _stand_in = serve(&app, listener, tls).await?;
         let routes = router(app.clone());
         let ids = Identities::new(&app)?;
         let bearer = ids.token(0).await?;
+        let caller = app.callers.authenticate(&browser::bearer(&bearer)?).await?;
         let (cookie, csrf) = session(&app, bearer.clone()).await?;
         let browser_get = |path: &'static str| {
             let (app, routes, cookie, csrf) = (&app, &routes, &cookie, &csrf);
             async move { browser_call(app, routes, cookie, csrf, Method::GET, path, None).await }
         };
+        let bearer_get = |path: &'static str| {
+            let (app, routes, bearer) = (&app, &routes, &bearer);
+            async move { call(app, routes, bearer, Method::GET, path, &[], None).await }
+        };
+        set_account(&pool, &caller.issuer, &caller.claims.sub, false).await?;
         let (status, _, clusters) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::OK, "{clusters}");
 
-        supervisor.answer(Answer::Disabled);
-        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        set_account(&pool, &caller.issuer, &caller.claims.sub, true).await?;
         let (status, _, problem) = browser_get("/api/v1/me").await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "account_disabled");
-        let (status, problem) = call(
-            &app,
-            &routes,
-            &bearer,
-            Method::GET,
-            "/api/v1/clusters",
-            &[],
-            None,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
-        assert_eq!(problem["diagnosticCode"], "account_disabled");
+        for path in ["/api/v1/me", "/api/v1/resources", "/api/v1/clusters"] {
+            let (status, problem) = bearer_get(path).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
+            assert_eq!(problem["diagnosticCode"], "account_disabled", "{path}");
+        }
         // The browser session stays revoked even once the account is enabled again.
-        supervisor.answer(Answer::Accepted);
-        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        set_account(&pool, &caller.issuer, &caller.claims.sub, false).await?;
         let (status, _, problem) = browser_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "unauthenticated");
-        let (status, clusters) = call(
-            &app,
-            &routes,
-            &bearer,
-            Method::GET,
-            "/api/v1/clusters",
-            &[],
-            None,
-        )
-        .await?;
+        let (status, clusters) = bearer_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::OK, "{clusters}");
         Ok(())
     })
@@ -519,22 +521,24 @@ async fn stored(app: &State, id: &str) -> TestResult<(bool, bool)> {
     .await?)
 }
 
-/// Disabling an account logs out its realm sessions, so Keycloak refuses the personal
-/// token's offline refresh: while the account is disabled that is 401
-/// `account_disabled` (the token is kept); once it is active again the refusal revokes
-/// the dead token and answers 401 `unauthenticated`.
+/// A personal token is 401 `account_disabled` from the moment its owner's disable
+/// commits, even while the gateway still holds a valid access token for it. The disable
+/// then logs out the realm's offline sessions, so Keycloak refuses the token's refresh:
+/// still `account_disabled` while disabled (the token is kept). Once the account is
+/// active again that refusal revokes the dead token → 401 `unauthenticated`; a token
+/// created after the enable works.
 #[tokio::test]
 async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResult {
     postgres::run(|pool| async move {
         let (ca, tls) = tls_material()?;
         let (listener, base) = listen().await?;
-        let app = fixture_with(pool, ca.as_bytes(), |config| {
+        let app = fixture_with(pool.clone(), ca.as_bytes(), |config| {
             point(config, &base)?;
-            config.consent_cache_seconds = 2;
+            config.consent_cache_seconds = 300;
             Ok(())
         })
         .await?;
-        let stand_in = serve(&app, listener, tls).await?;
+        let _stand_in = serve(&app, listener, tls).await?;
         let routes = router(app.clone());
         let ids = Identities::new(&app)?;
         let user = ids.token(0).await?;
@@ -557,17 +561,20 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
                 .await
             }
         };
+        set_account(&pool, &owner.issuer, &owner.claims.sub, false).await?;
         let (status, body) = clusters(&token.secret).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
 
-        stand_in.supervisor.answer(Answer::Disabled);
-        tokio::time::sleep(Duration::from_millis(2_100)).await;
-        // The realm no longer knows the offline session: Keycloak answers invalid_grant
+        // Disable commits; the gateway still caches the token's access token.
+        set_account(&pool, &owner.issuer, &owner.claims.sub, true).await?;
+        let (status, problem) = clusters(&token.secret).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled");
+        // The account worker logs out the offline session: Keycloak answers invalid_grant
         // for the stored refresh token just as after its logout of a disabled user.
         let id = uuid::Uuid::parse_str(&token.id)?;
         store::save_personal_refresh(&app.pool, &app.keys, id, "logged-out-offline-session")
             .await?;
-        app.pat.forget_subject(&owner.issuer, &owner.claims.sub);
         for _ in 0..2 {
             let (status, problem) = clusters(&token.secret).await?;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
@@ -575,8 +582,7 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
             assert!(!stored(&app, &token.id).await?.0, "kept while disabled");
         }
 
-        stand_in.supervisor.answer(Answer::Accepted);
-        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        set_account(&pool, &owner.issuer, &owner.claims.sub, false).await?;
         let (status, problem) = clusters(&token.secret).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "unauthenticated");
@@ -584,6 +590,9 @@ async fn personal_token_of_a_disabled_account_is_account_disabled() -> TestResul
             stored(&app, &token.id).await?.0,
             "revoked once refused for an active account"
         );
+        let fresh = grant(&app, &routes, &keycloak, (&cookie, &csrf), "after enable").await?;
+        let (status, body) = clusters(&fresh.secret).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
         Ok(())
     })
     .await

@@ -31,6 +31,9 @@ domains:
       - id: 8
         file: platform/0008_access_revision_from_one.sql
         sha256: 699ea996942c80530634d1377af725c55c89772af7ceaf4e2ec730d322297395
+      - id: 9
+        file: platform/0009_disabled_accounts.sql
+        sha256: 770119a8e0ba943053a9ead644999f6c4a30ee674d33c1dcc03480a7a8e05f6b
   - name: resource
     migrations:
       - id: 1
