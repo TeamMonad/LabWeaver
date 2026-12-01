@@ -53,6 +53,9 @@ export function useSite() {
   return { site, load }
 }
 
+/** Cadence of the notification bell and the announcement banner while the tab is visible. */
+export const ACCOUNT_POLL_MS = 60_000
+
 const unreadCount = ref<number | null>(null)
 let unreadEpoch = -1
 

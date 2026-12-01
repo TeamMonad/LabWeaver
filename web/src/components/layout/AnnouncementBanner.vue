@@ -16,7 +16,7 @@
         </strong>
         <span class="announcement-banner__time">{{ formatTimestamp(announcement.startsAt) }} – {{ formatTimestamp(announcement.endsAt) }}</span>
         <!-- Maintenance is announced before it starts; say so, so it is not read as already running. -->
-        <span v-if="Date.parse(announcement.startsAt) > Date.now()" class="announcement-banner__pending" :data-testid="`announcement-pending-${announcement.id}`">
+        <span v-if="Date.parse(announcement.startsAt) > now" class="announcement-banner__pending" :data-testid="`announcement-pending-${announcement.id}`">
           未开始，将于 {{ formatTimestamp(announcement.startsAt) }} 开始
         </span>
         <span class="announcement-banner__body">{{ announcement.body }}</span>
@@ -27,18 +27,45 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
-import { useCurrentAnnouncements } from '@/composables/useAccount'
+import { ACCOUNT_POLL_MS, useCurrentAnnouncements } from '@/composables/useAccount'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { formatTimestamp } from '@/utils/format'
 
-/** Site-wide banner of the current announcements; a dismissed one stays hidden for this browser session. */
+/**
+ * Site-wide banner of the current announcements; a dismissed one stays hidden for
+ * this browser session. The list is re-read on every page change and on the
+ * notification bell's cadence while the tab is visible, so an announcement
+ * published or withdrawn in another session shows up or disappears without a reload.
+ */
 const DISMISSED_KEY = 'labweaver_dismissed_announcements'
 
 const { announcements, refresh } = useCurrentAnnouncements()
+const route = useRoute()
 const dismissed = ref<string[]>(readDismissed())
+/** Clock for the「未开始」label; advanced when the next announced start passes. */
+const now = ref(Date.now())
+/** Longest delay `setTimeout` accepts. */
+const MAX_TIMER_MS = 2_147_483_647
+let startTimer: ReturnType<typeof setTimeout> | undefined
 
 const visible = computed(() => announcements.value.filter((announcement) => !dismissed.value.includes(announcement.id)))
+
+function reload(): Promise<void> {
+  now.value = Date.now()
+  return refresh()
+}
+
+function scheduleNextStart() {
+  clearTimeout(startTimer)
+  const next = Math.min(...announcements.value.map((announcement) => Date.parse(announcement.startsAt)).filter((start) => start > now.value))
+  if (!Number.isFinite(next)) return
+  startTimer = setTimeout(() => {
+    now.value = Date.now()
+  }, Math.min(next - now.value, MAX_TIMER_MS))
+}
 
 function readDismissed(): string[] {
   try {
@@ -54,7 +81,11 @@ function dismiss(id: string) {
   sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
 }
 
-onMounted(refresh)
+watch([announcements, now], scheduleNextStart, { immediate: true })
+watch(() => route.path, () => void reload())
+useVisiblePolling(reload, ref(true), ACCOUNT_POLL_MS, ACCOUNT_POLL_MS)
+onScopeDispose(() => clearTimeout(startTimer))
+onMounted(reload)
 </script>
 
 <style scoped>
