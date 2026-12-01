@@ -2,6 +2,7 @@ import { ref, computed, watch } from 'vue'
 import { UserManager, type User, WebStorageStateStore } from 'oidc-client-ts'
 import type { AuthSession, CsrfTokenResponseSchema, LogoutBrowserSessionResponse } from '@labweaver/client-sdk'
 import { API_AUTH_MODE, DIRECT_OIDC_ENABLED, OIDC_CONFIG } from '@/config'
+import { clearAccountDisabled } from '@/api/accountDisabled'
 import {
   identityReadPending,
   identityReadsSettled,
@@ -253,6 +254,8 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
   const isAuthenticated = computed(() => user.value?.expired === false && !sessionActorInDoubt.value)
 
   async function login() {
+    // Only a sign-in the user chose ends a remembered refusal; a still-disabled account is refused again.
+    clearAccountDisabled()
     if (API_AUTH_MODE === 'bff') {
       const remembered = window.sessionStorage.getItem('auth-return-to')
       const returnTo = remembered || `${window.location.pathname}${window.location.search}${window.location.hash}`

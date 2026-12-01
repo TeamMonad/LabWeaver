@@ -17,9 +17,26 @@
     />
 
     <main ref="appMain" class="app-main">
-      <AnnouncementBanner v-if="auth.isAuthenticated.value" :key="`announcements:${sessionEpoch}`" />
+      <AnnouncementBanner v-if="auth.isAuthenticated.value && !accountDisabled" :key="`announcements:${sessionEpoch}`" />
+      <section
+        v-if="accountDisabled && protectedRoute"
+        class="project-context-error"
+        aria-labelledby="account-disabled-title"
+        data-testid="account-disabled"
+      >
+        <h1 id="account-disabled-title">账号已停用</h1>
+        <p>该账号已不能使用平台，本页暂不打开。</p>
+        <DiagnosticBanner :diagnostic="accountDisabled" />
+        <p class="project-context-note">平台管理员重新启用账号后，可以点击“重新登录”。停用前创建的个人访问令牌不会恢复，需要重新创建。</p>
+        <div class="project-context-actions">
+          <button type="button" class="outlined-button" data-testid="account-disabled-login" @click="auth.login()">
+            <SvgIcon name="login" size="sm" aria-hidden="true" />
+            <span>重新登录</span>
+          </button>
+        </div>
+      </section>
       <div
-        v-if="context.state.value.kind === 'loading'"
+        v-else-if="context.state.value.kind === 'loading'"
         class="project-context-loading"
         role="status"
       >
@@ -106,10 +123,13 @@ import SvgIcon from '@/components/common/SvgIcon.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useProjectContextSync } from '@/composables/useProjectContext'
 import { sessionEpoch } from '@/api/session'
+import { accountDisabled } from '@/api/accountDisabled'
 import { useThemeStore } from '@/stores/theme'
 
 const themeStore = useThemeStore()
 const route = useRoute()
+// Public pages (home, manual) stay readable for a disabled account; the others show the refusal.
+const protectedRoute = computed(() => Boolean(route.meta.requiresAuth || route.meta.requiresPlatformAdmin))
 const appMain = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
 const drawerRail = ref(false)
