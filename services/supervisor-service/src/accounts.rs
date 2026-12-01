@@ -380,6 +380,19 @@ pub(crate) async fn act(
         .await?
         .ok_or_else(Error::not_found)?;
     let username: String = row.try_get("username")?;
+    if action == AccountAction::Enable && row.try_get::<String, _>("status")? == "disabled" {
+        // Disabling ends every realm session; enabling before that has happened
+        // would let the old sessions and personal tokens live on.
+        let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.account_commands WHERE account_id=$1 AND kind='disable' AND completed_at IS NULL AND step<$2)")
+            .bind(id).bind(DISABLE_LOGGED_OUT).fetch_one(&mut **tx).await?;
+        if ending {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "account_disabling",
+                "The account is still being disabled and its sessions have not been ended yet; retry in a moment",
+            ));
+        }
+    }
     transition(tx, actor, &row, action)
         .await
         .map_err(Error::conflict)?;
@@ -471,13 +484,6 @@ async fn transition(
             Err("Only disabled accounts can be enabled".into())
         }
         AccountAction::Enable => {
-            // Disabling ends every realm session; enabling before that has happened
-            // would let the old sessions and personal tokens live on.
-            let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.account_commands WHERE account_id=$1 AND kind='disable' AND completed_at IS NULL AND step<$2)")
-                .bind(id).bind(DISABLE_LOGGED_OUT).fetch_one(&mut **tx).await.map_err(fail)?;
-            if ending {
-                return Err("The account is still being disabled and its sessions have not been ended yet; retry in a moment".into());
-            }
             sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL,retain_until=NULL,revision=revision+1,updated_at=now() WHERE id=$1")
                 .bind(id).execute(&mut **tx).await.map_err(fail)?;
             // Projects kept for this owner are no longer scheduled for deletion.
