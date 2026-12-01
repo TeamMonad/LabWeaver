@@ -27,6 +27,9 @@ use uuid::Uuid;
 
 const RETENTION_DAYS: i32 = 90;
 const MAX_ATTEMPTS: i32 = 10;
+/// Disable command step reached once the realm user is disabled and logged out
+/// everywhere (offline sessions included).
+const DISABLE_LOGGED_OUT: i16 = 2;
 
 /// 401 like the gateway: the caller's credential belongs to a disabled account.
 fn disabled() -> Error {
@@ -468,6 +471,13 @@ async fn transition(
             Err("Only disabled accounts can be enabled".into())
         }
         AccountAction::Enable => {
+            // Disabling ends every realm session; enabling before that has happened
+            // would let the old sessions and personal tokens live on.
+            let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.account_commands WHERE account_id=$1 AND kind='disable' AND completed_at IS NULL AND step<$2)")
+                .bind(id).bind(DISABLE_LOGGED_OUT).fetch_one(&mut **tx).await.map_err(fail)?;
+            if ending {
+                return Err("The account is still being disabled and its sessions have not been ended yet; retry in a moment".into());
+            }
             sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL,retain_until=NULL,revision=revision+1,updated_at=now() WHERE id=$1")
                 .bind(id).execute(&mut **tx).await.map_err(fail)?;
             // Projects kept for this owner are no longer scheduled for deletion.
@@ -1025,9 +1035,9 @@ impl AccountWorker {
             *step = 1;
             self.step_done(pool, id, token, *step).await?;
         }
-        if *step < 2 {
+        if *step < DISABLE_LOGGED_OUT {
             self.admin.logout_everywhere(subject).await?;
-            *step = 2;
+            *step = DISABLE_LOGGED_OUT;
             self.step_done(pool, id, token, *step).await?;
         }
         if *step < 3 {
