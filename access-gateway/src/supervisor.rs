@@ -136,16 +136,33 @@ pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Resu
     match verdict(disabled, accepted) {
         Verdict::Allow => Ok(()),
         Verdict::ConsentRequired => Err(crate::error(StatusCode::FORBIDDEN, "consent_required")),
-        Verdict::Disabled => {
-            if let Some(session) = &identity.session {
-                store::revoke(&app.pool, session.id).await?;
-            }
-            app.pat.forget_subject(issuer, subject);
-            let actor_id = store::actor_id(issuer, subject);
-            tracing::warn!(event = "gateway.account_disabled", actor_id = %actor_id);
-            Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"))
-        }
+        Verdict::Disabled => Err(disabled_account(app, identity).await),
     }
+}
+/// The account check alone, for connections that are not `/api/v1` requests: opening
+/// and every periodic recheck of a terminal, console or tunnel stream. Interactive
+/// users of a disabled account → 401 `account_disabled` (session revoked, cached
+/// personal-token access tokens dropped); a database error → 503.
+pub async fn refuse_disabled(app: &App, identity: &Identity) -> Result<(), Error> {
+    let caller = &identity.caller;
+    if app.config.interactive(caller.client_id())
+        && store::account_disabled(&app.pool, &caller.issuer, &caller.claims.sub).await?
+    {
+        return Err(disabled_account(app, identity).await);
+    }
+    Ok(())
+}
+async fn disabled_account(app: &App, identity: &Identity) -> Error {
+    let (issuer, subject) = (&identity.caller.issuer, &identity.caller.claims.sub);
+    if let Some(session) = &identity.session
+        && let Err(error) = store::revoke(&app.pool, session.id).await
+    {
+        return error;
+    }
+    app.pat.forget_subject(issuer, subject);
+    let actor_id = store::actor_id(issuer, subject);
+    tracing::warn!(event = "gateway.account_disabled", actor_id = %actor_id);
+    crate::error(StatusCode::UNAUTHORIZED, "account_disabled")
 }
 async fn accepted(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
     let key = store::actor_id(issuer, subject);

@@ -325,7 +325,7 @@ async fn consent_is_required_for_interactive_users_cached_per_subject_and_never_
 /// Supervisor's disable as the gateway sees it: the account row's status, committed in
 /// the same transaction that accepts the disable command, read through the real
 /// `platform.disabled_accounts` view.
-async fn set_account(
+pub(super) async fn set_account(
     pool: &sqlx::PgPool,
     issuer: &str,
     subject: &str,

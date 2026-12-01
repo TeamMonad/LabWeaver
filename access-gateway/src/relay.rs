@@ -122,6 +122,8 @@ pub struct Binding {
     pub client: supervisor::ClientIp,
 }
 impl Binding {
+    /// Re-presents the credential, refuses a disabled account (4401 at once: definitive,
+    /// no grace; a failed account read is a transient 1011) and asks Resource again.
     async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, u16> {
         match browser::authenticate(app, &self.reauthenticate, &Method::GET).await {
             Ok(current)
@@ -137,6 +139,9 @@ impl Binding {
             Ok(_) => return Err(CLOSE_UNAUTHENTICATED),
             Err(error) => return Err(close_code(error.status)),
         }
+        supervisor::refuse_disabled(app, &self.identity)
+            .await
+            .map_err(|error| close_code(error.status))?;
         authorize(app, kind, id, &self.identity.caller, &self.context)
             .await
             .map_err(|error| close_code(error.status))
@@ -364,6 +369,7 @@ pub async fn connect_browser(
         return Err(Error::unauthenticated());
     }
     let context = ticket.credentials.headers()?;
+    supervisor::refuse_disabled(&app, &identity).await?;
     authorize(&app, kind, id, &identity.caller, &context).await?;
     let upstream = open_upstream(&app, kind, id, &identity.caller, &context, None).await?;
     let binding = Binding {
