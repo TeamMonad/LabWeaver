@@ -551,6 +551,11 @@ Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页
 - 停用由 account worker 在 Keycloak 登出该用户全部会话（含 offline），因此个人访问令牌
   的刷新被拒绝：停用期间仍答 401 `account_disabled`（令牌保留）；重新启用后第一次使用即
   撤销该令牌并返回 401 `unauthenticated`，用户需新建令牌。
+- 终端、VNC 控制台和隧道连接在建立时和每次周期复核（终端 3 秒，控制台/隧道 60 秒）都查询
+  同一视图：账号已停用时立即以 close code 4401、reason `account_disabled` 关闭（不享受
+  暂时故障的宽限）；会话过期等其他 4401 的 reason 为 `unauthenticated`。新连接返回 401
+  `account_disabled`。启用须等停用命令完成 Keycloak 停用与全部会话登出（step ≥ 2），之前
+  返回 409 `conflict`。
 - Resource worker 每 15 秒以 `since=<已存 revision>` 拉取 `/internal/v1/access-snapshot`，
   写入 `resource.access_*` 表（`resource.access_cursor` 记 revision；`full` 快照整体替换）。
   offboarding 先同步一次，再从该副本找出唯一 owner 的项目。
