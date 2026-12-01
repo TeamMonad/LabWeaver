@@ -440,15 +440,20 @@ async fn next_binary(socket: &mut Client) -> TestResult<Vec<u8>> {
         }
     }
 }
-async fn next_close(socket: &mut Client) -> TestResult<u16> {
+async fn next_close(socket: &mut Client) -> TestResult<(u16, String)> {
     while let Some(frame) = socket.next().await {
         if let Frame::Close(close) = frame? {
-            return Ok(close.map_or(1005, |c| u16::from(c.code)));
+            return Ok(close.map_or((1005, String::new()), |c| {
+                (u16::from(c.code), c.reason.to_string())
+            }));
         }
     }
     Err("relay ended without a close frame".into())
 }
 async fn closed(socket: &mut Client) -> TestResult<u16> {
+    Ok(closed_with_reason(socket).await?.0)
+}
+async fn closed_with_reason(socket: &mut Client) -> TestResult<(u16, String)> {
     tokio::time::timeout(Duration::from_secs(15), next_close(socket)).await?
 }
 fn control(value: &Value) -> Frame {
@@ -890,7 +895,10 @@ async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
 
         super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
         let disabled_at = std::time::Instant::now();
-        assert_eq!(closed(&mut socket).await?, 4401);
+        assert_eq!(
+            closed_with_reason(&mut socket).await?,
+            (4401, "account_disabled".to_owned())
+        );
         assert!(
             disabled_at.elapsed() < Duration::from_secs(8),
             "closed after {:?}, not at the next 3 s check",
