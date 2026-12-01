@@ -862,3 +862,51 @@ async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
     })
     .await
 }
+
+/// Disabling an account closes its open terminal at the next reauthorization (every
+/// 3 s) with 4401, without the transient-failure grace, and a new tunnel of the same
+/// account is refused 401 before upgrading.
+#[tokio::test]
+async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
+    postgres::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = mint_user_a(&h.app).await?;
+        let caller = h.app.callers.authenticate(&browser::bearer(&user)?).await?;
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
+            .await?;
+        let id = Uuid::now_v7();
+        let headers = [
+            (
+                "cookie",
+                h.handoff_cookie("terminals", "terminal", id, &user).await?,
+            ),
+            ("origin", h.origin()),
+        ];
+        let mut socket = h
+            .upgrade(&format!("/connect/terminals/{id}"), &headers)
+            .await?
+            .map_err(|status| format!("terminal upgrade refused with {status}"))?;
+        h.round_trip(&mut socket, b"before disable\n").await?;
+
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        let disabled_at = std::time::Instant::now();
+        assert_eq!(closed(&mut socket).await?, 4401);
+        assert!(
+            disabled_at.elapsed() < Duration::from_secs(8),
+            "closed after {:?}, not at the next 3 s check",
+            disabled_at.elapsed()
+        );
+        let refused = h
+            .upgrade(
+                &format!("/connect/tunnels/{}", Uuid::now_v7()),
+                &[
+                    ("authorization", format!("Bearer {user}")),
+                    (TUNNEL_TICKET, h.ticket()?),
+                ],
+            )
+            .await?;
+        assert_eq!(refused.err(), Some(401));
+        Ok(())
+    })
+    .await
+}
