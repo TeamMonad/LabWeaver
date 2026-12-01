@@ -11,6 +11,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import RFB from '@novnc/novnc/lib/rfb'
 import type { ConsoleTarget } from '@/composables/useConsoleSession'
+import { gatewayCloseCode } from '@/console/socket'
 
 interface Props {
   /** Gateway connect location; the one-use handoff secret rides in its HttpOnly cookie. */
@@ -61,11 +62,18 @@ onMounted(() => {
     }
   }, CONNECT_TIMEOUT_MS)
   try {
-    rfb = new RFB(rfbEl.value, toWebSocketUrl(props.target.connectUrl), {
-      ...(props.target.subprotocol ? { wsProtocols: [props.target.subprotocol] } : {}),
-      // The handoff secret rides in a path-scoped HttpOnly cookie; no VNC
-      // password or credential is ever requested from or shown to the browser.
+    // The socket is opened here, not by noVNC, so the Gateway's close code and
+    // reason (4401 account_disabled, 4403, 4404) reach the page.
+    const url = toWebSocketUrl(props.target.connectUrl)
+    const socket = props.target.subprotocol ? new WebSocket(url, props.target.subprotocol) : new WebSocket(url)
+    let closeCode: string | undefined
+    // Registered before noVNC attaches, so it runs before noVNC's `disconnect`.
+    socket.addEventListener('close', (event) => {
+      closeCode = gatewayCloseCode(event)
     })
+    // The handoff secret rides in a path-scoped HttpOnly cookie; no VNC
+    // password or credential is ever requested from or shown to the browser.
+    rfb = new RFB(rfbEl.value, socket)
     rfb.addEventListener('connect', () => {
       connected = true
       state.value = 'open'
@@ -76,7 +84,7 @@ onMounted(() => {
       clearConnectTimer()
       state.value = 'closed'
       const detail = (e as CustomEvent<{ clean?: boolean }>).detail
-      emit('stateChange', 'closed', detail?.clean ? undefined : 'CONSOLE_UPSTREAM_UNAVAILABLE')
+      emit('stateChange', 'closed', closeCode ?? (detail?.clean ? undefined : 'CONSOLE_UPSTREAM_UNAVAILABLE'))
     })
     rfb.addEventListener('securityfailure', (e) => {
       clearConnectTimer()

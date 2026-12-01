@@ -7,6 +7,7 @@ const sdk = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   createAccount: vi.fn(),
   updateAccount: vi.fn(),
+  enableAccount: vi.fn(),
 }))
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => ({ ...(await importOriginal<typeof Sdk>()), ...sdk }))
@@ -53,6 +54,49 @@ describe('accounts page outcome', () => {
 
     expect(wrapper.get('[data-testid="account-action-notice"]').text()).toContain('已设为教师')
     expect(wrapper.find('[data-testid="account-create-failure"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('explains an enable refused while the disable is still ending sessions, and retries it on request', async () => {
+    sdk.listAccounts.mockResolvedValue(ok({ items: [{ ...account, status: 'disabled', disabledAt: '2026-12-01T00:00:00Z' }], nextCursor: null }))
+    sdk.enableAccount
+      .mockResolvedValueOnce({ data: undefined, error: { status: 409, retryable: false, diagnosticCode: 'conflict', requestId: 'req-enable', detail: 'The account is still being disabled and its sessions have not been ended yet; retry in a moment' } })
+      .mockResolvedValue(ok({ operationId: 'op-1', statusUrl: '/api/v1/admin/operations/op-1' }))
+    const wrapper = mount(AccountsAdminView, { attachTo: document.body, global: { stubs: { OperationTracker: true } } })
+    await flushPromises()
+
+    await wrapper.findAll('button').find((button) => button.text() === '启用')!.trigger('click')
+    await flushPromises()
+    ;[...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent?.trim() === '启用')?.click()
+    await flushPromises()
+
+    const failure = wrapper.get('[data-testid="account-action-failure"]')
+    expect(failure.get('.diagnostic-message').text()).toBe('账号仍在停用中，会话尚未全部结束，请稍后重试。')
+    expect(failure.get('.diagnostic-next-step').text()).toContain('点击“重试”即可启用')
+    expect(failure.get('.diagnostic-request-id').text()).toBe('req-enable')
+
+    await failure.get('.diagnostic-retry').trigger('click')
+    await flushPromises()
+    expect(sdk.enableAccount).toHaveBeenCalledTimes(2)
+    expect(sdk.enableAccount).toHaveBeenLastCalledWith(expect.objectContaining({ path: { id: ID } }))
+    expect(wrapper.find('[data-testid="account-action-failure"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the generic conflict for any other refused enable', async () => {
+    sdk.listAccounts.mockResolvedValue(ok({ items: [{ ...account, status: 'disabled', disabledAt: '2026-12-01T00:00:00Z' }], nextCursor: null }))
+    sdk.enableAccount.mockResolvedValue({ data: undefined, error: { status: 409, retryable: false, diagnosticCode: 'conflict', detail: 'Only disabled accounts can be enabled' } })
+    const wrapper = mount(AccountsAdminView, { attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.findAll('button').find((button) => button.text() === '启用')!.trigger('click')
+    await flushPromises()
+    ;[...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent?.trim() === '启用')?.click()
+    await flushPromises()
+
+    const failure = wrapper.get('[data-testid="account-action-failure"]')
+    expect(failure.text()).toContain('Only disabled accounts can be enabled')
+    expect(failure.text()).not.toContain('账号仍在停用中')
     wrapper.unmount()
   })
 })

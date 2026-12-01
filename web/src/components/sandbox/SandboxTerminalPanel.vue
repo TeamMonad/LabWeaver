@@ -16,7 +16,7 @@
         </button>
         <template v-else>
           <button
-            v-if="session.status !== 'open' && session.status !== 'connecting'"
+            v-if="session.status !== 'open' && session.status !== 'connecting' && session.status !== 'disabled'"
             type="button"
             class="tonal-button small"
             :disabled="busy || !canOpen"
@@ -49,6 +49,11 @@
       <button type="button" class="filled-button small" @click="auth.login()">重新登录</button>
     </div>
     <p v-else-if="terminal && session.status === 'denied'" class="panel-alert" role="alert">当前账号已无权使用这个终端。</p>
+    <DiagnosticBanner
+      v-else-if="terminal && session.status === 'disabled' && session.diagnostic"
+      :diagnostic="session.diagnostic"
+      data-testid="terminal-account-disabled"
+    />
     <p v-else-if="goneNotice" class="panel-alert" role="alert">终端已不存在（会话已删除或终端已关闭）。可以重新打开一个新终端。</p>
     <XtermConsole
       v-if="terminal"
@@ -94,6 +99,7 @@ const STATUS_LABEL: Record<string, string> = {
   closed: '已断开',
   expired: '登录已过期',
   denied: '无权连接',
+  disabled: '账号已停用',
   gone: '终端已不存在',
   error: '连接失败',
 }

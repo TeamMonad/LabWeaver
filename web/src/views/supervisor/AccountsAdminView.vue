@@ -150,7 +150,7 @@
         </template>
       </AsyncStateView>
       <p v-if="actionNotice" class="lw-hint" role="status" data-testid="account-action-notice">{{ actionNotice }}</p>
-      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" />
+      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" @retry="retryAction" />
     </section>
 
     <ConfirmDialog
@@ -195,7 +195,7 @@ import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import CsvResultsTable from '@/components/supervisor/CsvResultsTable.vue'
 import CsvTextInput from '@/components/supervisor/CsvTextInput.vue'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { accountResultRows, mergeAccountRows, type AccountResultRow } from '@/utils/accounts'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
@@ -243,6 +243,8 @@ const result = ref<ResultCard | null>(null)
 const operations = reactive<Record<string, { label: string; statusUrl: string }>>({})
 const pending = shallowRef<PendingAction | null>(null)
 const actionFailure = ref<DiagnosticViewModel | null>(null)
+/** The action its failure banner offers to run again (an enable refused while the disable is still ending sessions). */
+const retryable = shallowRef<PendingAction | null>(null)
 const actionNotice = ref('')
 let seen = new Set<string>()
 let generation = 0
@@ -343,6 +345,7 @@ function clearOutcome() {
   createFailure.value = null
   csvFailure.value = null
   actionFailure.value = null
+  retryable.value = null
   actionNotice.value = ''
 }
 
@@ -421,10 +424,33 @@ async function runPending() {
       ? await enableAccount(request)
       : await resetAccountPassword(request)
   if (response.error) {
+    if (action.kind === 'enable' && stillDisabling(response.error)) {
+      actionFailure.value = makeDiagnostic('conflict', STILL_DISABLING, true, extractProblemDetails(response.error))
+      actionFailure.value.nextStep = STILL_DISABLING_NEXT
+      retryable.value = action
+      return
+    }
     actionFailure.value = adminFailure(response.error, 'ACCOUNT_ACTION_FAILED', `${label}失败。`).diagnostic
     return
   }
   operations[action.account.id] = { label, statusUrl: response.data.statusUrl }
+}
+
+const STILL_DISABLING = '账号仍在停用中，会话尚未全部结束，请稍后重试。'
+const STILL_DISABLING_NEXT = '停用会先在身份系统中停用该用户并结束其全部会话；这一步完成后（通常不超过一分钟）点击“重试”即可启用。'
+
+/** Supervisor's 409 for an enable that arrives before the pending disable has ended every session. */
+function stillDisabling(error: unknown): boolean {
+  const problem = extractProblemDetails(error)
+  return problem?.status === 409 && problem.diagnosticCode === 'conflict'
+    && typeof problem.detail === 'string' && problem.detail.startsWith('The account is still being disabled')
+}
+
+async function retryAction() {
+  const action = retryable.value
+  if (!action) return
+  pending.value = action
+  await runPending()
 }
 
 /** The answer is the updated account; Keycloak receives the realm role change in the background. */
