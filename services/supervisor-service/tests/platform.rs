@@ -181,16 +181,23 @@ async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult 
     postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let billing = f.create("v0-billing", "v0-billing").await?;
-        // B's own client becomes a ready consumer, so B's token is a consumer caller.
-        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(f.b.split('.').nth(1).ok_or("payload")?)?)?;
-        let client = claims["azp"].as_str().ok_or("azp")?;
+        // The consumer is the verification consumer client, a client-credentials identity
+        // of its own. The user tokens all come from one password client, so registering
+        // their `azp` would turn the project-creating user A into a consumer as well.
+        let consumer = test_support::secret("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?;
+        let azp = |token: &str| -> TestResult<String> {
+            let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).ok_or("payload")?)?)?;
+            Ok(claims["azp"].as_str().ok_or("azp")?.to_owned())
+        };
+        let client = azp(&consumer)?;
+        assert_ne!(azp(&f.a)?, client, "consumer and project creator must be distinct clients");
         let cluster = register_cluster(&pool).await?;
         sqlx::query("INSERT INTO platform.service_clients(consumer_id,client_id,allowed_tenants,allowed_profiles,default_cluster_id,billing_project_id,can_delegate_subject,enabled,provisioning_state) VALUES($1,$2,ARRAY[$2],ARRAY['ubuntu-24.04'],$3,$4,false,true,'ready')")
             .bind(Uuid::now_v7()).bind(client).bind(cluster).bind(Uuid::parse_str(billing["id"].as_str().ok_or("id")?)?).execute(&pool).await?;
         let resolve = || async {
             let mut service = HeaderValue::from_str(&format!("Bearer {}", service_token()?))?;
             service.set_sensitive(true);
-            let mut caller = HeaderValue::from_str(&f.b)?;
+            let mut caller = HeaderValue::from_str(&consumer)?;
             caller.set_sensitive(true);
             let response = f.app.clone().oneshot(Request::builder().method("POST").uri("/internal/v1/external-subjects/resolve")
                 .header(AUTHORIZATION, service).header(auth::caller::CALLER_TOKEN, caller)
