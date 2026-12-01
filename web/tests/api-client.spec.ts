@@ -808,6 +808,64 @@ describe('browser session changes (#198)', () => {
     expect(diagnostic.nextStep).toBeTruthy()
   })
 
+  describe('a disabled account (401 account_disabled)', () => {
+    const disabled = { diagnosticCode: 'account_disabled', detail: 'This account is disabled; contact a platform administrator', status: 401, retryable: false, requestId: 'req-disabled' }
+
+    async function transportAnswering401(data: Record<string, unknown>) {
+      sessionStorage.clear()
+      const { session, client } = await freshTransport()
+      // The instance the freshly imported transport reports to (see `freshTransport`).
+      const refusal = await import('@/api/accountDisabled')
+      session.recordSessionActor('actor-a')
+      const confirm = vi.fn(async () => undefined)
+      session.registerSessionConfirmation(confirm)
+      const api = client.createLabWeaverApiClient({ baseUrl: '/', authentication: { mode: 'bff' } })
+      api.instance.defaults.adapter = vi.fn(async (config) => {
+        const response = { data: { ...data }, status: 401, statusText: 'Unauthorized', headers: new AxiosHeaders(), config }
+        throw new AxiosError('Request failed with status code 401', AxiosError.ERR_BAD_REQUEST, config, null, response as never)
+      })
+      return { api, confirm, refusal, session }
+    }
+
+    it('is reported with its reason, next step and manual link instead of ending the session', async () => {
+      const { api, confirm, refusal, session } = await transportAnswering401(disabled)
+      const epoch = session.sessionEpoch.value
+
+      const result = await api.get({ url: '/api/v1/me' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      // No identity re-read: that would find the revoked session and send the user to the login page.
+      expect(confirm).not.toHaveBeenCalled()
+      expect(session.sessionEpoch.value).toBe(epoch)
+      expect(refusal.accountDisabled.value).toMatchObject({
+        code: 'account_disabled',
+        message: '该账号已被平台管理员停用。',
+        nextStep: '账号停用后不能登录或调用接口。如需恢复，请联系平台管理员。',
+        helpLink: '/help/student#account_disabled',
+        requestId: 'req-disabled',
+        status: 401,
+        retryable: false,
+      })
+      expect(diagnosticFromError(result.error, 'ME_LOAD_FAILED', '读取个人资料失败。').message).toBe('该账号已被平台管理员停用。')
+      // A reload of this tab keeps the refusal instead of starting a login.
+      // A fresh module instance stands in for the page reload.
+      vi.resetModules()
+      const reloaded = await import('@/api/accountDisabled')
+      expect(reloaded.accountDisabled.value).toMatchObject({ code: 'account_disabled', requestId: 'req-disabled' })
+      sessionStorage.clear()
+    })
+
+    it('still treats a plain 401 unauthenticated as a lost session', async () => {
+      const { api, confirm, refusal } = await transportAnswering401({ diagnosticCode: 'unauthenticated', status: 401 })
+
+      await api.get({ url: '/api/v1/me' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(refusal.accountDisabled.value).toBeNull()
+    })
+  })
+
   describe.each([
     { rejection: '401', status: 401, data: { diagnosticCode: 'LW_AUTH_SESSION_REJECTED' } },
     { rejection: 'CSRF 403', status: 403, data: csrfRejected },

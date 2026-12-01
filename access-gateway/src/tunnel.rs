@@ -27,6 +27,7 @@ pub async fn connect(
         _ => return Err(Error::unauthenticated()),
     };
     let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
+    crate::supervisor::refuse_disabled(&app, &identity).await?;
     let context = store::TicketCredentials::new(identity.token.clone(), &headers)?.headers()?;
     // The presented credential (a JWT or an `lwpat_` secret) is re-presented on each check.
     let mut reauthenticate = HeaderMap::new();

@@ -65,32 +65,26 @@ pub fn consent_exempt(path: &str) -> bool {
         || path.starts_with("/api/v1/policies/")
 }
 
-/// Supervisor's answer for one subject: current policies accepted, account disabled.
-#[derive(Clone, Copy, Debug)]
-struct Standing {
-    accepted: bool,
-    disabled: bool,
-}
-
-/// Per-subject Supervisor consent answers, reused for `consentCacheSeconds`.
+/// Per-subject Supervisor answers "accepted the current policies", reused for
+/// `consentCacheSeconds`. Account standing is never cached: see [`require_consent`].
 #[derive(Default)]
-pub struct ConsentCache(Mutex<HashMap<Uuid, (Standing, Instant)>>);
+pub struct ConsentCache(Mutex<HashMap<Uuid, (bool, Instant)>>);
 const CONSENT_CACHE_LIMIT: usize = 65_536;
 impl ConsentCache {
-    fn get(&self, key: Uuid, ttl: Duration) -> Option<Standing> {
+    fn get(&self, key: Uuid, ttl: Duration) -> Option<bool> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .filter(|(_, at)| at.elapsed() < ttl)
-            .map(|(standing, _)| *standing)
+            .map(|(accepted, _)| *accepted)
     }
-    fn put(&self, key: Uuid, standing: Standing, ttl: Duration) {
+    fn put(&self, key: Uuid, accepted: bool, ttl: Duration) {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.len() >= CONSENT_CACHE_LIMIT {
             entries.retain(|_, (_, at)| at.elapsed() < ttl);
         }
-        entries.insert(key, (standing, Instant::now()));
+        entries.insert(key, (accepted, Instant::now()));
     }
     /// Drops a subject's answer after it accepted through this gateway replica.
     pub fn forget(&self, issuer: &str, subject: &str) {
@@ -101,58 +95,89 @@ impl ConsentCache {
     }
 }
 
+/// Outcome of the interactive-user gate for one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Allow,
+    Disabled,
+    ConsentRequired,
+}
+/// `accepted` is `None` when consent was not asked (disabled account or exempt path).
+const fn verdict(disabled: bool, accepted: Option<bool>) -> Verdict {
+    match (disabled, accepted) {
+        (true, _) => Verdict::Disabled,
+        (false, Some(false)) => Verdict::ConsentRequired,
+        (false, _) => Verdict::Allow,
+    }
+}
+
 /// Interactive users on `/api/v1/*` (service clients, consumers and their delegated
 /// end users are the application's responsibility):
-/// - a disabled account is 401 `account_disabled` on every path; its browser session
-///   is revoked and its cached personal-token access tokens are dropped;
+/// - a disabled account is 401 `account_disabled` on every path from the moment
+///   Supervisor commits the disable (read uncached from its `platform.disabled_accounts`
+///   view); its browser session is revoked and its cached personal-token access tokens
+///   are dropped;
 /// - otherwise 403 `consent_required` unless `path` is exempt or the subject accepted
-///   the current policies.
+///   the current policies (Supervisor's answer, cached per subject).
 ///
-/// An unreachable Supervisor is 503: the check never fails open.
+/// An unreachable database or Supervisor is 503: the check never fails open.
 pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Result<(), Error> {
     let caller = &identity.caller;
     if !path.starts_with("/api/v1/") || !app.config.interactive(caller.client_id()) {
         return Ok(());
     }
-    let key = store::actor_id(&caller.issuer, &caller.claims.sub);
-    let standing = standing(app, &caller.issuer, &caller.claims.sub).await?;
-    if standing.disabled {
-        if let Some(session) = &identity.session {
-            store::revoke(&app.pool, session.id).await?;
-        }
-        app.pat.forget_subject(&caller.issuer, &caller.claims.sub);
-        tracing::warn!(event = "gateway.account_disabled", actor_id = %key);
-        return Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
-    }
-    if standing.accepted || consent_exempt(path) {
-        Ok(())
+    let (issuer, subject) = (&caller.issuer, &caller.claims.sub);
+    let disabled = store::account_disabled(&app.pool, issuer, subject).await?;
+    let accepted = if disabled || consent_exempt(path) {
+        None
     } else {
-        Err(crate::error(StatusCode::FORBIDDEN, "consent_required"))
+        Some(accepted(app, issuer, subject).await?)
+    };
+    match verdict(disabled, accepted) {
+        Verdict::Allow => Ok(()),
+        Verdict::ConsentRequired => Err(crate::error(StatusCode::FORBIDDEN, "consent_required")),
+        Verdict::Disabled => Err(disabled_account(app, identity).await),
     }
 }
-/// Whether the subject's account is disabled, from the same cached Supervisor answer
-/// the consent gate uses. A personal token whose refresh the realm refuses asks this
-/// first: disabling an account logs out its offline sessions, and the caller must see
-/// `account_disabled` rather than a bare `unauthenticated`.
-pub async fn account_disabled(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
-    Ok(standing(app, issuer, subject).await?.disabled)
+/// The account check alone, for connections that are not `/api/v1` requests: opening
+/// and every periodic recheck of a terminal, console or tunnel stream. Interactive
+/// users of a disabled account → 401 `account_disabled` (session revoked, cached
+/// personal-token access tokens dropped); a database error → 503.
+pub async fn refuse_disabled(app: &App, identity: &Identity) -> Result<(), Error> {
+    let caller = &identity.caller;
+    if app.config.interactive(caller.client_id())
+        && store::account_disabled(&app.pool, &caller.issuer, &caller.claims.sub).await?
+    {
+        return Err(disabled_account(app, identity).await);
+    }
+    Ok(())
 }
-async fn standing(app: &App, issuer: &str, subject: &str) -> Result<Standing, Error> {
+async fn disabled_account(app: &App, identity: &Identity) -> Error {
+    let (issuer, subject) = (&identity.caller.issuer, &identity.caller.claims.sub);
+    if let Some(session) = &identity.session
+        && let Err(error) = store::revoke(&app.pool, session.id).await
+    {
+        return error;
+    }
+    app.pat.forget_subject(issuer, subject);
+    let actor_id = store::actor_id(issuer, subject);
+    tracing::warn!(event = "gateway.account_disabled", actor_id = %actor_id);
+    crate::error(StatusCode::UNAUTHORIZED, "account_disabled")
+}
+async fn accepted(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
     let key = store::actor_id(issuer, subject);
     let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
-    if let Some(standing) = app.consent.get(key, ttl) {
-        return Ok(standing);
+    if let Some(accepted) = app.consent.get(key, ttl) {
+        return Ok(accepted);
     }
-    let standing = fetch_consent(app, issuer, subject).await?;
-    app.consent.put(key, standing, ttl);
-    Ok(standing)
+    let accepted = fetch_consent(app, issuer, subject).await?;
+    app.consent.put(key, accepted, ttl);
+    Ok(accepted)
 }
-async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<Standing, Error> {
+async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Consent {
         accepted: bool,
-        account_status: contracts::platform::ConsentAccountStatus,
     }
     let (route, headers) = service_headers(app).await?;
     let mut target = route
@@ -173,10 +198,7 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<Standin
     })
     .await;
     match outcome {
-        Ok(Ok(Ok(consent))) => Ok(Standing {
-            accepted: consent.accepted,
-            disabled: consent.account_status == contracts::platform::ConsentAccountStatus::Disabled,
-        }),
+        Ok(Ok(Ok(consent))) => Ok(consent.accepted),
         failure => {
             let (class, status) = match failure {
                 Ok(Ok(Err(status))) => ("status", Some(status.as_u16())),
@@ -379,6 +401,36 @@ mod tests {
         ] {
             assert!(!consent_exempt(path), "{path}");
         }
+    }
+
+    #[test]
+    fn disabled_account_wins_over_consent_and_exemption() {
+        for accepted in [None, Some(true), Some(false)] {
+            assert_eq!(verdict(true, accepted), Verdict::Disabled, "{accepted:?}");
+        }
+        assert_eq!(verdict(false, Some(false)), Verdict::ConsentRequired);
+        assert_eq!(verdict(false, Some(true)), Verdict::Allow);
+        // Exempt paths never ask for consent.
+        assert_eq!(verdict(false, None), Verdict::Allow);
+    }
+
+    /// The account-status read fails closed: no database answer is 503, never "active".
+    #[tokio::test]
+    async fn account_status_without_a_database_is_unavailable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_lazy("postgres://lw@127.0.0.1:1/labweaver")?;
+        let error = match store::account_disabled(&pool, "https://issuer.invalid", "subject").await
+        {
+            Err(error) => error,
+            Ok(disabled) => {
+                return Err(format!("no database answered disabled={disabled}").into());
+            }
+        };
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "cluster_unavailable");
+        Ok(())
     }
 
     #[test]

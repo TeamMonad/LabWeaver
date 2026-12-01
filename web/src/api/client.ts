@@ -7,6 +7,7 @@ import { client as defaultSdkClient } from '@labweaver/client-sdk/client.gen'
 import type { ServerSentEventsOptions, ServerSentEventsResult } from '@labweaver/client-sdk/core/serverSentEvents.gen'
 import { REQUEST_ID_HEADER, rememberHeaderRequestId } from './requestId'
 import { isConsentRefusal, reportConsentRequired } from './consent'
+import { isAccountDisabledRefusal, reportAccountDisabled } from './accountDisabled'
 import {
   IdentityWaitInterrupted,
   identityReadPending,
@@ -217,11 +218,15 @@ function stampCallStart(client: Client): void {
   }
 }
 
-/** The BFF no longer accepts this tab's session cookie or the CSRF token issued for it. */
+/**
+ * The BFF no longer accepts this tab's session cookie or the CSRF token issued
+ * for it. A disabled account is not a lost session: signing in again cannot
+ * help, so its 401 `account_disabled` is reported on its own.
+ */
 function isSessionRejection(error: AxiosError): boolean {
   const status = error.response?.status
-  if (status === 401) return true
   const problem = error.response?.data
+  if (status === 401) return !isAccountDisabledRefusal(status, problem)
   return status === 403 && isProblemDetails(problem) && problem.diagnosticCode === 'LW_AUTH_CSRF_REJECTED'
 }
 
@@ -425,6 +430,12 @@ function attachResponseInterceptor(instance: AxiosInstance, sessionRejected?: ()
       const headerValue = typeof headers?.get === 'function' ? headers.get(REQUEST_ID_HEADER) : headers?.[REQUEST_ID_HEADER]
       rememberHeaderRequestId(error, headerValue)
       rememberHeaderRequestId(error.response?.data, headerValue)
+      // A disabled account sees the refusal in the shell instead of the login page.
+      const body: unknown = error.response?.data
+      if (isAccountDisabledRefusal(error.response?.status, body)) {
+        const fromBody = body && typeof body === 'object' && 'requestId' in body && typeof body.requestId === 'string' && body.requestId ? body.requestId : undefined
+        reportAccountDisabled(fromBody ?? (typeof headerValue === 'string' && headerValue ? headerValue : undefined))
+      }
       // Preserve AxiosError and ProblemDetails so the generated SDK can expose
       // response.data through its result.error field.
       return Promise.reject(error)

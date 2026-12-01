@@ -47,6 +47,8 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '需要先阅读并同意最新的使用规范和个人信息说明，这次操作没有执行。'
     case 'account_disabled':
       return '该账号已被平台管理员停用。'
+    case 'account_disabling':
+      return '账号仍在停用中，会话尚未全部结束，请稍后重试。'
     case 'token_expired':
       return '个人访问令牌已过期。'
     case 'organization_pool_exhausted':
@@ -81,6 +83,7 @@ function withServerDetail(reason: string, code: string, detail: string): string 
 export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   consent_required: '/help/student#consent_required',
   account_disabled: '/help/student#account_disabled',
+  account_disabling: '/help/admin#account_disabling',
   ssh_key_invalid: '/help/student#ssh_key_invalid',
   ssh_key_duplicate: '/help/student#ssh_key_duplicate',
   token_expired: '/help/student#token_expired',
@@ -111,6 +114,8 @@ function codeNextStep(code: string): string | undefined {
       return '请在弹出的对话框中阅读并点击“同意并继续”，然后重新操作。'
     case 'account_disabled':
       return '账号停用后不能登录或调用接口。如需恢复，请联系平台管理员。'
+    case 'account_disabling':
+      return '停用会先在身份系统中停用该用户并结束其全部会话；这一步完成后（通常不超过一分钟）点击“重试”即可启用。'
     case 'token_expired':
       return '请在“个人设置 → 访问令牌”中创建新令牌，并替换脚本或命令行中的旧令牌。'
     case 'organization_pool_exhausted':

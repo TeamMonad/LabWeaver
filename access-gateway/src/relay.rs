@@ -46,6 +46,41 @@ pub fn close_code(status: StatusCode) -> u16 {
     }
 }
 
+/// Close frame sent to the client. The reason names the code, except that a disabled
+/// account closes 4401 with reason `account_disabled` so clients can tell it from an
+/// expired session (4401 `unauthenticated`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Close {
+    pub code: u16,
+    pub reason: &'static str,
+}
+impl Close {
+    #[must_use]
+    pub const fn of(code: u16) -> Self {
+        let reason = match code {
+            CLOSE_NORMAL => "closed",
+            CLOSE_POLICY => "unsupported_message",
+            CLOSE_UNAUTHENTICATED => "unauthenticated",
+            CLOSE_FORBIDDEN => "forbidden",
+            CLOSE_GONE => "gone",
+            _ => "upstream_unavailable",
+        };
+        Self { code, reason }
+    }
+    /// The close for a refused check: its status, or `account_disabled` under 4401.
+    #[must_use]
+    pub fn from_error(error: &Error) -> Self {
+        if error.status == StatusCode::UNAUTHORIZED && error.code == "account_disabled" {
+            Self {
+                code: CLOSE_UNAUTHENTICATED,
+                reason: "account_disabled",
+            }
+        } else {
+            Self::of(close_code(error.status))
+        }
+    }
+}
+
 /// Resource endpoint family; selects paths, limits and the reauthorization period.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -122,7 +157,10 @@ pub struct Binding {
     pub client: supervisor::ClientIp,
 }
 impl Binding {
-    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, u16> {
+    /// Re-presents the credential, refuses a disabled account (4401 `account_disabled`
+    /// at once: definitive, no grace; a failed account read is a transient 1011) and
+    /// asks Resource again.
+    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, Close> {
         match browser::authenticate(app, &self.reauthenticate, &Method::GET).await {
             Ok(current)
                 if same_caller(&current, &self.identity)
@@ -134,12 +172,15 @@ impl Binding {
             {
                 self.identity = current;
             }
-            Ok(_) => return Err(CLOSE_UNAUTHENTICATED),
-            Err(error) => return Err(close_code(error.status)),
+            Ok(_) => return Err(Close::of(CLOSE_UNAUTHENTICATED)),
+            Err(error) => return Err(Close::from_error(&error)),
         }
+        supervisor::refuse_disabled(app, &self.identity)
+            .await
+            .map_err(|error| Close::from_error(&error))?;
         authorize(app, kind, id, &self.identity.caller, &self.context)
             .await
-            .map_err(|error| close_code(error.status))
+            .map_err(|error| Close::from_error(&error))
     }
     /// Tunnel control frame `{"type":"token","token":"<jwt>"}`: a fresh access token
     /// of the same actor replaces the one used for later reauthorization.
@@ -364,6 +405,7 @@ pub async fn connect_browser(
         return Err(Error::unauthenticated());
     }
     let context = ticket.credentials.headers()?;
+    supervisor::refuse_disabled(&app, &identity).await?;
     authorize(&app, kind, id, &identity.caller, &context).await?;
     let upstream = open_upstream(&app, kind, id, &identity.caller, &context, None).await?;
     let binding = Binding {
@@ -508,8 +550,8 @@ async fn bridge(
                             }
                         }
                     }
-                    Err(code) if kind.keep_after_failed_check(code,last_authorized.elapsed())=>{}
-                    Err(code)=>{close=Some(code);break;}
+                    Err(refused) if kind.keep_after_failed_check(refused.code,last_authorized.elapsed())=>{}
+                    Err(refused)=>{close=Some(refused);break;}
                 }
             }
             message=client_source.next()=> {
@@ -520,10 +562,10 @@ async fn bridge(
                             if !terminal::valid_resize(text.as_str()) {break;}
                             UpstreamMessage::Text(text.as_str().into())
                         }
-                        Kind::Console=>{close=Some(CLOSE_POLICY);break;}
+                        Kind::Console=>{close=Some(Close::of(CLOSE_POLICY));break;}
                         // Control frames are consumed here and never reach Resource.
                         Kind::Tunnel=> {
-                            if let Err(code)=binding.accept_token(&app,text.as_str()).await {close=Some(code);break;}
+                            if let Err(code)=binding.accept_token(&app,text.as_str()).await {close=Some(Close::of(code));break;}
                             continue;
                         }
                     },
@@ -539,7 +581,7 @@ async fn bridge(
                     Some(Ok(UpstreamMessage::Text(text))) if kind==Kind::Terminal=>Message::Text(text.as_str().into()),
                     Some(Ok(UpstreamMessage::Text(_))|Err(_))=>{
                         log_upstream_failure(kind, id, "relay", "protocol", None, None);
-                        close=Some(CLOSE_UPSTREAM);break;
+                        close=Some(Close::of(CLOSE_UPSTREAM));break;
                     }
                     Some(Ok(UpstreamMessage::Ping(bytes)))=>{if !send(&mut resource_sink,UpstreamMessage::Pong(bytes)).await {break;} continue;}
                     Some(Ok(UpstreamMessage::Pong(_)|UpstreamMessage::Frame(_)))=>continue,
@@ -548,7 +590,7 @@ async fn bridge(
                         if code == CLOSE_UPSTREAM {
                             log_upstream_failure(kind, id, "relay", "upstream_close", None, None);
                         }
-                        close=Some(code);
+                        close=Some(Close::of(code));
                         break;
                     }
                     // A tunnel transport ending without a close frame is not a deletion fact.
@@ -556,22 +598,14 @@ async fn bridge(
                         if kind==Kind::Tunnel {
                             log_upstream_failure(kind, id, "relay", "transport_ended", None, None);
                         }
-                        close=Some(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE});break;
+                        close=Some(Close::of(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE}));break;
                     }
                 };
                 if !send(&mut client_sink,outgoing).await {break;}
             }
         }
     }
-    if let Some(code) = close {
-        let reason = match code {
-            CLOSE_NORMAL => "closed",
-            CLOSE_POLICY => "unsupported_message",
-            CLOSE_UNAUTHENTICATED => "unauthenticated",
-            CLOSE_FORBIDDEN => "forbidden",
-            CLOSE_GONE => "gone",
-            _ => "upstream_unavailable",
-        };
+    if let Some(Close { code, reason }) = close {
         send(
             &mut client_sink,
             Message::Close(Some(CloseFrame {
@@ -598,8 +632,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        CLOSE_FORBIDDEN, CLOSE_GONE, CLOSE_UNAUTHENTICATED, CLOSE_UPSTREAM, Kind, StatusCode, Uuid,
-        log_upstream_failure,
+        CLOSE_FORBIDDEN, CLOSE_GONE, CLOSE_UNAUTHENTICATED, CLOSE_UPSTREAM, Close, Kind,
+        StatusCode, Uuid, log_upstream_failure,
     };
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
@@ -615,6 +649,32 @@ mod tests {
         // A tunnel checks every minute, so one missed check is still within the grace.
         assert!(Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(2)));
         assert!(!Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(3)));
+    }
+
+    #[test]
+    fn disabled_account_closes_4401_with_its_own_reason() {
+        let disabled =
+            Close::from_error(&crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+        assert_eq!(
+            disabled,
+            Close {
+                code: CLOSE_UNAUTHENTICATED,
+                reason: "account_disabled"
+            }
+        );
+        let expired = Close::from_error(&crate::Error::unauthenticated());
+        assert_eq!(
+            (expired.code, expired.reason),
+            (CLOSE_UNAUTHENTICATED, "unauthenticated")
+        );
+        assert_eq!(
+            Close::from_error(&crate::Error::forbidden()).reason,
+            "forbidden"
+        );
+        assert_eq!(
+            Close::from_error(&crate::unavailable()).code,
+            CLOSE_UPSTREAM
+        );
     }
 
     #[derive(Clone, Default)]

@@ -538,10 +538,24 @@ Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页
 
 ### M8 账号停用、保留期与访问快照
 
-- Gateway 每次处理交互用户的 `/api/v1/*` 请求时，经 Supervisor `/internal/v1/consent`
-  （缓存 `consentCacheSeconds`）同时读取同意状态与 `accountStatus`。账号已停用时返回
-  401 `account_disabled`（包括 `/api/v1/me` 等免同意路径），撤销该浏览器会话并丢弃该主体
-  缓存的个人访问令牌 access token。
+- Gateway 每次处理交互用户的 `/api/v1/*` 请求时，先不经缓存查询数据库视图
+  `platform.disabled_accounts`（迁移 `platform/0009_disabled_accounts.sql`：只含
+  `issuer, subject`，`status='disabled'` 的账号行；授予 `lw_access_runtime` 对 schema
+  `platform` 的 `USAGE` 和对该视图的 `SELECT`，不授予 `platform.accounts` 本身；Supervisor
+  仍是唯一写入者）。Supervisor 在接受停用命令的同一事务中把账号置为 `disabled`，所以停用
+  被接受后所有 Gateway 副本的下一次请求即返回 401 `account_disabled`（包括 `/api/v1/me`
+  等免同意路径），撤销该浏览器会话并丢弃该主体缓存的个人访问令牌 access token；Supervisor
+  自身对已停用账号同样返回 401 `account_disabled`。查询失败时返回 503
+  `cluster_unavailable`，不放行。同意状态仍经 Supervisor `/internal/v1/consent` 读取并
+  缓存 `consentCacheSeconds`。
+- 停用由 account worker 在 Keycloak 登出该用户全部会话（含 offline），因此个人访问令牌
+  的刷新被拒绝：停用期间仍答 401 `account_disabled`（令牌保留）；重新启用后第一次使用即
+  撤销该令牌并返回 401 `unauthenticated`，用户需新建令牌。
+- 终端、VNC 控制台和隧道连接在建立时和每次周期复核（终端 3 秒，控制台/隧道 60 秒）都查询
+  同一视图：账号已停用时立即以 close code 4401、reason `account_disabled` 关闭（不享受
+  暂时故障的宽限）；会话过期等其他 4401 的 reason 为 `unauthenticated`。新连接返回 401
+  `account_disabled`。启用须等停用命令完成 Keycloak 停用与全部会话登出（step ≥ 2），之前
+  返回 409 `account_disabling`。
 - Resource worker 每 15 秒以 `since=<已存 revision>` 拉取 `/internal/v1/access-snapshot`，
   写入 `resource.access_*` 表（`resource.access_cursor` 记 revision；`full` 快照整体替换）。
   offboarding 先同步一次，再从该副本找出唯一 owner 的项目。

@@ -150,7 +150,7 @@
         </template>
       </AsyncStateView>
       <p v-if="actionNotice" class="lw-hint" role="status" data-testid="account-action-notice">{{ actionNotice }}</p>
-      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" />
+      <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" @retry="retryAction" />
     </section>
 
     <ConfirmDialog
@@ -243,6 +243,8 @@ const result = ref<ResultCard | null>(null)
 const operations = reactive<Record<string, { label: string; statusUrl: string }>>({})
 const pending = shallowRef<PendingAction | null>(null)
 const actionFailure = ref<DiagnosticViewModel | null>(null)
+/** The action its failure banner offers to run again (an enable refused while the disable is still ending sessions). */
+const retryable = shallowRef<PendingAction | null>(null)
 const actionNotice = ref('')
 let seen = new Set<string>()
 let generation = 0
@@ -343,6 +345,7 @@ function clearOutcome() {
   createFailure.value = null
   csvFailure.value = null
   actionFailure.value = null
+  retryable.value = null
   actionNotice.value = ''
 }
 
@@ -421,10 +424,23 @@ async function runPending() {
       ? await enableAccount(request)
       : await resetAccountPassword(request)
   if (response.error) {
-    actionFailure.value = adminFailure(response.error, 'ACCOUNT_ACTION_FAILED', `${label}失败。`).diagnostic
+    const failure = adminFailure(response.error, 'ACCOUNT_ACTION_FAILED', `${label}失败。`).diagnostic
+    // The disable is still ending the account's sessions: the same enable succeeds shortly.
+    if (action.kind === 'enable' && failure.code === 'account_disabling') {
+      failure.retryable = true
+      retryable.value = action
+    }
+    actionFailure.value = failure
     return
   }
   operations[action.account.id] = { label, statusUrl: response.data.statusUrl }
+}
+
+async function retryAction() {
+  const action = retryable.value
+  if (!action) return
+  pending.value = action
+  await runPending()
 }
 
 /** The answer is the updated account; Keycloak receives the realm role change in the background. */

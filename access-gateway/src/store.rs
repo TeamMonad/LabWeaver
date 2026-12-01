@@ -201,6 +201,22 @@ pub async fn release_refresh(pool: &PgPool, id: Uuid) -> Result<(), Error> {
         .await?;
     Ok(())
 }
+/// Whether Supervisor has disabled the account, read from its `platform.disabled_accounts`
+/// view on every check: the disable commits there before the command is accepted, so
+/// every replica refuses the account at once. Fails closed: a database error is 503.
+pub async fn account_disabled(pool: &PgPool, issuer: &str, subject: &str) -> Result<bool, Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM platform.disabled_accounts WHERE issuer=$1 AND subject=$2)",
+    )
+    .bind(issuer)
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| {
+        tracing::warn!(event = "gateway.account_status.check_failed");
+        crate::unavailable()
+    })
+}
 /// A personal access token row found by the SHA-256 of a presented `lwpat_` secret.
 pub struct PersonalTokenUse {
     pub id: Uuid,

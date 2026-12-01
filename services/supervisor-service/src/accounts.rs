@@ -27,10 +27,14 @@ use uuid::Uuid;
 
 const RETENTION_DAYS: i32 = 90;
 const MAX_ATTEMPTS: i32 = 10;
+/// Disable command step reached once the realm user is disabled and logged out
+/// everywhere (offline sessions included).
+const DISABLE_LOGGED_OUT: i16 = 2;
 
+/// 401 like the gateway: the caller's credential belongs to a disabled account.
 fn disabled() -> Error {
     Error::new(
-        StatusCode::FORBIDDEN,
+        StatusCode::UNAUTHORIZED,
         "account_disabled",
         "This account is disabled; contact a platform administrator",
     )
@@ -376,6 +380,19 @@ pub(crate) async fn act(
         .await?
         .ok_or_else(Error::not_found)?;
     let username: String = row.try_get("username")?;
+    if action == AccountAction::Enable && row.try_get::<String, _>("status")? == "disabled" {
+        // Disabling ends every realm session; enabling before that has happened
+        // would let the old sessions and personal tokens live on.
+        let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.account_commands WHERE account_id=$1 AND kind='disable' AND completed_at IS NULL AND step<$2)")
+            .bind(id).bind(DISABLE_LOGGED_OUT).fetch_one(&mut **tx).await?;
+        if ending {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "account_disabling",
+                "The account is still being disabled and its sessions have not been ended yet; retry in a moment",
+            ));
+        }
+    }
     transition(tx, actor, &row, action)
         .await
         .map_err(Error::conflict)?;
@@ -1024,9 +1041,9 @@ impl AccountWorker {
             *step = 1;
             self.step_done(pool, id, token, *step).await?;
         }
-        if *step < 2 {
+        if *step < DISABLE_LOGGED_OUT {
             self.admin.logout_everywhere(subject).await?;
-            *step = 2;
+            *step = DISABLE_LOGGED_OUT;
             self.step_done(pool, id, token, *step).await?;
         }
         if *step < 3 {

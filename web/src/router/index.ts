@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { accountDisabled } from '@/api/accountDisabled'
 import { useAuth } from '@/composables/useAuth'
 import { OIDC_ENABLED } from '@/config'
 import { runtimeConfig } from '@/config/runtime'
@@ -152,8 +153,9 @@ router.beforeEach(async (to) => {
     }
   }
 
-  // Fail closed: a protected route requires OIDC and a confirmed actor.
-  if (to.meta.requiresAuth || to.meta.requiresPlatformAdmin) {
+  // Fail closed: a protected route requires OIDC and a confirmed actor. A disabled
+  // account cannot sign in: the shell shows the refusal on protected pages instead.
+  if ((to.meta.requiresAuth || to.meta.requiresPlatformAdmin) && !accountDisabled.value) {
     if (!OIDC_ENABLED) {
       return { name: 'auth-error', query: { reason: 'oidc_not_configured' } }
     }

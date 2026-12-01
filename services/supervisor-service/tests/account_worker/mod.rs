@@ -387,12 +387,29 @@ async fn account_disable_runs_its_steps_in_order_resumes_and_enable_cancels_rete
         let logout = format!("POST users/{subject_b}/logout");
         kc.with(|r| r.failures.extend([(logout.clone(), 1), (logout.clone(), 2)]));
         let op = account_action(&f, account, "disable", "w-disable").await?;
+        // Enable is refused until the realm user is disabled and logged out everywhere,
+        // so sessions and personal tokens issued before the disable can never revive.
+        let enable_refused = |key: &'static str| {
+            let f = &f;
+            async move {
+                let path = format!("/api/v1/admin/accounts/{account}/enable");
+                let (status, problem) = f.request(&f.admin, "POST", &path, Some(key), None, Value::Null).await?;
+                assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+                assert_eq!(problem["diagnosticCode"], "account_disabling");
+                assert!(problem["detail"].as_str().is_some_and(|d| d.contains("sessions have not been ended")), "{problem}");
+                TestResult::Ok(())
+            }
+        };
+        enable_refused("w-enable-early").await?;
 
         // Step 1 (realm user disabled) is recorded before logout fails.
         assert_eq!(drain(&worker, &pool).await?, 1);
         assert_eq!(command(&pool, op).await?.0, 1);
         assert_eq!(kc.with(|r| r.users[&subject_b]["enabled"].clone()), json!(false));
         assert!(kc.with(|r| r.offboarded.is_empty()));
+        enable_refused("w-enable-before-logout").await?;
+        let status: String = sqlx::query_scalar("SELECT status FROM platform.accounts WHERE id=$1").bind(account).fetch_one(&pool).await?;
+        assert_eq!(status, "disabled");
         // Offboarding never gives up, unlike the other commands.
         sqlx::query("UPDATE platform.account_commands SET attempts=9,next_attempt_at=now() WHERE operation_id=$1").bind(op).execute(&pool).await?;
         assert_eq!(drain(&worker, &pool).await?, 1);

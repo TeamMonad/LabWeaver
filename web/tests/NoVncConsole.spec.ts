@@ -3,6 +3,8 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import NoVncConsole from '@/components/console/NoVncConsole.vue'
 import type { ConsoleTarget } from '@/composables/useConsoleSession'
+import { accountDisabled, clearAccountDisabled } from '@/api/accountDisabled'
+import { FakeWebSocket } from './fakeWebSocket'
 
 const rfbState = vi.hoisted(() => {
   class FakeRfb {
@@ -11,8 +13,8 @@ const rfbState = vi.hoisted(() => {
 
     constructor(
       public readonly target: Element,
-      public readonly url: string,
-      public readonly options: Record<string, unknown>,
+      public readonly channel: FakeWebSocket,
+      public readonly options?: Record<string, unknown>,
     ) {
       state.instances.push(this)
     }
@@ -39,19 +41,26 @@ function target(): ConsoleTarget {
 describe('NoVncConsole', () => {
   beforeEach(() => {
     rfbState.instances.length = 0
+    FakeWebSocket.instances.length = 0
+    vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.useFakeTimers()
   })
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+    clearAccountDisabled()
   })
 
   it('uses only the one-time locator and protocol, then requires manual reissuance after disconnect', async () => {
     const wrapper = mount(NoVncConsole, { props: { target: target() } })
     expect(rfbState.instances).toHaveLength(1)
     const instance = rfbState.instances[0]
-    expect(instance.url).toBe('ws://localhost:3000/connect/console/opaque-locator')
-    expect(instance.options).toEqual({ wsProtocols: ['labweaver.console.novnc.v1'] })
+    // The page opens the socket itself (to read the Gateway's close code) and hands it to noVNC.
+    expect(instance.channel).toBe(FakeWebSocket.instances[0])
+    expect(instance.channel.url).toBe('ws://localhost:3000/connect/console/opaque-locator')
+    expect(instance.channel.protocols).toBe('labweaver.console.novnc.v1')
+    expect(instance.options).toBeUndefined()
     expect(wrapper.get('[data-testid="novnc-connection-state"]').text()).toBe('图形控制台正在连接')
 
     instance.dispatch('connect', {})
@@ -79,9 +88,28 @@ describe('NoVncConsole', () => {
     vi.advanceTimersByTime(30_000)
 
     expect(rfbState.instances).toHaveLength(1)
-    expect(instance.options).not.toHaveProperty('credentials')
+    expect(instance.options).toBeUndefined()
     expect(wrapper.get('[data-testid="novnc-connection-state"]').text()).toBe('图形控制台连接失败')
     expect(wrapper.emitted('stateChange')).toContainEqual(['error', 'CONSOLE_DENIED'])
     expect(wrapper.emitted('stateChange')?.filter(([state]) => state === 'error')).toHaveLength(1)
+  })
+
+  it.each([
+    [4401, 'account_disabled', 'account_disabled'],
+    [4401, 'unauthenticated', 'CONSOLE_EXPIRED'],
+    [4403, 'forbidden', 'CONSOLE_DENIED'],
+    [4404, 'gone', 'CONSOLE_GONE'],
+  ])('reports the Gateway close %i %s as %s', async (code, reason, expected) => {
+    const wrapper = mount(NoVncConsole, { props: { target: target() } })
+    const instance = rfbState.instances[0]
+    instance.dispatch('connect', {})
+
+    // noVNC reports a server-side close as a clean disconnect without its code.
+    instance.channel.serverClose(code, reason)
+    instance.dispatch('disconnect', { clean: true })
+    await nextTick()
+
+    expect(wrapper.emitted('stateChange')).toContainEqual(['closed', expected])
+    expect(accountDisabled.value?.code).toBe(expected === 'account_disabled' ? 'account_disabled' : undefined)
   })
 })

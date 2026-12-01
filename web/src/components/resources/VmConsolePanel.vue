@@ -13,7 +13,7 @@
         {{ kind === 'vnc' ? '打开 VNC' : '打开串口' }}
       </button>
       <template v-else>
-        <button type="button" class="tonal-button small" :disabled="busy || !canOpen" :data-testid="`console-reconnect-${kind}`" @click="open">重新连接</button>
+        <button v-if="!accountDisabled" type="button" class="tonal-button small" :disabled="busy || !canOpen" :data-testid="`console-reconnect-${kind}`" @click="open">重新连接</button>
         <button type="button" class="outlined-button small" @click="close">断开</button>
       </template>
     </div>
@@ -59,7 +59,7 @@ const session = useConsoleSession()
 const target = ref<ConsoleTarget | null>(null)
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
-const vncState = ref<'idle' | 'connecting' | 'open' | 'closed' | 'error'>('idle')
+const vncState = ref<'idle' | 'connecting' | 'open' | 'closed' | 'error' | 'disabled'>('idle')
 const serialRef = ref<InstanceType<typeof XtermConsole> | null>(null)
 
 session.onData((data) => serialRef.value?.handleData(data))
@@ -71,12 +71,20 @@ const STATUS_LABEL: Record<string, string> = {
   closed: '已断开',
   expired: '登录已过期',
   denied: '无权连接',
+  disabled: '账号已停用',
   gone: '控制台已不存在',
   error: '连接失败',
 }
 const statusLabel = computed(() => STATUS_LABEL[props.kind === 'vnc' ? vncState.value : session.status])
+/** The Gateway closed the console because the account was disabled: reconnecting cannot help. */
+const accountDisabled = computed(() => (props.kind === 'vnc' ? vncState.value : session.status) === 'disabled')
 
 function onVncState(state: 'connecting' | 'open' | 'closed' | 'error', code?: string) {
+  if (code === 'account_disabled') {
+    vncState.value = 'disabled'
+    diagnostic.value = makeDiagnostic(code, 'Account is disabled', false)
+    return
+  }
   vncState.value = state
   if (state === 'error' || (state === 'closed' && code)) {
     diagnostic.value = makeDiagnostic(code ?? 'CONSOLE_UPSTREAM_UNAVAILABLE', code === 'CONSOLE_DENIED' ? '当前账号无权使用这个控制台。' : '图形控制台连接中断。', true)
@@ -118,7 +126,7 @@ function close() {
 }
 
 watch(() => session.status, (status) => {
-  if (status === 'error' && session.diagnostic) diagnostic.value = session.diagnostic
+  if ((status === 'error' || status === 'disabled') && session.diagnostic) diagnostic.value = session.diagnostic
 })
 watch(() => props.canOpen, (canOpen) => { if (!canOpen) close() })
 onBeforeUnmount(close)
