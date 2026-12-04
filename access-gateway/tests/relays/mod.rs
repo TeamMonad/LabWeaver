@@ -1104,13 +1104,16 @@ async fn handoff_of_an_ended_session_answers_account_disabled_only_while_disable
         assert_eq!(status, 401, "{problem}");
         assert_eq!(problem["diagnosticCode"], "unauthenticated", "{problem}");
 
-        // The same ended session, once the account is disabled, names the disable.
-        account(true).await?;
+        // The same ended session, once the account is disabled, names the disable. The
+        // handoff is still issued while the account is live: the handoff request itself
+        // is refused for a disabled account, so issuing it after the disable would test
+        // that refusal instead of the one this case names.
         let disabled = Uuid::now_v7();
         let (handoff, session_secret) = h
             .session_handoff("consoles", "console", disabled, &user)
             .await?;
         h.end_session(&session_secret).await?;
+        account(true).await?;
         let (status, problem) = h
             .session_upgrade("consoles", disabled, &handoff, &session_secret)
             .await?;
