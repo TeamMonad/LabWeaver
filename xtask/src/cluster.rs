@@ -79,6 +79,10 @@ fn runtime_image(
                     invalid("ubuntu-24.04 must be built before ubuntu-24.04-docker")
                 })?,
             ),
+            (
+                "UBUNTU_APT_MIRROR",
+                lock(&["runtime_images", "ubuntu_apt_mirror"])?,
+            ),
             ("DOCKER_APT_REPOSITORY", docker("repository")?),
             ("DOCKER_APT_KEY_SHA256", docker("key_sha256")?),
             ("DOCKER_CE_VERSION", docker("docker_ce")?),
