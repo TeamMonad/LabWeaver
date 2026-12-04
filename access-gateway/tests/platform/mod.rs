@@ -343,6 +343,10 @@ pub(super) async fn set_account(
 /// lifetime. Its browser session is revoked for good: after the enable it is only
 /// `unauthenticated`, and a new login works. Another identity is never told about it.
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one disable lifecycle: immediate answers, the 70 s window, other identity, enable"
+)]
 async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> TestResult {
     postgres::run(|pool| async move {
         // The gateway's runtime role reads only the narrow view, never the account table.
@@ -408,6 +412,20 @@ async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> 
             assert_eq!(problem["diagnosticCode"], "account_disabled", "{path}");
         }
         assert!(disabled_at.elapsed() >= Duration::from_secs(70));
+        // A new terminal handoff of the same ended session names the disable too.
+        let connect = format!("/api/v1/terminals/{}/connect", Uuid::now_v7());
+        let (status, _, problem) = browser_call(
+            &app,
+            &routes,
+            &cookie,
+            &csrf,
+            Method::POST,
+            &connect,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled");
         for path in ["/api/v1/me", "/api/v1/resources", "/api/v1/clusters"] {
             let (status, problem) = bearer_get(path).await?;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
