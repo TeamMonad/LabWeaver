@@ -82,6 +82,9 @@ def validate(config):
     if proxy is not None:
         if not isinstance(proxy, dict) or not _ip(proxy.get('host')) or not isinstance(proxy.get('port'), int) or not 0 < proxy['port'] < 65536:
             invalid.append('site.egressProxy ({host: IP, port: 1-65535})')
+    upstream = _value(config, 'site.dockerUpstream')
+    if upstream is not None and not str(upstream).startswith('https://'):
+        invalid.append('site.dockerUpstream (https URL)')
     nodes = config.get('nodes') if isinstance(config, dict) else None
     if isinstance(nodes, list):
         for index, node in enumerate(nodes):
@@ -141,6 +144,8 @@ class Site:
         self.egress_probe_url = site['egressProbeUrl']
         proxy = site.get('egressProxy')
         self.egress_proxy = (proxy['host'], proxy['port']) if proxy else None
+        # Pull-through upstream of the Docker Hub mirror (Docker Hub itself when unset).
+        self.docker_upstream = site.get('dockerUpstream', 'https://registry-1.docker.io')
         self.gateway_vip = config['gatewayVip']
         self.nodes = config['nodes']
 
