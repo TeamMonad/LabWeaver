@@ -177,6 +177,19 @@ pub async fn load_session(
         ciphertext: row.get("encrypted_tokens"),
     })
 }
+/// Subject of an ended browser session, for the `account_disabled` answer a still
+/// disabled account keeps receiving; `None` for a secret that never had a row.
+pub async fn ended_session(pool: &PgPool, secret: &str) -> Result<Option<(String, String)>, Error> {
+    Ok(
+        sqlx::query(
+            "SELECT issuer,subject_id FROM access.browser_sessions WHERE session_sha256=$1",
+        )
+        .bind(digest(secret))
+        .fetch_optional(pool)
+        .await?
+        .map(|row| (row.get("issuer"), row.get("subject_id"))),
+    )
+}
 pub async fn revoke(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE access.browser_sessions SET revoked_at=now() WHERE id=$1")
         .bind(id)
@@ -496,7 +509,9 @@ pub async fn cleanup(pool: &PgPool) -> Result<(), Error> {
     sqlx::query("DELETE FROM access.connection_sessions WHERE closed_at<now()-interval '7 days'")
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM access.browser_sessions b WHERE COALESCE(b.revoked_at,b.expires_at)<now()-interval '7 days' AND NOT EXISTS(SELECT 1 FROM access.endpoint_handoffs h WHERE h.session_id=b.id) AND NOT EXISTS(SELECT 1 FROM access.connection_sessions c WHERE c.session_id=b.id)").execute(pool).await?;
+    // An ended session is kept while its account is disabled: it is what still resolves
+    // the subject behind the browser's cookie, so the disable stays answerable.
+    sqlx::query("DELETE FROM access.browser_sessions b WHERE COALESCE(b.revoked_at,b.expires_at)<now()-interval '7 days' AND NOT EXISTS(SELECT 1 FROM access.endpoint_handoffs h WHERE h.session_id=b.id) AND NOT EXISTS(SELECT 1 FROM access.connection_sessions c WHERE c.session_id=b.id) AND NOT EXISTS(SELECT 1 FROM platform.disabled_accounts d WHERE d.issuer=b.issuer AND d.subject=b.subject_id)").execute(pool).await?;
     sqlx::query("UPDATE access.personal_tokens SET encrypted_reveal=NULL WHERE encrypted_reveal IS NOT NULL AND created_at<now()-interval '10 minutes'")
         .execute(pool)
         .await?;

@@ -62,6 +62,71 @@ async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> Test
     }).await
 }
 #[tokio::test]
+async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_disabled() -> TestResult
+{
+    postgres::run(|pool| async move {
+        let keys = keys()?;
+        let subject = format!("subject-{}", Uuid::now_v7().simple());
+        let cookie = store::create_session(
+            &pool,
+            &keys,
+            store::NewSession {
+                issuer: "https://issuer.example",
+                subject: &subject,
+                client: "browser",
+                sid: None,
+                ttl: 60,
+                idle: 60,
+                secrets: store::Secrets {
+                    tokens: BrowserTokens {
+                        access_token: store::random()?,
+                        refresh_token: None,
+                    },
+                    csrf: store::random()?,
+                    logout_hint: store::random()?,
+                },
+            },
+        )
+        .await?;
+        let session = store::load_session(&pool, &keys, &cookie, 60).await?;
+        // A secret that never had a row names nobody.
+        assert_eq!(store::ended_session(&pool, &store::random()?).await?, None);
+        store::revoke(&pool, session.id).await?;
+        assert!(store::load_session(&pool, &keys, &cookie, 60).await.is_err());
+        // Revoking ends the credential, not the association behind it.
+        assert_eq!(
+            store::ended_session(&pool, &cookie).await?,
+            Some(("https://issuer.example".to_owned(), subject.clone()))
+        );
+        sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,created_by) VALUES($1,$2,$3,$4,'disabled','gateway-test')")
+            .bind(Uuid::now_v7())
+            .bind("https://issuer.example")
+            .bind(&subject)
+            .bind(format!("gw-{}", Uuid::now_v7().simple()))
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE access.browser_sessions SET revoked_at=now()-interval '8 days' WHERE id=$1")
+            .bind(session.id)
+            .execute(&pool)
+            .await?;
+        store::cleanup(&pool).await?;
+        assert_eq!(
+            store::ended_session(&pool, &cookie).await?,
+            Some(("https://issuer.example".to_owned(), subject.clone())),
+            "a disabled account keeps its ended session"
+        );
+        sqlx::query("UPDATE platform.accounts SET status='active' WHERE issuer=$1 AND subject=$2")
+            .bind("https://issuer.example")
+            .bind(&subject)
+            .execute(&pool)
+            .await?;
+        store::cleanup(&pool).await?;
+        assert_eq!(store::ended_session(&pool, &cookie).await?, None);
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
 async fn terminal_ticket_is_terminal_bound_expiring_and_one_use_under_concurrency() -> TestResult {
     postgres::run(|pool| async move {
         let keys=keys()?; let terminal=Uuid::now_v7(); let caller=store::random()?;

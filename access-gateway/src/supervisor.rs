@@ -144,13 +144,31 @@ pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Resu
 /// users of a disabled account → 401 `account_disabled` (session revoked, cached
 /// personal-token access tokens dropped); a database error → 503.
 pub async fn refuse_disabled(app: &App, identity: &Identity) -> Result<(), Error> {
-    let caller = &identity.caller;
-    if app.config.interactive(caller.client_id())
-        && store::account_disabled(&app.pool, &caller.issuer, &caller.claims.sub).await?
-    {
+    if disabled_identity(app, identity).await? {
         return Err(disabled_account(app, identity).await);
     }
     Ok(())
+}
+/// The read alone, without the reaction (revoking the browser session, dropping cached
+/// personal-token access tokens): a caller that already knows the account is disabled
+/// uses this to decide whether a stream must close for that reason.
+pub async fn is_disabled(app: &App, identity: &Identity) -> Result<bool, Error> {
+    disabled_identity(app, identity).await
+}
+async fn disabled_identity(app: &App, identity: &Identity) -> Result<bool, Error> {
+    let caller = &identity.caller;
+    disabled_subject(app, &caller.issuer, &caller.claims.sub, caller.client_id()).await
+}
+/// Whether an interactive account is listed as disabled, by its own verified identity
+/// (a stream's or a handoff ticket's), without revoking anything.
+pub async fn disabled_subject(
+    app: &App,
+    issuer: &str,
+    subject: &str,
+    client: &str,
+) -> Result<bool, Error> {
+    Ok(app.config.interactive(client)
+        && store::account_disabled(&app.pool, issuer, subject).await?)
 }
 async fn disabled_account(app: &App, identity: &Identity) -> Error {
     let (issuer, subject) = (&identity.caller.issuer, &identity.caller.claims.sub);

@@ -338,9 +338,15 @@ pub(super) async fn set_account(
 }
 
 /// A disabled account is 401 `account_disabled` on every `/api/v1` path, exempt ones
-/// too, from the moment the disable commits — no wait for the consent cache or the
-/// access token's lifetime; its browser session is revoked for good.
+/// and the gateway's own session/CSRF routes too, from the moment the disable commits
+/// and for as long as it lasts — no wait for the consent cache or the access token's
+/// lifetime. Its browser session is revoked for good: after the enable it is only
+/// `unauthenticated`, and a new login works. Another identity is never told about it.
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one disable lifecycle: immediate answers, the 70 s window, other identity, enable"
+)]
 async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> TestResult {
     postgres::run(|pool| async move {
         // The gateway's runtime role reads only the narrow view, never the account table.
@@ -374,7 +380,50 @@ async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> 
         assert_eq!(status, StatusCode::OK, "{clusters}");
 
         set_account(&pool, &caller.issuer, &caller.claims.sub, true).await?;
-        let (status, _, problem) = browser_get("/api/v1/me").await?;
+        let disabled_at = std::time::Instant::now();
+        // Every /api/v1 answer names the disable, for as long as it lasts: the first
+        // request revokes the session, and every later one still resolves the subject
+        // behind the ended session.
+        for path in [
+            "/api/v1/me",
+            "/api/v1/auth/session",
+            "/api/v1/auth/csrf",
+            "/api/v1/clusters",
+            "/api/v1/resources",
+        ] {
+            let (status, _, problem) = browser_get(path).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
+            assert_eq!(problem["diagnosticCode"], "account_disabled", "{path}");
+        }
+        // Past the reauthorization cadence of a console stream, and past one access
+        // token lifetime of the session's stored credential: still the same answer.
+        let other = app.callers.authenticate(&browser::bearer(&ids.token(1).await?)?).await?;
+        assert_ne!(other.claims.sub, caller.claims.sub);
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        for path in [
+            "/api/v1/me",
+            "/api/v1/auth/session",
+            "/api/v1/auth/csrf",
+            "/api/v1/clusters",
+            "/api/v1/resources",
+        ] {
+            let (status, _, problem) = browser_get(path).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
+            assert_eq!(problem["diagnosticCode"], "account_disabled", "{path}");
+        }
+        assert!(disabled_at.elapsed() >= Duration::from_secs(70));
+        // A new terminal handoff of the same ended session names the disable too.
+        let connect = format!("/api/v1/terminals/{}/connect", Uuid::now_v7());
+        let (status, _, problem) = browser_call(
+            &app,
+            &routes,
+            &cookie,
+            &csrf,
+            Method::POST,
+            &connect,
+            None,
+        )
+        .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
         assert_eq!(problem["diagnosticCode"], "account_disabled");
         for path in ["/api/v1/me", "/api/v1/resources", "/api/v1/clusters"] {
@@ -382,11 +431,43 @@ async fn disabled_account_is_unauthenticated_at_once_and_loses_its_session() -> 
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
             assert_eq!(problem["diagnosticCode"], "account_disabled", "{path}");
         }
-        // The browser session stays revoked even once the account is enabled again.
+        // Another identity is never told about this account's disable.
+        let (cookie_b, csrf_b) = session(&app, ids.token(1).await?).await?;
+        let (status, _, clusters) =
+            browser_call(&app, &routes, &cookie_b, &csrf_b, Method::GET, "/api/v1/clusters", None)
+                .await?;
+        assert_eq!(status, StatusCode::OK, "{clusters}");
+        let (status, _, problem) =
+            browser_call(&app, &routes, &cookie_b, &csrf_b, Method::GET, "/api/v1/auth/session", None)
+                .await?;
+        assert_eq!(status, StatusCode::OK, "{problem}");
+
+        // The ended browser session stays dead once the account is enabled again, and a
+        // new login works.
         set_account(&pool, &caller.issuer, &caller.claims.sub, false).await?;
-        let (status, _, problem) = browser_get("/api/v1/clusters").await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
-        assert_eq!(problem["diagnosticCode"], "unauthenticated");
+        for path in [
+            "/api/v1/me",
+            "/api/v1/auth/session",
+            "/api/v1/auth/csrf",
+            "/api/v1/clusters",
+            "/api/v1/resources",
+        ] {
+            let (status, _, problem) = browser_get(path).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {problem}");
+            assert_eq!(problem["diagnosticCode"], "unauthenticated", "{path}");
+        }
+        let (fresh_cookie, fresh_csrf) = session(&app, ids.token(0).await?).await?;
+        let (status, _, clusters) = browser_call(
+            &app,
+            &routes,
+            &fresh_cookie,
+            &fresh_csrf,
+            Method::GET,
+            "/api/v1/clusters",
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{clusters}");
         let (status, clusters) = bearer_get("/api/v1/clusters").await?;
         assert_eq!(status, StatusCode::OK, "{clusters}");
         Ok(())
