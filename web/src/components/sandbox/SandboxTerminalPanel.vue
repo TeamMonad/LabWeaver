@@ -8,7 +8,7 @@
           v-if="!terminal"
           type="button"
           class="filled-button small"
-          :disabled="!canOpen || busy"
+          :disabled="!canOpen || busy || !!refusal"
           data-testid="terminal-open"
           @click="openTerminal"
         >
@@ -16,7 +16,7 @@
         </button>
         <template v-else>
           <button
-            v-if="session.status !== 'open' && session.status !== 'connecting' && session.status !== 'disabled'"
+            v-if="!refusal && session.status !== 'open' && session.status !== 'connecting' && session.status !== 'disabled'"
             type="button"
             class="tonal-button small"
             :disabled="busy || !canOpen"
@@ -43,18 +43,17 @@
     <p v-if="terminal" class="panel-meta">
       终端 <code>{{ terminal.terminalId }}</code> · tmux 会话 <code>{{ terminal.session }}</code>
     </p>
-    <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="terminal ? connect() : openTerminal()" />
-    <div v-if="terminal && session.status === 'expired'" class="panel-alert" role="alert" data-testid="terminal-expired">
-      <span>登录已过期，终端连接已关闭。tmux 会话仍在运行，重新登录后可以继续连接。</span>
-      <button type="button" class="filled-button small" @click="auth.login()">重新登录</button>
-    </div>
-    <p v-else-if="terminal && session.status === 'denied'" class="panel-alert" role="alert">当前账号已无权使用这个终端。</p>
-    <DiagnosticBanner
-      v-else-if="terminal && session.status === 'disabled' && session.diagnostic"
-      :diagnostic="session.diagnostic"
-      data-testid="terminal-account-disabled"
-    />
-    <p v-else-if="goneNotice" class="panel-alert" role="alert">终端已不存在（会话已删除或终端已关闭）。可以重新打开一个新终端。</p>
+    <!-- A disabled account cannot sign in again: the refusal replaces every prompt to reconnect or to sign in. -->
+    <DiagnosticBanner v-if="refusal" :diagnostic="refusal" data-testid="terminal-account-disabled" />
+    <template v-else>
+      <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="terminal ? connect() : openTerminal()" />
+      <div v-if="terminal && session.status === 'expired'" class="panel-alert" role="alert" data-testid="terminal-expired">
+        <span>登录已过期，终端连接已关闭。tmux 会话仍在运行，重新登录后可以继续连接。</span>
+        <button type="button" class="filled-button small" @click="auth.login()">重新登录</button>
+      </div>
+      <p v-else-if="terminal && session.status === 'denied'" class="panel-alert" role="alert">当前账号已无权使用这个终端。</p>
+      <p v-else-if="goneNotice" class="panel-alert" role="alert">终端已不存在（会话已删除或终端已关闭）。可以重新打开一个新终端。</p>
+    </template>
     <XtermConsole
       v-if="terminal"
       ref="consoleRef"
@@ -72,6 +71,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import XtermConsole from '@/components/console/XtermConsole.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useConsoleSession } from '@/composables/useConsoleSession'
+import { accountDisabled } from '@/api/accountDisabled'
 import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
 
@@ -103,7 +103,16 @@ const STATUS_LABEL: Record<string, string> = {
   gone: '终端已不存在',
   error: '连接失败',
 }
-const statusLabel = computed(() => (terminal.value ? STATUS_LABEL[session.status] : '未打开'))
+const statusLabel = computed(() => (refusal.value ? '账号已停用' : terminal.value ? STATUS_LABEL[session.status] : '未打开'))
+
+/**
+ * The account was disabled: the Gateway closed this stream for that reason, or
+ * the shell already holds the refusal this tab was answered with (the Gateway
+ * may have revoked the session before the stream's own recheck learned why).
+ * Reconnecting or signing in again cannot help, so this refusal replaces every
+ * prompt to reconnect or to sign in.
+ */
+const refusal = computed<DiagnosticViewModel | null>(() => accountDisabled.value ?? (session.status === 'disabled' ? session.diagnostic : null))
 
 /** The terminal of this sandbox in this tab, so a refresh reattaches the same tmux session. */
 const storageKey = computed(() => `labweaver.sandbox-terminal:${props.actorId}:${props.sandboxId}`)

@@ -6,14 +6,14 @@
         v-if="!target"
         type="button"
         class="filled-button small"
-        :disabled="!canOpen || busy"
+        :disabled="!canOpen || busy || !!refusal"
         :data-testid="`console-open-${kind}`"
         @click="open"
       >
         {{ kind === 'vnc' ? '打开 VNC' : '打开串口' }}
       </button>
       <template v-else>
-        <button v-if="!accountDisabled" type="button" class="tonal-button small" :disabled="busy || !canOpen" :data-testid="`console-reconnect-${kind}`" @click="open">重新连接</button>
+        <button v-if="!refusal" type="button" class="tonal-button small" :disabled="busy || !canOpen" :data-testid="`console-reconnect-${kind}`" @click="open">重新连接</button>
         <button type="button" class="outlined-button small" @click="close">断开</button>
       </template>
     </div>
@@ -24,7 +24,9 @@
         : '串口控制台连接到 VM 的 ttyS0；按回车显示登录提示。窗口大小不会同步到 VM。' }}
       平台每 60 秒重新确认一次权限，失去权限后连接会被关闭。
     </p>
-    <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="open" />
+    <!-- A disabled account cannot sign in again: the refusal replaces every prompt to reconnect. -->
+    <DiagnosticBanner v-if="refusal" :diagnostic="refusal" :data-testid="`console-account-disabled-${kind}`" />
+    <DiagnosticBanner v-else-if="diagnostic" :diagnostic="diagnostic" @retry="open" />
     <NoVncConsole v-if="kind === 'vnc' && target" :key="target.connectUrl" :target="target" @state-change="onVncState" />
     <XtermConsole v-if="kind === 'serial' && target" ref="serialRef" :send="session.send" />
   </section>
@@ -44,6 +46,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import NoVncConsole from '@/components/console/NoVncConsole.vue'
 import XtermConsole from '@/components/console/XtermConsole.vue'
 import { useConsoleSession, type ConsoleTarget } from '@/composables/useConsoleSession'
+import { accountDisabled } from '@/api/accountDisabled'
 import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
 
@@ -75,9 +78,19 @@ const STATUS_LABEL: Record<string, string> = {
   gone: '控制台已不存在',
   error: '连接失败',
 }
-const statusLabel = computed(() => STATUS_LABEL[props.kind === 'vnc' ? vncState.value : session.status])
-/** The Gateway closed the console because the account was disabled: reconnecting cannot help. */
-const accountDisabled = computed(() => (props.kind === 'vnc' ? vncState.value : session.status) === 'disabled')
+const statusLabel = computed(() => (refusal.value ? '账号已停用' : STATUS_LABEL[props.kind === 'vnc' ? vncState.value : session.status]))
+
+/**
+ * The account was disabled: the Gateway closed this console for that reason, or
+ * the shell already holds the refusal this tab was answered with (the Gateway
+ * may have revoked the session before the console's own recheck learned why).
+ * Reconnecting or signing in again cannot help, so this refusal replaces every
+ * prompt to reconnect.
+ */
+const refusal = computed<DiagnosticViewModel | null>(() => accountDisabled.value
+  ?? ((props.kind === 'vnc' ? vncState.value : session.status) === 'disabled'
+    ? diagnostic.value ?? makeDiagnostic('account_disabled', 'Account is disabled', false)
+    : null))
 
 function onVncState(state: 'connecting' | 'open' | 'closed' | 'error', code?: string) {
   if (code === 'account_disabled') {
@@ -92,7 +105,7 @@ function onVncState(state: 'connecting' | 'open' | 'closed' | 'error', code?: st
 }
 
 async function open() {
-  if (busy.value || !props.canOpen) return
+  if (busy.value || !props.canOpen || refusal.value) return
   busy.value = true
   diagnostic.value = null
   close()

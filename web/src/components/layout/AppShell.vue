@@ -19,7 +19,7 @@
     <main ref="appMain" class="app-main">
       <AnnouncementBanner v-if="auth.isAuthenticated.value && !accountDisabled" :key="`announcements:${sessionEpoch}`" />
       <section
-        v-if="accountDisabled && protectedRoute"
+        v-if="refusalShown"
         class="project-context-error"
         aria-labelledby="account-disabled-title"
         data-testid="account-disabled"
@@ -130,6 +130,14 @@ const themeStore = useThemeStore()
 const route = useRoute()
 // Public pages (home, manual) stay readable for a disabled account; the others show the refusal.
 const protectedRoute = computed(() => Boolean(route.meta.requiresAuth || route.meta.requiresPlatformAdmin))
+/**
+ * The refusal comes before every other branch of the main area. The gateway
+ * revokes the browser session with its first `account_disabled` answer, so
+ * the project context then reports `signed-out` (and may briefly report
+ * `loading` while the identity is read again): neither may replace the
+ * refusal, which is the only state a disabled account can act on.
+ */
+const refusalShown = computed(() => Boolean(accountDisabled.value) && protectedRoute.value)
 const appMain = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
 const drawerRail = ref(false)

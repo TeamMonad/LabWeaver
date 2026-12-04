@@ -44,12 +44,14 @@ describe('AppShell for an account disabled while signed in', () => {
     listProjects.mockReset()
   })
 
-  async function mountSignedIn() {
+  async function mountSignedIn(sessionAnswers?: () => Response) {
     setActivePinia(createPinia())
     sessionStorage.clear()
     vi.resetModules()
     vi.stubEnv('VITE_API_AUTH_MODE', 'bff')
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(signedIn()).mockResolvedValue(revoked()))
+    vi.stubGlobal('fetch', sessionAnswers
+      ? vi.fn().mockResolvedValueOnce(signedIn()).mockImplementation(async () => sessionAnswers())
+      : vi.fn().mockResolvedValueOnce(signedIn()).mockResolvedValue(revoked()))
     listProjects.mockResolvedValue({ data: { items: [project], nextCursor: null }, error: undefined })
     // Module-level auth, session and refusal state start fresh for every test.
     const { default: AppShell } = await import('@/components/layout/AppShell.vue')
@@ -105,5 +107,40 @@ describe('AppShell for an account disabled while signed in', () => {
     expect(navigate.mock.calls[0][0]).toMatch(/^\/auth\/login\?return_to=/)
     expect(refusal.accountDisabled.value).toBeNull()
     expect(sessionStorage.getItem('labweaver_account_disabled')).toBeNull()
+  })
+
+  it('shows the refusal instead of the signed-out gate while the session is read again', async () => {
+    // A session read that never answers: the project context stays in doubt.
+    const { wrapper, refusal } = await mountSignedIn(() => new Promise<Response>(() => undefined))
+    refusal.reportAccountDisabled('req-disabled')
+    await flushPromises()
+
+    const notice = wrapper.get('[data-testid="account-disabled"]')
+    expect(notice.get('.diagnostic-message').text()).toBe('该账号已被平台管理员停用。')
+    expect(notice.get('.diagnostic-request-id').text()).toBe('req-disabled')
+    expect(wrapper.find('[data-testid="project-context-identity-unknown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="project-context-signed-out"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="page"]').exists()).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('shows the refusal when the session read itself answers account_disabled', async () => {
+    const { wrapper, auth, refusal } = await mountSignedIn(() => json(401, {
+      diagnosticCode: 'account_disabled',
+      detail: 'This account is disabled; contact a platform administrator',
+      status: 401,
+      retryable: false,
+      requestId: 'req-session',
+    }))
+
+    // No request of the page reported it: this raw session read bypasses the API transport.
+    await auth.loadUser()
+    await flushPromises()
+
+    const notice = wrapper.get('[data-testid="account-disabled"]')
+    expect(notice.get('.diagnostic-request-id').text()).toBe('req-session')
+    expect(wrapper.find('[data-testid="project-context-signed-out"]').exists()).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(refusal.accountDisabled.value?.code).toBe('account_disabled')
   })
 })
