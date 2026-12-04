@@ -98,7 +98,9 @@ async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_dis
             store::ended_session(&pool, &cookie).await?,
             Some(("https://issuer.example".to_owned(), subject.clone()))
         );
-        sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,created_by) VALUES($1,$2,$3,$4,'disabled','gateway-test')")
+        // Supervisor's disable sets `disabled_at` in the same statement as the status;
+        // `accounts_check1` requires the two to agree.
+        sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,disabled_at,created_by) VALUES($1,$2,$3,$4,'disabled',now(),'gateway-test')")
             .bind(Uuid::now_v7())
             .bind("https://issuer.example")
             .bind(&subject)
@@ -115,7 +117,8 @@ async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_dis
             Some(("https://issuer.example".to_owned(), subject.clone())),
             "a disabled account keeps its ended session"
         );
-        sqlx::query("UPDATE platform.accounts SET status='active' WHERE issuer=$1 AND subject=$2")
+        // Enabling clears `disabled_at` in the same statement, as Supervisor's enable does.
+        sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL WHERE issuer=$1 AND subject=$2")
             .bind("https://issuer.example")
             .bind(&subject)
             .execute(&pool)
