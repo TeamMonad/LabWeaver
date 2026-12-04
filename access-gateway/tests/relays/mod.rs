@@ -1223,13 +1223,27 @@ async fn upstream_teardown_under_a_disabled_account_closes_4401_account_disabled
             closed_with_reason(&mut dropped).await?,
             (4401, "account_disabled".to_owned())
         );
-        // An enabled account keeps the upstream reason: 4404 for a ended console.
+        // An enabled account keeps the upstream reason. Resource stating the console is
+        // gone (a normal 1000 frame) is 4404 `gone`, never rewritten to a disable. Set
+        // it explicitly: the previous block left Resource dropping the transport, and a
+        // dropped transport is not a deletion fact, so it stays the transient 1011.
         account(false).await?;
+        h.resource.with(|b| b.end = End::Normal);
         let mut healthy = open(&h, Uuid::now_v7()).await?;
         healthy.send(Frame::Binary(vec![7, 8, 9].into())).await?;
         assert_eq!(closed(&mut healthy).await?, 4404);
-        // A tunnel's normal end is a finished SSH stream, never a disable.
-        account(true).await?;
+        // The two upstream failures an enabled account must not have rewritten either.
+        for (end, expected) in [(End::Abnormal, 1011), (End::Drop, 1011)] {
+            h.resource.with(|b| b.end = end);
+            let mut healthy = open(&h, Uuid::now_v7()).await?;
+            healthy.send(Frame::Binary(vec![7, 8, 9].into())).await?;
+            assert_eq!(closed(&mut healthy).await?, expected);
+        }
+        // A tunnel's normal end is a finished SSH stream (1000), not a deletion fact.
+        // The account must be enabled: tunnel::connect refuses a disabled account
+        // before upgrading, so there is no disabled tunnel to end.
+        h.resource.with(|b| b.end = End::Normal);
+        account(false).await?;
         let mut tunnel = h.tunnel(Uuid::now_v7(), &user).await?;
         tunnel
             .send(Frame::Binary(b"exit\n".to_vec().into()))
