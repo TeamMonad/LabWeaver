@@ -58,7 +58,7 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
   服务的 Rust 启动契约，不由 xtask 猜测或生成另一份业务配置模型。文件写入服务专属
   Secret 并挂载为 `/etc/labweaver/config.yaml`。缺任何必需文件时 apply 拒绝部署。
 
-### 公共镜像拉取与构建缓存（可选）
+### 镜像源
 
 在受保护 `v3-bootstrap.yaml` 的现有 `site:` 下追加所需项；两项独立，缺省均不启用：
 
@@ -92,12 +92,22 @@ site:
   此设置不会把 CRI 镜像站用于 Harbor 上游，也不替代工作负载用的 `docker-mirror`。
 - `cluster build` 为新 builder 生成 BuildKit 配置，镜像路径为
   `<site.registry>/harbor-proxy-<upstream>`，构建输出仍推往 `<site.registry>/labweaver`。
-  复用 `LABWEAVER_BUILDX_BUILDER` 时，先用 `--keep-state` 和带上述映射的
-  `--buildkitd-config` 重建 builder；命令会核对启用的 Harbor 镜像排在对应列表首位。
-  停用缓存时也须从复用 builder 的配置移除相关镜像条目。
-- 启用后的集群验证：经过批准的完整 bootstrap 维护窗口后，在 dev 核对 stage-only 文件摘要，
-  从两种 CRI 拉取锁定的公共镜像及 Harbor 业务镜像，并检查 BuildKit 经各启用项目请求上游
-  及能推送业务镜像（冷缓存一次、命中一次）。最后检查 dev rollout 和 contracts suite。
+  站点键变更后，复用 `LABWEAVER_BUILDX_BUILDER` 前须用 `--keep-state` 保留缓存，
+  并以按新配置生成的 `--buildkitd-config` 重建 builder。BuildKit 首先尝试对应的 Harbor
+  镜像，再按余下的镜像顺序尝试，最后回退到上游；`cluster build` 会核对启用的 Harbor
+  镜像排在首位。停用时也须移除旧的 Harbor 镜像条目。
+  为 `docker.io` 启用 `harborProxyCache` 后，BuildKit 拉取 `docker.io/...` 时先经 Harbor，
+  因此每台执行这类拉取的节点都必须能访问 Harbor。节点 CRI 的拉取仍由 `registryMirrors`
+  独立控制；直接拉取 Harbor 路径的节点同样必须能访问 Harbor。
+
+在任一 stage 启用 Harbor 缓存前，先在获准的维护窗口验证：
+
+1. 创建各启用的 endpoint 时，确认 Harbor Core 可访问对应上游（包括所需的认证及 CDN 服务）。
+2. 用配置好的 BuildKit 构建含 `FROM <upstream>/<image>@sha256:<digest>` 的镜像，确认
+   每个启用的上游都实际通过对应的 `harbor-proxy-<upstream>` 项目拉取，而非回退到上游。
+
+在 dev 还应核对 stage-only 文件摘要、两种 CRI 的 digest 拉取、业务镜像推送、rollout
+和 contracts suite。
 
 服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
