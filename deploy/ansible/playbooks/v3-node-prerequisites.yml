@@ -45,7 +45,7 @@
       ansible.builtin.assert:
         that: ["v3_lock.gvisor.version | regex_replace('^release-', '') in v3_runsc.stdout"]
 
-- name: Install Harbor trust and credentials for each existing CRI
+- name: Configure Harbor trust and optional public mirrors for each existing CRI
   hosts: k8s_cluster
   gather_facts: false
   become: true
@@ -80,7 +80,12 @@
         mode: '0600'
     - name: Install per-registry trust without changing CRI
       ansible.builtin.command:
-        argv: [python3, /var/tmp/lw-v3-node-config.py, "{{ 'crio-registry' if v3_site_node.criEndpoint is search('/crio\\.sock$') else 'containerd-registry' }}", "{{ site.registry }}"]
+        argv:
+          - python3
+          - /var/tmp/lw-v3-node-config.py
+          - "{{ 'crio-registry' if v3_site_node.criEndpoint is search('/crio\\.sock$') else 'containerd-registry' }}"
+          - "{{ site.registry }}"
+          - "{{ site.registryMirrors | default({}) | to_json }}"
       no_log: true
       register: v3_registry_config
       changed_when: "v3_registry_config.stdout | trim == 'changed'"

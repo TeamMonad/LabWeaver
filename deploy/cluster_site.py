@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -28,6 +29,15 @@ HOSTNAME = re.compile(r'^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0
 NODE_NAME = re.compile(r'^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$')
 PCI_ADDRESS = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$')
 UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+# Harbor adapters for anonymous public upstreams. The generic Docker Registry
+# adapter uses the OCI endpoint directly (no Google service-account credentials).
+HARBOR_PROXY_UPSTREAMS = {
+    'docker.io': ('docker-hub', 'https://hub.docker.com'),
+    'gcr.io': ('docker-registry', 'https://gcr.io'),
+    'ghcr.io': ('github-ghcr', 'https://ghcr.io'),
+    'mcr.microsoft.com': ('docker-registry', 'https://mcr.microsoft.com'),
+}
 
 
 class SiteError(ValueError):
@@ -46,6 +56,16 @@ def _ip(value):
     try:
         ipaddress.ip_address(str(value))
         return True
+    except ValueError:
+        return False
+
+
+def _mirror_origin(value):
+    if not isinstance(value, str) or not re.fullmatch(r'https://[a-z0-9.-]+(?::[0-9]+)?', value):
+        return False
+    try:
+        url = urlsplit(value)
+        return bool(HOSTNAME.fullmatch(url.hostname)) and (url.port is None or url.port > 0)
     except ValueError:
         return False
 
@@ -85,6 +105,25 @@ def validate(config):
     upstream = _value(config, 'site.dockerUpstream')
     if upstream is not None and not str(upstream).startswith('https://'):
         invalid.append('site.dockerUpstream (https URL)')
+    site = _value(config, 'site')
+    if isinstance(site, dict):
+        mirrors = site.get('registryMirrors', {})
+        if not isinstance(mirrors, dict):
+            invalid.append('site.registryMirrors (map of registry DNS hosts to ordered HTTPS origins)')
+        else:
+            for host, endpoints in mirrors.items():
+                if not isinstance(host, str) or not HOSTNAME.fullmatch(host) or host == site.get('registry'):
+                    invalid.append('site.registryMirrors (upstream DNS host must not be Harbor)')
+                elif (not isinstance(endpoints, list) or not endpoints
+                      or not all(_mirror_origin(url) and urlsplit(url).hostname not in (host, site.get('registry'))
+                                 for url in endpoints) or len(set(endpoints)) != len(endpoints)):
+                    invalid.append('site.registryMirrors.' + host + ' (ordered nonempty list of distinct HTTPS origins, not upstream or Harbor)')
+        caches = site.get('harborProxyCache', {})
+        if not isinstance(caches, dict) or any(host not in HARBOR_PROXY_UPSTREAMS or not isinstance(enabled, bool)
+                                               for host, enabled in caches.items()):
+            invalid.append('site.harborProxyCache (map of supported upstreams to booleans: ' + ', '.join(HARBOR_PROXY_UPSTREAMS) + ')')
+        elif any(enabled and host == site.get('registry') for host, enabled in caches.items()):
+            invalid.append('site.harborProxyCache (upstream must not be Harbor)')
     nodes = config.get('nodes') if isinstance(config, dict) else None
     if isinstance(nodes, list):
         for index, node in enumerate(nodes):
@@ -146,6 +185,9 @@ class Site:
         self.egress_proxy = (proxy['host'], proxy['port']) if proxy else None
         # Pull-through upstream of the Docker Hub mirror (Docker Hub itself when unset).
         self.docker_upstream = site.get('dockerUpstream', 'https://registry-1.docker.io')
+        self.registry_mirrors = copy.deepcopy(site.get('registryMirrors', {}))
+        self.harbor_proxy_projects = {host: 'harbor-proxy-' + host
+                                      for host, enabled in site.get('harborProxyCache', {}).items() if enabled}
         self.gateway_vip = config['gatewayVip']
         self.nodes = config['nodes']
 
@@ -240,7 +282,8 @@ class Site:
         return hosts
 
     def export(self, stage):
-        return {'registry': self.registry, 'portalUrl': self.portal_url(stage), 'issuer': self.issuer(stage), 'chartValues': self.chart_values(stage)}
+        return {'registry': self.registry, 'portalUrl': self.portal_url(stage), 'issuer': self.issuer(stage),
+                'chartValues': self.chart_values(stage), 'harborProxyProjects': self.harbor_proxy_projects}
 
 
 def load_file(path):

@@ -46,6 +46,8 @@ from pathlib import Path
 import toml
 service = expected['service']
 host = expected['registry']
+mirrors = expected['registryMirrors']
+marker = '# Managed by LabWeaver v3 registry mirrors\n'
 pid = subprocess.check_output(['systemctl','show',service,'--property=MainPID','--value'], text=True).strip()
 env = dict(row.split('=', 1) for row in Path('/proc/'+pid+'/environ').read_text().split('\0') if '=' in row)
 if not all(host in env.get(key, '').split(',') for key in ('NO_PROXY','no_proxy')):
@@ -64,6 +66,21 @@ if service == 'containerd':
         raise SystemExit('STOP: containerd registry credentials differ')
     files = ['/etc/containerd/config.toml','/etc/containerd/labweaver-v3.toml', str(directory/'hosts.toml'), str(directory/'ca.crt')]
     ca = directory/'ca.crt'
+    for upstream, urls in mirrors.items():
+        path = Path('/etc/containerd/certs.d') / upstream / 'hosts.toml'
+        server = 'registry-1.docker.io' if upstream == 'docker.io' else upstream
+        if not path.is_file():
+            raise SystemExit('STOP: containerd public mirror config missing for ' + upstream)
+        text = path.read_text()
+        parsed = toml.loads(text)
+        if (not text.startswith(marker) or parsed.get('server') != 'https://' + server
+                or list(parsed.get('host', {})) != urls
+                or any(parsed['host'][url] != {'capabilities': ['pull', 'resolve']} for url in urls)):
+            raise SystemExit('STOP: containerd public mirror config differs for ' + upstream)
+        files.append(str(path))
+    if any(path.parent.name not in mirrors and path.read_text().startswith(marker)
+           for path in Path('/etc/containerd/certs.d').glob('*/hosts.toml')):
+        raise SystemExit('STOP: stale managed containerd public mirror config')
 else:
     cfg = toml.loads(subprocess.check_output(['crio','config'], text=True))
     authfile = cfg['crio']['image']['global_auth_file']
@@ -71,6 +88,18 @@ else:
         raise SystemExit('STOP: CRI-O registry credentials differ')
     ca = Path('/etc/containers/certs.d') / host / 'ca.crt'
     files = [authfile, str(ca), '/etc/containers/registries.conf.d/99-labweaver-v3.conf','/etc/crio/crio.conf.d/99-labweaver-v3-registry.conf']
+    path = Path('/etc/containers/registries.conf.d/99-labweaver-v3-mirrors.conf')
+    if mirrors:
+        desired = [{'location': upstream, 'mirror': [{'location': url.removeprefix('https://')} for url in urls]}
+                   for upstream, urls in sorted(mirrors.items())]
+        if not path.is_file():
+            raise SystemExit('STOP: CRI-O public mirror config missing')
+        text = path.read_text()
+        if not text.startswith(marker) or toml.loads(text) != {'registry': desired}:
+            raise SystemExit('STOP: CRI-O public mirror config differs')
+        files.append(str(path))
+    elif path.is_file() and path.read_text().startswith(marker):
+        raise SystemExit('STOP: stale managed CRI-O public mirror config')
 if hashlib.sha256(ca.read_bytes()).hexdigest() != expected['caSha256']:
     raise SystemExit('STOP: registry CA distribution would change')
 files += ['/etc/systemd/system/'+service+'.service.d/zz-labweaver-v3-registry-proxy.conf', '/etc/labweaver/'+service+'-registry-proxy.env']
@@ -80,6 +109,7 @@ print(json.dumps({'service':service,'pid':pid,'harborBypassEffective':True,'file
     for node in config['nodes']:
         service = Site.cri_service(node)
         expected = {'service': service, 'registry': site.registry, 'auth': auth, 'caSha256': ca_sha, 'runscVersion': lock['gvisor']['version'].removeprefix('release-')}
+        expected['registryMirrors'] = site.registry_mirrors
         source = ('expected = ' + repr(expected) + '\n' + program).encode()
         argv = ['sudo', '-n', 'python3', '-I', '-']
         if not Site.is_local(node):

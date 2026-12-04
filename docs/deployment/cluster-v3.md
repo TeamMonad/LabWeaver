@@ -58,6 +58,47 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
   服务的 Rust 启动契约，不由 xtask 猜测或生成另一份业务配置模型。文件写入服务专属
   Secret 并挂载为 `/etc/labweaver/config.yaml`。缺任何必需文件时 apply 拒绝部署。
 
+### 公共镜像拉取与构建缓存（可选）
+
+在受保护 `v3-bootstrap.yaml` 的现有 `site:` 下追加所需项；两项独立，缺省均不启用：
+
+```yaml
+site:
+  registryMirrors:
+    docker.io: [https://docker.1ms.run]
+    ghcr.io: [https://ghcr.1ms.run]
+  harborProxyCache:
+    docker.io: true
+    gcr.io: true
+    mcr.microsoft.com: true
+    ghcr.io: false
+```
+
+- `registryMirrors`：按上游 DNS 名指定有序的 HTTPS origin 列表（可指定端口，不含路径、
+  凭据或查询参数）。只使用信任的镜像站；具备 `resolve` 能力的镜像可解析 tag，业务镜像
+  仍应按 digest 引用。完整 bootstrap 写 containerd 的
+  `/etc/containerd/certs.d/<host>/hosts.toml`（`docker.io` 的直连回退为
+  `https://registry-1.docker.io`），以及 CRI-O 的
+  `/etc/containers/registries.conf.d/99-labweaver-v3-mirrors.conf`（`location` 不带 scheme）。
+  已声明的上游配置由 bootstrap 接管；移除条目仅清理 LabWeaver 写入的镜像设置。
+  Harbor 自有条目不改动，变更沿用现有 CRI 串行激活门。stage-only 只核对并记录镜像文件摘要，
+  不写入节点配置。
+- `harborProxyCache`：Harbor 2.15.1 的 chart 1.19.1 不提供创建缓存项目的 values。
+  完整 bootstrap 使用现有管理员凭据，通过 Harbor API 创建匿名上游 endpoint 及其私有
+  缓存项目；每个 upstream 一个 Harbor 项目（`harbor-proxy-<upstream>`，Harbor 项目名不能含 `/`）。
+  现有 bootstrap robot 的用户名和密码不变，只增加所启用缓存项目的 pull 权限。
+  停用全部缓存时将该项设为 `{}`，再执行完整 bootstrap 撤销缓存权限；不删除已有缓存数据。
+  首次创建 endpoint 和冷缓存拉取要求 Harbor Core 能访问上游及其认证/CDN 服务；
+  此设置不会把 CRI 镜像站用于 Harbor 上游，也不替代工作负载用的 `docker-mirror`。
+- `cluster build` 为新 builder 生成 BuildKit 配置，镜像路径为
+  `<site.registry>/harbor-proxy-<upstream>`，构建输出仍推往 `<site.registry>/labweaver`。
+  复用 `LABWEAVER_BUILDX_BUILDER` 时，先用 `--keep-state` 和带上述映射的
+  `--buildkitd-config` 重建 builder；命令会核对启用的 Harbor 镜像排在对应列表首位。
+  停用缓存时也须从复用 builder 的配置移除相关镜像条目。
+- 启用后的集群验证：经过批准的完整 bootstrap 维护窗口后，在 dev 核对 stage-only 文件摘要，
+  从两种 CRI 拉取锁定的公共镜像及 Harbor 业务镜像，并检查 BuildKit 经各启用项目请求上游
+  及能推送业务镜像（冷缓存一次、命中一次）。最后检查 dev rollout 和 contracts suite。
+
 服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add one runtime handler or one Harbor host, preserving unrelated node configuration."""
+"""Reconcile LabWeaver runtime and registry settings without replacing the CRI."""
 import base64
 import json
 import os
@@ -15,7 +15,7 @@ except ModuleNotFoundError:  # Ubuntu 22.04 retains Python 3.10.
 
 action = sys.argv[1]
 # Registry actions name the deployment-site Harbor host explicitly:
-#   crio-registry|containerd-registry <registry>; verify-registry-proxy <service> <registry>
+#   crio-registry|containerd-registry <registry> <mirrors-json>; verify-registry-proxy <service> <registry>
 HOST = sys.argv[3] if action == 'verify-registry-proxy' else sys.argv[2] if action in ('crio-registry', 'containerd-registry') else None
 if HOST is not None and not re.fullmatch(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+', HOST):
     raise SystemExit('registry must be a lowercase DNS hostname')
@@ -32,6 +32,41 @@ def write(path, content, mode=0o600):
     os.chmod(temporary, mode)
     temporary.replace(path)
     return True
+
+
+MIRROR_MARKER = '# Managed by LabWeaver v3 registry mirrors\n'
+
+
+def public_registry_mirrors(service, mirrors, etc=Path('/etc')):
+    if service == 'containerd':
+        root = etc / 'containerd/certs.d'
+        changed = False
+        for host, urls in sorted(mirrors.items()):
+            # An explicit server must use the real Docker Hub v2 endpoint;
+            # containerd only normalizes docker.io when server is omitted.
+            upstream = 'registry-1.docker.io' if host == 'docker.io' else host
+            text = MIRROR_MARKER + f'server = "https://{upstream}"\n'
+            for url in urls:
+                text += f'\n[host.{json.dumps(url)}]\ncapabilities = ["pull", "resolve"]\n'
+            changed |= write(root / host / 'hosts.toml', text, 0o644)
+        for path in root.glob('*/hosts.toml'):
+            if path.parent.name not in mirrors and path.read_text().startswith(MIRROR_MARKER):
+                path.unlink()
+                changed = True
+        return changed
+    path = etc / 'containers/registries.conf.d/99-labweaver-v3-mirrors.conf'
+    if mirrors:
+        text = MIRROR_MARKER
+        for host, urls in sorted(mirrors.items()):
+            text += f'\n[[registry]]\nlocation = {json.dumps(host)}\n'
+            for url in urls:
+                text += f'\n[[registry.mirror]]\nlocation = {json.dumps(url.removeprefix("https://"))}\n'
+        return write(path, text, 0o644)
+    if path.exists() and path.read_text().startswith(MIRROR_MARKER):
+        path.unlink()
+        return True
+    return False
+
 
 def registry_proxy(service):
     configured = dict(item.split('=', 1) for item in shlex.split(subprocess.check_output(['systemctl', 'show', service, '--property=Environment', '--value'], text=True)) if '=' in item)
@@ -146,4 +181,5 @@ else:
         changed |= write('/etc/crio/crio.conf.d/99-labweaver-v3-registry.conf', '[crio.image]\nglobal_auth_file = "/etc/crio/labweaver-auth.json"\n', 0o644)
     else:
         raise SystemExit('unsupported node configuration action')
+    changed |= public_registry_mirrors('containerd' if action == 'containerd-registry' else 'crio', json.loads(sys.argv[3]))
     print('changed' if changed else 'unchanged')
