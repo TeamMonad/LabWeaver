@@ -62,6 +62,7 @@ config = yaml.safe_load(private_file(args.config).read_text())
 from cluster_site import ARTIFACT_STORE, Site
 import cluster_identity
 from cluster_identity import bind_default_scopes
+from cluster_bootstrap_checks import wait_forwarded_port
 
 # Every hostname, address and node role below comes from the deployment-site file.
 SITE = Site(config)
@@ -753,6 +754,7 @@ elif args.action == 'stage':
     forward_port = {'dev': 19000, 'test': 19001, 'prod': 19002}[STAGE]
     forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', NS, 'port-forward', '--address=127.0.0.1', 'service/minio', str(forward_port) + ':9000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        wait_forwarded_port(forward, forward_port)
         mc_dir = private / ('mc-' + STAGE)
         mc_dir.mkdir(mode=0o700, exist_ok=True)
         ca_dir = mc_dir / 'certs/CAs'
