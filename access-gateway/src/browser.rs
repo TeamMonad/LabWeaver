@@ -2,6 +2,7 @@
 use crate::{
     Checked, Error, State as App,
     store::{self, Session},
+    supervisor,
 };
 use auth::{
     CsrfToken, OidcProviderError, OidcTransaction, ServiceAuthError, caller::VerifiedCaller,
@@ -118,13 +119,22 @@ pub async fn authenticate(
     }
     let secret = cookie_value(headers, SESSION_COOKIE)?;
     for _ in 0..200 {
-        let mut session = store::load_session(
+        let mut session = match store::load_session(
             &app.pool,
             &app.keys,
             secret,
             app.config.session_idle_seconds,
         )
-        .await?;
+        .await
+        {
+            Ok(session) => session,
+            // The row exists but is no longer live (a concurrent request already revoked
+            // it): the account behind it decides the answer, not the missing credential.
+            Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+                return Err(ended_session(app, secret).await?);
+            }
+            Err(error) => return Err(error),
+        };
         if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             require_csrf(app, headers, &session)?;
         }
@@ -169,13 +179,37 @@ pub async fn authenticate(
                     store::release_refresh(&app.pool, session_id).await?;
                     Err(crate::unavailable())
                 } else {
+                    // A definitive refusal is about the provider credential; the account
+                    // behind the session still decides which 401 the browser is told.
                     store::revoke(&app.pool, session_id).await?;
-                    Err(Error::unauthenticated())
+                    Err(ended_session(app, secret).await?)
                 }
             }
         };
     }
     Err(crate::unavailable())
+}
+
+/// The answer for a browser session that is no longer live: the credential stays dead
+/// (`unauthenticated`), except that an account still listed as disabled keeps
+/// `account_disabled`, which is the fact the browser needs for as long as the disable
+/// lasts. Once the account is active again the ended session is only `unauthenticated`.
+async fn ended_session(app: &App, secret: &str) -> Result<Error, Error> {
+    let Some((issuer, subject, client)) = store::ended_session(&app.pool, secret).await? else {
+        return Ok(Error::unauthenticated());
+    };
+    if !app.config.interactive(&client)
+        || !store::account_disabled(&app.pool, &issuer, &subject).await?
+    {
+        return Ok(Error::unauthenticated());
+    }
+    app.pat.forget_subject(&issuer, &subject);
+    tracing::warn!(
+        event = "gateway.account_disabled",
+        actor_id = %store::actor_id(&issuer, &subject),
+        session = "ended"
+    );
+    Ok(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"))
 }
 
 /// Why a browser session could not be refreshed. Only a definitive provider verdict
@@ -395,6 +429,9 @@ pub async fn session(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Error> {
     let identity = authenticate(&app, &headers, &Method::GET).await?;
+    // The gateway's own auth routes never reach the consent gate, but a disabled
+    // account is refused here too: every `/api/v1/*` answer names the disable.
+    supervisor::refuse_disabled(&app, &identity).await?;
     let expires = identity.session.as_ref().map_or_else(
         || {
             time::OffsetDateTime::from_unix_timestamp(identity.caller.claims.exp)
@@ -417,6 +454,7 @@ pub async fn csrf(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Error> {
     let identity = authenticate(&app, &headers, &Method::GET).await?;
+    supervisor::refuse_disabled(&app, &identity).await?;
     let session = identity.session.ok_or_else(Error::unauthenticated)?;
     Ok(Json(
         json!({"actorId":session.actor_id,"csrfToken":session.secrets.csrf,"expiresAt":timestamp(session.expires_at)?}),

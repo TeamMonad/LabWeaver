@@ -177,6 +177,29 @@ pub async fn load_session(
         ciphertext: row.get("encrypted_tokens"),
     })
 }
+/// Issuer, subject and client of a browser session row that is no longer live, looked up
+/// by the presented secret. Revoking a session ends its credentials but keeps this
+/// association, so the gateway can still name the account behind an ended session and
+/// keep answering `account_disabled` while that account stays disabled. A secret that
+/// never had a row answers `None`.
+pub async fn ended_session(
+    pool: &PgPool,
+    secret: &str,
+) -> Result<Option<(String, String, String)>, Error> {
+    Ok(sqlx::query(
+        "SELECT issuer,subject_id,client_id FROM access.browser_sessions WHERE session_sha256=$1",
+    )
+    .bind(digest(secret))
+    .fetch_optional(pool)
+    .await?
+    .map(|row| {
+        (
+            row.get("issuer"),
+            row.get("subject_id"),
+            row.get("client_id"),
+        )
+    }))
+}
 pub async fn revoke(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE access.browser_sessions SET revoked_at=now() WHERE id=$1")
         .bind(id)

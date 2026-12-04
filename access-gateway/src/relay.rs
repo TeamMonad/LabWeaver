@@ -160,7 +160,21 @@ impl Binding {
     /// Re-presents the credential, refuses a disabled account (4401 `account_disabled`
     /// at once: definitive, no grace; a failed account read is a transient 1011) and
     /// asks Resource again.
+    ///
+    /// The account check comes first and uses this connection's own verified identity:
+    /// a concurrent request of the same browser session may already have revoked the
+    /// session (offboarding stops the resource, so several requests see the disable at
+    /// once), and a revoked credential must not turn the fact "account disabled" into
+    /// `4401 unauthenticated`.
     async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, Close> {
+        if supervisor::is_disabled(app, &self.identity)
+            .await
+            .map_err(|error| Close::from_error(&error))?
+        {
+            supervisor::refuse_disabled(app, &self.identity)
+                .await
+                .map_err(|error| Close::from_error(&error))?;
+        }
         match browser::authenticate(app, &self.reauthenticate, &Method::GET).await {
             Ok(current)
                 if same_caller(&current, &self.identity)
@@ -175,9 +189,6 @@ impl Binding {
             Ok(_) => return Err(Close::of(CLOSE_UNAUTHENTICATED)),
             Err(error) => return Err(Close::from_error(&error)),
         }
-        supervisor::refuse_disabled(app, &self.identity)
-            .await
-            .map_err(|error| Close::from_error(&error))?;
         authorize(app, kind, id, &self.identity.caller, &self.context)
             .await
             .map_err(|error| Close::from_error(&error))
@@ -386,7 +397,27 @@ pub async fn connect_browser(
     )
     .await?;
     let (identity, reauthenticate) = if let Some(session_id) = ticket.session_id {
-        let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
+        let identity = match browser::authenticate(&app, &headers, &Method::GET).await {
+            Ok(identity) => identity,
+            // The session behind this handoff may already be revoked by a concurrent
+            // request of the same browser; the ticket's own verified subject still
+            // answers `account_disabled` for an account that is disabled.
+            Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+                if supervisor::disabled_subject(
+                    &app,
+                    &ticket.issuer,
+                    &ticket.subject,
+                    &ticket.client,
+                )
+                .await?
+                {
+                    app.pat.forget_subject(&ticket.issuer, &ticket.subject);
+                    return Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if identity.session.as_ref().is_none_or(|s| s.id != session_id) {
             return Err(Error::unauthenticated());
         }
@@ -519,6 +550,40 @@ fn upstream_close(kind: Kind, code: Option<u16>) -> u16 {
     }
 }
 
+/// Resource ending the stream is not a statement about the account. When the account is
+/// disabled, offboarding is stopping the resource underneath this connection (1011 /
+/// 4404 / 4401 `unauthenticated`), and the browser must be told the fact that holds:
+/// 4401 `account_disabled`. A normal end (1000) and an unreadable account stay as they are.
+async fn account_close(
+    app: &App,
+    kind: Kind,
+    id: Uuid,
+    binding: &Binding,
+    close: Option<Close>,
+) -> Option<Close> {
+    let close = close?;
+    if close == Close::of(CLOSE_NORMAL)
+        || !matches!(
+            supervisor::is_disabled(app, &binding.identity).await,
+            Ok(true)
+        )
+    {
+        return Some(close);
+    }
+    let _ = supervisor::refuse_disabled(app, &binding.identity).await;
+    tracing::warn!(
+        event = "gateway.relay.closed_disabled",
+        kind = kind.name(),
+        endpoint_id = %id,
+        upstream_close_code = close.code,
+        upstream_close_reason = close.reason,
+    );
+    Some(Close {
+        code: CLOSE_UNAUTHENTICATED,
+        reason: "account_disabled",
+    })
+}
+
 async fn bridge(
     app: Arc<App>,
     kind: Kind,
@@ -605,6 +670,7 @@ async fn bridge(
             }
         }
     }
+    let close = account_close(&app, kind, id, &binding, close).await;
     if let Some(Close { code, reason }) = close {
         send(
             &mut client_sink,
