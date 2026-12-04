@@ -195,12 +195,10 @@ pub async fn authenticate(
 /// `account_disabled`, which is the fact the browser needs for as long as the disable
 /// lasts. Once the account is active again the ended session is only `unauthenticated`.
 async fn ended_session(app: &App, secret: &str) -> Result<Error, Error> {
-    let Some((issuer, subject, client)) = store::ended_session(&app.pool, secret).await? else {
+    let Some((issuer, subject)) = store::ended_session(&app.pool, secret).await? else {
         return Ok(Error::unauthenticated());
     };
-    if !app.config.interactive(&client)
-        || !store::account_disabled(&app.pool, &issuer, &subject).await?
-    {
+    if !store::account_disabled(&app.pool, &issuer, &subject).await? {
         return Ok(Error::unauthenticated());
     }
     app.pat.forget_subject(&issuer, &subject);

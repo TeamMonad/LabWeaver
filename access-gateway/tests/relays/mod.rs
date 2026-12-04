@@ -58,6 +58,19 @@ struct Call {
     ticket: Option<String>,
     at: i64,
 }
+/// How the stand-in Resource ends a stream after its first data frame.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum End {
+    /// Keeps echoing.
+    #[default]
+    Open,
+    /// A normal close frame (1000).
+    Normal,
+    /// An abnormal close frame (1011), as a killed runtime produces.
+    Abnormal,
+    /// The transport ends without a close frame.
+    Drop,
+}
 #[derive(Default)]
 struct Boundary {
     /// Scripted authorize statuses, consumed in order; 204 once exhausted.
@@ -67,8 +80,8 @@ struct Boundary {
     calls: Vec<Call>,
     received: Vec<Vec<u8>>,
     texts: usize,
-    /// Resource ends the stream normally after the first data frame.
-    close_after_first: bool,
+    /// Resource ends the stream after the first data frame.
+    end: End,
     /// Resource refuses the stream before upgrading with this status and problem body.
     stream_failure: Option<(u16, Value)>,
     /// Authorize answers `200 {"resourceId","projectId","role":"org_admin"}` instead of a bare 204.
@@ -153,25 +166,33 @@ async fn stream(
     if !admitted {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let close_after_first = resource.with(|b| b.close_after_first);
-    ws.on_upgrade(move |socket| echo(resource, socket, close_after_first))
+    let end = resource.with(|b| b.end);
+    ws.on_upgrade(move |socket| echo(resource, socket, end))
 }
-async fn echo(resource: Arc<Resource>, mut socket: WebSocket, close_after_first: bool) {
+async fn echo(resource: Arc<Resource>, mut socket: WebSocket, end: End) {
     while let Some(Ok(message)) = socket.recv().await {
         match message {
             Upstream::Binary(bytes) => {
                 resource.with(|b| b.received.push(bytes.to_vec()));
-                let reply = if close_after_first {
-                    Upstream::Close(Some(CloseFrame {
+                if end == End::Open {
+                    if socket.send(Upstream::Binary(bytes)).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let closing = match end {
+                    End::Normal => Upstream::Close(Some(CloseFrame {
                         code: 1000,
                         reason: "".into(),
-                    }))
-                } else {
-                    Upstream::Binary(bytes)
+                    })),
+                    End::Abnormal => Upstream::Close(Some(CloseFrame {
+                        code: 1011,
+                        reason: "runtime stopped".into(),
+                    })),
+                    _ => return,
                 };
-                if socket.send(reply).await.is_err() || close_after_first {
-                    return;
-                }
+                let _ = socket.send(closing).await;
+                return;
             }
             Upstream::Text(_) => resource.with(|b| b.texts += 1),
             Upstream::Close(_) => return,
@@ -411,6 +432,50 @@ impl Harness {
             Err(status) => Err(format!("console upgrade refused with {status}").into()),
         }
     }
+    /// A console handoff issued from a real browser session of `user`, then the browser
+    /// session ending (as the first portal request of a disabled account does).
+    async fn session_console(
+        &self,
+        id: Uuid,
+        user: &str,
+        end_session: bool,
+    ) -> TestResult<Result<Client, u16>> {
+        let (portal_session, csrf) = session(&self.app, user.to_owned()).await?;
+        let session_cookie = format!("{}={portal_session}", browser::SESSION_COOKIE);
+        let response = router(self.app.clone())
+            .oneshot(
+                request(
+                    &self.app,
+                    Method::POST,
+                    &format!("/api/v1/consoles/{id}/connect"),
+                )
+                .header(header::COOKIE, &session_cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let set = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .ok_or("handoff cookie missing")?
+            .to_str()?
+            .to_owned();
+        let handoff = set.split(';').next().ok_or("empty cookie")?.to_owned();
+        if end_session {
+            let loaded =
+                store::load_session(&self.app.pool, &self.app.keys, &portal_session, 300).await?;
+            store::revoke(&self.app.pool, loaded.id).await?;
+        }
+        self.upgrade(
+            &format!("/connect/consoles/{id}"),
+            &[
+                ("cookie", format!("{handoff}; {session_cookie}")),
+                ("origin", self.origin()),
+            ],
+        )
+        .await
+    }
     /// Sends one data frame and requires Resource and the client to see identical bytes.
     async fn round_trip(&self, socket: &mut Client, bytes: &[u8]) -> TestResult {
         socket.send(Frame::Binary(bytes.to_vec().into())).await?;
@@ -509,7 +574,7 @@ async fn console_reauthorization_denial_closes_4403_and_upstream_end_stays_4404(
         h.resource.with(|b| b.authorize.extend([204, 204, 403]));
         let mut denied = h.console(Uuid::now_v7(), &user).await?;
         assert_eq!(closed(&mut denied).await?, 4403);
-        h.resource.with(|b| b.close_after_first = true);
+        h.resource.with(|b| b.end = End::Normal);
         let mut ended = h.console(Uuid::now_v7(), &user).await?;
         ended.send(Frame::Binary(vec![1, 2, 3].into())).await?;
         assert_eq!(closed(&mut ended).await?, 4404);
@@ -707,7 +772,7 @@ async fn tunnel_upstream_normal_close_is_passed_through_as_1000() -> TestResult 
     postgres::run(|pool| async move {
         let h = harness(pool).await?;
         let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
-        h.resource.with(|b| b.close_after_first = true);
+        h.resource.with(|b| b.end = End::Normal);
         let mut socket = h.tunnel(Uuid::now_v7(), &user).await?;
         socket
             .send(Frame::Binary(b"exit\n".to_vec().into()))
@@ -869,8 +934,11 @@ async fn terminal_open_posts_one_connection_audit_event() -> TestResult {
 }
 
 /// Disabling an account closes its open terminal at the next reauthorization (every
-/// 3 s) with 4401, without the transient-failure grace, and a new tunnel of the same
-/// account is refused 401 before upgrading.
+/// 3 s) with 4401 `account_disabled`, without the transient-failure grace, and a new
+/// tunnel of the same account is refused 401 before upgrading. The browser session is
+/// revoked first (as a concurrent portal request of the same session would), so the
+/// recheck no longer has a credential: the disable, not the missing session, is the
+/// reason the stream closes.
 #[tokio::test]
 async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
     postgres::run(|pool| async move {
@@ -895,6 +963,15 @@ async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
 
         super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
         let disabled_at = std::time::Instant::now();
+        // Every browser session of this subject ends at once, as the first portal
+        // request of this account does.
+        sqlx::query(
+            "UPDATE access.browser_sessions SET revoked_at=now() WHERE issuer=$1 AND subject_id=$2",
+        )
+        .bind(&caller.issuer)
+        .bind(&caller.claims.sub)
+        .execute(&h.app.pool)
+        .await?;
         assert_eq!(
             closed_with_reason(&mut socket).await?,
             (4401, "account_disabled".to_owned())
@@ -914,6 +991,116 @@ async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
             )
             .await?;
         assert_eq!(refused.err(), Some(401));
+        Ok(())
+    })
+    .await
+}
+
+/// A handoff whose browser session already ended still names the account: 401
+/// `account_disabled` while the account is disabled, plain 401 once it is active again.
+#[tokio::test]
+async fn handoff_of_an_ended_session_answers_account_disabled_only_while_disabled() -> TestResult {
+    postgres::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = mint_user_a(&h.app).await?;
+        let caller = h.app.callers.authenticate(&browser::bearer(&user)?).await?;
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        // An active account whose session ended is only unauthenticated.
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
+            .await?;
+        assert_eq!(
+            h.session_console(Uuid::now_v7(), &user, true).await?.err(),
+            Some(401)
+        );
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        let refused = h.session_console(Uuid::now_v7(), &user, true).await?;
+        assert_eq!(refused.err(), Some(401));
+        // The ticket's own verified subject answered; Resource never opened a stream for
+        // the refused handoffs.
+        h.resource
+            .with(|b| assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 1));
+        // A live session of the same disabled account connects and is closed by the
+        // disabled check at the next reauthorization.
+        let mut socket = h
+            .session_console(Uuid::now_v7(), &user, false)
+            .await?
+            .map_err(|status| format!("console upgrade refused with {status}"))?;
+        h.round_trip(&mut socket, b"before\n").await?;
+        assert_eq!(
+            closed_with_reason(&mut socket).await?,
+            (4401, "account_disabled".to_owned())
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Offboarding stops the resource under an open console, so Resource ends the stream
+/// (here a protocol failure and a normal close frame) before the next 60 s recheck. A
+/// disabled account is still told 4401 `account_disabled`, never 1011 or 4404; a
+/// tunnel's normal end stays 1000, and a healthy account keeps the upstream reason.
+#[tokio::test]
+#[allow(
+    clippy::large_futures,
+    reason = "four streams and two account states in one real relay case"
+)]
+async fn upstream_teardown_under_a_disabled_account_closes_4401_account_disabled() -> TestResult {
+    postgres::run(|pool| async move {
+        let h = harness(pool).await?;
+        let user = mint_user_a(&h.app).await?;
+        let caller = h.app.callers.authenticate(&browser::bearer(&user)?).await?;
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
+            .await?;
+        let open = async |h: &Harness, id: Uuid| -> TestResult<Client> {
+            let headers = [
+                (
+                    "cookie",
+                    h.handoff_cookie("consoles", "console", id, &user).await?,
+                ),
+                ("origin", h.origin()),
+            ];
+            Ok(h.upgrade(&format!("/connect/consoles/{id}"), &headers)
+                .await?
+                .map_err(|status| format!("console upgrade refused with {status}"))?)
+        };
+        // Resource closes the console with a normal frame while the account is disabled.
+        h.resource.with(|b| b.end = End::Normal);
+        let mut ended = open(&h, Uuid::now_v7()).await?;
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        ended.send(Frame::Binary(vec![1, 2, 3].into())).await?;
+        assert_eq!(
+            closed_with_reason(&mut ended).await?,
+            (4401, "account_disabled".to_owned())
+        );
+        // Resource kills the runtime: an abnormal close frame and a dropped transport,
+        // the two upstream failures seen on dev.
+        h.resource.with(|b| b.end = End::Abnormal);
+        let mut killed = open(&h, Uuid::now_v7()).await?;
+        killed.send(Frame::Binary(vec![10, 11, 12].into())).await?;
+        assert_eq!(
+            closed_with_reason(&mut killed).await?,
+            (4401, "account_disabled".to_owned())
+        );
+        h.resource.with(|b| b.end = End::Drop);
+        let mut dropped = open(&h, Uuid::now_v7()).await?;
+        dropped.send(Frame::Binary(vec![4, 5, 6].into())).await?;
+        assert_eq!(
+            closed_with_reason(&mut dropped).await?,
+            (4401, "account_disabled".to_owned())
+        );
+        // An enabled account keeps the upstream reason: 4404 for a ended console.
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
+            .await?;
+        let mut healthy = open(&h, Uuid::now_v7()).await?;
+        healthy.send(Frame::Binary(vec![7, 8, 9].into())).await?;
+        assert_eq!(closed(&mut healthy).await?, 4404);
+        // A tunnel's normal end is a finished SSH stream, never a disable.
+        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        let mut tunnel = h.tunnel(Uuid::now_v7(), &user).await?;
+        tunnel
+            .send(Frame::Binary(b"exit\n".to_vec().into()))
+            .await?;
+        assert_eq!(closed(&mut tunnel).await?, 1000);
         Ok(())
     })
     .await

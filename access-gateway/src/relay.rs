@@ -743,6 +743,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn account_close_names_the_disable_only_while_the_account_is_disabled() {
+        // A resource ending the stream is never itself a statement about the account:
+        // only an account still listed as disabled replaces the upstream reason.
+        for upstream in [CLOSE_UPSTREAM, CLOSE_GONE, CLOSE_UNAUTHENTICATED] {
+            assert_ne!(
+                Close::of(upstream),
+                Close {
+                    code: CLOSE_UNAUTHENTICATED,
+                    reason: "account_disabled"
+                },
+                "{upstream} must keep its own reason unless the account is disabled"
+            );
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Logs {
