@@ -9,7 +9,7 @@
  * the public interface when the upstream proxy is unavailable.
  */
 
-import { reportAccountDisabled } from '@/api/accountDisabled'
+import { accountDisabled, reportAccountDisabled } from '@/api/accountDisabled'
 
 export type ConsoleSocketState =
   | 'connecting'
@@ -52,10 +52,18 @@ const CLOSE_CODES: Record<number, string> = {
 /**
  * The diagnostic code of a Gateway close of a terminal, serial or VNC stream.
  * A disabled account is reported like its REST refusal, so the shell shows it.
+ *
+ * The Gateway can close a stream with the plain `unauthenticated` reason while
+ * the account is disabled: it may have revoked this browser session with its
+ * first `account_disabled` answer before the stream's own recheck learned the
+ * reason. Signing in again cannot help in that state, so a 4401 on a tab that
+ * already holds the refusal is reported as that refusal instead of an expired
+ * login.
  */
 export function gatewayCloseCode(close: { code: number; reason: string }): string | undefined {
-  if (close.code === 4401 && close.reason === 'account_disabled') {
-    reportAccountDisabled()
+  if (close.code === 4401 && (close.reason === 'account_disabled' || accountDisabled.value)) {
+    // The first refusal keeps its request id; a later close does not overwrite it.
+    if (!accountDisabled.value) reportAccountDisabled()
     return 'account_disabled'
   }
   return CLOSE_CODES[close.code]
