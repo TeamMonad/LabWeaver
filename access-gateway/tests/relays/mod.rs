@@ -27,12 +27,16 @@ use rustls::{ServerConfig, pki_types::PrivateKeyDer};
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
+    fmt::Write as _,
     io::Cursor,
     net::SocketAddr,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
 
@@ -370,6 +374,55 @@ impl Harness {
         self.resource.with(|b| b.tickets.insert(ticket.clone()));
         Ok(ticket)
     }
+    /// A refused `/connect/*` upgrade as the browser sees it: the status and the whole
+    /// problem body, read over one raw HTTP exchange. The WebSocket client is not usable
+    /// here: it returns as soon as the response headers parse, so the problem JSON that
+    /// names the reason (`account_disabled` vs `unauthenticated`) is left unread.
+    async fn refusal(
+        &self,
+        path: &str,
+        headers: &[(&'static str, String)],
+    ) -> TestResult<(u16, Value)> {
+        let host = self.app.config.portal_origin.authority();
+        // `Upgrade` is what the extractor requires; `close` makes the peer end the
+        // exchange, so a response without a length is still complete when it stops.
+        let mut request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade, close\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        for (name, value) in headers {
+            write!(request, "{name}: {value}\r\n")?;
+        }
+        request.push_str("\r\n");
+        let mut stream = TcpStream::connect(self.gateway).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let received = tokio::time::timeout(Duration::from_secs(15), async {
+            let mut received = Vec::new();
+            loop {
+                let mut chunk = [0u8; 4096];
+                let read = stream.read(&mut chunk).await?;
+                if read == 0 {
+                    return Ok::<_, std::io::Error>(received);
+                }
+                received.extend_from_slice(&chunk[..read]);
+            }
+        })
+        .await
+        .map_err(|_| "refused upgrade did not end")??;
+        let at = received
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .ok_or("refusal has no headers")?;
+        let (head, body) = received.split_at(at + 4);
+        let head = String::from_utf8_lossy(head).into_owned();
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .ok_or("refusal has no status")?
+            .parse::<u16>()?;
+        Ok((status, serde_json::from_slice(body)?))
+    }
     async fn tunnel(&self, id: Uuid, user: &str) -> TestResult<Client> {
         let headers = [
             ("authorization", format!("Bearer {user}")),
@@ -432,29 +485,39 @@ impl Harness {
             Err(status) => Err(format!("console upgrade refused with {status}").into()),
         }
     }
-    /// A console handoff issued from a real browser session of `user`, then the browser
-    /// session ending (as the first portal request of a disabled account does).
-    async fn session_console(
+    /// A handoff issued from a real browser session of `user` for `segment`
+    /// (`consoles`/`terminals`): the one-use handoff cookie and the session secret behind
+    /// it, so a case can end that session after the handoff exists (the first portal
+    /// request of a disabled account revokes it). The handoff request itself needs a live
+    /// account, so callers issue it before the disable.
+    async fn session_handoff(
         &self,
+        segment: &str,
+        name: &str,
         id: Uuid,
         user: &str,
-        end_session: bool,
-    ) -> TestResult<Result<Client, u16>> {
+    ) -> TestResult<(String, String)> {
         let (portal_session, csrf) = session(&self.app, user.to_owned()).await?;
-        let session_cookie = format!("{}={portal_session}", browser::SESSION_COOKIE);
         let response = router(self.app.clone())
             .oneshot(
                 request(
                     &self.app,
                     Method::POST,
-                    &format!("/api/v1/consoles/{id}/connect"),
+                    &format!("/api/v1/{segment}/{id}/connect"),
                 )
-                .header(header::COOKIE, &session_cookie)
+                .header(
+                    header::COOKIE,
+                    format!("{}={portal_session}", browser::SESSION_COOKIE),
+                )
                 .header("x-csrf-token", &csrf)
                 .body(Body::empty())?,
             )
             .await?;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the handoff itself needs a live account"
+        );
         let set = response
             .headers()
             .get(header::SET_COOKIE)
@@ -462,15 +525,32 @@ impl Harness {
             .to_str()?
             .to_owned();
         let handoff = set.split(';').next().ok_or("empty cookie")?.to_owned();
-        if end_session {
-            let loaded =
-                store::load_session(&self.app.pool, &self.app.keys, &portal_session, 300).await?;
-            store::revoke(&self.app.pool, loaded.id).await?;
-        }
-        self.upgrade(
-            &format!("/connect/consoles/{id}"),
+        assert!(handoff.starts_with(&format!("__Host-labweaver_{name}_{}=", id.simple())));
+        Ok((handoff, portal_session))
+    }
+    /// Ends the browser session behind a handoff, as the first portal request of a
+    /// disabled account does.
+    async fn end_session(&self, secret: &str) -> TestResult {
+        let loaded = store::load_session(&self.app.pool, &self.app.keys, secret, 300).await?;
+        store::revoke(&self.app.pool, loaded.id).await?;
+        Ok(())
+    }
+    /// Presents a handoff together with the browser session that issued it; the refused
+    /// upgrade's status and problem, which names why it was refused.
+    async fn session_upgrade(
+        &self,
+        segment: &str,
+        id: Uuid,
+        handoff: &str,
+        session_secret: &str,
+    ) -> TestResult<(u16, Value)> {
+        self.refusal(
+            &format!("/connect/{segment}/{id}"),
             &[
-                ("cookie", format!("{handoff}; {session_cookie}")),
+                (
+                    "cookie",
+                    format!("{handoff}; {}={session_secret}", browser::SESSION_COOKIE),
+                ),
                 ("origin", self.origin()),
             ],
         )
@@ -997,39 +1077,81 @@ async fn disable_closes_open_streams_4401_and_refuses_new_ones() -> TestResult {
 }
 
 /// A handoff whose browser session already ended still names the account: 401
-/// `account_disabled` while the account is disabled, plain 401 once it is active again.
+/// `account_disabled` while the account is disabled, plain 401 `unauthenticated` once it
+/// is active again. Each handoff is issued while the account is live and its session ends
+/// afterwards, so the refusal answers about the ended session behind the handoff rather
+/// than about a disable seen by the handoff request itself.
 #[tokio::test]
 async fn handoff_of_an_ended_session_answers_account_disabled_only_while_disabled() -> TestResult {
     postgres::run(|pool| async move {
         let h = harness(pool).await?;
         let user = mint_user_a(&h.app).await?;
         let caller = h.app.callers.authenticate(&browser::bearer(&user)?).await?;
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        let account = |disabled: bool| {
+            let (pool, issuer, subject) = (&h.app.pool, &caller.issuer, &caller.claims.sub);
+            async move { super::platform::set_account(pool, issuer, subject, disabled).await }
+        };
         // An active account whose session ended is only unauthenticated.
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
+        account(false).await?;
+        let ended = Uuid::now_v7();
+        let (handoff, session_secret) = h
+            .session_handoff("consoles", "console", ended, &user)
             .await?;
-        assert_eq!(
-            h.session_console(Uuid::now_v7(), &user, true).await?.err(),
-            Some(401)
-        );
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
-        let refused = h.session_console(Uuid::now_v7(), &user, true).await?;
-        assert_eq!(refused.err(), Some(401));
+        h.end_session(&session_secret).await?;
+        let (status, problem) = h
+            .session_upgrade("consoles", ended, &handoff, &session_secret)
+            .await?;
+        assert_eq!(status, 401, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "unauthenticated", "{problem}");
+
+        // The same ended session, once the account is disabled, names the disable.
+        account(true).await?;
+        let disabled = Uuid::now_v7();
+        let (handoff, session_secret) = h
+            .session_handoff("consoles", "console", disabled, &user)
+            .await?;
+        h.end_session(&session_secret).await?;
+        let (status, problem) = h
+            .session_upgrade("consoles", disabled, &handoff, &session_secret)
+            .await?;
+        assert_eq!(status, 401, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled", "{problem}");
         // The ticket's own verified subject answered; Resource never opened a stream for
         // the refused handoffs.
         h.resource
-            .with(|b| assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 1));
-        // A live session of the same disabled account connects and is closed by the
-        // disabled check at the next reauthorization.
-        let mut socket = h
-            .session_console(Uuid::now_v7(), &user, false)
-            .await?
-            .map_err(|status| format!("console upgrade refused with {status}"))?;
-        h.round_trip(&mut socket, b"before\n").await?;
-        assert_eq!(
-            closed_with_reason(&mut socket).await?,
-            (4401, "account_disabled".to_owned())
-        );
+            .with(|b| assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 0));
+
+        // Enabling the account ends that answer: the same ended session is only
+        // unauthenticated again.
+        account(false).await?;
+        let enabled = Uuid::now_v7();
+        let (handoff, session_secret) = h
+            .session_handoff("consoles", "console", enabled, &user)
+            .await?;
+        h.end_session(&session_secret).await?;
+        let (status, problem) = h
+            .session_upgrade("consoles", enabled, &handoff, &session_secret)
+            .await?;
+        assert_eq!(status, 401, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "unauthenticated", "{problem}");
+
+        // A live session of the same account, holding a handoff issued before the
+        // disable, is refused the same way: the disable is named, not a missing
+        // credential. (A disabled account can never open a stream: the handoff and the
+        // upgrade both refuse it, and the closing of an already-open stream is what
+        // `disable_closes_open_streams_4401_and_refuses_new_ones` covers.)
+        let live = Uuid::now_v7();
+        let (handoff, live_session) = h
+            .session_handoff("consoles", "console", live, &user)
+            .await?;
+        account(true).await?;
+        let (status, problem) = h
+            .session_upgrade("consoles", live, &handoff, &live_session)
+            .await?;
+        assert_eq!(status, 401, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled", "{problem}");
+        h.resource
+            .with(|b| assert_eq!(b.calls.iter().filter(|c| c.stream).count(), 0));
         Ok(())
     })
     .await
@@ -1039,6 +1161,9 @@ async fn handoff_of_an_ended_session_answers_account_disabled_only_while_disable
 /// (here a protocol failure and a normal close frame) before the next 60 s recheck. A
 /// disabled account is still told 4401 `account_disabled`, never 1011 or 4404; a
 /// tunnel's normal end stays 1000, and a healthy account keeps the upstream reason.
+/// Every console opens while the account is live and is disabled only once its stream is
+/// established, so what the close answers is the upstream teardown under a disabled
+/// account and not a disable seen by the handoff request itself.
 #[tokio::test]
 #[allow(
     clippy::large_futures,
@@ -1049,8 +1174,11 @@ async fn upstream_teardown_under_a_disabled_account_closes_4401_account_disabled
         let h = harness(pool).await?;
         let user = mint_user_a(&h.app).await?;
         let caller = h.app.callers.authenticate(&browser::bearer(&user)?).await?;
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
-            .await?;
+        let account = |disabled: bool| {
+            let (pool, issuer, subject) = (&h.app.pool, &caller.issuer, &caller.claims.sub);
+            async move { super::platform::set_account(pool, issuer, subject, disabled).await }
+        };
+        account(false).await?;
         let open = async |h: &Harness, id: Uuid| -> TestResult<Client> {
             let headers = [
                 (
@@ -1066,7 +1194,7 @@ async fn upstream_teardown_under_a_disabled_account_closes_4401_account_disabled
         // Resource closes the console with a normal frame while the account is disabled.
         h.resource.with(|b| b.end = End::Normal);
         let mut ended = open(&h, Uuid::now_v7()).await?;
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        account(true).await?;
         ended.send(Frame::Binary(vec![1, 2, 3].into())).await?;
         assert_eq!(
             closed_with_reason(&mut ended).await?,
@@ -1074,28 +1202,31 @@ async fn upstream_teardown_under_a_disabled_account_closes_4401_account_disabled
         );
         // Resource kills the runtime: an abnormal close frame and a dropped transport,
         // the two upstream failures seen on dev.
+        account(false).await?;
         h.resource.with(|b| b.end = End::Abnormal);
         let mut killed = open(&h, Uuid::now_v7()).await?;
+        account(true).await?;
         killed.send(Frame::Binary(vec![10, 11, 12].into())).await?;
         assert_eq!(
             closed_with_reason(&mut killed).await?,
             (4401, "account_disabled".to_owned())
         );
+        account(false).await?;
         h.resource.with(|b| b.end = End::Drop);
         let mut dropped = open(&h, Uuid::now_v7()).await?;
+        account(true).await?;
         dropped.send(Frame::Binary(vec![4, 5, 6].into())).await?;
         assert_eq!(
             closed_with_reason(&mut dropped).await?,
             (4401, "account_disabled".to_owned())
         );
         // An enabled account keeps the upstream reason: 4404 for a ended console.
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, false)
-            .await?;
+        account(false).await?;
         let mut healthy = open(&h, Uuid::now_v7()).await?;
         healthy.send(Frame::Binary(vec![7, 8, 9].into())).await?;
         assert_eq!(closed(&mut healthy).await?, 4404);
         // A tunnel's normal end is a finished SSH stream, never a disable.
-        super::platform::set_account(&h.app.pool, &caller.issuer, &caller.claims.sub, true).await?;
+        account(true).await?;
         let mut tunnel = h.tunnel(Uuid::now_v7(), &user).await?;
         tunnel
             .send(Frame::Binary(b"exit\n".to_vec().into()))
