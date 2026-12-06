@@ -127,3 +127,336 @@ pub enum ResourceError {
     #[error("invalid money amount")]
     InvalidMoney,
 }
+
+// M9 resource governance: pools, quota/Credits/reservation requests, classroom
+// reservations and the Credits surfaces the already-implemented billing store exposes.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolKind {
+    Platform,
+    Organization,
+    Course,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Pool {
+    pub id: uuid::Uuid,
+    pub kind: PoolKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_pool_id: Option<uuid::Uuid>,
+    pub cpu: String,
+    pub memory: String,
+    pub storage_gib: i64,
+    pub gpu: String,
+    pub vm_count: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_account_project_id: Option<uuid::Uuid>,
+    pub overcommitted: bool,
+    pub revision: i64,
+    pub created_at: crate::UtcTimestamp,
+    pub updated_at: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdatePool {
+    pub cpu: String,
+    pub memory: String,
+    pub storage_gib: i64,
+    pub gpu: String,
+    pub vm_count: i32,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestKind {
+    Quota,
+    Credits,
+    Reservation,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestTarget {
+    Project,
+    Course,
+    Organization,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Cancelled,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceRequest {
+    pub id: uuid::Uuid,
+    pub kind: RequestKind,
+    pub target: RequestTarget,
+    pub target_id: uuid::Uuid,
+    pub requested: RequestedResources,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<i64>,
+    pub reason: String,
+    pub status: RequestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed_to_pool: Option<uuid::Uuid>,
+    pub requested_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<crate::UtcTimestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+    pub created_at: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateResourceRequest {
+    pub kind: RequestKind,
+    pub target: RequestTarget,
+    pub target_id: uuid::Uuid,
+    pub requested: RequestedResources,
+    #[serde(default)]
+    pub duration_seconds: Option<i64>,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideResourceRequest {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemporaryGrant {
+    pub id: uuid::Uuid,
+    pub request_id: uuid::Uuid,
+    pub target: RequestTarget,
+    pub target_id: uuid::Uuid,
+    pub delta: RequestedResources,
+    pub expires_at: crate::UtcTimestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverted_at: Option<crate::UtcTimestamp>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Reservation {
+    pub id: uuid::Uuid,
+    pub course_id: uuid::Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<uuid::Uuid>,
+    pub weekday_mask: i32,
+    pub start_time: String,
+    pub end_time: String,
+    pub timezone: String,
+    pub template_version_id: uuid::Uuid,
+    pub count: i32,
+    pub node_group: String,
+    pub status: String,
+    pub revision: i64,
+    pub created_at: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateReservation {
+    pub course_id: uuid::Uuid,
+    pub weekday_mask: i32,
+    pub start_time: String,
+    pub end_time: String,
+    #[serde(default = "default_reservation_timezone")]
+    pub timezone: String,
+    pub template_version_id: uuid::Uuid,
+    pub count: i32,
+    pub node_group: String,
+}
+fn default_reservation_timezone() -> String {
+    "Asia/Shanghai".to_owned()
+}
+// Credits surfaces backed by the existing billing store.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditAccount {
+    pub project_id: uuid::Uuid,
+    pub balance: String,
+    pub spent: String,
+    pub revision: i64,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditOperationRequest {
+    pub kind: CreditOperationKind,
+    #[serde(default)]
+    pub project_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub destination_project_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub entry_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub amount: Option<String>,
+    pub reason: String,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditOperationKind {
+    Grant,
+    Transfer,
+    Adjust,
+    Reverse,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditsBatchRequest {
+    pub batch_id: uuid::Uuid,
+    pub rows: Vec<CreditsBatchRow>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditsBatchRow {
+    pub project_id: uuid::Uuid,
+    pub amount: String,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditsBatchResult {
+    pub batch_id: uuid::Uuid,
+    pub rows: Vec<CreditsBatchRowResult>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreditsBatchRowResult {
+    pub row: usize,
+    pub project_id: uuid::Uuid,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic_code: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RateVersion {
+    pub id: uuid::Uuid,
+    pub meter: String,
+    pub resource_class: String,
+    pub credits_per_unit: String,
+    pub unit: String,
+    pub effective_from: crate::UtcTimestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_until: Option<crate::UtcTimestamp>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishRateVersion {
+    pub meter: String,
+    pub resource_class: String,
+    pub credits_per_unit: String,
+    pub unit: String,
+    pub effective_from: crate::UtcTimestamp,
+    #[serde(default)]
+    pub effective_until: Option<crate::UtcTimestamp>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BillingSettings {
+    pub version: i64,
+    pub billing_enabled: bool,
+    pub effective_from: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateBillingSettings {
+    pub version: i64,
+    pub billing_enabled: bool,
+    pub effective_from: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateBalanceAlertThreshold {
+    pub threshold: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BalanceAlert {
+    pub project_id: uuid::Uuid,
+    pub threshold: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below_notified_at: Option<crate::UtcTimestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero_notified_at: Option<crate::UtcTimestamp>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageExportRow {
+    pub group: String,
+    pub group_id: String,
+    pub vcpu_hours: String,
+    pub gib_memory_hours: String,
+    pub gib_storage_hours: String,
+    pub gpu_hours: String,
+    pub credits: String,
+}
+
+// Internal pool management for Supervisor (organization pools) and Experiment (course
+// pools); the ceiling starts at zero until an administrator or an approved request
+// raises it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreatePool {
+    pub kind: PoolKind,
+    #[serde(default)]
+    pub owner_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub parent_pool_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub credits_account_project_id: Option<uuid::Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PoolAllocation {
+    pub pool_id: uuid::Uuid,
+    /// Sum of child pool ceilings plus project ceilings inside this pool.
+    pub allocated: RequestedResources,
+    /// Course pools only: requests of the running containers and VMs in the course's
+    /// student projects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running: Option<RequestedResources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency_cap: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<i64>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityReceipt {
+    pub resource_id: uuid::Uuid,
+    pub recorded_at: crate::UtcTimestamp,
+}
+
+/// A billing row whose exact fields are owned by the billing store (entries, usage
+/// intervals, charges and operation receipts). `additionalProperties` stays an object
+/// so the generated OpenAPI round-trips through utoipa's `RefOr`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(transparent)]
+#[schemars(extend("additionalProperties" = true))]
+pub struct BillingRow(pub serde_json::Map<String, serde_json::Value>);
+
+/// The resource quantities a request asks for, a grant applies and a pool accounts
+/// with. Every field is optional so a Credits request carries only `credits`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestedResources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_gib: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_count: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<String>,
+}

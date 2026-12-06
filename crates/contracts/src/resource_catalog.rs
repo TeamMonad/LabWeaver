@@ -200,6 +200,79 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("purgeProject", "post", "/internal/v1/projects/{id}/purge", None, "ProjectPurge", 202, false, false, true),
     route!("getProjectPurge", "get", "/internal/v1/projects/{id}/purge", None, "ProjectPurge", 200, false, false, true),
+    // M9 resource governance.
+    route!("listPools", "get", "/api/v1/pools", None, "PoolPage", 200, false, true, false),
+    route!("getPool", "get", "/api/v1/pools/{id}", None, "Pool", 200, false, false, false),
+    route!("updatePool", "patch", "/api/v1/pools/{id}", Some("UpdatePool"), "Pool", 200, true, false, false),
+    route!("createResourceRequest", "post", "/api/v1/resource-requests", Some("CreateResourceRequest"),
+        "ResourceRequest",
+        202,
+        false,
+        false,
+        false
+    ),
+    route!("listResourceRequests", "get", "/api/v1/resource-requests", None, "ResourceRequestPage", 200, false, true, false),
+    route!("approveResourceRequest", "post", "/api/v1/resource-requests/{id}/approve", Some("DecideResourceRequest"),
+        "ResourceRequest",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!("rejectResourceRequest", "post", "/api/v1/resource-requests/{id}/reject", Some("DecideResourceRequest"),
+        "ResourceRequest",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!("cancelResourceRequest", "post", "/api/v1/resource-requests/{id}/cancel", None, "ResourceRequest", 200, false, false, false),
+    route!("listReservations", "get", "/api/v1/reservations", None, "ReservationPage", 200, false, true, false),
+    route!("createReservation", "post", "/api/v1/reservations", Some("CreateReservation"), "Reservation", 201, false, false, false),
+    route!("getAdminUsage", "get", "/api/v1/admin/usage", None, "UsageExportPage", 200, false, true, false),
+    route!("listCreditOperations", "get", "/api/v1/admin/credits/operations", None, "CreditOperationPage", 200, false, true, false),
+    route!("createCreditOperation", "post", "/api/v1/admin/credits/operations", Some("CreditOperationRequest"),
+        "CreditOperation",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!("batchCredits", "post", "/api/v1/admin/credits/batch", Some("CreditsBatchRequest"),
+        "CreditsBatchResult",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!("listRates", "get", "/api/v1/admin/rates", None, "RateVersionPage", 200, false, true, false),
+    route!("publishRate", "post", "/api/v1/admin/rates", Some("PublishRateVersion"), "RateVersion", 201, false, false, false),
+    route!("getBillingSettings", "get", "/api/v1/admin/billing-settings", None, "BillingSettings", 200, false, false, false),
+    route!("putBillingSettings", "put", "/api/v1/admin/billing-settings", Some("UpdateBillingSettings"),
+        "BillingSettings",
+        200,
+        false,
+        false,
+        false
+    ),
+    route!("getProjectCreditAccount", "get", "/api/v1/billing/projects/{projectId}/account", None, "CreditAccount", 200, false, false, false),
+    route!("listProjectCreditEntries", "get", "/api/v1/billing/projects/{projectId}/entries", None, "CreditEntryPage", 200, false, true, false),
+    route!("listProjectUsage", "get", "/api/v1/billing/projects/{projectId}/usage", None, "UsageIntervalPage", 200, false, true, false),
+    route!("listProjectCharges", "get", "/api/v1/billing/projects/{projectId}/charges", None, "ChargePage", 200, false, true, false),
+    route!("getProjectBalanceAlert", "get", "/api/v1/billing/projects/{projectId}/alert-threshold", None, "BalanceAlert", 200, false, false, false),
+    route!("putProjectBalanceAlert", "put", "/api/v1/billing/projects/{projectId}/alert-threshold", Some("UpdateBalanceAlertThreshold"),
+        "BalanceAlert",
+        200,
+        false,
+        false,
+        false
+    ),
+    // Gateway activity push for idle auto-stop (at most once per minute per resource).
+    route!("recordResourceActivity", "post", "/internal/v1/resources/{id}/activity", None, "ActivityReceipt", 204, false, false, true),
+    // Internal pool creation for Supervisor (organization pools) and Experiment (course pools).
+    route!("createPool", "post", "/internal/v1/pools", Some("CreatePool"), "Pool", 201, false, false, true),
+    route!("deletePool", "delete", "/internal/v1/pools/{id}", None, "Pool", 200, false, false, true),
+    route!("getPoolAllocation", "get", "/internal/v1/pools/{id}/allocation", None, "PoolAllocation", 200, false, false, true),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -258,6 +331,39 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("ProjectLimits", crate::resource::ProjectLimits);
     schema!("PutProjectLimits", crate::resource::PutProjectLimits);
     schema!("QueueQuota", crate::resource::QueueQuota);
+    // M9 resource governance.
+    schema!("Pool", crate::resource::Pool);
+    schema!("PoolPage", Page<crate::resource::Pool>);
+    schema!("UpdatePool", crate::resource::UpdatePool);
+    schema!("CreatePool", crate::resource::CreatePool);
+    schema!("PoolAllocation", crate::resource::PoolAllocation);
+    schema!("ResourceRequest", crate::resource::ResourceRequest);
+    schema!("ResourceRequestPage", Page<crate::resource::ResourceRequest>);
+    schema!("CreateResourceRequest", crate::resource::CreateResourceRequest);
+    schema!("DecideResourceRequest", crate::resource::DecideResourceRequest);
+    schema!("TemporaryGrant", crate::resource::TemporaryGrant);
+    schema!("Reservation", crate::resource::Reservation);
+    schema!("ReservationPage", Page<crate::resource::Reservation>);
+    schema!("CreateReservation", crate::resource::CreateReservation);
+    schema!("UsageExportRow", crate::resource::UsageExportRow);
+    schema!("UsageExportPage", Page<crate::resource::UsageExportRow>);
+    schema!("CreditAccount", crate::resource::CreditAccount);
+    schema!("CreditOperation", crate::resource::BillingRow);
+    schema!("CreditOperationPage", Page<crate::resource::BillingRow>);
+    schema!("CreditOperationRequest", crate::resource::CreditOperationRequest);
+    schema!("CreditsBatchRequest", crate::resource::CreditsBatchRequest);
+    schema!("CreditsBatchResult", crate::resource::CreditsBatchResult);
+    schema!("RateVersion", crate::resource::RateVersion);
+    schema!("RateVersionPage", Page<crate::resource::RateVersion>);
+    schema!("PublishRateVersion", crate::resource::PublishRateVersion);
+    schema!("BillingSettings", crate::resource::BillingSettings);
+    schema!("UpdateBillingSettings", crate::resource::UpdateBillingSettings);
+    schema!("BalanceAlert", crate::resource::BalanceAlert);
+    schema!("UpdateBalanceAlertThreshold", crate::resource::UpdateBalanceAlertThreshold);
+    schema!("CreditEntryPage", Page<crate::resource::BillingRow>);
+    schema!("UsageIntervalPage", Page<crate::resource::BillingRow>);
+    schema!("ChargePage", Page<crate::resource::BillingRow>);
+    schema!("ActivityReceipt", crate::resource::ActivityReceipt);
     schema!("PutQueueQuota", crate::resource::PutQueueQuota);
     schema!("QueueOverview", crate::resource::QueueOverview);
     schema!("ContainerProfile", crate::resource::ContainerProfile);

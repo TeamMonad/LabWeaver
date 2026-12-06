@@ -34,6 +34,9 @@ domains:
       - id: 9
         file: platform/0009_disabled_accounts.sql
         sha256: 770119a8e0ba943053a9ead644999f6c4a30ee674d33c1dcc03480a7a8e05f6b
+      - id: 10
+        file: platform/0010_site_settings_v1.sql
+        sha256: c1ce61d2e2d70d533f42238ef0471ad83ba367d36d6858ab5afd563292e604bf
   - name: resource
     migrations:
       - id: 1
@@ -84,6 +87,9 @@ domains:
       - id: 16
         file: resource/0016_access_feed_and_purge.sql
         sha256: 6fbb610fd7eabee3c6755d99fa694bcbcfab590e3739269efa74e58d155341c6
+      - id: 17
+        file: resource/0017_pools_requests.sql
+        sha256: 9b37034e1557c766f52794b050d5c2966d08b55e70d0bf17fce108abc599a80c
   - name: sandbox
     migrations:
       - id: 1

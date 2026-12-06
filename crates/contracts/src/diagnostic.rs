@@ -109,6 +109,10 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "org_rule_duplicate",
     "organization_not_empty",
     "account_disabling",
+    "pool_unconfigured",
+    "course_pool_full",
+    "request_not_pending",
+    "reservation_window_invalid",
 ];
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {
