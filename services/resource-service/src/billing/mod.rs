@@ -228,6 +228,58 @@ impl MeterAllocation {
         }
     }
 }
+/// Apply one idempotent grant inside the caller's transaction, so a request approval
+/// and its Credits entry commit together. `key` is the caller's idempotency key for
+/// this row; a replay returns the recorded receipt without granting twice.
+pub async fn grant_in_tx(
+    tx: &mut Tx<'_>,
+    actor: &BillingActor,
+    key: &str,
+    project: Uuid,
+    amount: &str,
+    reason: &str,
+) -> Result<Value, BillingError> {
+    actor.admin()?;
+    decimal(amount)?;
+    let positive: bool = sqlx::query_scalar("SELECT $1::text::numeric>0")
+        .bind(amount)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !positive || reason.trim().is_empty() || reason.len() > 2000 {
+        return Err(BillingError::Invalid);
+    }
+    let body = serde_json::json!({"kind":"grant","projectId":project,"amount":amount,"reason":reason});
+    let route = "/api/v1/admin/credits/operations";
+    if let Some(replay) = reserve(tx, actor, key, route, &body).await? {
+        return Ok(replay);
+    }
+    lock_account(tx, project).await?;
+    let op = Uuid::now_v7();
+    let entry = Uuid::now_v7();
+    let response = serde_json::json!({"operationId":op,"entryIds":[entry]});
+    complete(tx, actor, key, route, op, &response).await?;
+    let balance: String = sqlx::query_scalar(
+        "UPDATE resource.credit_accounts SET balance=balance+$2::text::numeric,revision=revision+1          WHERE project_id=$1 RETURNING balance::text",
+    )
+    .bind(project)
+    .bind(amount)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO resource.credit_entries(id,project_id,source_project_id,operation_id,kind,amount,balance_after,reason,actor,client_id,spent_delta)          VALUES($1,$2,$2,$3,'grant',$4::text::numeric,$5::text::numeric,$6,$7,$8,0)",
+    )
+    .bind(entry)
+    .bind(project)
+    .bind(op)
+    .bind(amount)
+    .bind(balance)
+    .bind(reason)
+    .bind(&actor.actor)
+    .bind(&actor.client_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(response)
+}
 pub async fn admit(
     tx: &mut Tx<'_>,
     payer: Uuid,
@@ -264,4 +316,76 @@ pub async fn admit(
         }
     }
     Ok(())
+}
+
+/// The meters a resource will be billed on, derived from its stored spec so the
+/// admission gate checks exactly what the projection will later meter. A stopped or
+/// storage-only resource has no compute meters.
+#[must_use]
+pub fn meters_for(kind: &str, spec: &Value) -> Vec<MeterAllocation> {
+    let mut meters = Vec::new();
+    let class = match kind {
+        "container" => "container",
+        "vm" => "vm",
+        "task" => "task",
+        "volume" => "volume",
+        _ => return meters,
+    };
+    let decimal6 = |value: f64| format!("{value:.6}");
+    if class == "volume" {
+        let gib = spec
+            .get("diskGiB")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if gib > 0.0 {
+            meters.push(MeterAllocation {
+                meter: "gib_storage_hour".into(),
+                resource_class: "volume".into(),
+                allocated: decimal6(gib),
+            });
+        }
+        return meters;
+    }
+    if let Some(cpu) = spec.get("cpu").and_then(Value::as_f64)
+        && cpu > 0.0
+    {
+        meters.push(MeterAllocation {
+            meter: "vcpu_hour".into(),
+            resource_class: class.into(),
+            allocated: decimal6(cpu),
+        });
+    }
+    if let Some(memory) = spec.get("memory").and_then(Value::as_str)
+        && let Ok(bytes) = memory.parse::<f64>().or_else(|_| {
+            memory
+                .trim_end_matches("Gi")
+                .parse::<f64>()
+                .map(|gib| gib * 1024.0 * 1024.0 * 1024.0)
+        })
+    {
+        let gib = bytes / (1024.0 * 1024.0 * 1024.0);
+        if gib > 0.0 {
+            meters.push(MeterAllocation {
+                meter: "gib_memory_hour".into(),
+                resource_class: class.into(),
+                allocated: decimal6(gib),
+            });
+        }
+    }
+    if let Some(gpu) = spec.get("gpu")
+        && let Some(count) = gpu.get("count").and_then(Value::as_f64)
+        && count > 0.0
+    {
+        let mode = gpu.get("mode").and_then(Value::as_str).unwrap_or("exclusive");
+        let model = gpu
+            .get("deviceModel")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        meters.push(MeterAllocation {
+            meter: "gpu_hour".into(),
+            resource_class: format!("gpu:{mode}:{model}"),
+            allocated: decimal6(count),
+        });
+    }
+    meters
 }

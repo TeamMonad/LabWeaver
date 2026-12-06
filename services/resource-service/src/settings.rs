@@ -26,6 +26,8 @@ pub struct Config {
     pub service_client_id: String,
     pub service_client_secret_ref: PathBuf,
     pub supervisor_base: url::Url,
+    /// Experiment's internal base, used by the billing binding readiness check.
+    pub experiment_base: url::Url,
     pub scenarios: BTreeMap<String, ScenarioEndpoint>,
     pub migrations_root: PathBuf,
     pub stage: Stage,

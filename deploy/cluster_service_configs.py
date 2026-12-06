@@ -142,6 +142,7 @@ def render(root, stage, private, config, get, kubectl, save):
                 'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'],
                 'gatewayClientIds': ['labweaver-access-gateway'],
                 'supervisorBase': service_url('supervisor-service'),
+                'experimentBase': service_url('experiment-service'),
                 'scenarios': {
                     'labweaver-sandbox': {
                         'ownerService': 'sandbox',

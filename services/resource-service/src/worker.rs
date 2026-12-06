@@ -70,6 +70,8 @@ pub struct Worker {
     pub outbound_tokens: auth::ServiceTokenClient,
     pub supervisor_base: url::Url,
     pub secrets: crate::secret::SecretKeys,
+    /// Prometheus base for the idle auto-stop CPU check.
+    pub prometheus: url::Url,
 }
 impl Worker {
     async fn scoped_resource(&self, id: Uuid) -> Result<contracts::resource::Resource, Error> {
@@ -283,6 +285,8 @@ impl Worker {
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut next_egress = tokio::time::Instant::now();
             let mut next_access = tokio::time::Instant::now();
+            let mut next_grants = tokio::time::Instant::now();
+            let mut next_idle = tokio::time::Instant::now();
             let mut vm_policies_converged = false;
             loop {
                 wake.wait().await;
@@ -305,6 +309,24 @@ impl Worker {
                 if tokio::time::Instant::now() >= next_access {
                     next_access = tokio::time::Instant::now() + crate::access_sync::INTERVAL;
                     self.access_tick().await;
+                }
+                if tokio::time::Instant::now() >= next_grants {
+                    next_grants = tokio::time::Instant::now() + Duration::from_secs(60);
+                    if let Err(e) = crate::requests::revert_expired_grants(&self.store.pool).await {
+                        tracing::error!(
+                            event = "resource.grant.revert_failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                }
+                if tokio::time::Instant::now() >= next_idle {
+                    next_idle = tokio::time::Instant::now() + Duration::from_secs(300);
+                    if let Err(e) = self.idle_stop_tick().await {
+                        tracing::error!(
+                            event = "resource.idle_stop.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1225,6 +1247,89 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
+    /// Stop a course student environment that has had no interactive use and no
+    /// experiment-network flow for the configured window, and whose average CPU over
+    /// that window stayed under 5%. Missing monitoring data never stops anything.
+    /// The stop is enqueued as a real operation so it runs through the same pipeline
+    /// as a user-requested stop and leaves the same record.
+    async fn idle_stop_tick(&self) -> Result<(), Error> {
+        let idle_seconds: i64 = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT value::text::bigint FROM platform.site_settings WHERE key='course_idle_seconds'),3600)",
+        )
+        .fetch_one(&self.store.pool)
+        .await
+        .unwrap_or(3600);
+        let rows = sqlx::query(
+            "SELECT l.resource_id,l.kind,l.project_id,l.plan \
+             FROM resource.resource_locations l \
+             JOIN resource.resource_projection p ON p.resource_id=l.resource_id \
+             JOIN resource.activity a ON a.resource_id=l.resource_id \
+             WHERE l.cluster_id=$1 AND l.owner_service='experiment' AND l.kind IN ('container','vm') \
+               AND p.status='running' \
+               AND COALESCE(a.last_interactive_at,a.last_flow_at,a.last_activity_at) \
+                   < now() - make_interval(secs=>$2) \
+             LIMIT 50",
+        )
+        .bind(self.cluster_id)
+        .bind(idle_seconds)
+        .fetch_all(&self.store.pool)
+        .await?;
+        for row in &rows {
+            let id: Uuid = row.try_get("resource_id")?;
+            let kind: String = row.try_get("kind")?;
+            let namespace = network::namespace_name(self.stage, row.try_get("project_id")?);
+            let name = format!("r-{}", id.simple());
+            let Ok(usage) = self.average_cpu(&kind, &namespace, &name, idle_seconds).await else {
+                continue;
+            };
+            // No sample means no decision: a monitoring gap must never stop a machine.
+            let Some(cpu) = usage else { continue };
+            if cpu >= 0.05 {
+                continue;
+            }
+            let operation = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,request,actor_issuer) \
+                 VALUES($1,'resource-worker','labweaver-resource',$2,'stop','accepted','{}'::jsonb,'labweaver') \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(operation)
+            .bind(id)
+            .execute(&self.store.pool)
+            .await?;
+            tracing::info!(
+                event = "resource.idle_stop.enqueued",
+                resource_id = %id,
+                operation_id = %operation,
+                average_cpu = cpu
+            );
+        }
+        Ok(())
+    }
+
+    /// The average CPU of a resource's runtime container over the idle window, or
+    /// `None` when Prometheus has no sample for it.
+    async fn average_cpu(
+        &self,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+        idle_seconds: i64,
+    ) -> Result<Option<f64>, Error> {
+        let window = format!("{}m", (idle_seconds / 60).max(1));
+        let promql = if kind == "vm" {
+            // A VM's launcher Pod carries the guest's CPU under the compute container.
+            format!(
+                "avg_over_time(sum(rate(container_cpu_usage_seconds_total{{namespace=\"{namespace}\",pod=~\"{name}-.*\",container=\"compute\"}}[2m]))[{window}:1m])"
+            )
+        } else {
+            format!(
+                "avg_over_time(sum(rate(container_cpu_usage_seconds_total{{namespace=\"{namespace}\",pod=\"{name}-0\",container=\"runtime\"}}[2m]))[{window}:1m])"
+            )
+        };
+        Ok(crate::prometheus::fresh_scalar(&self.prometheus, &promql).await)
+    }
+
     async fn governance_tick(&self, vm_policies_converged: &mut bool) {
         if !*vm_policies_converged {
             match self.converge_vm_policies().await {

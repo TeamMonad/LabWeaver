@@ -37,6 +37,9 @@ pub struct ApiState {
     pub prometheus: url::Url,
     pub artifact_prefix: String,
     pub gateway_clients: std::collections::BTreeSet<String>,
+    /// Cluster CA for the outbound binding check against Supervisor and Experiment.
+    pub ca_pem: Vec<u8>,
+    pub experiment_base: url::Url,
 }
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
@@ -96,6 +99,28 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/admin/queues/{nodeGroup}", axum::routing::put(crate::queues::admin_put))
         .route("/api/v1/admin/project-limits/{projectId}", get(crate::limits::admin_get).put(crate::limits::admin_put))
         .route("/api/v1/project-limits/{projectId}", get(crate::limits::member_get))
+        // M9 resource governance.
+        .route("/api/v1/pools", get(crate::pools::list))
+        .route("/api/v1/pools/{id}", get(crate::pools::get).patch(crate::pools::update))
+        .route("/api/v1/resource-requests", post(crate::requests::create).get(crate::requests::list))
+        .route("/api/v1/resource-requests/{id}/approve", post(crate::requests::approve))
+        .route("/api/v1/resource-requests/{id}/reject", post(crate::requests::reject))
+        .route("/api/v1/resource-requests/{id}/cancel", post(crate::requests::cancel))
+        .route("/api/v1/reservations", get(crate::requests::list_reservations).post(crate::requests::create_reservation))
+        .route("/api/v1/admin/usage", get(crate::billing_routes::admin_usage))
+        .route("/api/v1/admin/credits/operations", get(crate::billing_routes::list_operations).post(crate::billing_routes::create_operation))
+        .route("/api/v1/admin/credits/batch", post(crate::billing_routes::batch))
+        .route("/api/v1/admin/rates", get(crate::billing_routes::list_rates).post(crate::billing_routes::publish_rate))
+        .route("/api/v1/admin/billing-settings", get(crate::billing_routes::get_settings).put(crate::billing_routes::put_settings))
+        .route("/api/v1/billing/projects/{projectId}/account", get(crate::billing_routes::project_account))
+        .route("/api/v1/billing/projects/{projectId}/entries", get(crate::billing_routes::project_entries))
+        .route("/api/v1/billing/projects/{projectId}/usage", get(crate::billing_routes::project_usage))
+        .route("/api/v1/billing/projects/{projectId}/charges", get(crate::billing_routes::project_charges))
+        .route("/api/v1/billing/projects/{projectId}/alert-threshold", get(crate::billing_routes::get_alert).put(crate::billing_routes::put_alert))
+        .route("/internal/v1/pools", post(crate::pools::create_internal))
+        .route("/internal/v1/pools/{id}", axum::routing::delete(crate::pools::delete_internal))
+        .route("/internal/v1/pools/{id}/allocation", get(crate::pools::allocation))
+        .route("/internal/v1/resources/{id}/activity", post(record_activity))
         .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
         .route("/internal/v1/subjects/offboard", post(crate::offboard::offboard))
         .route("/internal/v1/projects/{id}/purge", get(crate::purge::status).post(crate::purge::request))
@@ -107,11 +132,13 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 4] = [
+const SERVICE_ONLY: [&str; 6] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
     "/internal/v1/projects/",
+    "/internal/v1/pools",
+    "/internal/v1/resources/",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
@@ -281,6 +308,8 @@ async fn create(
         ));
     }
     let id = Uuid::now_v7();
+    let kind_text = crate::store::enum_text(&body.kind)?;
+    let spec_value = body.spec.clone();
     let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
         let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
@@ -442,6 +471,7 @@ async fn create(
             json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
         )
     };
+    admit_credits(&s, billing, &kind_text, &spec_value).await?;
     let mut request =
         json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
     if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
@@ -466,6 +496,57 @@ async fn create(
         )
         .await?;
     response(accepted)
+}
+/// The Gateway reports interactive use (a connection or terminal input) so idle
+/// auto-stop can tell an abandoned environment from one in use. The caller is a
+/// service; the Gateway throttles to one call per minute per resource.
+async fn record_activity(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Error> {
+    if a.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resource.resource_locations WHERE resource_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&s.store.pool)
+    .await?;
+    if !exists {
+        return Err(Error::not_found());
+    }
+    sqlx::query(
+        "INSERT INTO resource.activity(resource_id,last_interactive_at) VALUES($1,now()) \
+         ON CONFLICT (resource_id) DO UPDATE SET last_interactive_at=now(),last_activity_at=now(),\
+         sequence=resource.activity.sequence+1",
+    )
+    .bind(id)
+    .execute(&s.store.pool)
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// Refuse a create or restart when the paying account has no balance or a meter the
+/// resource will use has no effective rate. A disabled billing configuration admits
+/// everything and still records real usage. Existing resources keep running into a
+/// negative balance; only new allocations and restarts are refused.
+async fn admit_credits(
+    s: &ApiState,
+    payer: Uuid,
+    kind: &str,
+    spec: &Value,
+) -> Result<(), Error> {
+    let meters = crate::billing::meters_for(kind, spec);
+    if meters.is_empty() {
+        return Ok(());
+    }
+    let mut tx = s.store.pool.begin().await?;
+    crate::billing::admit(&mut tx, payer, &meters, time::OffsetDateTime::now_utc())
+        .await
+        .map_err(crate::requests::billing_error)?;
+    tx.commit().await?;
+    Ok(())
 }
 async fn operation(
     State(s): State<Arc<ApiState>>,
@@ -531,6 +612,22 @@ async fn change(
                 ),
             ));
         }
+    }
+    if action == "start" {
+        // A restart is a new allocation of compute, so it faces the same Credits and
+        // rate gate as a create; a running resource is never stopped by a deficit.
+        let payer = s
+            .identity
+            .authorize(a, r.project_id, Access::View)
+            .await?
+            .billing;
+        admit_credits(
+            s,
+            payer,
+            &crate::store::enum_text(&r.kind)?,
+            &r.spec,
+        )
+        .await?;
     }
     let allowed = match r.kind {
         ResourceKind::Container => true,

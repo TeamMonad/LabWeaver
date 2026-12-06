@@ -78,6 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         outbound_tokens: tokens.clone(),
         supervisor_base: config.supervisor_base.clone(),
         secrets,
+        prometheus: config.prometheus_base.clone(),
     };
     if worker_mode {
         worker
@@ -112,6 +113,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         prometheus: config.prometheus_base,
         artifact_prefix,
         gateway_clients: config.gateway_client_ids,
+        ca_pem: ca.clone(),
+        experiment_base: config.experiment_base,
     });
     let application = with_readiness(state, pool, expected);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;

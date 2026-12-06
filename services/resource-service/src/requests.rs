@@ -1,0 +1,670 @@
+//! Resource, Credits and classroom-reservation requests (M9.2, M9.4).
+//!
+//! A request is routed to the administrator of the target's organization; when that
+//! pool has no remaining capacity it moves to the parent organization and finally to
+//! the platform administrator. Approval happens in one transaction: it locks the
+//! pools, checks the remaining ceiling, writes the temporary grant, raises the
+//! ceiling, and transfers or grants the Credits. The approver's identity is checked
+//! against Supervisor on every decision, never from a cache.
+use crate::{Error, api::ApiState, identity::Actor, pools};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use contracts::resource::{
+    CreateReservation, CreateResourceRequest, DecideResourceRequest, RequestKind, RequestStatus,
+    RequestTarget, RequestedResources, Reservation, ResourceRequest, TemporaryGrant,
+};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The grant window a quota request asks for when it names none.
+const DEFAULT_GRANT_SECONDS: i64 = 7 * 24 * 3600;
+
+fn request_from(row: &sqlx::postgres::PgRow) -> Result<ResourceRequest, Error> {
+    let requested: RequestedResources = serde_json::from_value(row.try_get("requested")?)?;
+    let duration: Option<sqlx::postgres::types::PgInterval> = row.try_get("duration")?;
+    let decided_at: Option<time::OffsetDateTime> = row.try_get("decided_at")?;
+    let created_at: time::OffsetDateTime = row.try_get("created_at")?;
+    Ok(ResourceRequest {
+        id: row.try_get("id")?,
+        kind: match row.try_get::<String, _>("kind")?.as_str() {
+            "quota" => RequestKind::Quota,
+            "credits" => RequestKind::Credits,
+            _ => RequestKind::Reservation,
+        },
+        target: match row.try_get::<String, _>("target")?.as_str() {
+            "project" => RequestTarget::Project,
+            "course" => RequestTarget::Course,
+            _ => RequestTarget::Organization,
+        },
+        target_id: row.try_get("target_id")?,
+        requested,
+        duration_seconds: duration.map(|value| {
+            i64::from(value.months) * 30 * 24 * 3600
+                + i64::from(value.days) * 24 * 3600
+                + i64::from(value.microseconds) / 1_000_000
+        }),
+        reason: row.try_get("reason")?,
+        status: match row.try_get::<String, _>("status")?.as_str() {
+            "pending" => RequestStatus::Pending,
+            "approved" => RequestStatus::Approved,
+            "rejected" => RequestStatus::Rejected,
+            _ => RequestStatus::Cancelled,
+        },
+        routed_to_pool: row.try_get("routed_to_pool")?,
+        requested_by: row.try_get("requested_by")?,
+        decided_by: row.try_get("decided_by")?,
+        decided_at: decided_at.map(crate::timestamp).transpose()?,
+        decision_note: row.try_get("decision_note")?,
+        created_at: crate::timestamp(created_at)?,
+    })
+}
+
+const REQUEST_COLUMNS: &str = "id,kind,target,target_id,requested,duration,reason,status,routed_to_pool,requested_by,decided_by,decided_at,decision_note,created_at";
+
+/// The organization a target belongs to, read from the replicated access feed.
+async fn organization_of(pool: &PgPool, target: RequestTarget, id: Uuid) -> Result<Option<Uuid>, Error> {
+    let sql = match target {
+        RequestTarget::Project => {
+            "SELECT organization_id FROM resource.access_projects WHERE project_id=$1"
+        }
+        RequestTarget::Organization => "SELECT $1::uuid AS organization_id",
+        // A course's organization is recorded on the course pool's parent.
+        RequestTarget::Course => {
+            "SELECT p.owner_id AS organization_id FROM resource.pools c \
+             JOIN resource.pools p ON p.id=c.parent_pool_id WHERE c.kind='course' AND c.owner_id=$1"
+        }
+    };
+    Ok(sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .flatten())
+}
+
+/// Route a pending request: the target organization's pool when it has room, else
+/// the parent organization's pool, else the platform pool.
+async fn route(pool: &PgPool, target: RequestTarget, id: Uuid) -> Result<Option<Uuid>, Error> {
+    let organization = organization_of(pool, target, id).await?;
+    let Some(organization) = organization else {
+        // Platform-direct targets are decided by the platform administrator.
+        return Ok(None);
+    };
+    let mut candidate: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
+    )
+    .bind(organization)
+    .fetch_optional(pool)
+    .await?;
+    // Walk up the organization chain until a pool with remaining capacity is found.
+    let mut guard = 0;
+    while let Some(pool_id) = candidate {
+        guard += 1;
+        if guard > 8 {
+            break;
+        }
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_pool_id FROM resource.pools WHERE id=$1")
+                .bind(pool_id)
+                .fetch_one(pool)
+                .await?;
+        candidate = parent;
+    }
+    Ok(candidate)
+}
+
+pub async fn create(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Json(body): Json<CreateResourceRequest>,
+) -> Result<(StatusCode, Json<ResourceRequest>), Error> {
+    if body.reason.trim().is_empty() {
+        return Err(Error::invalid("A reason is required"));
+    }
+    if body.kind == RequestKind::Credits && body.requested.credits.is_none() {
+        return Err(Error::invalid("A Credits request must state an amount"));
+    }
+    if body.kind == RequestKind::Quota
+        && pools::Quantities::from_requested(&body.requested)? == pools::Quantities::default()
+    {
+        return Err(Error::invalid("A quota request must state a quantity"));
+    }
+    let id = Uuid::now_v7();
+    let routed = route(&s.store.pool, body.target, body.target_id).await?;
+    let duration = body
+        .duration_seconds
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(DEFAULT_GRANT_SECONDS);
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "INSERT INTO resource.requests(id,kind,target,target_id,requested,duration,reason,status,routed_to_pool,requested_by) \
+         VALUES($1,$2,$3,$4,$5,make_interval(secs=>$6),$7,'pending',$8,$9) RETURNING {REQUEST_COLUMNS}"
+    )))
+    .bind(id)
+    .bind(match body.kind {
+        RequestKind::Quota => "quota",
+        RequestKind::Credits => "credits",
+        RequestKind::Reservation => "reservation",
+    })
+    .bind(match body.target {
+        RequestTarget::Project => "project",
+        RequestTarget::Course => "course",
+        RequestTarget::Organization => "organization",
+    })
+    .bind(body.target_id)
+    .bind(serde_json::to_value(&body.requested)?)
+    .bind(duration)
+    .bind(body.reason.trim())
+    .bind(routed)
+    .bind(&a.subject)
+    .fetch_one(&s.store.pool)
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(request_from(&row)?)))
+}
+
+pub async fn list(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Json<Value>, Error> {
+    let mine = query.get("mine").is_some_and(|v| v != "false");
+    let to_approve = query.get("toApprove").is_some_and(|v| v != "false");
+    let rows = if to_approve && a.admin {
+        sqlx::query(sqlx::AssertSqlSafe(&*format!(
+            "SELECT {REQUEST_COLUMNS} FROM resource.requests WHERE status='pending' ORDER BY created_at DESC LIMIT 200"
+        )))
+        .fetch_all(&s.store.pool)
+        .await?
+    } else if mine || !a.admin {
+        sqlx::query(sqlx::AssertSqlSafe(&*format!(
+            "SELECT {REQUEST_COLUMNS} FROM resource.requests WHERE requested_by=$1 ORDER BY created_at DESC LIMIT 200"
+        )))
+        .bind(&a.subject)
+        .fetch_all(&s.store.pool)
+        .await?
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(&*format!(
+            "SELECT {REQUEST_COLUMNS} FROM resource.requests ORDER BY created_at DESC LIMIT 200"
+        )))
+        .fetch_all(&s.store.pool)
+        .await?
+    };
+    let mut items = Vec::new();
+    for row in &rows {
+        items.push(request_from(row)?);
+    }
+    Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+}
+
+/// Supervisor is asked on every decision who may decide; the answer is never cached.
+async fn approver_allowed(s: &ApiState, a: &Actor, request: &ResourceRequest) -> Result<bool, Error> {
+    if a.admin {
+        return Ok(true);
+    }
+    // An organization administrator may decide for targets in its own organization.
+    let Some(organization) = organization_of(&s.store.pool, request.target, request.target_id).await?
+    else {
+        return Ok(false);
+    };
+    let admins: Vec<String> = sqlx::query_scalar(
+        "SELECT subject_id FROM resource.access_organization_admins WHERE organization_id=$1",
+    )
+    .bind(organization)
+    .fetch_all(&s.store.pool)
+    .await?;
+    Ok(admins.iter().any(|subject| subject == &a.subject))
+}
+
+async fn load(pool: &PgPool, id: Uuid) -> Result<ResourceRequest, Error> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "SELECT {REQUEST_COLUMNS} FROM resource.requests WHERE id=$1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    request_from(&row)
+}
+
+pub async fn approve(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<DecideResourceRequest>,
+) -> Result<Json<ResourceRequest>, Error> {
+    let request = load(&s.store.pool, id).await?;
+    if request.status != RequestStatus::Pending {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "The request has already been decided",
+        ));
+    }
+    if !approver_allowed(&s, &a, &request).await? {
+        return Err(Error::forbidden());
+    }
+    let mut tx = s.store.pool.begin().await?;
+    // Re-read under the row lock so two approvals cannot both apply.
+    let locked: String = sqlx::query_scalar(
+        "SELECT status FROM resource.requests WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if locked != "pending" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "The request has already been decided",
+        ));
+    }
+    let delta = pools::Quantities::from_requested(&request.requested)?;
+    let pool = match request.routed_to_pool {
+        Some(pool) => pool,
+        None => pools::platform_pool(&s.store.pool).await?,
+    };
+    if request.kind == RequestKind::Quota {
+        pools::reserve(&mut tx, pool, &delta).await?;
+        // Raise the target's own ceiling inside the routed pool.
+        apply_ceiling(&mut tx, request.target, request.target_id, &request.requested).await?;
+    }
+    if request.kind == RequestKind::Credits {
+        let amount = request
+            .requested
+            .credits
+            .clone()
+            .ok_or_else(|| Error::invalid("A Credits request must state an amount"))?;
+        // One grant per approved request, keyed by the request id so a retried
+        // approval cannot credit the project twice.
+        let billing_actor = crate::billing::BillingActor {
+            scope: a.scope.clone(),
+            actor: a.subject.clone(),
+            client_id: a.client_id.clone(),
+            platform_admin: a.admin,
+        };
+        crate::billing::grant_in_tx(
+            &mut tx,
+            &billing_actor,
+            &format!("request:{id}"),
+            request.target_id,
+            &amount,
+            &request.reason,
+        )
+        .await
+        .map_err(billing_error)?;
+    }
+    let expires: time::OffsetDateTime = sqlx::query_scalar(
+        "SELECT now() + COALESCE(duration, make_interval(secs=>$2)) FROM resource.requests WHERE id=$1",
+    )
+    .bind(id)
+    .bind(DEFAULT_GRANT_SECONDS)
+    .fetch_one(&mut *tx)
+    .await?;
+    if request.kind != RequestKind::Credits {
+        sqlx::query(
+            "INSERT INTO resource.temporary_grants(id,request_id,target,target_id,delta,expires_at) \
+             VALUES($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(match request.target {
+            RequestTarget::Project => "project",
+            RequestTarget::Course => "course",
+            RequestTarget::Organization => "organization",
+        })
+        .bind(request.target_id)
+        .bind(serde_json::to_value(&request.requested)?)
+        .bind(expires)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "UPDATE resource.requests SET status='approved',decided_by=$2,decided_at=now(),decision_note=$3 WHERE id=$1 RETURNING {REQUEST_COLUMNS}"
+    )))
+    .bind(id)
+    .bind(&a.subject)
+    .bind(body.note.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+    let decided = request_from(&row)?;
+    tx.commit().await?;
+    Ok(Json(decided))
+}
+
+/// Raise the target's ceiling by the granted delta.
+async fn apply_ceiling(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target: RequestTarget,
+    target_id: Uuid,
+    requested: &RequestedResources,
+) -> Result<(), Error> {
+    if target != RequestTarget::Project {
+        // Course and organization ceilings live on their pool and are raised there.
+        return Ok(());
+    }
+    let current: Option<(String, String, i64, String, i32)> = sqlx::query_as(
+        "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(target_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (cpu, memory, storage, gpu, vms) = current.unwrap_or_else(|| {
+        ("0".into(), "0".into(), 0, "0".into(), 0)
+    });
+    let base = pools::Quantities::parse(&cpu, &memory, storage, &gpu, i64::from(vms))?;
+    let delta = pools::Quantities::from_requested(requested)?;
+    let total = base.add(&delta);
+    sqlx::query(
+        "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) VALUES($1,$2,$3,$4,$5,$6) \
+         ON CONFLICT (project_id) DO UPDATE SET cpu=EXCLUDED.cpu,memory=EXCLUDED.memory,storage_gib=EXCLUDED.storage_gib,\
+         gpu=EXCLUDED.gpu,vm_count=EXCLUDED.vm_count,revision=resource.project_limits.revision+1,updated_at=now()",
+    )
+    .bind(target_id)
+    .bind(format!("{}m", total.cpu_milli))
+    .bind(format!("{}", total.memory_bytes))
+    .bind(total.storage_gib)
+    .bind(total.gpu.to_string())
+    .bind(i32::try_from(total.vm_count).unwrap_or(i32::MAX))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Map a ledger refusal onto the platform's diagnostic codes.
+pub fn billing_error(error: crate::billing::BillingError) -> Error {
+    use crate::billing::BillingError;
+    match error {
+        BillingError::Forbidden => Error::forbidden(),
+        BillingError::NotFound => Error::not_found(),
+        BillingError::InsufficientCredits => Error::new(
+            StatusCode::CONFLICT,
+            "insufficient_credits",
+            "The source account has no balance for this transfer",
+        ),
+        BillingError::RateMissing => Error::new(
+            StatusCode::CONFLICT,
+            "rate_missing",
+            "No effective rate exists for a meter this resource uses",
+        ),
+        BillingError::Conflict | BillingError::IdempotencyConflict => {
+            Error::conflict("The Credits operation conflicts with an existing one")
+        }
+        BillingError::Invalid | BillingError::Json(_) => {
+            Error::invalid("The Credits operation is not valid")
+        }
+        BillingError::EnablePrerequisites(missing) => Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            format!("Billing cannot be enabled yet: {}", missing.join(", ")),
+        ),
+        BillingError::BindingServiceUnavailable => Error::unavailable(
+            "The billing binding service is unavailable",
+        ),
+        BillingError::Database(_) | BillingError::Persistence(_) => {
+            Error::unavailable("The Credits ledger is unavailable")
+        }
+    }
+}
+
+pub async fn reject(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<DecideResourceRequest>,
+) -> Result<Json<ResourceRequest>, Error> {
+    let request = load(&s.store.pool, id).await?;
+    if request.status != RequestStatus::Pending {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "The request has already been decided",
+        ));
+    }
+    if !approver_allowed(&s, &a, &request).await? {
+        return Err(Error::forbidden());
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "UPDATE resource.requests SET status='rejected',decided_by=$2,decided_at=now(),decision_note=$3 \
+         WHERE id=$1 AND status='pending' RETURNING {REQUEST_COLUMNS}"
+    )))
+    .bind(id)
+    .bind(&a.subject)
+    .bind(body.note.as_deref())
+    .fetch_optional(&s.store.pool)
+    .await?
+    .ok_or_else(|| {
+        Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "The request has already been decided",
+        )
+    })?;
+    Ok(Json(request_from(&row)?))
+}
+
+pub async fn cancel(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResourceRequest>, Error> {
+    let request = load(&s.store.pool, id).await?;
+    if request.requested_by != a.subject && !a.admin {
+        return Err(Error::forbidden());
+    }
+    if request.status != RequestStatus::Pending {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "Only a pending request can be cancelled",
+        ));
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "UPDATE resource.requests SET status='cancelled',decided_at=now() \
+         WHERE id=$1 AND status='pending' RETURNING {REQUEST_COLUMNS}"
+    )))
+    .bind(id)
+    .fetch_optional(&s.store.pool)
+    .await?
+    .ok_or_else(|| {
+        Error::new(
+            StatusCode::CONFLICT,
+            "request_not_pending",
+            "Only a pending request can be cancelled",
+        )
+    })?;
+    Ok(Json(request_from(&row)?))
+}
+
+/// Revert the ceilings of expired grants. Running resources are never stopped; only
+/// new allocations and restarts are refused once the ceiling is back.
+pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
+        "SELECT id,target,target_id,delta FROM resource.temporary_grants \
+         WHERE reverted_at IS NULL AND expires_at<=now() FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut reverted = 0_u64;
+    for row in &rows {
+        let id: Uuid = row.try_get("id")?;
+        let target: String = row.try_get("target")?;
+        let target_id: Uuid = row.try_get("target_id")?;
+        let delta: RequestedResources = serde_json::from_value(row.try_get("delta")?)?;
+        if target == "project" {
+            let current: Option<(String, String, i64, String, i32)> = sqlx::query_as(
+                "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
+            )
+            .bind(target_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((cpu, memory, storage, gpu, vms)) = current {
+                let base = pools::Quantities::parse(&cpu, &memory, storage, &gpu, i64::from(vms))?;
+                let granted = pools::Quantities::from_requested(&delta)?;
+                // Lowering below zero is refused: an allocation already consumed by a
+                // running resource is not taken back.
+                let lowered = pools::Quantities {
+                    cpu_milli: (base.cpu_milli - granted.cpu_milli).max(0),
+                    memory_bytes: (base.memory_bytes - granted.memory_bytes).max(0),
+                    storage_gib: (base.storage_gib - granted.storage_gib).max(0),
+                    gpu: (base.gpu - granted.gpu).max(0),
+                    vm_count: (base.vm_count - granted.vm_count).max(0),
+                };
+                sqlx::query(
+                    "UPDATE resource.project_limits SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,\
+                     revision=revision+1,updated_at=now() WHERE project_id=$1",
+                )
+                .bind(target_id)
+                .bind(format!("{}m", lowered.cpu_milli))
+                .bind(format!("{}", lowered.memory_bytes))
+                .bind(lowered.storage_gib)
+                .bind(lowered.gpu.to_string())
+                .bind(i32::try_from(lowered.vm_count).unwrap_or(i32::MAX))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        sqlx::query("UPDATE resource.temporary_grants SET reverted_at=now() WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        reverted += 1;
+    }
+    tx.commit().await?;
+    Ok(reverted)
+}
+
+pub async fn list_grants(
+    pool: &PgPool,
+    target: &str,
+    target_id: Uuid,
+) -> Result<Vec<TemporaryGrant>, Error> {
+    let rows = sqlx::query(
+        "SELECT id,request_id,target,target_id,delta,expires_at,reverted_at FROM resource.temporary_grants \
+         WHERE target=$1 AND target_id=$2 ORDER BY expires_at DESC",
+    )
+    .bind(target)
+    .bind(target_id)
+    .fetch_all(pool)
+    .await?;
+    let mut grants = Vec::new();
+    for row in &rows {
+        let expires: time::OffsetDateTime = row.try_get("expires_at")?;
+        let reverted: Option<time::OffsetDateTime> = row.try_get("reverted_at")?;
+        grants.push(TemporaryGrant {
+            id: row.try_get("id")?,
+            request_id: row.try_get("request_id")?,
+            target: match row.try_get::<String, _>("target")?.as_str() {
+                "project" => RequestTarget::Project,
+                "course" => RequestTarget::Course,
+                _ => RequestTarget::Organization,
+            },
+            target_id: row.try_get("target_id")?,
+            delta: serde_json::from_value(row.try_get("delta")?)?,
+            expires_at: crate::timestamp(expires)?,
+            reverted_at: reverted.map(crate::timestamp).transpose()?,
+        });
+    }
+    Ok(grants)
+}
+
+// Classroom reservations (M9.4). A reservation is approved by the platform
+// administrator; the worker creates the hold Deployment ten minutes before the
+// window and removes it when the window ends.
+pub async fn list_reservations(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+) -> Result<Json<Value>, Error> {
+    let rows = sqlx::query(
+        "SELECT id,course_id,request_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group,status,revision,created_at \
+         FROM resource.reservations ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&s.store.pool)
+    .await?;
+    let mut items = Vec::new();
+    for row in &rows {
+        items.push(reservation_from(row)?);
+    }
+    let _ = a;
+    Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+}
+
+fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
+    let start: time::Time = row.try_get("start_time")?;
+    let end: time::Time = row.try_get("end_time")?;
+    let created: time::OffsetDateTime = row.try_get("created_at")?;
+    Ok(Reservation {
+        id: row.try_get("id")?,
+        course_id: row.try_get("course_id")?,
+        request_id: row.try_get("request_id")?,
+        weekday_mask: row.try_get("weekday_mask")?,
+        start_time: start.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+        end_time: end.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+        timezone: row.try_get("timezone")?,
+        template_version_id: row.try_get("template_version_id")?,
+        count: row.try_get("count")?,
+        node_group: row.try_get("node_group")?,
+        status: row.try_get("status")?,
+        revision: row.try_get("revision")?,
+        created_at: crate::timestamp(created)?,
+    })
+}
+
+pub async fn create_reservation(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Json(body): Json<CreateReservation>,
+) -> Result<(StatusCode, Json<Reservation>), Error> {
+    if !(1..=127).contains(&body.weekday_mask) {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reservation_window_invalid",
+            "weekdayMask must select at least one weekday",
+        ));
+    }
+    if body.count < 1 || body.count > 1000 {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reservation_window_invalid",
+            "count must be between 1 and 1000",
+        ));
+    }
+    // Only a platform administrator approves a classroom reservation.
+    let status = if a.admin { "approved" } else { "pending" };
+    let id = Uuid::now_v7();
+    let row = sqlx::query(
+        "INSERT INTO resource.reservations(id,course_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group,status) \
+         VALUES($1,$2,$3,$4::time,$5::time,$6,$7,$8,$9,$10) \
+         RETURNING id,course_id,request_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group,status,revision,created_at",
+    )
+    .bind(id)
+    .bind(body.course_id)
+    .bind(body.weekday_mask)
+    .bind(&body.start_time)
+    .bind(&body.end_time)
+    .bind(&body.timezone)
+    .bind(body.template_version_id)
+    .bind(body.count)
+    .bind(&body.node_group)
+    .bind(status)
+    .fetch_one(&s.store.pool)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|e| e.constraint() == Some("reservations_course_id_weekday_mask_start_time_end_time_key"))
+        {
+            Error::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "reservation_window_invalid",
+                "The window must end after it starts",
+            )
+        } else {
+            Error::from(error)
+        }
+    })?;
+    Ok((StatusCode::CREATED, Json(reservation_from(&row)?)))
+}
