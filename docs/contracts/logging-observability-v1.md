@@ -29,15 +29,27 @@ are forbidden.
 
 ## Correlation
 
-The HTTP boundary validates `x-request-id` and W3C `traceparent` before invoking
-a handler. A missing request ID is a UUIDv7. A missing trace context is a valid
-locally generated W3C context. Invalid supplied values return RFC 9457 JSON with
-HTTP 400 and a stable diagnostic; they are never silently replaced.
+There is no inbound request correlation. Services do not read, validate, or
+propagate `x-request-id` or `traceparent`, and no such headers are added to
+responses or to downstream HTTP requests. No tracing exporter is enabled.
 
-Validated headers are propagated to downstream HTTP requests. Durable operation
-records retain attribution and trace identity across continuation, restart and
-cleanup decisions; logs are not a second operation or business-event ledger.
-No tracing exporter is enabled by this contract.
+The only client-visible identity is the `requestId` of an RFC 9457
+`application/problem+json` error body: the shared renderer
+(`persistence::HttpError`) generates a fresh UUIDv7 when it renders each error
+response and also uses it as `instance` (`urn:labweaver:request:<requestId>`).
+`traceId` is omitted.
+
+For a 5xx response the renderer emits one `http.response.failed` event under
+that same id (`WARN` for 503, `ERROR` for other 5xx) with `request_id`,
+`diagnostic_code`, `http_status`, `retryable` and `problem_detail` (the
+client-safe detail of the body; never a request body, token or raw error chain).
+A 5xx `requestId` reported by a client is therefore searchable in that service's
+logs. 4xx responses are client faults and are not logged; their `requestId`
+appears nowhere else. Elsewhere a `request_id` field is only present where a
+boundary sets it explicitly from its own operation data.
+
+Durable operation records retain actor attribution across continuation, restart
+and cleanup decisions; logs are not a second operation or business-event ledger.
 
 ## Levels and ownership
 
@@ -68,6 +80,6 @@ field or diagnostic when more fault-localization information is required.
 
 ## Acceptance boundary
 
-Telemetry tests protect schema conformance, INFO/DEBUG separation, W3C extraction,
-header propagation, invalid-header rejection, UUIDv7 request IDs and protected-value
-absence. Real service/worker traces require the corresponding cluster suite.
+Telemetry tests protect schema conformance, INFO/DEBUG separation, and
+protected-value absence. Real service/worker traces require the corresponding
+cluster suite.

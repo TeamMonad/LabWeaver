@@ -1,4 +1,4 @@
-import type { CreateResource, EffectiveProjectRole, Resource, TaskResourceSpec, Violation } from '@labweaver/client-sdk'
+import type { CreateResource, Resource, TaskResourceSpec, Violation } from '@labweaver/client-sdk'
 import type { DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { envRow, validateEnvRows, type EnvRow } from '@/utils/sandboxEnv'
@@ -156,11 +156,6 @@ export function taskSpecOf(resource: Resource): TaskResourceSpec | null {
 
 export function taskClassLabel(resource: Resource): string {
   return taskSpecOf(resource)?.class === 'build' ? '镜像构建' : '批任务'
-}
-
-/** Submitting, cancelling and deleting need owner or editor; viewers only read. */
-export function canOperateTask(role: EffectiveProjectRole | null | undefined): boolean {
-  return role === 'owner' || role === 'editor' || role === 'platform_admin'
 }
 
 const FINISHED_PHASES: Record<string, true> = { succeeded: true, failed: true, cancelled: true }

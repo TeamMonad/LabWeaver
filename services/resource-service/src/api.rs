@@ -3,7 +3,7 @@ use crate::{
     Error,
     container::{self, AuthorizedMount, ContainerPlan, ContainerSpec},
     data,
-    identity::{Actor, Identity},
+    identity::{Access, Actor, Identity},
     now,
     store::{Accepted, Store},
     worker::Worker,
@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use contracts::platform::EffectiveProjectRole;
 use contracts::resource::{
     CancelExecution, Cluster, ClusterStatus, ContainerResourceSpec, CreateExecution,
     CreateResource, Execution, ExecutionState, ListQuery, OperationStatus, OutputPreview,
@@ -191,6 +192,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/container-profiles/validate",
             post(crate::profile::validate_internal),
         )
+        .route(
+            "/internal/v1/subjects/offboard",
+            post(crate::offboard::offboard),
+        )
+        .route(
+            "/internal/v1/projects/{id}/purge",
+            get(crate::purge::status).post(crate::purge::request),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -202,9 +211,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         )
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 2] = [
+const SERVICE_ONLY: [&str; 4] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
+    "/internal/v1/subjects/offboard",
+    "/internal/v1/projects/",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
@@ -243,19 +254,7 @@ async fn authenticate(
     }
     Ok(response)
 }
-pub fn key(h: &HeaderMap) -> Result<&str, Error> {
-    h.get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| Error::invalid("Idempotency-Key required"))
-}
-pub fn revision(h: &HeaderMap) -> Result<u64, Error> {
-    h.get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
-        .filter(|v| *v > 0)
-        .ok_or_else(|| Error::invalid("If-Match revision required"))
-}
+pub use persistence::{MutationJson, idempotency_key as key, if_match, revision};
 pub fn response(a: Accepted) -> Result<Response, Error> {
     Ok((
         StatusCode::from_u16(a.response.status)
@@ -264,53 +263,40 @@ pub fn response(a: Accepted) -> Result<Response, Error> {
     )
         .into_response())
 }
-pub struct MutationJson<T> {
-    pub typed: T,
-    pub raw: Value,
-}
-impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> axum::extract::FromRequest<S>
-    for MutationJson<T>
-{
-    type Rejection = Error;
-    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
-        let bytes = axum::body::Bytes::from_request(request, state)
-            .await
-            .map_err(|_| Error::invalid("Body too large or unavailable"))?;
-        let raw: Value = contracts::parse_strict_json(&bytes)
-            .map_err(|_| Error::invalid("Invalid or duplicate-key JSON"))?;
-        let typed = T::deserialize(&raw)?;
-        Ok(Self { typed, raw })
-    }
-}
 pub async fn authorized(
     s: &ApiState,
     a: &Actor,
     id: Uuid,
-    write: bool,
+    access: Access,
     owner_mutation: bool,
 ) -> Result<Resource, Error> {
+    Ok(authorized_with_role(s, a, id, access, owner_mutation)
+        .await?
+        .0)
+}
+/// [`authorized`] that also returns the caller's effective project role
+/// (absent for scenario continuations).
+pub async fn authorized_with_role(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+    access: Access,
+    owner_mutation: bool,
+) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
     s.store.owner_visible(a, &r)?;
-    let (_, workspace) = s.identity.authorize(a, r.project_id, write).await?;
-    if workspace.is_some_and(|id| {
-        r.owner.owner_service != OwnerService::Workspace || r.owner.owner_id != id
-    }) {
-        return Err(Error::not_found());
-    }
-    if a.continuation.is_some() {
+    let grant = s.identity.authorize(a, r.project_id, access).await?;
+    if a.continuation.is_some() || owner_mutation {
         s.identity.owner_allowed(a, r.owner.owner_service)?;
     }
-    if owner_mutation {
-        s.identity.owner_allowed(a, r.owner.owner_service)?;
-    }
-    Ok(r)
+    Ok((r, grant.role))
 }
 async fn get_resource(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Resource>, Error> {
-    Ok(Json(authorized(&s, &a, id, false, false).await?))
+    Ok(Json(authorized(&s, &a, id, Access::View, false).await?))
 }
 async fn list(
     State(s): State<Arc<ApiState>>,
@@ -350,12 +336,11 @@ async fn create(
         &raw,
         body.owner.owner_id,
     )?;
-    let (billing, workspace) = s.identity.authorize(&a, body.project_id, true).await?;
-    if workspace.is_some_and(|id| {
-        body.owner.owner_service != OwnerService::Workspace || body.owner.owner_id != id
-    }) {
-        return Err(Error::forbidden());
-    }
+    let billing = s
+        .identity
+        .authorize(&a, body.project_id, Access::Mutate)
+        .await?
+        .billing;
     // Idempotency digests and replays see secret values only as HMACs.
     let digest_body = s.worker.secrets.redact(&raw);
     let mut body = body;
@@ -598,7 +583,7 @@ async fn operation(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
-    authorized(&s, &a, op.resource_id, false, false).await?;
+    authorized(&s, &a, op.resource_id, Access::View, false).await?;
     Ok(Json(op))
 }
 async fn cancel_operation(
@@ -608,7 +593,7 @@ async fn cancel_operation(
     h: HeaderMap,
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
-    authorized(&s, &a, op.resource_id, true, true).await?;
+    authorized(&s, &a, op.resource_id, Access::Mutate, true).await?;
     key(&h)?;
     if matches!(
         op.status,
@@ -631,7 +616,7 @@ async fn change(
     body: Value,
     request: Value,
 ) -> Result<Response, Error> {
-    let r = authorized(s, a, id, true, true).await?;
+    let r = authorized(s, a, id, action_access(action), true).await?;
     s.identity.continuation_request(
         a,
         method,
@@ -692,6 +677,16 @@ async fn change(
             .await?,
     )
 }
+/// Stopping only halts consumption, so organization administrators may stop;
+/// start and delete change what exists or what it costs.
+#[must_use]
+pub fn action_access(action: &str) -> Access {
+    if action == "stop" {
+        Access::Operate
+    } else {
+        Access::Mutate
+    }
+}
 async fn delete(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -750,7 +745,7 @@ async fn update(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<UpdateResource>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, true).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, true).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -821,7 +816,7 @@ async fn manifest(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceManifest>, Error> {
-    let r = authorized(&s, &a, id, false, false).await?;
+    let r = authorized(&s, &a, id, Access::View, false).await?;
     let actual = s.worker.native(r.resource_id).await?;
     let rv = kube::ResourceExt::resource_version(&actual)
         .ok_or_else(|| Error::conflict("Native resourceVersion missing"))?;
@@ -837,7 +832,7 @@ async fn put_manifest(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<ResourceManifest>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, true).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, true).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -854,11 +849,8 @@ async fn put_manifest(
         return response(replay);
     }
     let before = Worker::fingerprint(&s.worker.native(id).await?)?;
-    let expected = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?
-        .trim_matches('"');
+    let expected =
+        if_match(&h).ok_or_else(|| Error::invalid("If-Match resourceVersion required"))?;
     if expected != body.resource_version {
         return Err(Error::conflict("Header/body resourceVersion mismatch"));
     }
@@ -917,7 +909,7 @@ async fn execute(
     if wait.wait_seconds > 60 {
         return Err(Error::invalid("waitSeconds must be 0..60"));
     }
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     if let Some(replay) = s
         .store
         .replay(
@@ -1013,7 +1005,7 @@ async fn executions(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Execution>>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     Ok(Json(s.store.executions(id, &q).await?))
 }
 async fn execution(
@@ -1021,7 +1013,7 @@ async fn execution(
     Extension(a): Extension<Actor>,
     Path((id, eid)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Execution>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     Ok(Json(s.store.execution(id, eid).await?))
 }
 async fn cancel_execution(
@@ -1031,7 +1023,7 @@ async fn cancel_execution(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<CancelExecution>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     let mut e = s.store.execution(id, eid).await?;
     s.identity.continuation_request(
         &a,
@@ -1075,7 +1067,7 @@ async fn retry_operation(
     h: HeaderMap,
 ) -> Result<Response, Error> {
     let operation = s.store.operation(id).await?;
-    let resource = authorized(&s, &a, operation.resource_id, true, true).await?;
+    let resource = authorized(&s, &a, operation.resource_id, Access::Mutate, true).await?;
     s.identity.continuation_request(
         &a,
         "POST",

@@ -97,7 +97,7 @@ pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
         || spec
             .node_group
             .as_deref()
-            .is_some_and(|g| !profile::valid_label_value(g))
+            .is_some_and(|g| !contracts::names::node_group(g))
         || spec.input_artifacts.len() > 64
         || !spec
             .input_artifacts
@@ -124,7 +124,7 @@ pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
                 && spec
                     .image_name
                     .as_deref()
-                    .is_some_and(profile::valid_dns_label)
+                    .is_some_and(contracts::names::dns_label)
                 && spec
                     .input_artifacts
                     .iter()
@@ -157,9 +157,10 @@ pub fn placement(
         })
         .collect();
     if candidates.is_empty() {
-        return Err(Error::capability(
-            "No ready gVisor-verified node in the requested node group",
-        ));
+        return Err(
+            Error::capability("No ready gVisor-verified node in the requested node group")
+                .with_field("nodeGroup", "no ready gVisor node in this group"),
+        );
     }
     if egress_direct
         && !candidates
@@ -170,7 +171,8 @@ pub fn placement(
             StatusCode::CONFLICT,
             "egress_unavailable",
             "No direct-egress node in the node group for this egress policy",
-        ));
+        )
+        .with_field("egressPolicy", "no direct-egress node in the node group"));
     }
     let mut selector = BTreeMap::from([(RUNSC_LABEL.to_owned(), "true".to_owned())]);
     if let Some(group) = node_group {
@@ -199,6 +201,7 @@ pub async fn authorize_create(
                     "invalid_argument",
                     "Image is not a ready container image visible to this project",
                 )
+                .with_field("imageId", "not a ready container image of this project")
             };
             let row = sqlx::query(
                 "SELECT kind,status,project_id,digest FROM resource.images WHERE id=$1",
@@ -220,12 +223,19 @@ pub async fn authorize_create(
         }
         (TaskClass::Build, None) => s.platform.buildkit_image.clone().ok_or_else(|| {
             Error::capability("Image builds are not configured in this deployment")
+                .with_field("taskClass", "build tasks are not available")
         })?,
-        _ => return Err(Error::invalid("Task class and imageId disagree")),
+        _ => {
+            return Err(Error::invalid("Task class and imageId disagree")
+                .with_field("imageId", "batch tasks need an imageId, build tasks none"));
+        }
     };
     let (egress, egress_revision) = profile::egress_mode(pool, &spec.egress_policy)
         .await?
-        .ok_or_else(|| Error::unprocessable("invalid_argument", "Egress policy does not exist"))?;
+        .ok_or_else(|| {
+            Error::unprocessable("invalid_argument", "Egress policy does not exist")
+                .with_field("egressPolicy", "unknown egress policy")
+        })?;
     let (limits, _) =
         crate::limits::effective(pool, &s.platform.project_defaults, body.project_id).await?;
     let exceeds = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a > b);
@@ -240,7 +250,8 @@ pub async fn authorize_create(
             StatusCode::CONFLICT,
             "quota_exceeded",
             "Task cpu/memory exceed the project limits",
-        ));
+        )
+        .with_field("cpu", "cpu or memory exceeds the project limits"));
     }
     let mut inputs = Vec::with_capacity(spec.input_artifacts.len());
     for input in &spec.input_artifacts {
@@ -341,9 +352,10 @@ pub async fn authorize_create(
 }
 
 fn output_key(worker: &Worker, id: Uuid, index: usize) -> Result<String, Error> {
-    Ok(worker
+    worker
         .artifacts
-        .scoped_key(&format!("tasks/{}/{index}", id.simple()))?)
+        .scoped_key(&format!("tasks/{}/{index}", id.simple()))
+        .map_err(crate::object_store)
 }
 /// Build tasks also reach the stage Docker Hub mirror. Every task reaches the S3
 /// transfer endpoint: its `inputs`/`results` containers move the attempt's
@@ -410,7 +422,8 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
                 MAX_TRANSFER_LIFETIME_SECONDS,
                 at,
             )
-            .await?;
+            .await
+            .map_err(crate::object_store)?;
         inputs.push(Download {
             path: input.path.clone(),
             url: signed.url,
@@ -428,7 +441,8 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
                 MAX_TRANSFER_LIFETIME_SECONDS,
                 at,
             )
-            .await?;
+            .await
+            .map_err(crate::object_store)?;
         outputs.push(Upload {
             path: path.clone(),
             url: signed.url,
@@ -763,7 +777,8 @@ pub async fn delete(
             worker
                 .artifacts
                 .delete_all_versions(&output_key(worker, resource.resource_id, index)?)
-                .await?;
+                .await
+                .map_err(crate::object_store)?;
         }
     }
     Ok(true)
@@ -846,7 +861,11 @@ async fn verified_output(
     key: &str,
     receipt: &task::OutputReceipt,
 ) -> Result<(String, String), Error> {
-    let (version, size, media) = worker.artifacts.head_current(key).await?;
+    let (version, size, media) = worker
+        .artifacts
+        .head_current(key)
+        .await
+        .map_err(crate::object_store)?;
     let media = if media.trim().is_empty() {
         "application/octet-stream".to_owned()
     } else {
@@ -865,7 +884,11 @@ async fn verified_output(
         size_bytes: size,
         media_type: media.clone(),
     };
-    let verified = worker.artifacts.read_verified_file(key, &reference).await?;
+    let verified = worker
+        .artifacts
+        .read_verified_file(key, &reference)
+        .await
+        .map_err(crate::object_store)?;
     if verified.sha256() != receipt.sha256 {
         return Err(Error::unprocessable(
             "protocol_failed",
@@ -927,7 +950,8 @@ async fn publish_build(
     let url = worker
         .artifacts
         .presign_transfer_download(&key, &version, 600, crate::now()?)
-        .await?
+        .await
+        .map_err(crate::object_store)?
         .url;
     let directory = tempfile::tempdir_in(&worker.staging)?;
     let path = directory.path().join("layout.tar");
@@ -968,7 +992,11 @@ async fn publish_build(
         .bind(json!({"kind":"task","resourceId":id}))
         .execute(&worker.store.pool)
         .await?;
-    worker.artifacts.delete_all_versions(&key).await?;
+    worker
+        .artifacts
+        .delete_all_versions(&key)
+        .await
+        .map_err(crate::object_store)?;
     Ok(())
 }
 
@@ -984,7 +1012,7 @@ pub async fn logs(
     Path(id): Path<Uuid>,
     Query(q): Query<LogsQuery>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, false, false).await?;
+    let resource = authorized(&s, &a, id, crate::identity::Access::View, false).await?;
     if resource.kind != ResourceKind::Task {
         return Err(Error::new(
             StatusCode::CONFLICT,

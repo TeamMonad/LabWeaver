@@ -1,8 +1,8 @@
 //! Runtime-backed files, output, artifacts, terminals and metrics.
 use crate::{
     Error,
-    api::{ApiState, MutationJson, authorized, key, response},
-    identity::Actor,
+    api::{self, ApiState, MutationJson, authorized, key, response},
+    identity::{Access, Actor},
     now,
     store::{Accepted, finish},
     timestamp,
@@ -70,7 +70,7 @@ pub async fn files(
     Path(id): Path<Uuid>,
     Query(q): Query<FileQuery>,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     checked_path(&q.path)?;
     let target = s.worker.target(id).await?;
     match q.view.as_deref().unwrap_or("list") {
@@ -187,7 +187,7 @@ pub async fn write_file(
     h: HeaderMap,
     body: Body,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     checked_path(&q.path)?;
     let too_large = || {
         Error::new(
@@ -237,10 +237,7 @@ pub async fn write_file(
     file.sync_all().await?;
     drop(file);
     let sha256 = format!("{:x}", hash.finalize());
-    let if_match = h
-        .get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_matches('"').to_owned());
+    let if_match = api::if_match(&h);
     let identity = json!({"path":q.path,"ifMatch":if_match,"sha256":sha256,"size":size});
     s.identity.continuation_request(
         &a,
@@ -263,7 +260,8 @@ pub async fn write_file(
             .await
             .inspect_err(|error| {
                 tracing::warn!(event = "resource.file.stage_failed", error = ?error);
-            })?;
+            })
+            .map_err(crate::object_store)?;
         Some((key, staged.object_version))
     };
     drop(temp);
@@ -273,7 +271,7 @@ pub async fn write_file(
         Ok(a) => a,
         Err(error) => {
             if let Some((key, _)) = &stage {
-                s.worker.artifacts.delete_all_versions(key).await?;
+                discard_staged(&s, key).await?;
             }
             return Err(error);
         }
@@ -287,9 +285,17 @@ pub async fn write_file(
     if let Some((key, _)) = &stage
         && operation["stageKey"].as_str() != Some(key.as_str())
     {
-        s.worker.artifacts.delete_all_versions(key).await?;
+        discard_staged(&s, key).await?;
     }
     bounded_response(&s, accepted).await
+}
+/// Drops one staged upload copy that no accepted operation will consume.
+async fn discard_staged(s: &ApiState, key: &str) -> Result<(), Error> {
+    s.worker
+        .artifacts
+        .delete_all_versions(key)
+        .await
+        .map_err(crate::object_store)
 }
 /// `<prefix>/staging/<uuid>`: one private object per accepted upload.
 fn staging_key(prefix: &str) -> String {
@@ -329,7 +335,7 @@ pub async fn events(
     Query(q): Query<EventsQuery>,
     h: HeaderMap,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let execution = s.store.execution(id, eid).await?;
     if !execution.output_available {
         return Err(Error::new(
@@ -360,7 +366,7 @@ pub async fn events(
                     return Ok(None);
                 }
                 let actor = s.identity.authenticate(&h).await?;
-                authorized(&s, &actor, id, false, false).await?;
+                authorized(&s, &actor, id, Access::View, false).await?;
                 let execution = s.store.execution(id, eid).await?;
                 if !execution.output_available {
                     return Err(Error::new(
@@ -449,7 +455,7 @@ pub async fn publish(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<PublishArtifacts>,
 ) -> Result<Response, Error> {
-    let r = authorized(&s, &a, id, true, false).await?;
+    let r = authorized(&s, &a, id, Access::Mutate, false).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -555,7 +561,8 @@ async fn freeze_and_upload(
                 .await
                 .inspect_err(|error| {
                     tracing::warn!(event = "resource.artifact.stage_failed", error = ?error);
-                })?;
+                })
+                .map_err(crate::object_store)?;
             Ok::<_, Error>((artifact, key))
         }
         .await;
@@ -574,7 +581,11 @@ async fn freeze_and_upload(
 }
 async fn discard_objects(s: &ApiState, keys: Vec<String>) -> Result<(), Error> {
     for key in keys {
-        s.worker.artifacts.delete_all_versions(&key).await?;
+        s.worker
+            .artifacts
+            .delete_all_versions(&key)
+            .await
+            .map_err(crate::object_store)?;
     }
     Ok(())
 }
@@ -584,7 +595,7 @@ pub async fn artifacts(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Artifact>>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let limit = q.limit().map_err(Error::invalid)?;
     let pos = q
         .cursor
@@ -624,7 +635,7 @@ async fn artifact_authorized(
         .await?
         .ok_or_else(Error::not_found)?;
     let artifact = artifact_row(&row)?;
-    authorized(s, a, artifact.resource_id, false, false).await?;
+    authorized(s, a, artifact.resource_id, Access::View, false).await?;
     if artifact.expires_at <= now()? || row.try_get::<String, _>("state")? == "expired" {
         return Err(Error::new(
             StatusCode::GONE,
@@ -658,7 +669,8 @@ pub async fn download(
         .worker
         .artifacts
         .presign_browser_download(&key, &version, artifact.size, &artifact.media_type, now()?)
-        .await?;
+        .await
+        .map_err(crate::object_store)?;
     Ok((StatusCode::FOUND, [(http::header::LOCATION, signed.url)]).into_response())
 }
 const ARTIFACT_ROUTE: &str = "/api/v1/artifacts/{artifactId}";
@@ -683,7 +695,7 @@ pub async fn delete_artifact(
             .ok_or_else(Error::not_found)?;
     let resource: Uuid = row.try_get("source_resource_id")?;
     let project: Uuid = row.try_get("project_id")?;
-    let r = authorized(&s, &a, resource, true, false).await?;
+    let r = authorized(&s, &a, resource, Access::Mutate, false).await?;
     if r.project_id != project {
         return Err(Error::not_found());
     }
@@ -804,7 +816,11 @@ fn deleted_response(status: u16) -> Result<Response, Error> {
 /// Removes every version of a deleted artifact's object (absent is success), then
 /// clears `object_version` so the worker sweep stops retrying it.
 pub async fn remove_deleted_object(worker: &Worker, id: Uuid, key: &str) -> Result<(), Error> {
-    worker.artifacts.delete_all_versions(key).await?;
+    worker
+        .artifacts
+        .delete_all_versions(key)
+        .await
+        .map_err(crate::object_store)?;
     sqlx::query(
         "UPDATE resource.artifacts SET object_version=NULL WHERE id=$1 AND state='deleted'",
     )
@@ -821,7 +837,7 @@ pub async fn terminal(
     h: HeaderMap,
     MutationJson { typed: _, raw }: MutationJson<CreateTerminal>,
 ) -> Result<Response, Error> {
-    let resource = authorized(&s, &a, id, true, false).await?;
+    let resource = authorized(&s, &a, id, Access::Operate, false).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -864,26 +880,28 @@ pub async fn get_terminal(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Terminal>, Error> {
     let terminal = s.store.terminal(id).await?;
-    authorized(&s, &a, terminal.resource_id, false, false).await?;
+    authorized(&s, &a, terminal.resource_id, Access::View, false).await?;
     Ok(Json(terminal))
 }
 pub async fn terminal_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<contracts::resource::AuthorizedEndpoint>, Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    let (resource, role) =
+        crate::api::authorized_with_role(&s, &a, terminal.resource_id, Access::Operate, false)
+            .await?;
     if matches!(
         resource.status,
         ResourceStatus::Deleting | ResourceStatus::Deleted
     ) {
         return Err(Error::not_found());
     }
-    Ok(StatusCode::NO_CONTENT)
+    crate::console::authorized_endpoint(&resource, role)
 }
 pub async fn terminal_stream(
     State(s): State<Arc<ApiState>>,
@@ -896,7 +914,7 @@ pub async fn terminal_stream(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let resource = authorized(&s, &a, terminal.resource_id, true, false).await?;
+    let resource = authorized(&s, &a, terminal.resource_id, Access::Operate, false).await?;
     if matches!(
         resource.status,
         ResourceStatus::Deleting | ResourceStatus::Deleted
@@ -982,7 +1000,7 @@ async fn bridge_terminal(
                 // or its runtime is gone.
                 let current=if forwarded_valid{
                     match s.identity.authenticate(&headers).await{
-                        Ok(actor)=>authorized(&s,&actor,resource.resource_id,true,false).await?,
+                        Ok(actor)=>authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?,
                         Err(error) if error.status==http::StatusCode::UNAUTHORIZED=>{forwarded_valid=false;s.store.resource(resource.resource_id).await?}
                         Err(error)=>return Err(error),
                     }
@@ -1040,7 +1058,12 @@ pub async fn pi(
 ) -> Result<Response, Error> {
     let observation = ["piStatus", "piOutput", "piWriterRenew"].contains(&op.as_str());
     // Native pi output can contain editor-accessible secrets; only status is viewer-readable.
-    let resource = authorized(&s, &a, id, op != "piStatus", false).await?;
+    let access = if op == "piStatus" {
+        Access::View
+    } else {
+        Access::Mutate
+    };
+    let resource = authorized(&s, &a, id, access, false).await?;
     if resource.owner.owner_service != OwnerService::Workspace {
         return Err(Error::forbidden());
     }
@@ -1119,7 +1142,7 @@ pub async fn pi_credentials(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<Value>,
 ) -> Result<StatusCode, Error> {
-    let resource = authorized(&s, &a, id, true, true).await?;
+    let resource = authorized(&s, &a, id, Access::Mutate, true).await?;
     if resource.owner.owner_service != OwnerService::Workspace {
         return Err(Error::forbidden());
     }
@@ -1175,7 +1198,7 @@ pub async fn metrics(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceMetrics>, Error> {
-    authorized(&s, &a, id, false, false).await?;
+    authorized(&s, &a, id, Access::View, false).await?;
     let unavailable = || {
         Json(ResourceMetrics {
             available: false,
@@ -1298,7 +1321,11 @@ pub async fn advance(
     if action == "fileWrite"
         && let Some(key) = request["stageKey"].as_str()
     {
-        worker.artifacts.delete_all_versions(key).await?;
+        worker
+            .artifacts
+            .delete_all_versions(key)
+            .await
+            .map_err(crate::object_store)?;
     }
     Ok(())
 }
@@ -1341,7 +1368,11 @@ pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
                 .collect()
         };
         for key in keys {
-            worker.artifacts.delete_all_versions(key).await?;
+            worker
+                .artifacts
+                .delete_all_versions(key)
+                .await
+                .map_err(crate::object_store)?;
         }
         let mut tx = worker.store.pool.begin().await?;
         sqlx::query("DELETE FROM resource.artifacts WHERE operation_id=$1 AND state='staging'")
@@ -1459,10 +1490,8 @@ async fn staged_upload(
         media_type: "application/octet-stream".into(),
     };
     if size == 0 {
-        return Ok(artifact_store::VerifiedObjectFile::from_bytes(
-            reference("empty".into()),
-            &[],
-        )?);
+        return artifact_store::VerifiedObjectFile::from_bytes(reference("empty".into()), &[])
+            .map_err(crate::object_store);
     }
     let (Some(key), Some(version)) = (
         request["stageKey"].as_str(),
@@ -1481,7 +1510,8 @@ async fn staged_upload(
         .await
         .inspect_err(|error| {
             tracing::warn!(event = "resource.file.staged_read_failed", error = ?error);
-        })?;
+        })
+        .map_err(crate::object_store)?;
     if staged.sha256() != digest {
         return Err(Error::conflict(
             "Staged upload differs from the accepted digest",
@@ -1514,7 +1544,7 @@ async fn upload_artifact_batch(
             }
             Err(error) => {
                 tracing::warn!(event = "resource.artifact.frozen_object_missing", error = ?error);
-                return Err(error.into());
+                return Err(crate::object_store(error));
             }
         };
         let reference = contracts::ArtifactRef {
@@ -1524,7 +1554,11 @@ async fn upload_artifact_batch(
             size_bytes: artifact.size,
             media_type: artifact.media_type.clone(),
         };
-        let verified = worker.artifacts.read_verified_file(key, &reference).await?;
+        let verified = worker
+            .artifacts
+            .read_verified_file(key, &reference)
+            .await
+            .map_err(crate::object_store)?;
         if verified.sha256() != artifact.sha256 {
             return Err(Error::conflict(
                 "S3 artifact hash differs from frozen source",

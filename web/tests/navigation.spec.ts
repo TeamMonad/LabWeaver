@@ -10,9 +10,9 @@ import {
 } from '@/utils/navigation'
 
 describe('scenario navigation', () => {
-  it('runs Sandbox, Resources and Supervisor in a sandbox deployment', () => {
-    expect(deployedScenarios('sandbox').map((scenario) => scenario.id)).toEqual(['sandbox', 'resources', 'supervisor'])
-    expect(deployedScenarios('full').map((scenario) => scenario.id)).toEqual(['sandbox', 'resources', 'workspace', 'experiment', 'supervisor'])
+  it('runs Sandbox, Resources, Supervisor and personal settings in a sandbox deployment', () => {
+    expect(deployedScenarios('sandbox').map((scenario) => scenario.id)).toEqual(['sandbox', 'resources', 'supervisor', 'account'])
+    expect(deployedScenarios('full').map((scenario) => scenario.id)).toEqual(['sandbox', 'resources', 'workspace', 'experiment', 'supervisor', 'account'])
   })
 
   it('shows no scenario when the deployed features are unknown', () => {

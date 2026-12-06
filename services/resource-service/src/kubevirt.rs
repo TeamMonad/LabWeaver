@@ -3,6 +3,7 @@
 
 use crate::container::{CoreError, ResourceOwner, ResourceRef, SPEC_MANAGER, Stage};
 use crate::network;
+use contracts::names;
 use kube::api::{DeleteParams, Patch, PatchParams, PostParams, Preconditions, PropagationPolicy};
 use kube::core::DynamicObject;
 use kube::{Api, Client, ResourceExt};
@@ -182,16 +183,6 @@ fn absolute_clean(path: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
-pub(crate) fn dns_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-}
-
 impl VmPlan {
     pub fn validate(&self) -> Result<(), CoreError> {
         let spec = &self.spec;
@@ -205,7 +196,7 @@ impl VmPlan {
         }
         let mut names = BTreeSet::from(["system".to_owned(), "cloudinit".to_owned()]);
         for disk in &spec.data_volumes {
-            if !dns_label(&disk.name)
+            if !names::dns_label(&disk.name)
                 || disk.name.starts_with("share-")
                 || !names.insert(disk.name.clone())
                 || !self.bindings.claims.contains_key(&disk.resource_id)
@@ -238,7 +229,7 @@ impl VmPlan {
             ));
         }
         for interface in &spec.interfaces {
-            if !dns_label(&interface.name)
+            if !names::dns_label(&interface.name)
                 || interface.name.len() > 15
                 || !interfaces.insert(&interface.name)
                 || !["virtio", "e1000", "rtl8139"].contains(&interface.model.as_str())

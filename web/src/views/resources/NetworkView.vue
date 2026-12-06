@@ -6,7 +6,7 @@
     </header>
 
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
-      <p class="hint" data-testid="network-readonly">你在当前项目中是 viewer，只能查看网络和拓扑，不能创建或删除网络。</p>
+      <p class="hint" data-testid="network-readonly">你{{ isOrgAdmin(role) ? '以组织管理员身份访问当前项目' : '在当前项目中是 viewer' }}，只能查看网络和拓扑，不能创建或删除网络。</p>
     </section>
     <section v-else class="md-card form-card" aria-labelledby="subnet-create-title">
       <h2 id="subnet-create-title">创建子网</h2>
@@ -183,8 +183,8 @@ import {
   type SubnetErrors,
   type SubnetForm,
 } from '@/utils/networks'
+import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
-import { roleCanWrite } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 
 const STATUS_LABEL: Record<string, string> = {
@@ -198,7 +198,9 @@ const STATUS_LABEL: Record<string, string> = {
 
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
-const canWrite = computed(() => roleCanWrite(projects.selectedProject?.effectiveRole))
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+/** Creating and deleting networks is Mutate; organization administrators and viewers only read. */
+const canWrite = computed(() => canMutate(role.value))
 
 const networks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const compute = ref<Resource[]>([])

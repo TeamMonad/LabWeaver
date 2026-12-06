@@ -4,8 +4,8 @@
 //! carry a one-use, 30 second ticket bound to the issuing actor; only its SHA256 is stored.
 use crate::{
     Error,
-    api::{ApiState, MutationJson, authorized},
-    identity::Actor,
+    api::{ApiState, MutationJson, authorized_with_role},
+    identity::{Access, Actor},
     network, timestamp,
 };
 use axum::{
@@ -17,9 +17,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use contracts::platform::EffectiveProjectRole;
 use contracts::resource::{
-    Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind, ResourceStatus,
-    Tunnel,
+    AuthorizedEndpoint, Console, ConsoleKind, CreateConsole, CreateTunnel, Resource, ResourceKind,
+    ResourceStatus, Tunnel,
 };
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, StatusCode, header};
@@ -40,8 +41,6 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-/// Consoles and tunnels operate the guest: owner/editor only, never viewer.
-pub const OPERATOR_ACCESS: bool = true;
 /// One-use tunnel credential forwarded by the Gateway only on the stream request.
 pub const TICKET_HEADER: &str = "x-labweaver-tunnel-ticket";
 /// V0 tunnels reach the guest SSH daemon only.
@@ -142,10 +141,28 @@ pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Err
     }
     Ok(())
 }
-async fn operated(s: &ApiState, a: &Actor, id: Uuid) -> Result<Resource, Error> {
-    let resource = authorized(s, a, id, OPERATOR_ACCESS, false).await?;
+/// The VM a console or tunnel operates and the caller's effective role.
+async fn operated(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
+    // Consoles and tunnels operate the guest: never viewers.
+    let (resource, role) = authorized_with_role(s, a, id, Access::Operate, false).await?;
     vm_endpoint(resource.kind, resource.status)?;
-    Ok(resource)
+    Ok((resource, role))
+}
+/// `authorize` answer: the endpoint's owner and the caller's effective role, for
+/// the Gateway's connection audit. Only verified callers (never continuations) get one.
+pub fn authorized_endpoint(
+    resource: &Resource,
+    role: Option<EffectiveProjectRole>,
+) -> Result<Json<AuthorizedEndpoint>, Error> {
+    Ok(Json(AuthorizedEndpoint {
+        resource_id: resource.resource_id,
+        project_id: resource.project_id,
+        role: role.ok_or_else(Error::forbidden)?,
+    }))
 }
 
 /// `POST /api/v1/resources/{id}/consoles`.
@@ -155,7 +172,7 @@ pub async fn create_console(
     Path(id): Path<Uuid>,
     MutationJson { typed, raw }: MutationJson<CreateConsole>,
 ) -> Result<Response, Error> {
-    let resource = operated(&s, &a, id).await?;
+    let (resource, _) = operated(&s, &a, id).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -198,7 +215,7 @@ pub async fn create_tunnel(
     if typed.port != TUNNEL_PORT {
         return Err(Error::invalid("Only port 22 can be tunnelled"));
     }
-    let resource = operated(&s, &a, id).await?;
+    let (resource, _) = operated(&s, &a, id).await?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -236,7 +253,7 @@ async fn console_target(
     s: &ApiState,
     a: &Actor,
     id: Uuid,
-) -> Result<(Resource, ConsoleKind), Error> {
+) -> Result<(Resource, ConsoleKind, Option<EffectiveProjectRole>), Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
@@ -247,23 +264,23 @@ async fn console_target(
     .fetch_optional(&s.store.pool)
     .await?
     .ok_or_else(Error::not_found)?;
-    let resource = operated(s, a, row.try_get("resource_id")?).await?;
+    let (resource, role) = operated(s, a, row.try_get("resource_id")?).await?;
     let kind = if row.try_get::<String, _>("kind")? == "vnc" {
         ConsoleKind::Vnc
     } else {
         ConsoleKind::Serial
     };
-    Ok((resource, kind))
+    Ok((resource, kind, role))
 }
 
-/// `POST /internal/v1/consoles/{id}/authorize`: 204 while the caller may still operate the VM.
+/// `POST /internal/v1/consoles/{id}/authorize`: 200 with the owner while the caller may still operate the VM.
 pub async fn console_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
-    console_target(&s, &a, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Json<AuthorizedEndpoint>, Error> {
+    let (resource, _, role) = console_target(&s, &a, id).await?;
+    authorized_endpoint(&resource, role)
 }
 
 /// `GET /internal/v1/consoles/{id}/stream`: VMI `vnc` or `console`, raw binary frames.
@@ -274,7 +291,7 @@ pub async fn console_stream(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    let (resource, kind) = console_target(&s, &a, id).await?;
+    let (resource, kind, _) = console_target(&s, &a, id).await?;
     let subresource = match kind {
         ConsoleKind::Vnc => "vnc",
         ConsoleKind::Serial => "console",
@@ -314,7 +331,7 @@ pub async fn tunnel_stream(
             .fetch_optional(&s.store.pool)
             .await?
             .ok_or_else(Error::not_found)?;
-    let resource = operated(&s, &a, resource_id).await?;
+    let (resource, _) = operated(&s, &a, resource_id).await?;
     let port = consume(&s, id, &ticket, &TicketActor::of(&a)).await?;
     let upstream = match connect_vmi(&s, &resource, &format!("portforward/{port}/tcp")).await {
         Ok(upstream) => upstream,
@@ -387,7 +404,7 @@ pub async fn tunnel_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
+) -> Result<Json<AuthorizedEndpoint>, Error> {
     if a.caller.is_none() {
         return Err(Error::forbidden());
     }
@@ -406,8 +423,8 @@ pub async fn tunnel_authorize(
     if actor != TicketActor::of(&a) {
         return Err(Error::forbidden());
     }
-    operated(&s, &a, row.try_get("resource_id")?).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let (resource, role) = operated(&s, &a, row.try_get("resource_id")?).await?;
+    authorized_endpoint(&resource, role)
 }
 
 /// WebSocket to a VMI subresource (`plain.kubevirt.io`: raw bytes in binary frames).
@@ -604,7 +621,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contracts::platform::ProjectRole;
+    use contracts::platform::EffectiveProjectRole;
 
     fn actor(subject: &str, client: &str) -> TicketActor {
         TicketActor {
@@ -701,14 +718,18 @@ mod tests {
     #[test]
     fn viewers_cannot_open_consoles_or_tunnels() -> Result<(), Error> {
         assert_eq!(
-            denied(crate::identity::member_permits(
-                ProjectRole::Viewer,
-                OPERATOR_ACCESS
+            denied(crate::identity::permits(
+                EffectiveProjectRole::Viewer,
+                Access::Operate
             )),
             Some(StatusCode::FORBIDDEN)
         );
-        for role in [ProjectRole::Owner, ProjectRole::Editor] {
-            crate::identity::member_permits(role, OPERATOR_ACCESS)?;
+        for role in [
+            EffectiveProjectRole::Owner,
+            EffectiveProjectRole::Editor,
+            EffectiveProjectRole::OrgAdmin,
+        ] {
+            crate::identity::permits(role, Access::Operate)?;
         }
         Ok(())
     }

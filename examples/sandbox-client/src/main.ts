@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { login, logout, accessToken } from './oauth.js';
+import { login, logout, accessToken, credentialSource } from './oauth.js';
 
 type Json = Record<string, unknown>;
 // Flags that may repeat; every other flag takes exactly one value.
@@ -66,7 +66,9 @@ function resourceId(value: string | undefined): string { const result = required
 async function tunnel(target: URL, id: string): Promise<typeof streamed> {
   if (typeof WebSocket !== 'function') throw new Error('lw vm tunnel requires Node.js 22 or newer (global WebSocket)');
   // One token for both steps: Resource binds the ticket to the actor that requested it.
-  const token = await accessToken(); let wait = refreshDelay(token);
+  // A personal access token is opaque and long-lived; the Gateway reauthorizes the same secret, so it is never refreshed.
+  const refreshing = credentialSource().kind !== 'personal-token';
+  const token = await accessToken(); let wait = refreshing ? refreshDelay(token) : 0;
   const authorization = `Bearer ${token}`;
   const grant = await request('post', `/api/v1/resources/${id}/tunnels`, { port: 22 }, undefined, { Authorization: authorization }) as Json;
   if (typeof grant.tunnelId !== 'string' || typeof grant.ticket !== 'string') throw new Error('Tunnel response lacks tunnelId or ticket');
@@ -91,7 +93,7 @@ async function tunnel(target: URL, id: string): Promise<typeof streamed> {
         socket.send(JSON.stringify({ type: 'token', token: next })); schedule(wait);
       })(), ms);
     };
-    socket.addEventListener('open', () => { schedule(wait); stdin.on('data', (chunk: Buffer) => {
+    socket.addEventListener('open', () => { if (refreshing) schedule(wait); stdin.on('data', (chunk: Buffer) => {
       if (socket.readyState !== WebSocket.OPEN) return;
       socket.send(chunk);
       if (socket.bufferedAmount > HIGH_WATER) {

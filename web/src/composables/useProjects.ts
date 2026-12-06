@@ -15,7 +15,6 @@ import type {
   DirectoryUser,
   PlatformProject,
   ProjectMember,
-  ProjectReference,
   ProjectRole,
   SetProjectMember,
   UpdatePlatformProject,
@@ -24,6 +23,7 @@ import { sessionEpoch } from '@/api/session'
 import { extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey, ifMatch } from '@/utils/format'
 import { readCursorPage } from '@/utils/cursorPagination'
+import { projectReferencesOf, type ProjectReference } from '@/utils/projectReferences'
 
 function diagnostic(error: unknown, fallbackCode: string, fallbackMessage: string): DiagnosticViewModel {
   const problem = extractProblemDetails(error)
@@ -209,7 +209,8 @@ export function useProjects() {
     outcome.value = null
   }
 
-  async function create(name: string, description?: string): Promise<PlatformProject | null> {
+  /** `organizationId` must be one of the caller's organizations; absent creates a platform project. */
+  async function create(name: string, description?: string, organizationId?: string | null): Promise<PlatformProject | null> {
     if (acting.value) return null
     const trimmedName = name.trim()
     if (!trimmedName) {
@@ -228,6 +229,7 @@ export function useProjects() {
         body: {
           name: trimmedName,
           ...(description?.trim() ? { description: description.trim() } : {}),
+          ...(organizationId ? { organizationId } : {}),
         },
       })
       if (result.error) {
@@ -279,7 +281,7 @@ export function useProjects() {
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
       })
       if (result.error) {
-        const references = extractProblemDetails(result.error)?.references ?? []
+        const references = projectReferencesOf(extractProblemDetails(result.error)?.violations)
         const failure = diagnostic(result.error, 'PROJECT_DELETE_FAILED', '删除项目失败')
         // The listed references are the cause, not a concurrent update.
         if (references.length > 0) failure.nextStep = '项目中仍有资源或数据，请先删除下列对象。'

@@ -235,6 +235,36 @@ impl Worker {
             result?;
         }
     }
+    /// Every [`crate::access_sync::INTERVAL`]: pull the access feed (stage-global,
+    /// so never in project-scoped test workers) and advance running project purges.
+    async fn access_tick(&self) {
+        if self.project_scope.is_none()
+            && let Err(e) = crate::access_sync::sync(
+                &self.store.pool,
+                &crate::access_sync::Feed {
+                    http: &self.outbound_http,
+                    tokens: &self.outbound_tokens,
+                    supervisor: &self.supervisor_base,
+                },
+            )
+            .await
+        {
+            tracing::warn!(
+                event = "resource.access_sync.failed",
+                diagnostic_code = e.code
+            );
+        }
+        if let Err(e) = crate::purge::reconcile(self).await {
+            tracing::error!(
+                event = "resource.project_purge.failed",
+                diagnostic_code = e.code
+            );
+        }
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one leadership term wires every loop"
+    )]
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
         owned.reconcile(self.live_projects().await?);
@@ -268,6 +298,7 @@ impl Worker {
             let mut timer = tokio::time::interval(Duration::from_millis(500));
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut next_egress = tokio::time::Instant::now();
+            let mut next_access = tokio::time::Instant::now();
             // Live VM CNPs are re-rendered once per leadership term, so rule changes
             // shipped with a new worker (e.g. tunnel ingress) reach existing VMs.
             let mut vm_policies_converged = false;
@@ -288,6 +319,10 @@ impl Worker {
                 if tokio::time::Instant::now() >= next_egress {
                     next_egress = tokio::time::Instant::now() + Duration::from_secs(5);
                     self.governance_tick(&mut vm_policies_converged).await;
+                }
+                if tokio::time::Instant::now() >= next_access {
+                    next_access = tokio::time::Instant::now() + crate::access_sync::INTERVAL;
+                    self.access_tick().await;
                 }
                 if tokio::time::Instant::now() >= next_housekeeping {
                     next_housekeeping = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -392,7 +427,7 @@ impl Worker {
                 .await?;
                 let age = time::OffsetDateTime::now_utc() - created;
                 // Shared by every kind: a permanent Kubernetes rejection is terminal.
-                let error = error.for_operation(&action, age);
+                let error = crate::for_operation(error, &action, age);
                 tracing::warn!(
                     event = "resource.operation.attempt_failed",
                     operation = %operation,
@@ -978,7 +1013,8 @@ impl Worker {
             if let Some(version) = version {
                 self.artifacts
                     .delete_orphan(&row.try_get::<String, _>("object_key")?, &version)
-                    .await?;
+                    .await
+                    .map_err(crate::object_store)?;
             }
             sqlx::query("UPDATE resource.artifacts SET object_version=NULL WHERE id=$1")
                 .bind(row.try_get::<Uuid, _>("id")?)

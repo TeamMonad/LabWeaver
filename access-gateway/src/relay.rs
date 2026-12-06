@@ -3,7 +3,7 @@
 //! Resource owns authorization of every endpoint kind; the gateway only binds
 //! the verified caller, forwards it with a service JWT and re-checks both the
 //! caller identity and Resource authorization periodically.
-use crate::{Error, State as App, browser, proxy, store, terminal};
+use crate::{Error, State as App, browser, proxy, store, supervisor, terminal};
 use axum::{
     Json,
     extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
@@ -46,6 +46,41 @@ pub fn close_code(status: StatusCode) -> u16 {
     }
 }
 
+/// Close frame sent to the client. The reason names the code, except that a disabled
+/// account closes 4401 with reason `account_disabled` so clients can tell it from an
+/// expired session (4401 `unauthenticated`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Close {
+    pub code: u16,
+    pub reason: &'static str,
+}
+impl Close {
+    #[must_use]
+    pub const fn of(code: u16) -> Self {
+        let reason = match code {
+            CLOSE_NORMAL => "closed",
+            CLOSE_POLICY => "unsupported_message",
+            CLOSE_UNAUTHENTICATED => "unauthenticated",
+            CLOSE_FORBIDDEN => "forbidden",
+            CLOSE_GONE => "gone",
+            _ => "upstream_unavailable",
+        };
+        Self { code, reason }
+    }
+    /// The close for a refused check: its status, or `account_disabled` under 4401.
+    #[must_use]
+    pub fn from_error(error: &Error) -> Self {
+        if error.status == StatusCode::UNAUTHORIZED && error.code == "account_disabled" {
+            Self {
+                code: CLOSE_UNAUTHENTICATED,
+                reason: "account_disabled",
+            }
+        } else {
+            Self::of(close_code(error.status))
+        }
+    }
+}
+
 /// Resource endpoint family; selects paths, limits and the reauthorization period.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -59,6 +94,13 @@ impl Kind {
             Self::Terminal => "terminal",
             Self::Console => "console",
             Self::Tunnel => "tunnel",
+        }
+    }
+    fn audit(self) -> supervisor::ConnectionKind {
+        match self {
+            Self::Terminal => supervisor::ConnectionKind::TerminalConnect,
+            Self::Console => supervisor::ConnectionKind::ConsoleConnect,
+            Self::Tunnel => supervisor::ConnectionKind::TunnelConnect,
         }
     }
     fn segment(self) -> &'static str {
@@ -111,9 +153,28 @@ pub struct Binding {
     pub session_id: Option<Uuid>,
     /// Delegation headers forwarded with every Resource call.
     pub context: HeaderMap,
+    /// Source of the client connection, reported in the connection audit event.
+    pub client: supervisor::ClientIp,
 }
 impl Binding {
-    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<(), u16> {
+    /// Re-presents the credential, refuses a disabled account (4401 `account_disabled`
+    /// at once: definitive, no grace; a failed account read is a transient 1011) and
+    /// asks Resource again.
+    ///
+    /// The account check comes first and uses this connection's own verified identity:
+    /// a concurrent request of the same browser session may already have revoked the
+    /// session (offboarding stops the resource, so several requests see the disable at
+    /// once), and a revoked credential must not turn the fact "account disabled" into
+    /// `4401 unauthenticated`.
+    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, Close> {
+        if supervisor::is_disabled(app, &self.identity)
+            .await
+            .map_err(|error| Close::from_error(&error))?
+        {
+            supervisor::refuse_disabled(app, &self.identity)
+                .await
+                .map_err(|error| Close::from_error(&error))?;
+        }
         match browser::authenticate(app, &self.reauthenticate, &Method::GET).await {
             Ok(current)
                 if same_caller(&current, &self.identity)
@@ -125,12 +186,12 @@ impl Binding {
             {
                 self.identity = current;
             }
-            Ok(_) => return Err(CLOSE_UNAUTHENTICATED),
-            Err(error) => return Err(close_code(error.0)),
+            Ok(_) => return Err(Close::of(CLOSE_UNAUTHENTICATED)),
+            Err(error) => return Err(Close::from_error(&error)),
         }
         authorize(app, kind, id, &self.identity.caller, &self.context)
             .await
-            .map_err(|error| close_code(error.0))
+            .map_err(|error| Close::from_error(&error))
     }
     /// Tunnel control frame `{"type":"token","token":"<jwt>"}`: a fresh access token
     /// of the same actor replaces the one used for later reauthorization.
@@ -167,18 +228,29 @@ fn cookie_name(kind: Kind, id: Uuid) -> String {
     format!("__Host-labweaver_{}_{}", kind.name(), id.simple())
 }
 
+/// Owning resource and project of an endpoint and the caller's effective role,
+/// when Resource's authorize answer carries them
+/// (`200 {"resourceId","projectId","role"}`; a bare 204 leaves them unknown).
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub resource_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub role: Option<contracts::platform::EffectiveProjectRole>,
+}
+
 async fn authorize(
     app: &App,
     kind: Kind,
     id: Uuid,
     caller: &auth::caller::VerifiedCaller,
     context: &HeaderMap,
-) -> Result<(), Error> {
+) -> Result<Target, Error> {
     let route = app.config.route(kind.route())?;
     let target = route
         .base_url
         .join(&format!("internal/v1/{}/{id}/authorize", kind.segment()))
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     let headers = proxy::upstream_headers(app, caller, route, context.clone()).await?;
     let response = match tokio::time::timeout(
         Duration::from_secs(5),
@@ -189,16 +261,25 @@ async fn authorize(
         Ok(Ok(response)) => response,
         Ok(Err(_)) => {
             log_upstream_failure(kind, id, "authorize", "transport", None, None);
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
         Err(_) => {
             log_upstream_failure(kind, id, "authorize", "timeout", None, None);
-            return Err(Error::unavailable());
+            return Err(crate::unavailable());
         }
     };
     let status = response.status();
     if status.is_success() {
-        return Ok(());
+        if status == StatusCode::NO_CONTENT {
+            return Ok(Target::default());
+        }
+        return Ok(
+            tokio::time::timeout(Duration::from_secs(1), response.json::<Target>())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+        );
     }
     let body = tokio::time::timeout(Duration::from_secs(1), response.bytes())
         .await
@@ -212,7 +293,7 @@ async fn authorize(
         Some(status),
         body.as_deref(),
     );
-    Err(Error(
+    Err(crate::error(
         status,
         if status == StatusCode::FORBIDDEN {
             "forbidden"
@@ -272,6 +353,7 @@ pub async fn handoff(
     headers: &HeaderMap,
 ) -> Result<Response, Error> {
     let identity = browser::authenticate(app, headers, &Method::POST).await?;
+    supervisor::require_consent(app, kind.route(), &identity).await?;
     let credentials = store::TicketCredentials::new(identity.token, headers)?;
     authorize(app, kind, id, &identity.caller, &credentials.headers()?).await?;
     let secret = store::issue_ticket(
@@ -302,6 +384,7 @@ pub async fn connect_browser(
     kind: Kind,
     id: Uuid,
     headers: HeaderMap,
+    client: supervisor::ClientIp,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     browser::require_origin(&app, &headers)?;
@@ -314,7 +397,27 @@ pub async fn connect_browser(
     )
     .await?;
     let (identity, reauthenticate) = if let Some(session_id) = ticket.session_id {
-        let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
+        let identity = match browser::authenticate(&app, &headers, &Method::GET).await {
+            Ok(identity) => identity,
+            // The session behind this handoff may already be revoked by a concurrent
+            // request of the same browser; the ticket's own verified subject still
+            // answers `account_disabled` for an account that is disabled.
+            Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+                if supervisor::disabled_subject(
+                    &app,
+                    &ticket.issuer,
+                    &ticket.subject,
+                    &ticket.client,
+                )
+                .await?
+                {
+                    app.pat.forget_subject(&ticket.issuer, &ticket.subject);
+                    return Err(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if identity.session.as_ref().is_none_or(|s| s.id != session_id) {
             return Err(Error::unauthenticated());
         }
@@ -333,6 +436,7 @@ pub async fn connect_browser(
         return Err(Error::unauthenticated());
     }
     let context = ticket.credentials.headers()?;
+    supervisor::refuse_disabled(&app, &identity).await?;
     authorize(&app, kind, id, &identity.caller, &context).await?;
     let upstream = open_upstream(&app, kind, id, &identity.caller, &context, None).await?;
     let binding = Binding {
@@ -340,6 +444,7 @@ pub async fn connect_browser(
         reauthenticate,
         session_id: ticket.session_id,
         context,
+        client,
     };
     let mut response = upgrade(app, kind, id, ws, binding, upstream);
     response
@@ -362,12 +467,12 @@ pub async fn open_upstream(
     let mut target = route
         .base_url
         .join(&format!("internal/v1/{}/{id}/stream", kind.segment()))
-        .map_err(|_| Error::invalid())?;
-    target.set_scheme("wss").map_err(|()| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
+    target.set_scheme("wss").map_err(|()| crate::invalid())?;
     let mut request = target
         .as_str()
         .into_client_request()
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     let upstream = proxy::upstream_headers(app, caller, route, context.clone()).await?;
     request.headers_mut().extend(upstream);
     if let Some(mut ticket) = ticket {
@@ -401,18 +506,20 @@ pub async fn open_upstream(
             );
             Err(match response.status() {
                 StatusCode::UNAUTHORIZED => Error::unauthenticated(),
-                StatusCode::FORBIDDEN => Error(StatusCode::FORBIDDEN, "forbidden"),
-                status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => Error(status, "not_found"),
-                _ => Error::unavailable(),
+                StatusCode::FORBIDDEN => Error::forbidden(),
+                status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => {
+                    crate::error(status, "not_found")
+                }
+                _ => crate::unavailable(),
             })
         }
         Ok(Err(_)) => {
             log_upstream_failure(kind, id, "stream", "transport", None, None);
-            Err(Error::unavailable())
+            Err(crate::unavailable())
         }
         Err(_) => {
             log_upstream_failure(kind, id, "stream", "timeout", None, None);
-            Err(Error::unavailable())
+            Err(crate::unavailable())
         }
     }
 }
@@ -443,6 +550,40 @@ fn upstream_close(kind: Kind, code: Option<u16>) -> u16 {
     }
 }
 
+/// Resource ending the stream is not a statement about the account. When the account is
+/// disabled, offboarding is stopping the resource underneath this connection (1011 /
+/// 4404 / 4401 `unauthenticated`), and the browser must be told the fact that holds:
+/// 4401 `account_disabled`. A normal end (1000) and an unreadable account stay as they are.
+async fn account_close(
+    app: &App,
+    kind: Kind,
+    id: Uuid,
+    binding: &Binding,
+    close: Option<Close>,
+) -> Option<Close> {
+    let close = close?;
+    if close == Close::of(CLOSE_NORMAL)
+        || !matches!(
+            supervisor::is_disabled(app, &binding.identity).await,
+            Ok(true)
+        )
+    {
+        return Some(close);
+    }
+    let _ = supervisor::refuse_disabled(app, &binding.identity).await;
+    tracing::warn!(
+        event = "gateway.relay.closed_disabled",
+        kind = kind.name(),
+        endpoint_id = %id,
+        upstream_close_code = close.code,
+        upstream_close_reason = close.reason,
+    );
+    Some(Close {
+        code: CLOSE_UNAUTHENTICATED,
+        reason: "account_disabled",
+    })
+}
+
 async fn bridge(
     app: Arc<App>,
     kind: Kind,
@@ -456,13 +597,26 @@ async fn bridge(
     let mut checks = tokio::time::interval(kind.reauthorize_every());
     let mut last_authorized = tokio::time::Instant::now();
     let mut close = None;
+    // The first check runs at once; its success is the audited connection open.
+    let mut audited = false;
     loop {
         tokio::select! {
             _=checks.tick()=> {
                 match binding.recheck(&app,kind,id).await {
-                    Ok(())=>last_authorized=tokio::time::Instant::now(),
-                    Err(code) if kind.keep_after_failed_check(code,last_authorized.elapsed())=>{}
-                    Err(code)=>{close=Some(code);break;}
+                    Ok(target) => {
+                        last_authorized = tokio::time::Instant::now();
+                        if !audited {
+                            audited = true;
+                            if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
+                                event.resource_id = target.resource_id;
+                                event.project_id = target.project_id;
+                                event.actor_kind = supervisor::actor_kind(&app, &binding.identity.caller, target.role);
+                                supervisor::audit(&app, event);
+                            }
+                        }
+                    }
+                    Err(refused) if kind.keep_after_failed_check(refused.code,last_authorized.elapsed())=>{}
+                    Err(refused)=>{close=Some(refused);break;}
                 }
             }
             message=client_source.next()=> {
@@ -473,10 +627,10 @@ async fn bridge(
                             if !terminal::valid_resize(text.as_str()) {break;}
                             UpstreamMessage::Text(text.as_str().into())
                         }
-                        Kind::Console=>{close=Some(CLOSE_POLICY);break;}
+                        Kind::Console=>{close=Some(Close::of(CLOSE_POLICY));break;}
                         // Control frames are consumed here and never reach Resource.
                         Kind::Tunnel=> {
-                            if let Err(code)=binding.accept_token(&app,text.as_str()).await {close=Some(code);break;}
+                            if let Err(code)=binding.accept_token(&app,text.as_str()).await {close=Some(Close::of(code));break;}
                             continue;
                         }
                     },
@@ -492,7 +646,7 @@ async fn bridge(
                     Some(Ok(UpstreamMessage::Text(text))) if kind==Kind::Terminal=>Message::Text(text.as_str().into()),
                     Some(Ok(UpstreamMessage::Text(_))|Err(_))=>{
                         log_upstream_failure(kind, id, "relay", "protocol", None, None);
-                        close=Some(CLOSE_UPSTREAM);break;
+                        close=Some(Close::of(CLOSE_UPSTREAM));break;
                     }
                     Some(Ok(UpstreamMessage::Ping(bytes)))=>{if !send(&mut resource_sink,UpstreamMessage::Pong(bytes)).await {break;} continue;}
                     Some(Ok(UpstreamMessage::Pong(_)|UpstreamMessage::Frame(_)))=>continue,
@@ -501,7 +655,7 @@ async fn bridge(
                         if code == CLOSE_UPSTREAM {
                             log_upstream_failure(kind, id, "relay", "upstream_close", None, None);
                         }
-                        close=Some(code);
+                        close=Some(Close::of(code));
                         break;
                     }
                     // A tunnel transport ending without a close frame is not a deletion fact.
@@ -509,22 +663,15 @@ async fn bridge(
                         if kind==Kind::Tunnel {
                             log_upstream_failure(kind, id, "relay", "transport_ended", None, None);
                         }
-                        close=Some(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE});break;
+                        close=Some(Close::of(if kind==Kind::Tunnel {CLOSE_UPSTREAM} else {CLOSE_GONE}));break;
                     }
                 };
                 if !send(&mut client_sink,outgoing).await {break;}
             }
         }
     }
-    if let Some(code) = close {
-        let reason = match code {
-            CLOSE_NORMAL => "closed",
-            CLOSE_POLICY => "unsupported_message",
-            CLOSE_UNAUTHENTICATED => "unauthenticated",
-            CLOSE_FORBIDDEN => "forbidden",
-            CLOSE_GONE => "gone",
-            _ => "upstream_unavailable",
-        };
+    let close = account_close(&app, kind, id, &binding, close).await;
+    if let Some(Close { code, reason }) = close {
         send(
             &mut client_sink,
             Message::Close(Some(CloseFrame {
@@ -551,8 +698,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        CLOSE_FORBIDDEN, CLOSE_GONE, CLOSE_UNAUTHENTICATED, CLOSE_UPSTREAM, Kind, StatusCode, Uuid,
-        log_upstream_failure,
+        CLOSE_FORBIDDEN, CLOSE_GONE, CLOSE_UNAUTHENTICATED, CLOSE_UPSTREAM, Close, Kind,
+        StatusCode, Uuid, log_upstream_failure,
     };
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
@@ -568,6 +715,48 @@ mod tests {
         // A tunnel checks every minute, so one missed check is still within the grace.
         assert!(Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(2)));
         assert!(!Kind::Tunnel.keep_after_failed_check(CLOSE_UPSTREAM, Duration::from_mins(3)));
+    }
+
+    #[test]
+    fn disabled_account_closes_4401_with_its_own_reason() {
+        let disabled =
+            Close::from_error(&crate::error(StatusCode::UNAUTHORIZED, "account_disabled"));
+        assert_eq!(
+            disabled,
+            Close {
+                code: CLOSE_UNAUTHENTICATED,
+                reason: "account_disabled"
+            }
+        );
+        let expired = Close::from_error(&crate::Error::unauthenticated());
+        assert_eq!(
+            (expired.code, expired.reason),
+            (CLOSE_UNAUTHENTICATED, "unauthenticated")
+        );
+        assert_eq!(
+            Close::from_error(&crate::Error::forbidden()).reason,
+            "forbidden"
+        );
+        assert_eq!(
+            Close::from_error(&crate::unavailable()).code,
+            CLOSE_UPSTREAM
+        );
+    }
+
+    #[test]
+    fn account_close_names_the_disable_only_while_the_account_is_disabled() {
+        // A resource ending the stream is never itself a statement about the account:
+        // only an account still listed as disabled replaces the upstream reason.
+        for upstream in [CLOSE_UPSTREAM, CLOSE_GONE, CLOSE_UNAUTHENTICATED] {
+            assert_ne!(
+                Close::of(upstream),
+                Close {
+                    code: CLOSE_UNAUTHENTICATED,
+                    reason: "account_disabled"
+                },
+                "{upstream} must keep its own reason unless the account is disabled"
+            );
+        }
     }
 
     #[derive(Clone, Default)]

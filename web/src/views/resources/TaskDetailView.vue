@@ -8,10 +8,10 @@
             <h1>任务 <code>{{ shortId(data.resourceId) }}</code></h1>
             <p class="subtitle"><GcpStatusPill :state="data.status" :label="taskStateLabel(data)" size="sm" data-testid="task-phase" /></p>
           </div>
-          <div v-if="canWrite && (cancellable(data) || taskDeletable(data) || deleteRetryable(data, operation?.deleteOf))" class="actions">
-            <button v-if="cancellable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
-            <button v-if="taskDeletable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete" @click="confirmDelete = true">删除任务</button>
-            <button v-if="deleteRetryable(data, operation?.deleteOf)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete-retry" @click="runDelete">重试删除</button>
+          <div v-if="(operable && cancellable(data)) || (mutable && (taskDeletable(data) || deleteRetryable(data, operation?.deleteOf)))" class="actions">
+            <button v-if="operable && cancellable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-cancel" @click="confirmCancel = true">取消任务</button>
+            <button v-if="mutable && taskDeletable(data)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete" @click="confirmDelete = true">删除任务</button>
+            <button v-if="mutable && deleteRetryable(data, operation?.deleteOf)" type="button" class="outlined-button small danger-button" :disabled="busy || Boolean(operation)" data-testid="task-delete-retry" @click="runDelete">重试删除</button>
           </div>
         </header>
         <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
@@ -66,7 +66,7 @@
                 <template #actions="{ row }">
                   <span class="row-actions">
                     <button type="button" class="text-button small" :disabled="isExpired(row)" :data-testid="`task-artifact-download-${row.artifactId}`" @click="download(row)">下载</button>
-                    <button v-if="canWrite" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
+                    <button v-if="mutable" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
                   </span>
                 </template>
               </DataTable>
@@ -131,17 +131,20 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { canMutate, canOperate } from '@/utils/projectAccess'
 import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { taskCancellable, taskOutcomeLabel, taskPhaseLabel, taskQueueReasonLabel } from '@/utils/queues'
 import { downloadBlob } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { TASK_DELETE_DESCRIPTION, canOperateTask, taskClassLabel, taskDeletable, taskDeleteFailure, taskSpecOf, taskStateLabel } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, taskClassLabel, taskDeletable, taskDeleteFailure, taskSpecOf, taskStateLabel } from '@/utils/tasks'
 
 const LOG_TAIL_LINES = 500
 
 const route = useRoute()
 const projects = useProjects()
-const canWrite = computed(() => canOperateTask(projects.selectedProject?.effectiveRole))
+/** Cancelling stops the task (Operate, organization administrators too); deleting the task or its artifacts is Mutate. */
+const operable = computed(() => canOperate(projects.selectedProject?.effectiveRole))
+const mutable = computed(() => canMutate(projects.selectedProject?.effectiveRole))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
 const task = ref<AsyncState<Resource>>({ kind: 'idle' })
 const busy = ref(false)

@@ -726,7 +726,7 @@ V1 中 runtime 包负责 `runtime-images/{pi,grader-templates}/**`；cluster 包
 依赖 M7 完成。Supervisor 新增迁移 `migrations/platform/0003_accounts_orgs.sql` 起；Keycloak realm 配置由 `deploy/cluster-bootstrap.py` 的 identity action 维护，不在页面里手改。
 
 1. **Keycloak**（每个 stage realm）：
-   - Supervisor 目录 client 的服务账户增加 realm-management 角色 `manage-users`、`view-events`、`manage-identity-providers`（后者只用于 IdP mapper）。
+   - Supervisor 管理 client `labweaver-supervisor-admin` 的服务账户增加 realm-management 角色 `manage-users`、`view-events`（目录 client `labweaver-supervisor-directory` 仍只有 `view-users`）；不授予 `manage-identity-providers`，统一认证 IdP 与 mapper 由 bootstrap 维护。
    - 事件：开启 `eventsEnabled` 和 `adminEventsEnabled`，`eventsExpiration` 365 天，`enabledEventTypes` 至少含 LOGIN、LOGIN_ERROR、LOGOUT、UPDATE_PASSWORD。开启 `bruteForceProtected`（failureFactor 10，最长锁定 15 分钟）。密码策略 `length(10) and notUsername`。
    - SMTP：bootstrap 变量 `smtp_{host,port,from,username}` 和受保护口令存在时，写入 realm `smtpServer`，并开启 `resetPasswordAllowed`。dev/test 在 stage Namespace 部署 Mailpit（镜像按 digest 锁入 `versions.lock.yml`）作为 SMTP，验收读取其 API 确认送达。
    - 统一认证：dev/test 新建 realm `lw-<stage>-campus-mock`（client `campus-broker`，测试用户带 `studentNumber`、`department`、`staffType` 属性），并在 `lw-<stage>` 中配置 OIDC IdP `campus`：`studentNumber` 作为用户名，`department`、`staffType` 导入为用户属性，mapper syncMode 为 IMPORT。生产 IdP 的 issuer、client 凭据和属性名是部署输入，未提供时不创建。

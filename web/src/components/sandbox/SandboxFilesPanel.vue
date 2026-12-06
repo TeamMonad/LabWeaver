@@ -65,7 +65,7 @@
             <span v-if="row.type !== 'directory'" class="row-actions">
               <button type="button" class="text-button small" @click="download(row)">下载</button>
               <button v-if="writable" type="button" class="text-button small" :disabled="row.size > TEXT_LIMIT" :title="row.size > TEXT_LIMIT ? '超过 1 MiB 的文件不能在页面中编辑' : undefined" @click="editor.open(row.path)">编辑</button>
-              <button v-if="writable" type="button" class="text-button small" @click="$emit('publish', row.path)">发布为产物</button>
+              <button v-if="writable && canPublish" type="button" class="text-button small" @click="$emit('publish', row.path)">发布为产物</button>
             </span>
           </template>
         </DataTable>
@@ -126,8 +126,10 @@ import { downloadBlob, joinWorkspacePath } from '@/utils/sandbox'
 
 const props = defineProps<{
   sandboxId: string
-  /** The sandbox is ready and the caller's role may write; otherwise the panel only lists and downloads. */
+  /** The sandbox is ready and the caller's role may write files (Operate); otherwise the panel only lists and downloads. */
   writable: boolean
+  /** The caller may publish artifacts (Mutate); organization administrators write files but do not publish. */
+  canPublish: boolean
 }>()
 
 /** `activity`: a write changed the session's last-activity time; the page reloads the session. */

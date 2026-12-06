@@ -1,10 +1,8 @@
 //! Ported from 274bdeac Access persistence cases: real stage `PostgreSQL`, one DB per test.
-#[path = "../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use access_gateway::store;
 use auth::{KeyRing, OidcTransaction, provider::BrowserTokens};
 use sqlx::Row;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 fn keys() -> TestResult<KeyRing> {
@@ -15,26 +13,28 @@ fn keys() -> TestResult<KeyRing> {
 }
 #[tokio::test]
 async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?;
         let first=OidcTransaction::generate()?;
         let second=OidcTransaction::generate()?;
         store::save_transaction(&pool,&keys,&first).await?;
         store::save_transaction(&pool,&keys,&second).await?;
-        assert!(store::consume_transaction(&pool,&keys,&first.state,&second.browser_binding).await.is_err());
-        let (a,b)=tokio::join!(store::consume_transaction(&pool,&keys,&first.state,&first.browser_binding),store::consume_transaction(&pool,&keys,&first.state,&first.browser_binding));
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&second.browser_binding).await.is_err());
+        let (a,b)=tokio::join!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding),store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding));
         assert_eq!(usize::from(a.is_ok())+usize::from(b.is_ok()),1);
-        assert_eq!(store::consume_transaction(&pool,&keys,&second.state,&second.browser_binding).await?,second);
-        assert!(store::consume_transaction(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
+        // A login transaction never completes a personal-token grant, and is not consumed by trying.
+        assert!(store::consume_transaction::<access_gateway::tokens::PatTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
+        assert_eq!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await?,second);
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
         let expired=OidcTransaction::generate()?; store::save_transaction(&pool,&keys,&expired).await?;
         sqlx::query("UPDATE access.oidc_transactions SET expires_at=now()-interval '1 second' WHERE state_sha256=$1").bind(store::digest(&expired.state)).execute(&pool).await?;
-        assert!(store::consume_transaction(&pool,&keys,&expired.state,&expired.browser_binding).await.is_err());
+        assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&expired.state,&expired.browser_binding).await.is_err());
         Ok(())
     }).await
 }
 #[tokio::test]
 async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?;
         let access=store::random()?; let refresh=store::random()?; let csrf=store::random()?;
         let cookie=store::create_session(&pool,&keys,store::NewSession {
@@ -62,8 +62,76 @@ async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> Test
     }).await
 }
 #[tokio::test]
+async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_disabled() -> TestResult
+{
+    postgres::run(|pool| async move {
+        let keys = keys()?;
+        let subject = format!("subject-{}", Uuid::now_v7().simple());
+        let cookie = store::create_session(
+            &pool,
+            &keys,
+            store::NewSession {
+                issuer: "https://issuer.example",
+                subject: &subject,
+                client: "browser",
+                sid: None,
+                ttl: 60,
+                idle: 60,
+                secrets: store::Secrets {
+                    tokens: BrowserTokens {
+                        access_token: store::random()?,
+                        refresh_token: None,
+                    },
+                    csrf: store::random()?,
+                    logout_hint: store::random()?,
+                },
+            },
+        )
+        .await?;
+        let session = store::load_session(&pool, &keys, &cookie, 60).await?;
+        // A secret that never had a row names nobody.
+        assert_eq!(store::ended_session(&pool, &store::random()?).await?, None);
+        store::revoke(&pool, session.id).await?;
+        assert!(store::load_session(&pool, &keys, &cookie, 60).await.is_err());
+        // Revoking ends the credential, not the association behind it.
+        assert_eq!(
+            store::ended_session(&pool, &cookie).await?,
+            Some(("https://issuer.example".to_owned(), subject.clone()))
+        );
+        // Supervisor's disable sets `disabled_at` in the same statement as the status;
+        // `accounts_check1` requires the two to agree.
+        sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,disabled_at,created_by) VALUES($1,$2,$3,$4,'disabled',now(),'gateway-test')")
+            .bind(Uuid::now_v7())
+            .bind("https://issuer.example")
+            .bind(&subject)
+            .bind(format!("gw-{}", Uuid::now_v7().simple()))
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE access.browser_sessions SET revoked_at=now()-interval '8 days' WHERE id=$1")
+            .bind(session.id)
+            .execute(&pool)
+            .await?;
+        store::cleanup(&pool).await?;
+        assert_eq!(
+            store::ended_session(&pool, &cookie).await?,
+            Some(("https://issuer.example".to_owned(), subject.clone())),
+            "a disabled account keeps its ended session"
+        );
+        // Enabling clears `disabled_at` in the same statement, as Supervisor's enable does.
+        sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL WHERE issuer=$1 AND subject=$2")
+            .bind("https://issuer.example")
+            .bind(&subject)
+            .execute(&pool)
+            .await?;
+        store::cleanup(&pool).await?;
+        assert_eq!(store::ended_session(&pool, &cookie).await?, None);
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
 async fn terminal_ticket_is_terminal_bound_expiring_and_one_use_under_concurrency() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let keys=keys()?; let terminal=Uuid::now_v7(); let caller=store::random()?;
         let credentials=store::TicketCredentials::new(caller.clone(),&http::HeaderMap::new())?;
         let secret=store::issue_ticket(&pool,&keys,terminal,None,"issuer","subject","client",&credentials).await?;

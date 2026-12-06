@@ -4,7 +4,7 @@ use axum::body::to_bytes;
 use scraper::{Html, Selector};
 use serde_json::Value;
 
-async fn provider_callback(
+pub(super) async fn provider_callback(
     client: &reqwest::Client,
     authorization: &str,
     callback_uri: &url::Url,
@@ -29,8 +29,8 @@ async fn provider_callback(
         if action.origin() != authorization.origin() {
             return Err("Keycloak form changed origin".into());
         }
-        let username = std::env::var("LABWEAVER_TEST_USER_A_USERNAME")?;
-        let password = token("LABWEAVER_TEST_USER_A_PASSWORD_FILE")?;
+        let username = test_support::var("LABWEAVER_TEST_USER_A_USERNAME")?;
+        let password = secret("LABWEAVER_TEST_USER_A_PASSWORD_FILE")?;
         client
             .post(action)
             .form(&[
@@ -62,7 +62,7 @@ async fn provider_callback(
     }
     Err("Keycloak exceeded bounded redirect limit".into())
 }
-fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
+pub(super) fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
     Ok(value
         .to_str()?
         .split(';')
@@ -77,7 +77,7 @@ fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
     reason = "one real OIDC journey protects binding, concurrent tabs, session rotation and logout"
 )]
 async fn real_oidc_preserves_browser_binding_tabs_pkce_replay_and_logout() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
         let routes = router(app.clone());
         let ca = std::fs::read(&app.config.ca_secret_ref)?;

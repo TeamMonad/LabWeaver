@@ -9,6 +9,8 @@
  * the public interface when the upstream proxy is unavailable.
  */
 
+import { accountDisabled, reportAccountDisabled } from '@/api/accountDisabled'
+
 export type ConsoleSocketState =
   | 'connecting'
   | 'open'
@@ -37,13 +39,34 @@ function toWebSocketUrl(locator: string): string {
 }
 
 /**
- * Gateway close codes: 4401 the login session expired (sign in again), 4403
- * the account may no longer use this terminal, 4404 the terminal is gone.
+ * Gateway close codes: 4401 the login session expired (sign in again) or, with
+ * reason `account_disabled`, the account was disabled (signing in cannot help),
+ * 4403 the account may no longer use this console, 4404 the console is gone.
  */
 const CLOSE_CODES: Record<number, string> = {
   4401: 'CONSOLE_EXPIRED',
   4403: 'CONSOLE_DENIED',
   4404: 'CONSOLE_GONE',
+}
+
+/**
+ * The diagnostic code of a Gateway close of a terminal, serial or VNC stream.
+ * A disabled account is reported like its REST refusal, so the shell shows it.
+ *
+ * The Gateway can close a stream with the plain `unauthenticated` reason while
+ * the account is disabled: it may have revoked this browser session with its
+ * first `account_disabled` answer before the stream's own recheck learned the
+ * reason. Signing in again cannot help in that state, so a 4401 on a tab that
+ * already holds the refusal is reported as that refusal instead of an expired
+ * login.
+ */
+export function gatewayCloseCode(close: { code: number; reason: string }): string | undefined {
+  if (close.code === 4401 && (close.reason === 'account_disabled' || accountDisabled.value)) {
+    // The first refusal keeps its request id; a later close does not overwrite it.
+    if (!accountDisabled.value) reportAccountDisabled()
+    return 'account_disabled'
+  }
+  return CLOSE_CODES[close.code]
 }
 
 export function createWebSocketConsoleSocket(
@@ -62,7 +85,7 @@ export function createWebSocketConsoleSocket(
   })
   ws.addEventListener('error', () => handlers.onStateChange('error', 'CONSOLE_UPSTREAM_UNAVAILABLE'))
   ws.addEventListener('close', (event) => {
-    handlers.onStateChange('closed', CLOSE_CODES[event.code])
+    handlers.onStateChange('closed', gatewayCloseCode(event))
   })
 
   return {

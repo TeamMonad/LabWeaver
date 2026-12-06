@@ -64,7 +64,7 @@ async function mountAsActorA(path: string) {
   const auth = useAuth()
   await auth.loadUser()
   const wrapper = mount(AppShell, {
-    global: { plugins: [router], stubs: { TopAppBar: true, NavigationDrawer: true } },
+    global: { plugins: [router], stubs: { TopAppBar: true, NavigationDrawer: true, AnnouncementBanner: true, AppFooter: true, ConsentDialog: true } },
   })
   await useProjects().load()
   await flushPromises()

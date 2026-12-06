@@ -63,7 +63,16 @@ describe('ProjectAdminView', () => {
   it('lists delete references by Chinese object name with links and clears them when another project is selected', async () => {
     sdk.deletePlatformProject.mockResolvedValue({
       data: undefined,
-      error: { status: 409, retryable: false, diagnosticCode: 'conflict', detail: 'Project still has references', references: [{ service: 'sandbox', kind: 'sandbox', objectId: SANDBOX }, { service: 'resource', kind: 'credit_account', objectId: A }] },
+      error: {
+        status: 409,
+        retryable: false,
+        diagnosticCode: 'conflict',
+        detail: 'Project still has references',
+        violations: [
+          { field: 'projectReference', code: 'conflict', message: `sandbox sandbox ${SANDBOX}` },
+          { field: 'projectReference', code: 'conflict', message: `resource credit_account ${A}` },
+        ],
+      },
     })
     const wrapper = await mounted()
     await wrapper.findAll('.project-item').find((item) => item.text().includes('课题组 A'))?.trigger('click')

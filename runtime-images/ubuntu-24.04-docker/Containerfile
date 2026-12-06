@@ -2,6 +2,7 @@
 # ubuntu-24.04 digest; Docker packages and the apt key are pinned in versions.lock.yml.
 ARG BASE
 FROM ${BASE}
+ARG UBUNTU_APT_MIRROR
 ARG DOCKER_APT_REPOSITORY
 ARG DOCKER_APT_KEY_SHA256
 ARG DOCKER_CE_VERSION
@@ -12,10 +13,14 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 # Inside a Pod user namespace setuid-root newuidmap/newgidmap fail with EPERM on uid_map
 # (dev spike S2); file capabilities work, so setuid is removed and caps are asserted.
-RUN for value in "$DOCKER_APT_REPOSITORY" "$DOCKER_APT_KEY_SHA256" "$DOCKER_CE_VERSION" \
-        "$CONTAINERD_IO_VERSION" "$COMPOSE_PLUGIN_VERSION" "$BUILDX_PLUGIN_VERSION"; do \
+# Temporary: Ubuntu packages come from a signed archive mirror while snapshot.ubuntu.com is down; archive-key verification is unchanged.
+RUN for value in "$UBUNTU_APT_MIRROR" "$DOCKER_APT_REPOSITORY" "$DOCKER_APT_KEY_SHA256" \
+        "$DOCKER_CE_VERSION" "$CONTAINERD_IO_VERSION" "$COMPOSE_PLUGIN_VERSION" "$BUILDX_PLUGIN_VERSION"; do \
          test -n "$value" || exit 1; \
        done \
+    && rm -f /etc/apt/sources.list.d/ubuntu.sources \
+    && printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+       "${UBUNTU_APT_MIRROR}" > /etc/apt/sources.list.d/ubuntu.sources \
     && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL -o /etc/apt/keyrings/docker.asc "${DOCKER_APT_REPOSITORY}/gpg" \
     && echo "${DOCKER_APT_KEY_SHA256}  /etc/apt/keyrings/docker.asc" | sha256sum -c - \

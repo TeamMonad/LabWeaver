@@ -63,7 +63,9 @@ web/
 
 导航按场景组织：Sandbox、Workspace、Experiment、Supervisor。部署在 `index.html` 同目录提供 `/runtime-config.json`，内容为 `{"features":"sandbox"}` 或 `{"features":"full"}`，取值与 `cargo xtask cluster apply --features` 一致。`sandbox` 部署只显示 Sandbox 与 Supervisor；Supervisor 仅对 `platform_admin` 显示。该文件缺失或无效时不显示任何场景入口。场景只有在对应页面实现后才出现导航项和路由，不存在空页面。
 
-已实现的页面：Sandbox 场景 `/sandboxes`（会话列表与创建，按 `?projectId=` 限定项目）和 `/sandboxes/:sandboxId`（详情：状态、续期、命令、输出、文件、产物、终端）；Supervisor 场景 `/supervisor/sandboxes`、`/supervisor/sandbox-profiles`、`/supervisor/projects`、`/supervisor/clients`。Workspace 与 Experiment 尚无页面，因此即使部署为 `full` 也不显示。用户操作说明见 `docs/usage.md` 的“Sandbox 会话”和“Supervisor 管理”。
+页面按场景列在 `src/utils/navigation.ts`（Sandbox、资源、Supervisor、个人设置），路由由 `src/router/index.ts` 绑定。Workspace 与 Experiment 尚无页面，因此即使部署为 `full` 也不显示。
+
+用户手册在 `docs/usage/{student,teacher,research,admin}.md`，构建时由 `vite-plugin-manual.ts` 用锁定版本的 `markdown-it` 渲染为 `virtual:labweaver-manual`，门户路由 `/help/:chapter`。标题末尾的 `{#anchor}` 是固定锚点；`src/types/async.ts` 的 `DIAGNOSTIC_HELP` 把诊断码链接到这些锚点，测试保证锚点存在。
 
 项目角色（owner/editor/viewer）由服务端在每次请求时检查；教师、助教、学生只属于 Experiment，门户不提供全站角色切换。
 

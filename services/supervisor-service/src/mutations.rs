@@ -11,6 +11,7 @@ use contracts::{
         UpdateProject,
     },
 };
+use persistence::mutation::MutationResponse;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -71,6 +72,7 @@ pub(crate) async fn authorize_replay(
             }
         }
         Change::ResolveExternal => {}
+        Change::Foundation(change) => crate::foundation::authorize_replay(actor, change)?,
     }
     Ok(())
 }
@@ -82,12 +84,60 @@ async fn project_exists(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<
     .fetch_one(&mut **tx)
     .await?)
 }
+/// The body a receipt replay answers with. A stored project body is the Project
+/// contract as it was when the mutation committed; older receipts (V0 rows lack
+/// `access`, `organizationId`, `hidden` and `dnsLabel`) no longer decode as the
+/// current DTO, and Resource replays its stable resolve key on every consumer
+/// request. Project-returning changes therefore re-render the stored project row
+/// in the current shape, with the access the mutation itself reports. Projects
+/// are only soft-deleted, so the row is always there.
+pub(crate) async fn replay_response(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    change: &Change,
+    stored: MutationResponse,
+) -> Result<MutationResponse, Error> {
+    let (id, access) = match change {
+        Change::UpdateProject { id, .. } | Change::SetBilling { id, .. } => {
+            (*id, owner_access(actor))
+        }
+        Change::CreateProject(_) | Change::ResolveExternal => {
+            let id = stored.body["id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| Error::invalid("Invalid replay project ID"))?;
+            let access = if matches!(change, Change::ResolveExternal) {
+                resolved_access()
+            } else {
+                owner_access(actor)
+            };
+            (id, access)
+        }
+        _ => return Ok(stored),
+    };
+    let row = sqlx::query("SELECT * FROM platform.projects WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(MutationResponse {
+        status: stored.status,
+        body: json!(store::project(&row, access)?),
+    })
+}
+/// A consumer's mapped project is always edited through the consumer.
+const fn resolved_access() -> contracts::platform::ProjectAccess {
+    contracts::platform::ProjectAccess {
+        role: contracts::platform::EffectiveProjectRole::Editor,
+        via_organization_admin: false,
+    }
+}
 
 pub(crate) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     change: Change,
     operation: OperationId,
+    smtp: bool,
 ) -> Result<ChangeResult, Error> {
     match change {
         Change::CreateProject(body) => create_project(tx, actor, body).await,
@@ -115,6 +165,9 @@ pub(crate) async fn apply(
         } => update_client(tx, actor, id, revision, settings, operation).await,
         Change::RotateClient { id } => change_client_status(tx, actor, id, false, operation).await,
         Change::DisableClient { id } => change_client_status(tx, actor, id, true, operation).await,
+        Change::Foundation(change) => {
+            crate::foundation::apply(tx, actor, change, operation, smtp).await
+        }
     }
 }
 
@@ -127,12 +180,19 @@ async fn create_project(
         return Err(Error::forbidden());
     }
     store::validate_project(&body.name, body.description.as_deref())?;
+    if let Some(organization) = body.organization_id {
+        crate::organizations::require_project_organization(tx, actor, organization).await?;
+    }
     let id = Uuid::now_v7();
-    let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id) VALUES($1,$2,$3,$1) RETURNING *").bind(id).bind(body.name).bind(body.description).fetch_one(&mut **tx).await?;
+    let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id,organization_id) VALUES($1,$2,$3,$1,$4) RETURNING *").bind(id).bind(body.name).bind(body.description).bind(body.organization_id).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'owner')").bind(Uuid::now_v7()).bind(id).bind(&actor.issuer).bind(&actor.subject).execute(&mut **tx).await?;
+    // M9 call point: reserve the project's default quota from the organization
+    // (or platform root) pool through Resource here; a refusal deletes this
+    // project and returns 409 organization_pool_exhausted. Until M9 lands there
+    // is no pool and creation performs no quota accounting.
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         201,
     ))
 }
@@ -148,7 +208,7 @@ async fn update_project(
     let row=sqlx::query("UPDATE platform.projects SET name=$2,description=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$4 RETURNING *").bind(id).bind(body.name).bind(body.description).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         200,
     ))
 }
@@ -168,23 +228,32 @@ async fn delete_project(
     }
     let references = store::project_references(tx, id).await?;
     if !references.is_empty() {
-        let mut error =
-            Error::conflict("Project is not empty; delete its referenced objects explicitly");
-        error.references = references;
-        return Err(error);
+        return Err(crate::still_referenced(
+            "conflict",
+            "Project is not empty; delete its referenced objects explicitly",
+            &references,
+        ));
     }
+    soft_delete_project(tx, id).await?;
+    Ok(project_result(id, json!({"id":id,"deleted":true}), 200))
+}
+/// Removes the members and marks an unreferenced project deleted. The row stays
+/// (soft delete): Resource tombstones and billing history keep referencing it;
+/// every Supervisor read treats `deleted_at` as absent.
+pub(crate) async fn soft_delete_project(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), Error> {
     sqlx::query("DELETE FROM platform.memberships WHERE project_id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
-    // The row stays (soft delete): Resource tombstones and billing history keep
-    // referencing it; every Supervisor read treats `deleted_at` as absent.
     sqlx::query("UPDATE platform.projects SET deleted_at=now(),revision=revision+1,updated_at=now() WHERE id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE platform.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut **tx).await?;
-    Ok(project_result(id, json!({"id":id,"deleted":true}), 200))
+    Ok(())
 }
 async fn set_member(
     tx: &mut Transaction<'_, Postgres>,
@@ -252,7 +321,7 @@ async fn set_billing(
     let row=sqlx::query("UPDATE platform.projects SET billing_project_id=$2,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$3 RETURNING *").bind(id).bind(billing.as_uuid()).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
         id,
-        json!(store::project(&row, owner_role(actor))?),
+        json!(store::project(&row, owner_access(actor))?),
         200,
     ))
 }
@@ -289,10 +358,7 @@ async fn resolve_external(
         .await?;
     Ok(project_result(
         id,
-        json!(store::project(
-            &row,
-            contracts::platform::EffectiveProjectRole::Editor
-        )?),
+        json!(store::project(&row, resolved_access())?),
         200,
     ))
 }
@@ -374,10 +440,13 @@ async fn change_client_status(
     Ok(client_result(id, operation))
 }
 
-fn owner_role(actor: &Actor) -> contracts::platform::EffectiveProjectRole {
-    if actor.admin {
-        contracts::platform::EffectiveProjectRole::PlatformAdmin
-    } else {
-        contracts::platform::EffectiveProjectRole::Owner
+fn owner_access(actor: &Actor) -> contracts::platform::ProjectAccess {
+    contracts::platform::ProjectAccess {
+        role: if actor.admin {
+            contracts::platform::EffectiveProjectRole::PlatformAdmin
+        } else {
+            contracts::platform::EffectiveProjectRole::Owner
+        },
+        via_organization_admin: false,
     }
 }

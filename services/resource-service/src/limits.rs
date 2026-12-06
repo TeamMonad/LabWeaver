@@ -3,7 +3,7 @@
 //! `ResourceQuota` and PSA level after every override change.
 use crate::{
     Error,
-    api::{ApiState, MutationJson},
+    api::{ApiState, MutationJson, if_match},
     container::ContainerClient,
     identity::Actor,
     network::{self, ProjectLimits},
@@ -70,9 +70,8 @@ fn contract(
 }
 /// `If-Match` revision where `0` means "still on deployment defaults".
 pub fn expected_revision(h: &HeaderMap) -> Result<i64, Error> {
-    h.get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse::<i64>().ok())
+    if_match(h)
+        .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .ok_or_else(|| Error::invalid("If-Match revision required (0 while on defaults)"))
 }
@@ -110,7 +109,9 @@ pub async fn member_get(
     Extension(a): Extension<Actor>,
     Path(project): Path<Uuid>,
 ) -> Result<Json<contracts::resource::ProjectLimits>, Error> {
-    s.identity.authorize(&a, project, false).await?;
+    s.identity
+        .authorize(&a, project, crate::identity::Access::View)
+        .await?;
     Ok(Json(read(&s, project).await?))
 }
 pub async fn admin_put(

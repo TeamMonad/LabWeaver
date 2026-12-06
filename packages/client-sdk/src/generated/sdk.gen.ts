@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
 import { client } from './client.gen.js';
-import type { CancelResourceExecutionData, CancelResourceExecutionErrors, CancelResourceExecutionResponses, CancelResourceOperationData, CancelResourceOperationErrors, CancelResourceOperationResponses, CancelSandboxExecutionData, CancelSandboxExecutionErrors, CancelSandboxExecutionResponses, CompleteBrowserLoginData, CompleteBrowserLoginErrors, CompleteImageUploadData, CompleteImageUploadErrors, CompleteImageUploadResponses, ConnectConsoleData, ConnectConsoleErrors, ConnectConsoleResponses, ConnectTerminalData, ConnectTerminalErrors, ConnectTerminalResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreateEgressPolicyData, CreateEgressPolicyErrors, CreateEgressPolicyResponses, CreateImageData, CreateImageErrors, CreateImageResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateResourceConsoleData, CreateResourceConsoleErrors, CreateResourceConsoleResponses, CreateResourceData, CreateResourceErrors, CreateResourceExecutionData, CreateResourceExecutionErrors, CreateResourceExecutionResponses, CreateResourceResponses, CreateResourceTerminalData, CreateResourceTerminalErrors, CreateResourceTerminalResponses, CreateResourceTunnelData, CreateResourceTunnelErrors, CreateResourceTunnelResponses, CreateSandboxData, CreateSandboxErrors, CreateSandboxProfileData, CreateSandboxProfileErrors, CreateSandboxProfileResponses, CreateSandboxResponses, CreateSandboxTerminalData, CreateSandboxTerminalErrors, CreateSandboxTerminalResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteEgressPolicyData, DeleteEgressPolicyErrors, DeleteEgressPolicyResponses, DeleteImageData, DeleteImageErrors, DeleteImageResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteResourceData, DeleteResourceErrors, DeleteResourceResponses, DeleteSandboxData, DeleteSandboxErrors, DeleteSandboxProfileData, DeleteSandboxProfileErrors, DeleteSandboxProfileResponses, DeleteSandboxResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DownloadArtifactData, DownloadArtifactErrors, DownloadArtifactResponses, ExecuteSandboxData, ExecuteSandboxErrors, ExecuteSandboxResponses, ExperimentAdjustGradeData, ExperimentAdjustGradeErrors, ExperimentAdjustGradeResponses, ExperimentAppealData, ExperimentAppealErrors, ExperimentAppealResponses, ExperimentCancelEvaluationData, ExperimentCancelEvaluationErrors, ExperimentCancelEvaluationResponses, ExperimentCreateAssignmentData, ExperimentCreateAssignmentErrors, ExperimentCreateAssignmentResponses, ExperimentCreateCourseData, ExperimentCreateCourseErrors, ExperimentCreateCourseResponses, ExperimentCreateData, ExperimentCreateErrors, ExperimentCreateGroupData, ExperimentCreateGroupErrors, ExperimentCreateGroupResponses, ExperimentCreateResponses, ExperimentEvaluateData, ExperimentEvaluateErrors, ExperimentEvaluateResponses, ExperimentExportGradebookData, ExperimentExportGradebookErrors, ExperimentExportGradebookResponses, ExperimentGetData, ExperimentGetErrors, ExperimentGetEvaluationData, ExperimentGetEvaluationErrors, ExperimentGetEvaluationResponses, ExperimentGetOperationData, ExperimentGetOperationErrors, ExperimentGetOperationResponses, ExperimentGetResponses, ExperimentGetSubmissionData, ExperimentGetSubmissionErrors, ExperimentGetSubmissionResponses, ExperimentGradebookData, ExperimentGradebookErrors, ExperimentGradebookResponses, ExperimentListAppealsData, ExperimentListAppealsErrors, ExperimentListAppealsResponses, ExperimentListAssignmentsData, ExperimentListAssignmentsErrors, ExperimentListAssignmentsResponses, ExperimentListCoursesData, ExperimentListCoursesErrors, ExperimentListCoursesResponses, ExperimentListData, ExperimentListErrors, ExperimentListEvaluationsData, ExperimentListEvaluationsErrors, ExperimentListEvaluationsResponses, ExperimentListGroupsData, ExperimentListGroupsErrors, ExperimentListGroupsResponses, ExperimentListMembersData, ExperimentListMembersErrors, ExperimentListMembersResponses, ExperimentListReleasesData, ExperimentListReleasesErrors, ExperimentListReleasesResponses, ExperimentListResponses, ExperimentListSubmissionsData, ExperimentListSubmissionsErrors, ExperimentListSubmissionsResponses, ExperimentPreviewData, ExperimentPreviewErrors, ExperimentPreviewResponses, ExperimentPublishReleaseData, ExperimentPublishReleaseErrors, ExperimentPublishReleaseResponses, ExperimentRegradeData, ExperimentRegradeErrors, ExperimentRegradeResponses, ExperimentResolveAppealData, ExperimentResolveAppealErrors, ExperimentResolveAppealResponses, ExperimentSetMemberData, ExperimentSetMemberErrors, ExperimentSetMemberResponses, ExperimentSubmitData, ExperimentSubmitErrors, ExperimentSubmitResponses, GetAdminProjectLimitsData, GetAdminProjectLimitsErrors, GetAdminProjectLimitsResponses, GetAdminSandboxUsageData, GetAdminSandboxUsageErrors, GetAdminSandboxUsageResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetClusterData, GetClusterErrors, GetClusterResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCsrfTokenData, GetCsrfTokenErrors, GetCsrfTokenResponses, GetEgressPolicyData, GetEgressPolicyErrors, GetEgressPolicyResponses, GetImageData, GetImageErrors, GetImageResponses, GetLxcCatalogData, GetLxcCatalogErrors, GetLxcCatalogResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetProjectLimitsData, GetProjectLimitsErrors, GetProjectLimitsResponses, GetResourceData, GetResourceErrors, GetResourceExecutionData, GetResourceExecutionErrors, GetResourceExecutionResponses, GetResourceFilesData, GetResourceFilesErrors, GetResourceFilesResponses, GetResourceLogsData, GetResourceLogsErrors, GetResourceLogsResponses, GetResourceManifestData, GetResourceManifestErrors, GetResourceManifestResponses, GetResourceMetricsData, GetResourceMetricsErrors, GetResourceMetricsResponses, GetResourceOperationData, GetResourceOperationErrors, GetResourceOperationResponses, GetResourceResponses, GetResourceTerminalData, GetResourceTerminalErrors, GetResourceTerminalResponses, GetSandboxData, GetSandboxErrors, GetSandboxExecutionData, GetSandboxExecutionErrors, GetSandboxExecutionResponses, GetSandboxFilesData, GetSandboxFilesErrors, GetSandboxFilesResponses, GetSandboxOperationData, GetSandboxOperationErrors, GetSandboxOperationResponses, GetSandboxProfileData, GetSandboxProfileErrors, GetSandboxProfileResponses, GetSandboxResponses, GetSandboxUsageData, GetSandboxUsageErrors, GetSandboxUsageResponses, ListAdminImagesData, ListAdminImagesErrors, ListAdminImagesResponses, ListAdminNodesData, ListAdminNodesErrors, ListAdminNodesResponses, ListAdminQueuesData, ListAdminQueuesErrors, ListAdminQueuesResponses, ListClustersData, ListClustersErrors, ListClustersResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListEgressPoliciesData, ListEgressPoliciesErrors, ListEgressPoliciesResponses, ListEgressPolicySummariesData, ListEgressPolicySummariesErrors, ListEgressPolicySummariesResponses, ListImagesData, ListImagesErrors, ListImagesResponses, ListNodeGroupsData, ListNodeGroupsErrors, ListNodeGroupsResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListResourceArtifactsData, ListResourceArtifactsErrors, ListResourceArtifactsResponses, ListResourceExecutionsData, ListResourceExecutionsErrors, ListResourceExecutionsResponses, ListResourcesData, ListResourcesErrors, ListResourcesResponses, ListSandboxArtifactsData, ListSandboxArtifactsErrors, ListSandboxArtifactsResponses, ListSandboxesData, ListSandboxesErrors, ListSandboxesResponses, ListSandboxExecutionsData, ListSandboxExecutionsErrors, ListSandboxExecutionsResponses, ListSandboxProfilesData, ListSandboxProfilesErrors, ListSandboxProfilesResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LoginBrowserSessionData, LoginBrowserSessionErrors, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, PublishResourceArtifactsData, PublishResourceArtifactsErrors, PublishResourceArtifactsResponses, PublishSandboxArtifactsData, PublishSandboxArtifactsErrors, PublishSandboxArtifactsResponses, PutAdminProjectLimitsData, PutAdminProjectLimitsErrors, PutAdminProjectLimitsResponses, PutAdminQueueQuotaData, PutAdminQueueQuotaErrors, PutAdminQueueQuotaResponses, PutResourceFileData, PutResourceFileErrors, PutResourceFileResponses, PutResourceManifestData, PutResourceManifestErrors, PutResourceManifestResponses, PutSandboxFileData, PutSandboxFileErrors, PutSandboxFileResponses, RenewSandboxData, RenewSandboxErrors, RenewSandboxResponses, RetryResourceOperationData, RetryResourceOperationErrors, RetryResourceOperationResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SandboxExecutionEventsData, SandboxExecutionEventsErrors, SandboxExecutionEventsResponse, SandboxExecutionEventsResponses, SearchDirectoryUsersData, SearchDirectoryUsersErrors, SearchDirectoryUsersResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartResourceData, StartResourceErrors, StartResourceResponses, StopResourceData, StopResourceErrors, StopResourceResponses, StreamResourceExecutionEventsData, StreamResourceExecutionEventsErrors, StreamResourceExecutionEventsResponse, StreamResourceExecutionEventsResponses, UpdateAdminNodeData, UpdateAdminNodeErrors, UpdateAdminNodeResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdateEgressPolicyData, UpdateEgressPolicyErrors, UpdateEgressPolicyResponses, UpdateImageData, UpdateImageErrors, UpdateImageResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpdateResourceData, UpdateResourceErrors, UpdateResourceResponses, UpdateSandboxProfileData, UpdateSandboxProfileErrors, UpdateSandboxProfileResponses } from './types.gen.js';
+import type { AcceptPoliciesData, AcceptPoliciesErrors, AcceptPoliciesResponses, AddOrganizationAdminData, AddOrganizationAdminErrors, AddOrganizationAdminResponses, AddOrganizationMemberData, AddOrganizationMemberErrors, AddOrganizationMemberResponses, AddSshKeyData, AddSshKeyErrors, AddSshKeyResponses, CancelResourceExecutionData, CancelResourceExecutionErrors, CancelResourceExecutionResponses, CancelResourceOperationData, CancelResourceOperationErrors, CancelResourceOperationResponses, CancelSandboxExecutionData, CancelSandboxExecutionErrors, CancelSandboxExecutionResponses, CompleteBrowserLoginData, CompleteBrowserLoginErrors, CompleteImageUploadData, CompleteImageUploadErrors, CompleteImageUploadResponses, CompletePersonalTokenGrantData, ConnectConsoleData, ConnectConsoleErrors, ConnectConsoleResponses, ConnectTerminalData, ConnectTerminalErrors, ConnectTerminalResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateAnnouncementData, CreateAnnouncementErrors, CreateAnnouncementResponses, CreateAssignmentRuleData, CreateAssignmentRuleErrors, CreateAssignmentRuleResponses, CreateConsumerData, CreateConsumerErrors, CreateConsumerResponses, CreateEgressPolicyData, CreateEgressPolicyErrors, CreateEgressPolicyResponses, CreateFeedbackData, CreateFeedbackErrors, CreateFeedbackResponses, CreateImageData, CreateImageErrors, CreateImageResponses, CreateOrganizationData, CreateOrganizationErrors, CreateOrganizationResponses, CreatePersonalTokenData, CreatePersonalTokenErrors, CreatePersonalTokenResponses, CreatePlatformProjectData, CreatePlatformProjectErrors, CreatePlatformProjectResponses, CreateResourceConsoleData, CreateResourceConsoleErrors, CreateResourceConsoleResponses, CreateResourceData, CreateResourceErrors, CreateResourceExecutionData, CreateResourceExecutionErrors, CreateResourceExecutionResponses, CreateResourceResponses, CreateResourceTerminalData, CreateResourceTerminalErrors, CreateResourceTerminalResponses, CreateResourceTunnelData, CreateResourceTunnelErrors, CreateResourceTunnelResponses, CreateSandboxData, CreateSandboxErrors, CreateSandboxProfileData, CreateSandboxProfileErrors, CreateSandboxProfileResponses, CreateSandboxResponses, CreateSandboxTerminalData, CreateSandboxTerminalErrors, CreateSandboxTerminalResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteAssignmentRuleData, DeleteAssignmentRuleErrors, DeleteAssignmentRuleResponses, DeleteEgressPolicyData, DeleteEgressPolicyErrors, DeleteEgressPolicyResponses, DeleteImageData, DeleteImageErrors, DeleteImageResponses, DeleteOrganizationAdminData, DeleteOrganizationAdminErrors, DeleteOrganizationAdminResponses, DeleteOrganizationData, DeleteOrganizationErrors, DeleteOrganizationMemberData, DeleteOrganizationMemberErrors, DeleteOrganizationMemberResponses, DeleteOrganizationResponses, DeletePlatformMemberData, DeletePlatformMemberErrors, DeletePlatformMemberResponses, DeletePlatformProjectData, DeletePlatformProjectErrors, DeletePlatformProjectResponses, DeleteResourceData, DeleteResourceErrors, DeleteResourceResponses, DeleteSandboxData, DeleteSandboxErrors, DeleteSandboxProfileData, DeleteSandboxProfileErrors, DeleteSandboxProfileResponses, DeleteSandboxResponses, DeleteSshKeyData, DeleteSshKeyErrors, DeleteSshKeyResponses, DisableAccountData, DisableAccountErrors, DisableAccountResponses, DisableAccountsData, DisableAccountsErrors, DisableAccountsResponses, DisableConsumerData, DisableConsumerErrors, DisableConsumerResponses, DownloadArtifactData, DownloadArtifactErrors, DownloadArtifactResponses, EnableAccountData, EnableAccountErrors, EnableAccountResponses, ExecuteSandboxData, ExecuteSandboxErrors, ExecuteSandboxResponses, ExperimentAdjustGradeData, ExperimentAdjustGradeErrors, ExperimentAdjustGradeResponses, ExperimentAppealData, ExperimentAppealErrors, ExperimentAppealResponses, ExperimentCancelEvaluationData, ExperimentCancelEvaluationErrors, ExperimentCancelEvaluationResponses, ExperimentCreateAssignmentData, ExperimentCreateAssignmentErrors, ExperimentCreateAssignmentResponses, ExperimentCreateCourseData, ExperimentCreateCourseErrors, ExperimentCreateCourseResponses, ExperimentCreateData, ExperimentCreateErrors, ExperimentCreateGroupData, ExperimentCreateGroupErrors, ExperimentCreateGroupResponses, ExperimentCreateResponses, ExperimentEvaluateData, ExperimentEvaluateErrors, ExperimentEvaluateResponses, ExperimentExportGradebookData, ExperimentExportGradebookErrors, ExperimentExportGradebookResponses, ExperimentGetData, ExperimentGetErrors, ExperimentGetEvaluationData, ExperimentGetEvaluationErrors, ExperimentGetEvaluationResponses, ExperimentGetOperationData, ExperimentGetOperationErrors, ExperimentGetOperationResponses, ExperimentGetResponses, ExperimentGetSubmissionData, ExperimentGetSubmissionErrors, ExperimentGetSubmissionResponses, ExperimentGradebookData, ExperimentGradebookErrors, ExperimentGradebookResponses, ExperimentListAppealsData, ExperimentListAppealsErrors, ExperimentListAppealsResponses, ExperimentListAssignmentsData, ExperimentListAssignmentsErrors, ExperimentListAssignmentsResponses, ExperimentListCoursesData, ExperimentListCoursesErrors, ExperimentListCoursesResponses, ExperimentListData, ExperimentListErrors, ExperimentListEvaluationsData, ExperimentListEvaluationsErrors, ExperimentListEvaluationsResponses, ExperimentListGroupsData, ExperimentListGroupsErrors, ExperimentListGroupsResponses, ExperimentListMembersData, ExperimentListMembersErrors, ExperimentListMembersResponses, ExperimentListReleasesData, ExperimentListReleasesErrors, ExperimentListReleasesResponses, ExperimentListResponses, ExperimentListSubmissionsData, ExperimentListSubmissionsErrors, ExperimentListSubmissionsResponses, ExperimentPreviewData, ExperimentPreviewErrors, ExperimentPreviewResponses, ExperimentPublishReleaseData, ExperimentPublishReleaseErrors, ExperimentPublishReleaseResponses, ExperimentRegradeData, ExperimentRegradeErrors, ExperimentRegradeResponses, ExperimentResolveAppealData, ExperimentResolveAppealErrors, ExperimentResolveAppealResponses, ExperimentSetMemberData, ExperimentSetMemberErrors, ExperimentSetMemberResponses, ExperimentSubmitData, ExperimentSubmitErrors, ExperimentSubmitResponses, GetAccountData, GetAccountErrors, GetAccountResponses, GetAdminProjectLimitsData, GetAdminProjectLimitsErrors, GetAdminProjectLimitsResponses, GetAdminSandboxUsageData, GetAdminSandboxUsageErrors, GetAdminSandboxUsageResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetAuthSessionData, GetAuthSessionErrors, GetAuthSessionResponses, GetClusterData, GetClusterErrors, GetClusterResponses, GetConsumerData, GetConsumerErrors, GetConsumerResponses, GetCsrfTokenData, GetCsrfTokenErrors, GetCsrfTokenResponses, GetCurrentPoliciesData, GetCurrentPoliciesErrors, GetCurrentPoliciesResponses, GetEgressPolicyData, GetEgressPolicyErrors, GetEgressPolicyResponses, GetImageData, GetImageErrors, GetImageResponses, GetLxcCatalogData, GetLxcCatalogErrors, GetLxcCatalogResponses, GetMeData, GetMeErrors, GetMeResponses, GetOrganizationData, GetOrganizationErrors, GetOrganizationResponses, GetPlatformMemberData, GetPlatformMemberErrors, GetPlatformMemberResponses, GetPlatformOperationData, GetPlatformOperationErrors, GetPlatformOperationResponses, GetPlatformProjectData, GetPlatformProjectErrors, GetPlatformProjectResponses, GetProjectLimitsData, GetProjectLimitsErrors, GetProjectLimitsResponses, GetResourceData, GetResourceErrors, GetResourceExecutionData, GetResourceExecutionErrors, GetResourceExecutionResponses, GetResourceFilesData, GetResourceFilesErrors, GetResourceFilesResponses, GetResourceLogsData, GetResourceLogsErrors, GetResourceLogsResponses, GetResourceManifestData, GetResourceManifestErrors, GetResourceManifestResponses, GetResourceMetricsData, GetResourceMetricsErrors, GetResourceMetricsResponses, GetResourceOperationData, GetResourceOperationErrors, GetResourceOperationResponses, GetResourceResponses, GetResourceTerminalData, GetResourceTerminalErrors, GetResourceTerminalResponses, GetSandboxData, GetSandboxErrors, GetSandboxExecutionData, GetSandboxExecutionErrors, GetSandboxExecutionResponses, GetSandboxFilesData, GetSandboxFilesErrors, GetSandboxFilesResponses, GetSandboxOperationData, GetSandboxOperationErrors, GetSandboxOperationResponses, GetSandboxProfileData, GetSandboxProfileErrors, GetSandboxProfileResponses, GetSandboxResponses, GetSandboxUsageData, GetSandboxUsageErrors, GetSandboxUsageResponses, GetSiteData, GetSiteErrors, GetSiteLogoData, GetSiteLogoErrors, GetSiteLogoResponses, GetSiteResponses, GetSiteSettingsData, GetSiteSettingsErrors, GetSiteSettingsResponses, ImportAccountsData, ImportAccountsErrors, ImportAccountsResponses, ImportOrganizationMembersData, ImportOrganizationMembersErrors, ImportOrganizationMembersResponses, ListAccountsData, ListAccountsErrors, ListAccountsResponses, ListAdminImagesData, ListAdminImagesErrors, ListAdminImagesResponses, ListAdminNodesData, ListAdminNodesErrors, ListAdminNodesResponses, ListAdminQueuesData, ListAdminQueuesErrors, ListAdminQueuesResponses, ListAnnouncementsData, ListAnnouncementsErrors, ListAnnouncementsResponses, ListAssignmentRulesData, ListAssignmentRulesErrors, ListAssignmentRulesResponses, ListAuditEventsData, ListAuditEventsErrors, ListAuditEventsResponses, ListClustersData, ListClustersErrors, ListClustersResponses, ListConsumersData, ListConsumersErrors, ListConsumersResponses, ListCurrentAnnouncementsData, ListCurrentAnnouncementsErrors, ListCurrentAnnouncementsResponses, ListEgressPoliciesData, ListEgressPoliciesErrors, ListEgressPoliciesResponses, ListEgressPolicySummariesData, ListEgressPolicySummariesErrors, ListEgressPolicySummariesResponses, ListFeedbackData, ListFeedbackErrors, ListFeedbackResponses, ListImagesData, ListImagesErrors, ListImagesResponses, ListNodeGroupsData, ListNodeGroupsErrors, ListNodeGroupsResponses, ListNotificationsData, ListNotificationsErrors, ListNotificationsResponses, ListOrganizationAdminsData, ListOrganizationAdminsErrors, ListOrganizationAdminsResponses, ListOrganizationMembersData, ListOrganizationMembersErrors, ListOrganizationMembersResponses, ListOrganizationsData, ListOrganizationsErrors, ListOrganizationsResponses, ListPersonalTokensData, ListPersonalTokensErrors, ListPersonalTokensResponses, ListPlatformMembersData, ListPlatformMembersErrors, ListPlatformMembersResponses, ListPlatformProjectsData, ListPlatformProjectsErrors, ListPlatformProjectsResponses, ListPoliciesData, ListPoliciesErrors, ListPoliciesResponses, ListProjectAuditEventsData, ListProjectAuditEventsErrors, ListProjectAuditEventsResponses, ListResourceArtifactsData, ListResourceArtifactsErrors, ListResourceArtifactsResponses, ListResourceExecutionsData, ListResourceExecutionsErrors, ListResourceExecutionsResponses, ListResourcesData, ListResourcesErrors, ListResourcesResponses, ListSandboxArtifactsData, ListSandboxArtifactsErrors, ListSandboxArtifactsResponses, ListSandboxesData, ListSandboxesErrors, ListSandboxesResponses, ListSandboxExecutionsData, ListSandboxExecutionsErrors, ListSandboxExecutionsResponses, ListSandboxProfilesData, ListSandboxProfilesErrors, ListSandboxProfilesResponses, ListSshKeysData, ListSshKeysErrors, ListSshKeysResponses, ListUserOperationsData, ListUserOperationsErrors, ListUserOperationsResponses, LoginBrowserSessionData, LoginBrowserSessionErrors, LogoutBrowserSessionData, LogoutBrowserSessionErrors, LogoutBrowserSessionResponses, MarkNotificationsReadData, MarkNotificationsReadErrors, MarkNotificationsReadResponses, PublishPolicyData, PublishPolicyErrors, PublishPolicyResponses, PublishResourceArtifactsData, PublishResourceArtifactsErrors, PublishResourceArtifactsResponses, PublishSandboxArtifactsData, PublishSandboxArtifactsErrors, PublishSandboxArtifactsResponses, PutAdminProjectLimitsData, PutAdminProjectLimitsErrors, PutAdminProjectLimitsResponses, PutAdminQueueQuotaData, PutAdminQueueQuotaErrors, PutAdminQueueQuotaResponses, PutResourceFileData, PutResourceFileErrors, PutResourceFileResponses, PutResourceManifestData, PutResourceManifestErrors, PutResourceManifestResponses, PutSandboxFileData, PutSandboxFileErrors, PutSandboxFileResponses, RenewSandboxData, RenewSandboxErrors, RenewSandboxResponses, ResetAccountPasswordData, ResetAccountPasswordErrors, ResetAccountPasswordResponses, ResolveFeedbackData, ResolveFeedbackErrors, ResolveFeedbackResponses, RetryResourceOperationData, RetryResourceOperationErrors, RetryResourceOperationResponses, RevealPersonalTokenData, RevealPersonalTokenErrors, RevealPersonalTokenResponses, RevokePersonalTokenData, RevokePersonalTokenErrors, RevokePersonalTokenResponses, RotateConsumerData, RotateConsumerErrors, RotateConsumerResponses, SandboxExecutionEventsData, SandboxExecutionEventsErrors, SandboxExecutionEventsResponse, SandboxExecutionEventsResponses, SearchDirectoryUsersData, SearchDirectoryUsersErrors, SearchDirectoryUsersResponses, SetPlatformBillingData, SetPlatformBillingErrors, SetPlatformBillingResponses, SetPlatformMemberData, SetPlatformMemberErrors, SetPlatformMemberResponses, StartResourceData, StartResourceErrors, StartResourceResponses, StopResourceData, StopResourceErrors, StopResourceResponses, StreamResourceExecutionEventsData, StreamResourceExecutionEventsErrors, StreamResourceExecutionEventsResponse, StreamResourceExecutionEventsResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateAdminNodeData, UpdateAdminNodeErrors, UpdateAdminNodeResponses, UpdateConsumerData, UpdateConsumerErrors, UpdateConsumerResponses, UpdateEgressPolicyData, UpdateEgressPolicyErrors, UpdateEgressPolicyResponses, UpdateImageData, UpdateImageErrors, UpdateImageResponses, UpdateOrganizationData, UpdateOrganizationErrors, UpdateOrganizationResponses, UpdatePlatformMemberData, UpdatePlatformMemberErrors, UpdatePlatformMemberResponses, UpdatePlatformProjectData, UpdatePlatformProjectErrors, UpdatePlatformProjectResponses, UpdateResourceData, UpdateResourceErrors, UpdateResourceResponses, UpdateSandboxProfileData, UpdateSandboxProfileErrors, UpdateSandboxProfileResponses, UpdateSiteSettingsData, UpdateSiteSettingsErrors, UpdateSiteSettingsResponses, WithdrawAnnouncementData, WithdrawAnnouncementErrors, WithdrawAnnouncementResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,260 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listAccounts = <ThrowOnError extends boolean = false>(options?: Options<ListAccountsData, ThrowOnError>): RequestResult<ListAccountsResponses, ListAccountsErrors, ThrowOnError> => (options?.client ?? client).get<ListAccountsResponses, ListAccountsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const createAccount = <ThrowOnError extends boolean = false>(options: Options<CreateAccountData, ThrowOnError>): RequestResult<CreateAccountResponses, CreateAccountErrors, ThrowOnError> => (options.client ?? client).post<CreateAccountResponses, CreateAccountErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const disableAccounts = <ThrowOnError extends boolean = false>(options: Options<DisableAccountsData, ThrowOnError>): RequestResult<DisableAccountsResponses, DisableAccountsErrors, ThrowOnError> => (options.client ?? client).post<DisableAccountsResponses, DisableAccountsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/disable',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const importAccounts = <ThrowOnError extends boolean = false>(options: Options<ImportAccountsData, ThrowOnError>): RequestResult<ImportAccountsResponses, ImportAccountsErrors, ThrowOnError> => (options.client ?? client).post<ImportAccountsResponses, ImportAccountsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/import',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getAccount = <ThrowOnError extends boolean = false>(options: Options<GetAccountData, ThrowOnError>): RequestResult<GetAccountResponses, GetAccountErrors, ThrowOnError> => (options.client ?? client).get<GetAccountResponses, GetAccountErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/{id}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const updateAccount = <ThrowOnError extends boolean = false>(options: Options<UpdateAccountData, ThrowOnError>): RequestResult<UpdateAccountResponses, UpdateAccountErrors, ThrowOnError> => (options.client ?? client).patch<UpdateAccountResponses, UpdateAccountErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const disableAccount = <ThrowOnError extends boolean = false>(options: Options<DisableAccountData, ThrowOnError>): RequestResult<DisableAccountResponses, DisableAccountErrors, ThrowOnError> => (options.client ?? client).post<DisableAccountResponses, DisableAccountErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/{id}/disable',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const enableAccount = <ThrowOnError extends boolean = false>(options: Options<EnableAccountData, ThrowOnError>): RequestResult<EnableAccountResponses, EnableAccountErrors, ThrowOnError> => (options.client ?? client).post<EnableAccountResponses, EnableAccountErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/{id}/enable',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const resetAccountPassword = <ThrowOnError extends boolean = false>(options: Options<ResetAccountPasswordData, ThrowOnError>): RequestResult<ResetAccountPasswordResponses, ResetAccountPasswordErrors, ThrowOnError> => (options.client ?? client).post<ResetAccountPasswordResponses, ResetAccountPasswordErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/accounts/{id}/reset-password',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listAnnouncements = <ThrowOnError extends boolean = false>(options?: Options<ListAnnouncementsData, ThrowOnError>): RequestResult<ListAnnouncementsResponses, ListAnnouncementsErrors, ThrowOnError> => (options?.client ?? client).get<ListAnnouncementsResponses, ListAnnouncementsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/announcements',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const createAnnouncement = <ThrowOnError extends boolean = false>(options: Options<CreateAnnouncementData, ThrowOnError>): RequestResult<CreateAnnouncementResponses, CreateAnnouncementErrors, ThrowOnError> => (options.client ?? client).post<CreateAnnouncementResponses, CreateAnnouncementErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/announcements',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const withdrawAnnouncement = <ThrowOnError extends boolean = false>(options: Options<WithdrawAnnouncementData, ThrowOnError>): RequestResult<WithdrawAnnouncementResponses, WithdrawAnnouncementErrors, ThrowOnError> => (options.client ?? client).delete<WithdrawAnnouncementResponses, WithdrawAnnouncementErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/announcements/{id}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listAuditEvents = <ThrowOnError extends boolean = false>(options?: Options<ListAuditEventsData, ThrowOnError>): RequestResult<ListAuditEventsResponses, ListAuditEventsErrors, ThrowOnError> => (options?.client ?? client).get<ListAuditEventsResponses, ListAuditEventsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/audit',
+    ...options
+});
 
 /**
  * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
@@ -196,6 +450,46 @@ export const updateEgressPolicy = <ThrowOnError extends boolean = false>(options
     }
 });
 
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listFeedback = <ThrowOnError extends boolean = false>(options?: Options<ListFeedbackData, ThrowOnError>): RequestResult<ListFeedbackResponses, ListFeedbackErrors, ThrowOnError> => (options?.client ?? client).get<ListFeedbackResponses, ListFeedbackErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/feedback',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const resolveFeedback = <ThrowOnError extends boolean = false>(options: Options<ResolveFeedbackData, ThrowOnError>): RequestResult<ResolveFeedbackResponses, ResolveFeedbackErrors, ThrowOnError> => (options.client ?? client).post<ResolveFeedbackResponses, ResolveFeedbackErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/feedback/{id}/resolve',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
 export const listAdminImages = <ThrowOnError extends boolean = false>(options?: Options<ListAdminImagesData, ThrowOnError>): RequestResult<ListAdminImagesResponses, ListAdminImagesErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminImagesResponses, ListAdminImagesErrors, ThrowOnError>({
     responseType: 'json',
     security: [{
@@ -306,6 +600,340 @@ export const updateAdminNode = <ThrowOnError extends boolean = false>(options: O
     }
 });
 
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listOrganizations = <ThrowOnError extends boolean = false>(options?: Options<ListOrganizationsData, ThrowOnError>): RequestResult<ListOrganizationsResponses, ListOrganizationsErrors, ThrowOnError> => (options?.client ?? client).get<ListOrganizationsResponses, ListOrganizationsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const createOrganization = <ThrowOnError extends boolean = false>(options: Options<CreateOrganizationData, ThrowOnError>): RequestResult<CreateOrganizationResponses, CreateOrganizationErrors, ThrowOnError> => (options.client ?? client).post<CreateOrganizationResponses, CreateOrganizationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const deleteOrganization = <ThrowOnError extends boolean = false>(options: Options<DeleteOrganizationData, ThrowOnError>): RequestResult<DeleteOrganizationResponses, DeleteOrganizationErrors, ThrowOnError> => (options.client ?? client).delete<DeleteOrganizationResponses, DeleteOrganizationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getOrganization = <ThrowOnError extends boolean = false>(options: Options<GetOrganizationData, ThrowOnError>): RequestResult<GetOrganizationResponses, GetOrganizationErrors, ThrowOnError> => (options.client ?? client).get<GetOrganizationResponses, GetOrganizationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const updateOrganization = <ThrowOnError extends boolean = false>(options: Options<UpdateOrganizationData, ThrowOnError>): RequestResult<UpdateOrganizationResponses, UpdateOrganizationErrors, ThrowOnError> => (options.client ?? client).patch<UpdateOrganizationResponses, UpdateOrganizationErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listOrganizationAdmins = <ThrowOnError extends boolean = false>(options: Options<ListOrganizationAdminsData, ThrowOnError>): RequestResult<ListOrganizationAdminsResponses, ListOrganizationAdminsErrors, ThrowOnError> => (options.client ?? client).get<ListOrganizationAdminsResponses, ListOrganizationAdminsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/admins',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const addOrganizationAdmin = <ThrowOnError extends boolean = false>(options: Options<AddOrganizationAdminData, ThrowOnError>): RequestResult<AddOrganizationAdminResponses, AddOrganizationAdminErrors, ThrowOnError> => (options.client ?? client).post<AddOrganizationAdminResponses, AddOrganizationAdminErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/admins',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const deleteOrganizationAdmin = <ThrowOnError extends boolean = false>(options: Options<DeleteOrganizationAdminData, ThrowOnError>): RequestResult<DeleteOrganizationAdminResponses, DeleteOrganizationAdminErrors, ThrowOnError> => (options.client ?? client).delete<DeleteOrganizationAdminResponses, DeleteOrganizationAdminErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/admins/{subjectId}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const importOrganizationMembers = <ThrowOnError extends boolean = false>(options: Options<ImportOrganizationMembersData, ThrowOnError>): RequestResult<ImportOrganizationMembersResponses, ImportOrganizationMembersErrors, ThrowOnError> => (options.client ?? client).post<ImportOrganizationMembersResponses, ImportOrganizationMembersErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/import',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listOrganizationMembers = <ThrowOnError extends boolean = false>(options: Options<ListOrganizationMembersData, ThrowOnError>): RequestResult<ListOrganizationMembersResponses, ListOrganizationMembersErrors, ThrowOnError> => (options.client ?? client).get<ListOrganizationMembersResponses, ListOrganizationMembersErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/members',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const addOrganizationMember = <ThrowOnError extends boolean = false>(options: Options<AddOrganizationMemberData, ThrowOnError>): RequestResult<AddOrganizationMemberResponses, AddOrganizationMemberErrors, ThrowOnError> => (options.client ?? client).post<AddOrganizationMemberResponses, AddOrganizationMemberErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/members',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const deleteOrganizationMember = <ThrowOnError extends boolean = false>(options: Options<DeleteOrganizationMemberData, ThrowOnError>): RequestResult<DeleteOrganizationMemberResponses, DeleteOrganizationMemberErrors, ThrowOnError> => (options.client ?? client).delete<DeleteOrganizationMemberResponses, DeleteOrganizationMemberErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/members/{subjectId}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listAssignmentRules = <ThrowOnError extends boolean = false>(options: Options<ListAssignmentRulesData, ThrowOnError>): RequestResult<ListAssignmentRulesResponses, ListAssignmentRulesErrors, ThrowOnError> => (options.client ?? client).get<ListAssignmentRulesResponses, ListAssignmentRulesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/rules',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const createAssignmentRule = <ThrowOnError extends boolean = false>(options: Options<CreateAssignmentRuleData, ThrowOnError>): RequestResult<CreateAssignmentRuleResponses, CreateAssignmentRuleErrors, ThrowOnError> => (options.client ?? client).post<CreateAssignmentRuleResponses, CreateAssignmentRuleErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/rules',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const deleteAssignmentRule = <ThrowOnError extends boolean = false>(options: Options<DeleteAssignmentRuleData, ThrowOnError>): RequestResult<DeleteAssignmentRuleResponses, DeleteAssignmentRuleErrors, ThrowOnError> => (options.client ?? client).delete<DeleteAssignmentRuleResponses, DeleteAssignmentRuleErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/organizations/{id}/rules/{ruleId}',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listPolicies = <ThrowOnError extends boolean = false>(options?: Options<ListPoliciesData, ThrowOnError>): RequestResult<ListPoliciesResponses, ListPoliciesErrors, ThrowOnError> => (options?.client ?? client).get<ListPoliciesResponses, ListPoliciesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/policies',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const publishPolicy = <ThrowOnError extends boolean = false>(options: Options<PublishPolicyData, ThrowOnError>): RequestResult<PublishPolicyResponses, PublishPolicyErrors, ThrowOnError> => (options.client ?? client).post<PublishPolicyResponses, PublishPolicyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/policies',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
 export const getAdminProjectLimits = <ThrowOnError extends boolean = false>(options: Options<GetAdminProjectLimitsData, ThrowOnError>): RequestResult<GetAdminProjectLimitsResponses, GetAdminProjectLimitsErrors, ThrowOnError> => (options.client ?? client).get<GetAdminProjectLimitsResponses, GetAdminProjectLimitsErrors, ThrowOnError>({
     responseType: 'json',
     security: [{
@@ -373,6 +1001,64 @@ export const getAdminSandboxUsage = <ThrowOnError extends boolean = false>(optio
             type: 'http'
         }],
     url: '/api/v1/admin/sandbox-usage',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getSiteSettings = <ThrowOnError extends boolean = false>(options?: Options<GetSiteSettingsData, ThrowOnError>): RequestResult<GetSiteSettingsResponses, GetSiteSettingsErrors, ThrowOnError> => (options?.client ?? client).get<GetSiteSettingsResponses, GetSiteSettingsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/site-settings',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const updateSiteSettings = <ThrowOnError extends boolean = false>(options: Options<UpdateSiteSettingsData, ThrowOnError>): RequestResult<UpdateSiteSettingsResponses, UpdateSiteSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateSiteSettingsResponses, UpdateSiteSettingsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/admin/site-settings',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listCurrentAnnouncements = <ThrowOnError extends boolean = false>(options?: Options<ListCurrentAnnouncementsData, ThrowOnError>): RequestResult<ListCurrentAnnouncementsResponses, ListCurrentAnnouncementsErrors, ThrowOnError> => (options?.client ?? client).get<ListCurrentAnnouncementsResponses, ListCurrentAnnouncementsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/announcements',
     ...options
 });
 
@@ -930,6 +1616,28 @@ export const experimentSubmit = <ThrowOnError extends boolean = false>(options: 
     }
 });
 
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const createFeedback = <ThrowOnError extends boolean = false>(options: Options<CreateFeedbackData, ThrowOnError>): RequestResult<CreateFeedbackResponses, CreateFeedbackErrors, ThrowOnError> => (options.client ?? client).post<CreateFeedbackResponses, CreateFeedbackErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/feedback',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
 export const listImages = <ThrowOnError extends boolean = false>(options?: Options<ListImagesData, ThrowOnError>): RequestResult<ListImagesResponses, ListImagesErrors, ThrowOnError> => (options?.client ?? client).get<ListImagesResponses, ListImagesErrors, ThrowOnError>({
     responseType: 'json',
     security: [{
@@ -941,6 +1649,137 @@ export const listImages = <ThrowOnError extends boolean = false>(options?: Optio
     ...options
 });
 
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getMe = <ThrowOnError extends boolean = false>(options?: Options<GetMeData, ThrowOnError>): RequestResult<GetMeResponses, GetMeErrors, ThrowOnError> => (options?.client ?? client).get<GetMeResponses, GetMeErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listSshKeys = <ThrowOnError extends boolean = false>(options?: Options<ListSshKeysData, ThrowOnError>): RequestResult<ListSshKeysResponses, ListSshKeysErrors, ThrowOnError> => (options?.client ?? client).get<ListSshKeysResponses, ListSshKeysErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me/ssh-keys',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const addSshKey = <ThrowOnError extends boolean = false>(options: Options<AddSshKeyData, ThrowOnError>): RequestResult<AddSshKeyResponses, AddSshKeyErrors, ThrowOnError> => (options.client ?? client).post<AddSshKeyResponses, AddSshKeyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me/ssh-keys',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const deleteSshKey = <ThrowOnError extends boolean = false>(options: Options<DeleteSshKeyData, ThrowOnError>): RequestResult<DeleteSshKeyResponses, DeleteSshKeyErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSshKeyResponses, DeleteSshKeyErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me/ssh-keys/{id}',
+    ...options
+});
+
+export const listPersonalTokens = <ThrowOnError extends boolean = false>(options?: Options<ListPersonalTokensData, ThrowOnError>): RequestResult<ListPersonalTokensResponses, ListPersonalTokensErrors, ThrowOnError> => (options?.client ?? client).get<ListPersonalTokensResponses, ListPersonalTokensErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me/tokens',
+    ...options
+});
+
+export const createPersonalToken = <ThrowOnError extends boolean = false>(options: Options<CreatePersonalTokenData, ThrowOnError>): RequestResult<CreatePersonalTokenResponses, CreatePersonalTokenErrors, ThrowOnError> => (options.client ?? client).post<CreatePersonalTokenResponses, CreatePersonalTokenErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/me/tokens',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const revokePersonalToken = <ThrowOnError extends boolean = false>(options: Options<RevokePersonalTokenData, ThrowOnError>): RequestResult<RevokePersonalTokenResponses, RevokePersonalTokenErrors, ThrowOnError> => (options.client ?? client).delete<RevokePersonalTokenResponses, RevokePersonalTokenErrors, ThrowOnError>({
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/me/tokens/{tokenId}',
+    ...options
+});
+
+export const revealPersonalToken = <ThrowOnError extends boolean = false>(options: Options<RevealPersonalTokenData, ThrowOnError>): RequestResult<RevealPersonalTokenResponses, RevealPersonalTokenErrors, ThrowOnError> => (options.client ?? client).post<RevealPersonalTokenResponses, RevealPersonalTokenErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/me/tokens/{tokenId}/reveal',
+    ...options
+});
+
 export const listNodeGroups = <ThrowOnError extends boolean = false>(options?: Options<ListNodeGroupsData, ThrowOnError>): RequestResult<ListNodeGroupsResponses, ListNodeGroupsErrors, ThrowOnError> => (options?.client ?? client).get<ListNodeGroupsResponses, ListNodeGroupsErrors, ThrowOnError>({
     responseType: 'json',
     security: [{
@@ -949,6 +1788,86 @@ export const listNodeGroups = <ThrowOnError extends boolean = false>(options?: O
             type: 'http'
         }],
     url: '/api/v1/node-groups',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listNotifications = <ThrowOnError extends boolean = false>(options?: Options<ListNotificationsData, ThrowOnError>): RequestResult<ListNotificationsResponses, ListNotificationsErrors, ThrowOnError> => (options?.client ?? client).get<ListNotificationsResponses, ListNotificationsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/notifications',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const markNotificationsRead = <ThrowOnError extends boolean = false>(options: Options<MarkNotificationsReadData, ThrowOnError>): RequestResult<MarkNotificationsReadResponses, MarkNotificationsReadErrors, ThrowOnError> => (options.client ?? client).post<MarkNotificationsReadResponses, MarkNotificationsReadErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/notifications/read',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const acceptPolicies = <ThrowOnError extends boolean = false>(options: Options<AcceptPoliciesData, ThrowOnError>): RequestResult<AcceptPoliciesResponses, AcceptPoliciesErrors, ThrowOnError> => (options.client ?? client).post<AcceptPoliciesResponses, AcceptPoliciesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/policies/accept',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getCurrentPolicies = <ThrowOnError extends boolean = false>(options?: Options<GetCurrentPoliciesData, ThrowOnError>): RequestResult<GetCurrentPoliciesResponses, GetCurrentPoliciesErrors, ThrowOnError> => (options?.client ?? client).get<GetCurrentPoliciesResponses, GetCurrentPoliciesErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/policies/current',
     ...options
 });
 
@@ -1077,6 +1996,24 @@ export const updatePlatformProject = <ThrowOnError extends boolean = false>(opti
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const listProjectAuditEvents = <ThrowOnError extends boolean = false>(options: Options<ListProjectAuditEventsData, ThrowOnError>): RequestResult<ListProjectAuditEventsResponses, ListProjectAuditEventsErrors, ThrowOnError> => (options.client ?? client).get<ListProjectAuditEventsResponses, ListProjectAuditEventsErrors, ThrowOnError>({
+    responseType: 'json',
+    security: [{
+            in: 'cookie',
+            name: '__Host-labweaver_session',
+            type: 'apiKey'
+        }, {
+            key: 'bearerJwt',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/api/v1/projects/{id}/audit',
+    ...options
 });
 
 /**
@@ -1855,6 +2792,24 @@ export const createSandboxTerminal = <ThrowOnError extends boolean = false>(opti
     }
 });
 
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getSite = <ThrowOnError extends boolean = false>(options?: Options<GetSiteData, ThrowOnError>): RequestResult<GetSiteResponses, GetSiteErrors, ThrowOnError> => (options?.client ?? client).get<GetSiteResponses, GetSiteErrors, ThrowOnError>({
+    responseType: 'json',
+    url: '/api/v1/site',
+    ...options
+});
+
+/**
+ * Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.
+ */
+export const getSiteLogo = <ThrowOnError extends boolean = false>(options?: Options<GetSiteLogoData, ThrowOnError>): RequestResult<GetSiteLogoResponses, GetSiteLogoErrors, ThrowOnError> => (options?.client ?? client).get<GetSiteLogoResponses, GetSiteLogoErrors, ThrowOnError>({
+    responseType: 'blob',
+    url: '/api/v1/site/logo',
+    ...options
+});
+
 export const experimentGetSubmission = <ThrowOnError extends boolean = false>(options: Options<ExperimentGetSubmissionData, ThrowOnError>): RequestResult<ExperimentGetSubmissionResponses, ExperimentGetSubmissionErrors, ThrowOnError> => (options.client ?? client).get<ExperimentGetSubmissionResponses, ExperimentGetSubmissionErrors, ThrowOnError>({
     responseType: 'json',
     security: [{
@@ -1958,3 +2913,5 @@ export const logoutBrowserSession = <ThrowOnError extends boolean = false>(optio
     url: '/auth/logout',
     ...options
 });
+
+export const completePersonalTokenGrant = <ThrowOnError extends boolean = false>(options: Options<CompletePersonalTokenGrantData, ThrowOnError>): RequestResult<unknown, unknown, ThrowOnError> => (options.client ?? client).get<unknown, unknown, ThrowOnError>({ url: '/auth/tokens/callback', ...options });

@@ -135,7 +135,7 @@ def docker_mirror(lock, apply, kubectl, site):
     else:
         env = []
         upstream = {'toEntities': ['world'], 'toPorts': [{'ports': [{'port': '443', 'protocol': 'TCP'}]}]}
-    config = {'version': 0.1, 'log': {'level': 'info'}, 'storage': {'filesystem': {'rootdirectory': '/var/lib/registry'}, 'delete': {'enabled': True}}, 'http': {'addr': ':5000'}, 'proxy': {'remoteurl': 'https://registry-1.docker.io', 'ttl': '168h'}}
+    config = {'version': 0.1, 'log': {'level': 'info'}, 'storage': {'filesystem': {'rootdirectory': '/var/lib/registry'}, 'delete': {'enabled': True}}, 'http': {'addr': ':5000'}, 'proxy': {'remoteurl': site.docker_upstream, 'ttl': '168h'}}
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'docker-mirror', 'namespace': ns}, 'data': {'config.yml': yaml.safe_dump(config, sort_keys=True)}})
     apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'docker-mirror', 'namespace': ns}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'lw-nfs-data', 'resources': {'requests': {'storage': '100Gi'}}}})
     apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'docker-mirror', 'namespace': ns, 'labels': labels}, 'spec': {

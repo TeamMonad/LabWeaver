@@ -12,14 +12,14 @@ use auth::{
 use axum::{
     Extension, Json, Router,
     body::Body,
-    extract::{OriginalUri, Path, Query, Request, State},
+    extract::{MatchedPath, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use contracts::{
-    platform::ListQuery,
+    platform::{EffectiveProjectRole, ListQuery},
     sandbox::{CreateSandbox, SandboxStatus, WaitQuery},
 };
 use persistence::mutation::MutationResponse;
@@ -55,6 +55,45 @@ pub struct Context {
     pub actor: Actor,
     pub caller: VerifiedCaller,
     pub original: HeaderMap,
+}
+/// What a request does to a sandbox session; the levels match Resource's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// Read sessions, executions, files, artifacts and operations.
+    View,
+    /// Use what exists: execute, cancel executions, write files, open terminals.
+    Operate,
+    /// Create, delete, renew, publish artifacts and every other session change.
+    Mutate,
+}
+/// Effective-role gate (the Supervisor project read's `access.role`): viewers
+/// only read; organization administrators also operate but never mutate.
+pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> {
+    let allowed = match role {
+        EffectiveProjectRole::Owner
+        | EffectiveProjectRole::Editor
+        | EffectiveProjectRole::PlatformAdmin => true,
+        EffectiveProjectRole::OrgAdmin => access != Access::Mutate,
+        EffectiveProjectRole::Viewer => access == Access::View,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+/// Level of a request the generic proxy forwards to Resource, by route template.
+/// Writes not listed as operating fall to `Mutate`, so a new proxied route fails closed.
+fn proxy_access(method: &Method, route: &str) -> Access {
+    if *method == Method::GET {
+        return Access::View;
+    }
+    match (method.as_str(), route) {
+        ("PUT", "/api/v1/sandboxes/{id}/files") | ("POST", "/api/v1/sandboxes/{id}/terminals") => {
+            Access::Operate
+        }
+        _ => Access::Mutate,
+    }
 }
 pub fn rest_router(state: Arc<ApiState>) -> Router {
     rest_routes(state.clone()).with_state(state)
@@ -205,7 +244,10 @@ impl ApiState {
             original: headers.clone(),
         })
     }
-    pub async fn project(&self, c: &Context, id: Uuid, write: bool) -> Result<Value, Error> {
+    /// The caller's Supervisor project view once its effective role permits `access`.
+    /// Consumer-mapped callers are bound by their session binding and consumer
+    /// settings; platform administrators hold every level.
+    pub async fn project(&self, c: &Context, id: Uuid, access: Access) -> Result<Value, Error> {
         let headers = self.supervisor.headers(&c.caller, &c.original).await?;
         let project = self
             .supervisor
@@ -216,28 +258,10 @@ impl ApiState {
                 None,
             )
             .await?;
-        if write && !c.actor.admin && c.actor.consumer.is_none() {
-            let mut target = self
-                .supervisor
-                .base
-                .join(&format!("/api/v1/projects/{id}/members/"))
-                .map_err(|_| Error::invalid("Invalid subject"))?;
-            target
-                .path_segments_mut()
-                .map_err(|()| Error::invalid("Invalid service base"))?
-                .pop_if_empty()
-                .push(&c.actor.subject);
-            target
-                .query_pairs_mut()
-                .append_pair("issuer", &c.actor.issuer);
-            let headers = self.supervisor.headers(&c.caller, &c.original).await?;
-            let member = self
-                .supervisor
-                .json(Method::GET, target.as_str(), headers, None)
-                .await?;
-            if !matches!(member["role"].as_str(), Some("owner" | "editor")) {
-                return Err(Error::forbidden());
-            }
+        if !c.actor.admin && c.actor.consumer.is_none() {
+            let role = serde_json::from_value(project["access"]["role"].clone())
+                .map_err(|_| Error::forbidden())?;
+            permits(role, access)?;
         }
         Ok(project)
     }
@@ -245,7 +269,7 @@ impl ApiState {
         &self,
         c: &Context,
         id: Uuid,
-        write: bool,
+        access: Access,
     ) -> Result<contracts::sandbox::Sandbox, Error> {
         let sandbox = self.store.get(id).await?;
         if c.actor.consumer.is_some() {
@@ -257,7 +281,7 @@ impl ApiState {
                 return Err(Error::not_found());
             }
         }
-        self.project(c, sandbox.project_id, write).await?;
+        self.project(c, sandbox.project_id, access).await?;
         Ok(sandbox)
     }
     async fn resource_request(
@@ -278,16 +302,7 @@ impl ApiState {
         Ok(request)
     }
 }
-pub fn key(headers: &HeaderMap) -> Result<&str, Error> {
-    if headers.get_all("Idempotency-Key").iter().count() != 1 {
-        return Err(Error::invalid("Idempotency-Key is required"));
-    }
-    headers
-        .get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
-        .ok_or_else(|| Error::invalid("Invalid Idempotency-Key"))
-}
+pub use persistence::{idempotency_key as key, revision as if_match};
 fn response(value: MutationResponse) -> Result<Response, Error> {
     let status =
         StatusCode::from_u16(value.status).map_err(|_| Error::invalid("Invalid stored status"))?;
@@ -295,12 +310,6 @@ fn response(value: MutationResponse) -> Result<Response, Error> {
         return Ok(status.into_response());
     }
     Ok((status, Json(value.body)).into_response())
-}
-fn if_match(h: &HeaderMap) -> Result<u64, Error> {
-    h.get("If-Match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse().ok())
-        .ok_or_else(|| Error::invalid("If-Match revision is required"))
 }
 async fn list_profiles(
     State(s): State<Arc<ApiState>>,
@@ -433,7 +442,7 @@ async fn create_sandbox(
             request
                 .project_id
                 .ok_or_else(|| Error::invalid("projectId is required for interactive callers"))?,
-            true,
+            Access::Mutate,
         )
         .await?
     };
@@ -484,7 +493,7 @@ async fn get_sandbox(
     Extension(c): Extension<Context>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<contracts::sandbox::Sandbox>, Error> {
-    let mut sandbox = s.authorized(&c, id, false).await?;
+    let mut sandbox = s.authorized(&c, id, Access::View).await?;
     if let Some(resource) = sandbox.resource_id {
         let observed = s
             .resource_request(&c, Method::GET, &format!("/api/v1/resources/{resource}"))
@@ -550,7 +559,7 @@ async fn delete_sandbox(
     Path(id): Path<Uuid>,
     h: HeaderMap,
 ) -> Result<Response, Error> {
-    s.authorized(&c, id, true).await?;
+    s.authorized(&c, id, Access::Mutate).await?;
     response(
         s.store
             .mutate(&c.actor, id, key(&h)?, "deleteSandbox", &Value::Null)
@@ -564,7 +573,7 @@ async fn renew_sandbox(
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, Error> {
-    s.authorized(&c, id, true).await?;
+    s.authorized(&c, id, Access::Mutate).await?;
     response(
         s.store
             .mutate(&c.actor, id, key(&h)?, "renewSandbox", &body)
@@ -580,7 +589,7 @@ async fn execute(
     Json(body): Json<Value>,
 ) -> Result<Response, Error> {
     let wait = wait.seconds(0).map_err(Error::invalid)?;
-    let sandbox = s.authorized(&c, id, true).await?;
+    let sandbox = s.authorized(&c, id, Access::Operate).await?;
     let request: contracts::resource::CreateExecution = serde_json::from_value(body.clone())?;
     if request.argv.is_some() == request.shell.is_some()
         || request.argv.as_ref().is_some_and(Vec::is_empty)
@@ -623,7 +632,7 @@ async fn get_execution(
     Extension(c): Extension<Context>,
     Path((id, execution)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, Error> {
-    let sandbox = s.authorized(&c, id, false).await?;
+    let sandbox = s.authorized(&c, id, Access::View).await?;
     let mut value = execution_value(&s, id, execution).await?;
     if matches!(sandbox.status, SandboxStatus::Deleted) {
         value["outputAvailable"] = json!(false);
@@ -655,7 +664,7 @@ async fn list_executions(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Value>, Error> {
-    s.authorized(&c, id, false).await?;
+    s.authorized(&c, id, Access::View).await?;
     let limit = q.limit().map_err(Error::invalid)?;
     let cursor = q
         .cursor
@@ -688,7 +697,7 @@ async fn cancel_execution(
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, Error> {
-    s.authorized(&c, id, true).await?;
+    s.authorized(&c, id, Access::Operate).await?;
     let key = key(&h)?;
     s.store
         .cancel_queued(&c.actor, id, execution, key, &body)
@@ -701,7 +710,7 @@ async fn list_artifacts(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Value>, Error> {
-    s.authorized(&c, id, false).await?;
+    s.authorized(&c, id, Access::View).await?;
     let limit = q.limit().map_err(Error::invalid)?;
     let cursor = q
         .cursor
@@ -739,6 +748,7 @@ async fn proxy(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<Context>,
     Path(params): Path<HashMap<String, String>>,
+    route: MatchedPath,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Result<Response, Error> {
@@ -748,7 +758,9 @@ async fn proxy(
     let mut sandbox_id = None;
     if let Some(id) = params.get("id") {
         let id = Uuid::parse_str(id).map_err(|_| Error::invalid("Invalid sandbox ID"))?;
-        let sandbox = s.authorized(&c, id, mutation).await?;
+        let sandbox = s
+            .authorized(&c, id, proxy_access(&method, route.as_str()))
+            .await?;
         sandbox_id = Some(id);
         if sandbox.status == SandboxStatus::Deleted && uri.path().contains("/events") {
             return Err(Error::new(
@@ -856,7 +868,7 @@ async fn get_operation(
     let c = s.context(&h).await?;
     if let Some(project) = operation["projectId"].as_str() {
         let id = Uuid::parse_str(project).map_err(|_| Error::not_found())?;
-        s.project(&c, id, false).await?;
+        s.project(&c, id, Access::View).await?;
     } else if !c.actor.admin {
         return Err(Error::not_found());
     }
@@ -882,4 +894,61 @@ async fn metadata(State(s): State<Arc<ApiState>>) -> Json<Value> {
     Json(
         json!({"resource":s.public_base.join("/mcp/sandbox").map_or_else(|_|String::new(),|u|u.to_string()),"authorization_servers":[s.issuer],"bearer_methods_supported":["header"],"resource_name":"LabWeaver Sandbox"}),
     )
+}
+#[cfg(test)]
+mod access_tests {
+    use super::{Access, permits, proxy_access};
+    use axum::http::{Method, StatusCode};
+    use contracts::platform::EffectiveProjectRole as Role;
+    #[test]
+    fn effective_roles_follow_the_permission_table() {
+        let table = [
+            (Role::Owner, [true, true, true]),
+            (Role::Editor, [true, true, true]),
+            (Role::PlatformAdmin, [true, true, true]),
+            (Role::OrgAdmin, [true, true, false]),
+            (Role::Viewer, [true, false, false]),
+        ];
+        for (role, expected) in table {
+            for (access, allowed) in [Access::View, Access::Operate, Access::Mutate]
+                .into_iter()
+                .zip(expected)
+            {
+                let result = permits(role, access);
+                assert_eq!(result.is_ok(), allowed, "{role:?} {access:?}");
+                if let Err(error) = result {
+                    assert_eq!(error.status, StatusCode::FORBIDDEN);
+                }
+            }
+        }
+    }
+    /// Every proxied route (method + template as registered in `rest_routes`), plus
+    /// unregistered writes on those templates, which must fail closed.
+    #[test]
+    fn proxied_routes_classify_by_method_and_template() {
+        let events = "/api/v1/sandboxes/{id}/executions/{executionId}/events";
+        let files = "/api/v1/sandboxes/{id}/files";
+        let artifacts = "/api/v1/sandboxes/{id}/artifacts";
+        let terminals = "/api/v1/sandboxes/{id}/terminals";
+        let table = [
+            (Method::GET, events, Access::View),
+            (Method::GET, files, Access::View),
+            (Method::GET, "/api/v1/artifacts/{artifactId}", Access::View),
+            (
+                Method::GET,
+                "/api/v1/artifacts/{artifactId}/download",
+                Access::View,
+            ),
+            (Method::PUT, files, Access::Operate),
+            (Method::POST, terminals, Access::Operate),
+            (Method::POST, artifacts, Access::Mutate),
+            (Method::DELETE, files, Access::Mutate),
+            (Method::PATCH, terminals, Access::Mutate),
+            (Method::PUT, artifacts, Access::Mutate),
+            (Method::POST, events, Access::Mutate),
+        ];
+        for (method, route, expected) in table {
+            assert_eq!(proxy_access(&method, route), expected, "{method} {route}");
+        }
+    }
 }

@@ -2,6 +2,7 @@ import { ref, computed, watch } from 'vue'
 import { UserManager, type User, WebStorageStateStore } from 'oidc-client-ts'
 import type { AuthSession, CsrfTokenResponseSchema, LogoutBrowserSessionResponse } from '@labweaver/client-sdk'
 import { API_AUTH_MODE, DIRECT_OIDC_ENABLED, OIDC_CONFIG } from '@/config'
+import { accountDisabled, clearAccountDisabled, isAccountDisabledRefusal, reportAccountDisabled } from '@/api/accountDisabled'
 import {
   identityReadPending,
   identityReadsSettled,
@@ -133,7 +134,16 @@ async function readBffSession(): Promise<BffUser | null> {
       headers: { Accept: 'application/json, application/problem+json' },
       signal: controller.signal,
     })
-    if (response.status === 401) return null
+    if (response.status === 401) {
+      // This read bypasses the API transport, so a disabled account is reported here:
+      // signing in again cannot help and the shell must not send the user to the login page.
+      const body: unknown = await response.json().catch(() => null)
+      // The first refusal keeps its request id for support.
+      if (!accountDisabled.value && isAccountDisabledRefusal(response.status, body)) {
+        reportAccountDisabled(typeof body === 'object' && body !== null && 'requestId' in body && typeof body.requestId === 'string' ? body.requestId : undefined)
+      }
+      return null
+    }
     if (!response.ok) throw new Error(`BFF session lookup failed with HTTP ${response.status}`)
     return bffUser(await response.json() as AuthSession)
   } finally {
@@ -253,6 +263,8 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
   const isAuthenticated = computed(() => user.value?.expired === false && !sessionActorInDoubt.value)
 
   async function login() {
+    // Only a sign-in the user chose ends a remembered refusal; a still-disabled account is refused again.
+    clearAccountDisabled()
     if (API_AUTH_MODE === 'bff') {
       const remembered = window.sessionStorage.getItem('auth-return-to')
       const returnTo = remembered || `${window.location.pathname}${window.location.search}${window.location.hash}`

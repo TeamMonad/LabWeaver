@@ -49,17 +49,8 @@ pub fn cluster_queue_name(stage: Stage) -> String {
 pub fn flavor_name(stage: Stage, group: &str) -> String {
     format!("lw-{}-{group}", stage.as_str())
 }
-fn valid_group(group: &str) -> bool {
-    let bytes = group.as_bytes();
-    (1..=32).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        && bytes.first() != Some(&b'-')
-        && bytes.last() != Some(&b'-')
-}
 fn validate(group: &str, body: &PutQueueQuota) -> Result<(), Error> {
-    if !valid_group(group) {
+    if !contracts::names::node_group(group) {
         return Err(Error::invalid("Invalid node group name"));
     }
     if !valid_quantity(&body.cpu, false)

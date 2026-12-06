@@ -19,6 +19,21 @@ domains:
       - id: 4
         file: platform/0004_deleted_projects.sql
         sha256: 8acf64eb60df2a2b911f619f816dc550716dcf505fec0fc08be051893a77fb0c
+      - id: 5
+        file: platform/0005_accounts_orgs.sql
+        sha256: e9f814fe7f424fb6ec7ae0cc4e2ba1f91c7edad4794dafbe006badea3aaf16dd
+      - id: 6
+        file: platform/0006_consent_notifications_audit.sql
+        sha256: fb294cfcb4738fb65995429537383bf11feaefb6ee19f50265f74cd75d53ba7d
+      - id: 7
+        file: platform/0007_teacher_and_actor_kind.sql
+        sha256: fefde922c4dcb96a3a5f0c8370ab0392ca9b6a1711be24c01c16d8024f2968b7
+      - id: 8
+        file: platform/0008_access_revision_from_one.sql
+        sha256: 699ea996942c80530634d1377af725c55c89772af7ceaf4e2ec730d322297395
+      - id: 9
+        file: platform/0009_disabled_accounts.sql
+        sha256: 770119a8e0ba943053a9ead644999f6c4a30ee674d33c1dcc03480a7a8e05f6b
   - name: resource
     migrations:
       - id: 1
@@ -66,6 +81,9 @@ domains:
       - id: 15
         file: resource/0015_artifact_delete.sql
         sha256: 6df3679dec606e74debaffe22d289f09ceae477d790719f0b967f9d02c40c8da
+      - id: 16
+        file: resource/0016_access_feed_and_purge.sql
+        sha256: 6fbb610fd7eabee3c6755d99fa694bcbcfab590e3739269efa74e58d155341c6
   - name: sandbox
     migrations:
       - id: 1
@@ -107,3 +125,6 @@ domains:
       - id: 2
         file: access/0002_gateway_sessions.sql
         sha256: 77f092f6d47527734eaa90d7affc8079de9d5fbb4bbd38041438b279367824fa
+      - id: 3
+        file: access/0003_personal_tokens.sql
+        sha256: feaed52b0919ed824411f839d0cae47889d5d1dabd28c3d61f71b61c08439ca9

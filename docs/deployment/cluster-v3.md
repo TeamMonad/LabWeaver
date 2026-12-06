@@ -61,7 +61,45 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
 服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor
-管理 client 只有 realm-management 的 manage-clients/view-clients，不授予 realm/user 管理。
+管理 client `labweaver-supervisor-admin` 持有 realm-management 的 manage-clients/
+view-clients（consumer 注册）与 manage-users/view-events（M8 账号生命周期、教师
+realm 角色授予与撤销、登录事件同步），不授予 manage-realm 或
+manage-identity-providers；bootstrap 会撤销早期版本授予的 manage-identity-providers。
+
+### M8 身份部署输入（SMTP、统一认证）
+
+以下键与上文同在 `LABWEAVER_BOOTSTRAP_VARS`，均为可选；任何一组只给出部分键时
+bootstrap 报错退出，不静默跳过。口令只以受保护文件（`0600`、仓库外）路径给出。
+
+- `smtp_host`、`smtp_port`（整数）、`smtp_from`（发件邮箱）、`smtp_username`、
+  `smtp_password_file`：**只用于 prod**。齐全时写入 `lw-prod` realm `smtpServer` 并开启
+  `resetPasswordAllowed`，Supervisor 配置得到同一中继。465 端口用隐式 TLS，其余端口
+  STARTTLS，不支持明文中继。缺省时 prod 不启用邮件：realm `smtpServer` 清空、自助找回
+  密码关闭，Supervisor 配置不含 `smtp`（只发站内通知）。
+- `campus_idp_issuer`（https）、`campus_idp_client_id`、`campus_idp_client_secret_file`、
+  `campus_idp_username_claim`（学号/工号 claim）、`campus_idp_department_claim`、
+  `campus_idp_staff_type_claim`，可选 `campus_idp_display_name`（默认「统一身份认证」）：
+  **只用于 prod**。齐全时 bootstrap 读取 issuer 的 discovery，在 `lw-prod` 建 OIDC IdP
+  `campus`（client_secret_post + PKCE S256），mapper：用户名取学号 claim，`department`、
+  `staffType` 导入为同名用户属性，syncMode 均为 IMPORT。缺省时不创建 IdP。
+  上游需登记回调 `https://<site.keycloak>/realms/lw-prod/broker/campus/endpoint`。
+
+dev/test 忽略上述键：邮件一律发往本 stage 的 Mailpit，统一认证一律使用同一 Keycloak
+中的模拟 realm（见「dev/test Mailpit 与统一认证模拟」），不会向真实学校中继或 IdP 发信/登录。
+
+每个 stage realm 由 stage bootstrap 维护（页面不手改）：用户事件与管理事件开启并保留
+365 天（类型含 LOGIN、LOGIN_ERROR、LOGOUT、UPDATE_PASSWORD、UPDATE_CREDENTIAL、
+RESET_PASSWORD、SEND_RESET_PASSWORD、EXECUTE_ACTIONS、IDENTITY_PROVIDER_FIRST_LOGIN、
+IDENTITY_PROVIDER_LOGIN）；暴力破解防护 failureFactor 10、最长锁定 15 分钟；密码策略
+`length(10) and notUsername`；offline session 最长与空闲上限均为 90 天；realm 角色
+`teacher`；用户档案声明仅管理员可见/可改的 `department`、`staffType`（`email`、`firstName`、
+`lastName` 均为非必填，首次登录只要求 UPDATE_PASSWORD，不触发 VERIFY_PROFILE；Supervisor
+建号写用户名、可选邮箱，以及由显示名拆出的名字/姓氏），并作为同名 claim 发给
+web/cli/pi/pat/verification client。个人访问令牌 client `labweaver-pat`：
+public、`consentRequired=false`、仅授权码 + PKCE S256、默认 scope 含 `basic`/`roles`、
+可选 scope 只有 `offline_access`、`labweaver-api`
+audience、回调 `https://<portal>/auth/tokens/callback`（由 gateway 处理）、client 级
+offline session 90 天。生效的策略摘要写入受保护的 `realm-policy-<stage>.json`。
 
 ## 已有共享底座时的 stage-only bootstrap
 
@@ -167,8 +205,49 @@ cargo xtask cluster bootstrap --stage dev
    样本、TLS wildcard、CREATEDB 和 VFIO/allocatable 检查；临时对象使用 UID
    precondition 回收。生产 bootstrap 不运行这些可变更的 dev/test 验收探针。
 
+### dev/test Mailpit 与统一认证模拟
+
+dev/test 的 stage bootstrap 在 `lw-<stage>` 部署 Mailpit（`versions.lock.yml`
+`platform_foundation.mailpit` 的 digest），Service `mailpit`：SMTP `1025`、HTTPS API
+`8025`。证书由 stage CA 签发（SAN `mailpit.lw-<stage>.svc`），SMTP 要求 AUTH；凭据生成
+一次并保存在受保护的 `mailpit-<stage>.json`（`smtpUsername/smtpPassword` 供 realm 与
+Supervisor，`apiUsername/apiPassword` 供验收读取 API），Secret `mailpit-auth` 只给
+Mailpit 使用。NetworkPolicy `mailpit` 只放行本 stage Pod（SMTP + API）和 `lw-identity`
+（仅 SMTP）。共享 Keycloak 的 JVM 信任库不含 stage CA，因此 Keycloak → Mailpit 这一跳
+在集群内不做 STARTTLS；Supervisor 用 STARTTLS 并校验 stage CA。邮件只存于 Pod 的
+emptyDir（最多 5000 封），Pod 重建即清空。
+
+验收读取送达邮件：
+
+- 集群内 runner：`lw-verification-auth` 的 `mailpit {apiBase, username, password}`，
+  `containers/cluster_auth.py` 导出 `LABWEAVER_TEST_MAILPIT_API_BASE`
+  （`https://mailpit.lw-<stage>.svc:8025/`）、`LABWEAVER_TEST_MAILPIT_USERNAME`、
+  `LABWEAVER_TEST_MAILPIT_PASSWORD_FILE`；CA 用 `LABWEAVER_TEST_CA_FILE`。
+- 工作站：
+  ```sh
+  kubectl -n lw-dev port-forward service/mailpit 18025:8025 &
+  kubectl -n lw-dev get configmap stage-ca -o jsonpath='{.data.ca\.crt}' > "$EVIDENCE/stage-ca.crt"
+  curl --cacert "$EVIDENCE/stage-ca.crt" --resolve mailpit.lw-dev.svc:18025:127.0.0.1 \
+    -u "acceptance:$(jq -r .apiPassword "$PRIVATE_DIR/mailpit-dev.json")" \
+    'https://mailpit.lw-dev.svc:18025/api/v1/search?query=to:new-user@example.edu'
+  ```
+  `GET /api/v1/messages` 列出邮件，`GET /api/v1/message/<ID>` 取正文（含 Keycloak
+  execute-actions 链接）。
+
+统一认证模拟：realm `lw-<stage>-campus-mock`（属性 `labweaver-managed-by=v3-campus-mock`，
+不接管同名无归属 realm），confidential client `campus-broker`（PKCE S256，回调
+`https://<site.keycloak>/realms/lw-<stage>/broker/campus/endpoint`），ID/access token 带
+`studentNumber`、`department`、`staffType` claim。两名测试用户 `campus-student`
+（学号 `20260001`、`staffType=student`）与 `campus-staff`（`10260001`、`faculty`），
+`department` 均为 `computer-science`；口令生成一次保存在受保护的
+`campus-mock-<stage>.json`，每次 bootstrap 复位为该值，并写入 `lw-verification-auth`
+的 `campus {identityProvider, issuer, users}`（runner 得到
+`LABWEAVER_TEST_CAMPUS_IDP_ALIAS` 与 `LABWEAVER_TEST_CAMPUS_USERS_FILE`）。`lw-<stage>`
+中的 IdP `campus` 指向该 realm，经此登录的用户名为学号。
+
 受保护目录的 `identities-<stage>.json` 保存首次 realm/client/user ID 和凭据摘要，
-后续 bootstrap 必须保持一致；不重建用户/密码、不轮换已有 robot/client secret。
+后续 bootstrap 只允许新增条目（如 M8 新 client `labweaver-pat`），已记录的 ID/摘要
+变化或消失即失败；不重建用户/密码、不轮换已有 robot/client secret。
 `acceptance-<stage>.json`、`s3-bucket-<stage>.json` 和 Cilium 连接回执是机器证据；
 失败的 subprocess 输出/异常只写同目录 `failure-<action>.json` /
 `exception-<action>.json`，终端只显示 Ansible task 名，不输出 Secret。
@@ -454,7 +533,54 @@ client 的受保护凭据。dev/test-only verification client 允许 password gr
 `LABWEAVER_TEST_USER_A_TOKEN_FILE`、`...USER_B...`、`...ADMIN...`，以及
 `LABWEAVER_TEST_OIDC_ISSUER/CA_FILE/ALLOWED_CLIENT_IDS/SERVICE_CLIENT_IDS`。
 它不伪造 principal；生产不创建 password verification client。浏览器仍测真正 BFF PKCE。
+集群内 runner（非 web suite）还以 `labweaver-resource` 向 `labweaver-supervisor` audience
+换取 `LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE`；并且每个用例前用两名普通用户和管理员
+的 token 读取真实 stage Supervisor 的 `/api/v1/policies/current`，未接受时按当前版本
+`POST /api/v1/policies/accept`。gateway 用例的同意检查查询的就是该 stage Supervisor，
+因此管理员在 dev/test 发布新版使用规范不会让 suite 以 `consent_required` 失败。
 Web/Vitest/Playwright 同样在独立 Web runner Job 执行，不把 fixture 页面当业务验收。
+
+### M8 账号停用、保留期与访问快照
+
+- Gateway 每次处理交互用户的 `/api/v1/*` 请求时，先不经缓存查询数据库视图
+  `platform.disabled_accounts`（迁移 `platform/0009_disabled_accounts.sql`：只含
+  `issuer, subject`，`status='disabled'` 的账号行；授予 `lw_access_runtime` 对 schema
+  `platform` 的 `USAGE` 和对该视图的 `SELECT`，不授予 `platform.accounts` 本身；Supervisor
+  仍是唯一写入者）。Supervisor 在接受停用命令的同一事务中把账号置为 `disabled`，所以停用
+  被接受后所有 Gateway 副本的下一次请求即返回 401 `account_disabled`（包括 `/api/v1/me`
+  等免同意路径和 Gateway 自己的 `/api/v1/auth/session`、`/api/v1/auth/csrf`），撤销该浏览器
+  会话并丢弃该主体缓存的个人访问令牌 access token；Supervisor
+  自身对已停用账号同样返回 401 `account_disabled`。查询失败时返回 503
+  `cluster_unavailable`，不放行。同意状态仍经 Supervisor `/internal/v1/consent` 读取并
+  缓存 `consentCacheSeconds`。
+- 会话被撤销后凭证不再可用，但会话行仍保存 `session_sha256 → (issuer, subject)` 的关联
+  （`store::ended_session`），所以该浏览器在账号保持停用期间继续得到 401 `account_disabled`，
+  不会退化为 `unauthenticated`；账号重新启用后同一会话才回到 401 `unauthenticated`（该会话
+  不会复活），重新登录即恢复。`store::cleanup` 在账号停用期间不删除这些已结束的会话行。
+  浏览器刷新被拒（`invalid_grant`）时同样先撤销再按账号状态作答。
+- 停用由 account worker 在 Keycloak 登出该用户全部会话（含 offline），因此个人访问令牌
+  的刷新被拒绝：停用期间仍答 401 `account_disabled`（令牌保留）；重新启用后第一次使用即
+  撤销该令牌并返回 401 `unauthenticated`，用户需新建令牌。
+- 终端、VNC 控制台和隧道连接在建立时和每次周期复核（终端 3 秒，控制台/隧道 60 秒）都查询
+  同一视图：账号已停用时立即以 close code 4401、reason `account_disabled` 关闭（不享受
+  暂时故障的宽限）；会话过期等其他 4401 的 reason 为 `unauthenticated`。复核先用连接自身
+  已验证的身份查该视图，再重新呈现凭证，所以同一浏览器会话的并发请求已经撤销该会话时，
+  关闭原因仍是 `account_disabled`。Resource 在账号停用期间结束流（停止资源：1011、4404、
+  4401 `unauthenticated`）时，Gateway 关闭前再查一次该视图并改答 4401 `account_disabled`，
+  记录事件 `gateway.relay.closed_disabled`；隧道的正常结束（1000）不改写。新连接返回 401
+  `account_disabled`（含 handoff 的浏览器会话已被并发请求撤销的情形，按 ticket 自身已验证的
+  主体作答）。启用须等停用命令完成 Keycloak 停用与全部会话登出（step ≥ 2），之前
+  返回 409 `account_disabling`。
+- Resource worker 每 15 秒以 `since=<已存 revision>` 拉取 `/internal/v1/access-snapshot`，
+  写入 `resource.access_*` 表（`resource.access_cursor` 记 revision；`full` 快照整体替换）。
+  offboarding 先同步一次，再从该副本找出唯一 owner 的项目。
+- Supervisor 每 5 分钟执行保留期检查：到期项目先调用 Resource
+  `POST /internal/v1/projects/{id}/purge`（仅 Supervisor 服务身份，幂等），Resource worker
+  为项目全部资源发起普通 delete、删除已发布工件，直到 `GET` 同一路径返回 `succeeded`；
+  之后项目无引用时由 Supervisor 软删除。非零 Credits 余额、未结算用量等仍会阻止删除，
+  日志事件 `supervisor.retention.blocked` 列出引用类型。
+- 审计事件的 `actorKind` 由 `platform.actor_kind()` 推导（服务身份 / 项目成员 / 组织管理员 /
+  平台管理员）；终端、VNC、隧道连接取 Resource authorize 返回的有效角色。
 
 ## 有界生产 canary
 

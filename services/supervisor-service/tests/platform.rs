@@ -1,14 +1,12 @@
 //! Supervisor behavior with real Keycloak identities and an isolated `PostgreSQL` database.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
-use auth::{
-    ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode, caller::CallerTokenVerifier,
-};
+//! The account, retention and event-pull workers call the loopback realm and Resource
+//! stand-in in `fake_keycloak` instead of the stage realm's administration API.
+use auth::{ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode};
 use axum::{
     Router,
     body::{Body, to_bytes},
 };
-use http::{HeaderMap, HeaderValue, Request, StatusCode, header::AUTHORIZATION};
+use http::{HeaderValue, Request, StatusCode, header::AUTHORIZATION};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,9 +16,13 @@ use supervisor_service::{
     api::{ApiState, router},
     store::Store,
 };
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+mod account_worker;
+mod audit_access;
+mod fake_keycloak;
 
 struct Fixture {
     app: Router,
@@ -33,22 +35,11 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(pool: sqlx::PgPool) -> TestResult<Self> {
-        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let clients = set("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?;
-        let services = set("LABWEAVER_TEST_SERVICE_CLIENT_IDS")?;
-        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-        let caller_config = ServiceAuthConfig::new(
-            &issuer,
-            "labweaver-api".into(),
-            clients.clone(),
-            BTreeSet::new(),
-            BTreeSet::from(["RS256".into()]),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?;
-        let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
+        let issuer = test_support::issuer()?;
+        let clients = test_support::allowed_client_ids()?;
+        let services = test_support::set("LABWEAVER_TEST_SERVICE_CLIENT_IDS")?;
+        let http = test_support::http()?;
+        let callers = test_support::caller_verifier(http.clone()).await?;
         let services = ServiceTokenVerifier::discover(
             ServiceAuthConfig::new(
                 &issuer,
@@ -63,39 +54,38 @@ impl Fixture {
             http.clone(),
         )
         .await?;
-        let a = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
-        let b = token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
-        let admin = token("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {b}"))?,
-        );
-        let subject_b = callers.authenticate(&headers).await?.claims.sub;
+        let a = test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let b = test_support::secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+        let subject_b = callers
+            .authenticate(&test_support::bearer(&b)?)
+            .await?
+            .claims
+            .sub;
         let directory = supervisor_service::directory::Directory {
             http: http.clone(),
-            tokens: service_tokens(
+            tokens: test_support::realm_management_tokens(
                 &http,
                 &issuer,
                 "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
                 "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
             )
             .await?,
-            admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
             issuer: issuer.clone(),
         };
         let keys = test_keys()?;
         Ok(Self {
             keys: keys.clone(),
             app: router(Arc::new(ApiState {
-                store: Store { pool },
+                store: Store { pool, smtp: false },
                 credential_keys: keys,
                 directory,
                 callers,
                 services,
                 interactive_clients: clients,
                 operation_sources: BTreeMap::new(),
-                resource_service_client_id: std::env::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
+                resource_service_client_id: test_support::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
             })),
             a,
             b,
@@ -155,19 +145,6 @@ impl Fixture {
         Ok(body)
     }
 }
-fn token(name: &str) -> TestResult<String> {
-    Ok(std::fs::read_to_string(std::env::var(name)?)?
-        .trim()
-        .to_owned())
-}
-fn set(name: &str) -> TestResult<BTreeSet<String>> {
-    Ok(std::env::var(name)?
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect())
-}
 async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
     let cluster = Uuid::now_v7();
     sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(pool).await?;
@@ -176,7 +153,7 @@ async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
 
 #[tokio::test]
 async fn project_create_replay_scope_and_reference_protected_delete() -> TestResult {
-    support::run(|pool|async move{
+    postgres::run(|pool|async move{
         let f=Fixture::new(pool.clone()).await?;let project=f.create("project-a","create-a").await?;
         let repeated=f.create("project-a","create-a").await?;assert_eq!(project,repeated);
         let(status,body)=f.request(&f.a,"POST","/api/v1/projects",Some("create-a"),None,json!({"name":"changed","description":null})).await?;assert_eq!(status,StatusCode::CONFLICT);assert_eq!(body["diagnosticCode"],"idempotency_conflict");
@@ -186,7 +163,7 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         let(status,_)=f.request(&f.b,"PATCH",&path,Some("viewer-write"),Some(1),json!({"name":"forbidden","description":null})).await?;assert_eq!(status,StatusCode::FORBIDDEN);
         let cluster = register_cluster(&pool).await?;
         let(status,_) = f.request(&f.admin,"POST","/api/v1/admin/clients",Some("client-reference"),None,json!({"clientId":format!("verification-{}",Uuid::now_v7().simple()),"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":true,"enabled":true})).await?;assert_eq!(status,StatusCode::ACCEPTED);
-        let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["references"].as_array().is_some_and(|r|r.iter().any(|r|r["kind"]=="consumer")));
+        let(status,problem)=f.request(&f.a,"DELETE",&path,Some("delete-nonempty"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::CONFLICT);assert!(problem["violations"].as_array().is_some_and(|r|r.iter().any(|r|r["field"]=="projectReference"&&r["message"].as_str().is_some_and(|m|m.starts_with("supervisor consumer ")))));
         let empty=f.create("empty","empty-create").await?;let empty_path=format!("/api/v1/projects/{}",empty["id"].as_str().ok_or("empty ID missing")?);
         let(status,_)=f.request(&f.a,"DELETE",&empty_path,Some("empty-delete"),Some(1),Value::Null).await?;assert_eq!(status,StatusCode::OK);
         let(status,_)=f.request(&f.a,"GET",&empty_path,None,None,Value::Null).await?;assert_eq!(status,StatusCode::NOT_FOUND);
@@ -194,11 +171,69 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         Ok(())
     }).await
 }
+/// V0 stored the Project of a receipt without `access`, `organizationId`, `hidden`
+/// and `dnsLabel`. Upgraded databases keep those receipts, and Resource replays its
+/// stable resolve key on every consumer request, so replays must answer in the
+/// current shape.
+#[tokio::test]
+async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let billing = f.create("v0-billing", "v0-billing").await?;
+        // The consumer is the verification consumer client, a client-credentials identity
+        // of its own. The user tokens all come from one password client, so registering
+        // their `azp` would turn the project-creating user A into a consumer as well.
+        let consumer = test_support::secret("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?;
+        let azp = |token: &str| -> TestResult<String> {
+            let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).ok_or("payload")?)?)?;
+            Ok(claims["azp"].as_str().ok_or("azp")?.to_owned())
+        };
+        let client = azp(&consumer)?;
+        assert_ne!(azp(&f.a)?, client, "consumer and project creator must be distinct clients");
+        let cluster = register_cluster(&pool).await?;
+        sqlx::query("INSERT INTO platform.service_clients(consumer_id,client_id,allowed_tenants,allowed_profiles,default_cluster_id,billing_project_id,can_delegate_subject,enabled,provisioning_state) VALUES($1,$2,ARRAY[$2],ARRAY['ubuntu-24.04'],$3,$4,false,true,'ready')")
+            .bind(Uuid::now_v7()).bind(client).bind(cluster).bind(Uuid::parse_str(billing["id"].as_str().ok_or("id")?)?).execute(&pool).await?;
+        let resolve = || async {
+            let mut service = HeaderValue::from_str(&format!("Bearer {}", service_token()?))?;
+            service.set_sensitive(true);
+            let mut caller = HeaderValue::from_str(&consumer)?;
+            caller.set_sensitive(true);
+            let response = f.app.clone().oneshot(Request::builder().method("POST").uri("/internal/v1/external-subjects/resolve")
+                .header(AUTHORIZATION, service).header(auth::caller::CALLER_TOKEN, caller)
+                .header("idempotency-key", "resource-resolve-v0").body(Body::empty())?).await?;
+            let status = response.status();
+            let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1_048_576).await?)?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((status, body))
+        };
+        let (status, first) = resolve().await?;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let project: contracts::platform::Project = serde_json::from_value(first.clone())?;
+        // Rewrite both receipts to the exact V0 body shape found on upgraded stages.
+        let created = f.create("v0-created", "v0-create").await?;
+        let v0 = |p: &Value| json!({"status": 0, "body": {"id": p["id"], "name": p["name"], "revision": p["revision"], "createdAt": p["createdAt"], "updatedAt": p["updatedAt"], "description": p["description"], "effectiveRole": p["effectiveRole"], "billingProjectId": p["billingProjectId"]}});
+        for (operation, key, body, status) in [("resolveExternalSubject", "resource-resolve-v0", &first, 200), ("createProject", "v0-create", &created, 201)] {
+            let mut stored = v0(body);
+            stored["status"] = json!(status);
+            let updated = sqlx::query("UPDATE platform.mutation_receipts SET response=$3 WHERE operation=$1 AND idempotency_key=$2").bind(operation).bind(key).bind(&stored).execute(&pool).await?;
+            assert_eq!(updated.rows_affected(), 1, "{operation}");
+        }
+        let (status, replayed) = resolve().await?;
+        assert_eq!((status, &replayed), (StatusCode::OK, &first));
+        let decoded: contracts::platform::Project = serde_json::from_value(replayed)?;
+        assert_eq!(decoded.id, project.id);
+        let (status, replayed) = f.request(&f.a, "POST", "/api/v1/projects", Some("v0-create"), None, json!({"name":"v0-created","description":null})).await?;
+        assert_eq!((status, &replayed), (StatusCode::CREATED, &created));
+        assert!(replayed["dnsLabel"].is_string() && replayed["access"]["role"] == "owner", "{replayed}");
+        Ok(())
+    })
+    .await
+}
 /// Resource state is written at its persistence boundary (resource-service is
 /// not part of this binary); Supervisor reads it only through the shared view.
 #[tokio::test]
 async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("soft-delete", "soft-create").await?;
         let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
@@ -216,12 +251,18 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
             .request(&f.a, "DELETE", &path, Some("soft-delete-live"), Some(revision), Value::Null)
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
-        let kinds: BTreeSet<&str> = problem["references"]
+        // `violations[].message` is "<service> <kind> <objectId>" under field projectReference.
+        let kinds: BTreeSet<&str> = problem["violations"]
             .as_array()
-            .ok_or("references missing")?
+            .ok_or("violations missing")?
             .iter()
-            .filter(|r| r["objectId"] == container.to_string())
-            .filter_map(|r| r["kind"].as_str())
+            .filter(|v| v["field"] == "projectReference")
+            .filter_map(|v| v["message"].as_str())
+            .filter_map(|m| {
+                let mut parts = m.split(' ').skip(1);
+                let kind = parts.next()?;
+                (parts.next()? == container.to_string()).then_some(kind)
+            })
             .collect();
         assert_eq!(kinds, BTreeSet::from(["container", "billing_resource"]), "{problem}");
         sqlx::query("UPDATE resource.resource_locations SET lifecycle='deleted' WHERE resource_id=$1").bind(container).execute(&pool).await?;
@@ -264,7 +305,7 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
 }
 #[tokio::test]
 async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("last-owner", "last-owner-create").await?;
         let id = Uuid::parse_str(project["id"].as_str().ok_or("project ID missing")?)?;
@@ -307,7 +348,7 @@ async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
 }
 #[tokio::test]
 async fn consumer_default_cluster_must_be_registered() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let project = f.create("cluster-catalog", "cluster-catalog-project").await?;
         let settings = |cluster: Uuid| json!({"allowedTenants":["test"],"allowedProfiles":["ubuntu-24.04"],"defaultClusterId":cluster,"billingProjectId":project["id"],"canDelegateSubject":false,"enabled":true});
@@ -349,7 +390,7 @@ async fn consumer_default_cluster_must_be_registered() -> TestResult {
 }
 #[tokio::test]
 async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         for n in 0..3 {
             f.create(&format!("project-{n}"), &format!("create-{n}"))
@@ -411,7 +452,7 @@ async fn pagination_rechecks_scope_and_rejects_invalid_cursor() -> TestResult {
 }
 #[tokio::test]
 async fn ordinary_user_cannot_override_tenant_or_subject() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
         let response = f
             .app
@@ -443,32 +484,9 @@ fn test_keys() -> TestResult<auth::KeyRing> {
     )?)
 }
 
-async fn service_tokens(
-    http: &reqwest::Client,
-    issuer: &str,
-    client: &str,
-    secret_file: &str,
-) -> TestResult<auth::ServiceTokenClient> {
-    Ok(auth::ServiceTokenClient::discover(
-        auth::ServiceTokenClientConfig::new(
-            issuer,
-            std::env::var(client)?,
-            std::fs::read_to_string(std::env::var(secret_file)?)?
-                .trim()
-                .into(),
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
-        http.clone(),
-    )
-    .await?)
-}
-
 #[tokio::test]
 async fn directory_requires_current_project_owner_or_platform_admin() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let (status, _) = f.request(&f.b, "GET", "/api/v1/directory/users?query=verification", None, None, Value::Null).await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -494,15 +512,14 @@ async fn directory_requires_current_project_owner_or_platform_admin() -> TestRes
 #[tokio::test]
 async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
     use std::os::unix::fs::DirBuilderExt;
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
-        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
-        let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
+        let http = test_support::http()?;
         let directory = std::env::temp_dir().join(format!("lw-credentials-{}", Uuid::now_v7()));
         std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let admin = supervisor_service::keycloak::KeycloakAdmin {
-            tokens: service_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
-            http, admin_base: std::env::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
+            tokens: test_support::realm_management_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
+            http, admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
             credential_directory: directory.clone(), credential_keys: f.keys.clone(),
         };
         admin.validate()?;
@@ -542,4 +559,424 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         std::fs::remove_dir_all(directory)?;
         Ok(())
     }).await
+}
+
+// ---------------------------------------------------------------------------
+// M8 platform foundation
+// ---------------------------------------------------------------------------
+
+fn service_token() -> TestResult<String> {
+    test_support::secret("LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE")
+}
+async fn subject_of(f: &Fixture, token: &str) -> TestResult<String> {
+    let (status, me) = f
+        .request(token, "GET", "/api/v1/me", None, None, Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    Ok(me["subject"].as_str().ok_or("subject")?.to_owned())
+}
+
+#[tokio::test]
+async fn account_csv_import_reports_duplicate_rows() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let tag = Uuid::now_v7().simple().to_string();
+        let csv = format!("username,name,email,role\nm8a{tag},Alice,alice@example.edu,student\nM8A{tag},Again,,\nm8b{tag},Bob,,admin\nm8c{tag},Carol,,teacher\n");
+        let (status, problem) = f.request(&f.a, "POST", "/api/v1/admin/accounts/import", Some("m8-import-user"), None, json!({"csv":csv})).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+        let (status, body) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import"), None, json!({"csv":csv})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body["rows"].as_array().ok_or("rows")?;
+        let summary: Vec<(u64, &str, Option<&str>)> = rows.iter().map(|r| (r["row"].as_u64().unwrap_or(0), r["status"].as_str().unwrap_or(""), r["diagnosticCode"].as_str())).collect();
+        assert_eq!(summary, vec![(1, "accepted", None), (2, "rejected", Some("username_taken")), (3, "rejected", Some("invalid_argument")), (4, "accepted", None)], "{body}");
+        assert!(rows[1]["detail"].as_str().is_some_and(|d| d.contains("row 1")), "{body}");
+        let (status, replay) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import"), None, json!({"csv":csv})).await?;
+        assert_eq!((status, &replay), (StatusCode::OK, &body));
+        let operation = Uuid::parse_str(body["operationId"].as_str().ok_or("operationId")?)?;
+        let commands: Vec<(String, String, i32)> = sqlx::query_as("SELECT c.kind,a.status,c.row_number FROM platform.account_commands c JOIN platform.accounts a ON a.id=c.account_id WHERE c.operation_id=$1 AND c.completed_at IS NULL ORDER BY c.row_number")
+            .bind(operation).fetch_all(&pool).await?;
+        assert_eq!(commands, vec![("create".into(), "provisioning".into(), 1), ("create".into(), "provisioning".into(), 4)]);
+        let teacher: bool = sqlx::query_scalar("SELECT teacher FROM platform.accounts WHERE username=$1").bind(format!("m8c{tag}")).fetch_one(&pool).await?;
+        assert!(teacher);
+        // A second import sees the provisioning accounts as taken.
+        let (status, body) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-again"), None, json!({"csv":format!("m8a{tag},Alice,,")})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["rows"][0]["diagnosticCode"], "username_taken");
+        let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts", Some("m8-create-taken"), None, json!({"username":format!("M8A{tag}"),"displayName":"Alice","email":null,"role":"student"})).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "username_taken");
+        assert_eq!(problem["violations"][0]["field"], "username", "{problem}");
+        let (status, problem) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-big"), None, json!({"csv":"x\n".repeat(2001)})).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "csv_invalid");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let subject_b = subject_of(&f, &f.b).await?;
+        let project = f.create("m8-offboard", "m8-offboard-project").await?;
+        let path = format!("/api/v1/projects/{}/members", project["id"].as_str().ok_or("id")?);
+        let (status, _) = f.request(&f.a, "POST", &path, Some("m8-offboard-member"), None, json!({"issuer":f.issuer,"subjectId":subject_b,"role":"viewer"})).await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, before) = f.request(&service_token()?, "GET", "/internal/v1/access-snapshot?since=0", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        let revision = before["revision"].as_u64().ok_or("revision")?;
+        let account: Uuid = sqlx::query_scalar("SELECT id FROM platform.accounts WHERE issuer=$1 AND subject=$2").bind(&f.issuer).bind(&subject_b).fetch_one(&pool).await?;
+        let (status, problem) = f.request(&f.a, "POST", &format!("/api/v1/admin/accounts/{account}/disable"), Some("m8-disable-user"), None, Value::Null).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+        let (status, accepted) = f.request(&f.admin, "POST", &format!("/api/v1/admin/accounts/{account}/disable"), Some("m8-disable"), None, Value::Null).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        let operation = Uuid::parse_str(accepted["operationId"].as_str().ok_or("operationId")?)?;
+        // The worker advances Keycloak disable/logout, then Resource offboarding (step 2),
+        // then membership removal and retention; nothing has run yet.
+        let command: (String, i16, bool, Option<Uuid>) = sqlx::query_as("SELECT kind,step,completed_at IS NULL,account_id FROM platform.account_commands WHERE operation_id=$1")
+            .bind(operation).fetch_one(&pool).await?;
+        assert_eq!(command, ("disable".into(), 0, true, Some(account)));
+        let status_now: String = sqlx::query_scalar("SELECT status FROM platform.accounts WHERE id=$1").bind(account).fetch_one(&pool).await?;
+        assert_eq!(status_now, "disabled");
+        // The gateway refuses the account from this commit on, through the view it reads.
+        let seen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.disabled_accounts WHERE issuer=$1 AND subject=$2)").bind(&f.issuer).bind(&subject_b).fetch_one(&pool).await?;
+        assert!(seen, "disable is visible to the gateway when the command is accepted");
+        let (status, problem) = f.request(&f.b, "GET", "/api/v1/projects", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "account_disabled");
+        let (status, snapshot) = f.request(&service_token()?, "GET", &format!("/internal/v1/access-snapshot?since={revision}"), None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{snapshot}");
+        assert_eq!(snapshot["full"], false);
+        assert!(snapshot["subjects"].as_array().ok_or("subjects")?.iter().any(|s| s["subjectId"] == subject_b.as_str() && s["accountStatus"] == "disabled"), "{snapshot}");
+        let (status, problem) = f.request(&f.admin, "POST", &format!("/api/v1/admin/accounts/{account}/disable"), Some("m8-disable-twice"), None, Value::Null).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn consent_query_tracks_current_policy_versions() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool).await?;
+        let subject_b = subject_of(&f, &f.b).await?;
+        let consent = format!(
+            "/internal/v1/consent?issuer={}&subject={subject_b}",
+            f.issuer
+        );
+        let (status, _) = f
+            .request(&f.a, "GET", &consent, None, None, Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, state) = f
+            .request(&service_token()?, "GET", &consent, None, None, Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert_eq!(
+            state,
+            json!({"accepted":true,"terms":null,"privacy":null,"accountStatus":"active"})
+        );
+        let (status, published) = f
+            .request(
+                &f.admin,
+                "POST",
+                "/api/v1/admin/policies",
+                Some("m8-terms"),
+                None,
+                json!({"kind":"terms","body":"使用规范 v1"}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{published}");
+        let version = published["version"].as_u64().ok_or("version")?;
+        let (_, state) = f
+            .request(&service_token()?, "GET", &consent, None, None, Value::Null)
+            .await?;
+        assert_eq!(
+            state,
+            json!({"accepted":false,"terms":version,"privacy":null,"accountStatus":"active"})
+        );
+        let (status, problem) = f
+            .request(
+                &f.b,
+                "POST",
+                "/api/v1/policies/accept",
+                None,
+                None,
+                json!({"terms":version + 1}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        let (status, accepted) = f
+            .request(
+                &f.b,
+                "POST",
+                "/api/v1/policies/accept",
+                None,
+                None,
+                json!({"terms":version}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        assert_eq!(accepted["accepted"], true);
+        let (_, state) = f
+            .request(&service_token()?, "GET", &consent, None, None, Value::Null)
+            .await?;
+        assert_eq!(state["accepted"], true);
+        let (status, current) = f
+            .request(
+                &f.b,
+                "GET",
+                "/api/v1/policies/current",
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(current["terms"]["body"], "使用规范 v1");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn internal_notifications_are_idempotent_by_dedupe_key() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let subject_b = subject_of(&f, &f.b).await?;
+        let key = format!("m8-test:{}", Uuid::now_v7());
+        let body = json!({"issuer":f.issuer,"subject":subject_b,"kind":"resource.retention","title":"环境将被停止","body":"详情","link":"/resources","dedupeKey":key,"email":true});
+        let (status, first) = f.request(&service_token()?, "POST", "/internal/v1/notifications", None, None, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["created"], true);
+        let (status, second) = f.request(&service_token()?, "POST", "/internal/v1/notifications", None, None, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!((second["created"].clone(), second["id"].clone()), (json!(false), first["id"].clone()));
+        let mut other = body.clone();
+        other["subject"] = json!("someone-else");
+        let (status, _) = f.request(&service_token()?, "POST", "/internal/v1/notifications", None, None, other).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = f.request(&f.a, "POST", "/internal/v1/notifications", None, None, body).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // No SMTP in this fixture: email requests never enter the outbox.
+        let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.email_outbox").fetch_one(&pool).await?;
+        assert_eq!(outbox, 0);
+        let (status, page) = f.request(&f.b, "GET", "/api/v1/notifications?unread=true", None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["unreadCount"], 1);
+        let (status, marked) = f.request(&f.b, "POST", "/api/v1/notifications/read", None, None, json!({"ids":[first["id"]]})).await?;
+        assert_eq!((status, marked["updated"].clone()), (StatusCode::OK, json!(1)));
+        let (_, page) = f.request(&f.b, "GET", "/api/v1/notifications?unread=true", None, None, Value::Null).await?;
+        assert_eq!(page["unreadCount"], 0);
+        Ok(())
+    })
+    .await
+}
+
+// Generated with ssh-keygen for these tests only (private halves discarded).
+const ED25519: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKSd6iw/WmUN+dltG9KFk60v0TgL9jJhBRtUc6phkUuq ed25519@example";
+const RSA_1024: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDe9om8iXlqKoNnWw+AVI+UK9cMKKnvQPkCVlq+5yftYA6Ybamqzm8KIkhp0rO/YUK9uGyEnxzTH/cBm+b+LpiVoZsPZDU3AmpbS7ARLeYeHHpGWvulTFlXfSDjuthJEUuK9STd4bHtqzSBXZxWbqgPAq5vKvAKHLPA0JEp9EAYvQ== rsab1024@example";
+#[tokio::test]
+async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool).await?;
+        let (status, key) = f
+            .request(
+                &f.a,
+                "POST",
+                "/api/v1/me/ssh-keys",
+                Some("m8-ssh-1"),
+                None,
+                json!({"publicKey":ED25519}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{key}");
+        assert!(
+            key["fingerprint"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("SHA256:"))
+        );
+        let (status, problem) = f
+            .request(
+                &f.a,
+                "POST",
+                "/api/v1/me/ssh-keys",
+                Some("m8-ssh-dup"),
+                None,
+                json!({"publicKey":ED25519}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["diagnosticCode"], "ssh_key_duplicate");
+        assert_eq!(
+            problem["violations"][0]["message"], key["fingerprint"],
+            "{problem}"
+        );
+        for (n, bad) in [RSA_1024, "ssh-ed25519 AAAA", "not a key"]
+            .iter()
+            .enumerate()
+        {
+            let (status, problem) = f
+                .request(
+                    &f.a,
+                    "POST",
+                    "/api/v1/me/ssh-keys",
+                    Some(&format!("m8-ssh-bad-{n}")),
+                    None,
+                    json!({"publicKey":bad}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+            assert_eq!(problem["diagnosticCode"], "ssh_key_invalid");
+        }
+        let path = format!("/api/v1/me/ssh-keys/{}", key["id"].as_str().ok_or("id")?);
+        let (status, _) = f
+            .request(
+                &f.b,
+                "DELETE",
+                &path,
+                Some("m8-ssh-foreign"),
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, keys) = f
+            .request(&f.a, "GET", "/api/v1/me/ssh-keys", None, None, Value::Null)
+            .await?;
+        assert_eq!(
+            (status, keys.as_array().map(Vec::len)),
+            (StatusCode::OK, Some(1))
+        );
+        let (status, _) = f
+            .request(
+                &f.a,
+                "DELETE",
+                &path,
+                Some("m8-ssh-delete"),
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one revision sequence")]
+async fn access_snapshot_revision_is_monotonic() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool).await?;
+        let service = service_token()?;
+        let (status, _) = f
+            .request(
+                &f.admin,
+                "GET",
+                "/internal/v1/access-snapshot?since=0",
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, full) = f
+            .request(
+                &service,
+                "GET",
+                "/internal/v1/access-snapshot?since=0",
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{full}");
+        assert_eq!(full["full"], true);
+        let r0 = full["revision"].as_u64().ok_or("revision")?;
+        // Revisions start at 1: `since=0` is reserved for "nothing applied yet".
+        assert!(r0 >= 1, "{full}");
+        let project = f.create("m8-snapshot", "m8-snapshot-project").await?;
+        let id = project["id"].as_str().ok_or("id")?.to_owned();
+        let (status, _) = f
+            .request(
+                &f.a,
+                "POST",
+                &format!("/api/v1/projects/{id}/members"),
+                Some("m8-snapshot-member"),
+                None,
+                json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"editor"}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (_, delta) = f
+            .request(
+                &service,
+                "GET",
+                &format!("/internal/v1/access-snapshot?since={r0}"),
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        let r1 = delta["revision"].as_u64().ok_or("revision")?;
+        assert!(r1 > r0, "{delta}");
+        assert_eq!(delta["full"], false);
+        let state = delta["projects"]
+            .as_array()
+            .ok_or("projects")?
+            .iter()
+            .find(|p| p["projectId"] == id.as_str())
+            .ok_or("project missing from delta")?;
+        let roles: BTreeSet<&str> = state["members"]
+            .as_array()
+            .ok_or("members")?
+            .iter()
+            .filter_map(|m| m["role"].as_str())
+            .collect();
+        assert_eq!(roles, BTreeSet::from(["owner", "editor"]));
+        let (_, idle) = f
+            .request(
+                &service,
+                "GET",
+                &format!("/internal/v1/access-snapshot?since={r1}"),
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(idle["revision"].as_u64(), Some(r1));
+        assert_eq!(idle["projects"], json!([]));
+        let (status, _) = f
+            .request(
+                &f.a,
+                "DELETE",
+                &format!(
+                    "/api/v1/projects/{id}/members/{}?issuer={}",
+                    f.subject_b, f.issuer
+                ),
+                Some("m8-snapshot-remove"),
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (_, after) = f
+            .request(
+                &service,
+                "GET",
+                &format!("/internal/v1/access-snapshot?since={r1}"),
+                None,
+                None,
+                Value::Null,
+            )
+            .await?;
+        assert!(
+            after["revision"].as_u64().ok_or("revision")? > r1,
+            "{after}"
+        );
+        Ok(())
+    })
+    .await
 }

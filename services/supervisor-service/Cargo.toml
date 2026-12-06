@@ -29,10 +29,14 @@ tracing.workspace = true
 uuid.workspace = true
 rand.workspace = true
 base64.workspace = true
+lettre.workspace = true
+ssh-key.workspace = true
+xmlparser.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
-futures-util.workspace = true
+test-support = { path = "../../crates/test-support" }
 
 [lints]
 workspace = true

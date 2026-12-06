@@ -135,6 +135,18 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "last_owner_required",
     "profile_in_use",
     "cluster_not_found",
+    "consent_required",
+    "organization_pool_exhausted",
+    "account_disabled",
+    "csv_invalid",
+    "ssh_key_invalid",
+    "token_expired",
+    "method_not_allowed",
+    "username_taken",
+    "ssh_key_duplicate",
+    "org_rule_duplicate",
+    "organization_not_empty",
+    "account_disabling",
 ];
 
 macro_rules! diagnostic_codes {

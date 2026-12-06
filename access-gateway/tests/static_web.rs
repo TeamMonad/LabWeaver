@@ -6,8 +6,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
     routing::get,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use test_support::TestResult;
 
 #[tokio::test]
 async fn static_origin_never_receives_credentials() -> TestResult {
@@ -73,7 +72,7 @@ async fn static_paths_reject_mutations_and_unknown_api() -> TestResult {
     .await
     .err()
     .ok_or("static mutation unexpectedly accepted")?;
-    assert_eq!(error.0, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(error.status, StatusCode::METHOD_NOT_ALLOWED);
     let error = forward_web(
         &client,
         &origin,
@@ -84,6 +83,6 @@ async fn static_paths_reject_mutations_and_unknown_api() -> TestResult {
     .await
     .err()
     .ok_or("unknown API unexpectedly forwarded")?;
-    assert_eq!(error.0, StatusCode::NOT_FOUND);
+    assert_eq!(error.status, StatusCode::NOT_FOUND);
     Ok(())
 }

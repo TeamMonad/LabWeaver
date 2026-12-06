@@ -18,15 +18,7 @@ pub struct ParameterField {
     pub resource: String,
     pub pointer: String,
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ResourceKind {
-    Container,
-    Vm,
-    Task,
-    Volume,
-    Network,
-}
+pub use crate::resource::ResourceKind;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DeletePolicy {

@@ -42,10 +42,12 @@ runtime_toolbox:
 runtime_images:
   ubuntu_base: docker.io/library/ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
   ubuntu_snapshot: 20261110T000000Z
+  # temporary: snapshot.ubuntu.com was returning 5xx on 2026-12-05
+  ubuntu_apt_mirror: https://mirrors.tuna.tsinghua.edu.cn/ubuntu
   cuda_devel: docker.io/nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
   cuda_runtime: docker.io/nvidia/cuda:12.9.1-runtime-ubuntu24.04@sha256:1287141d283b8f06f45681b56a48a85791398c615888b1f96bfb9fc981392d98
   docker_apt:
-    repository: https://download.docker.com/linux/ubuntu
+    repository: https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu
     key_sha256: 1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
     docker_ce: 5:29.9.3-1~ubuntu.24.04~noble
     containerd_io: 2.4.2-4~ubuntu.24.04~noble
@@ -131,6 +133,8 @@ platform_foundation:
   nvidia_device_plugin: nvcr.io/nvidia/k8s-device-plugin:v0.17.0@sha256:7089559ce6153018806857f5049085bae15b3bf6f1c8bd19d8b12f707d087dea
   # Docker Hub pull-through cache in lw-registry (plain HTTP, read-only, no credentials).
   docker_mirror: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+  # dev/test SMTP sink in each stage namespace (Keycloak + Supervisor mail; acceptance reads its API).
+  mailpit: docker.io/axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
   admin_tools:
     nats_cli:
       version: v0.4.0

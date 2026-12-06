@@ -1,11 +1,9 @@
 //! Cluster-only: egress policy deletion against Sandbox profile references, on a private
 //! migrated stage `PostgreSQL` database (`sandbox.egress_policy_references`).
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use http::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 async fn policy(pool: &PgPool, name: &str) -> TestResult {
@@ -53,7 +51,7 @@ async fn exists(pool: &PgPool, name: &str) -> TestResult<bool> {
 /// Resource's runtime role can read the cross-domain view.
 #[tokio::test]
 async fn profile_referenced_policy_is_in_use_until_unreferenced() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let readable: bool = sqlx::query_scalar("SELECT has_schema_privilege('lw_resource_runtime','sandbox','USAGE') AND has_table_privilege('lw_resource_runtime','sandbox.egress_policy_references','SELECT')")
             .fetch_one(&pool)
             .await?;

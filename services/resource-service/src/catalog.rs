@@ -212,7 +212,9 @@ pub async fn list(
 ) -> Result<Json<ImageList>, Error> {
     let projects = match q.project_id {
         Some(project) => {
-            s.identity.authorize(&a, project, false).await?;
+            s.identity
+                .authorize(&a, project, crate::identity::Access::View)
+                .await?;
             vec![project]
         }
         None => s.identity.projects(&a).await?,

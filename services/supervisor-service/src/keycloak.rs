@@ -69,9 +69,12 @@ impl KeycloakAdmin {
         .send()
         .await
         .map_err(|_| unavailable())?;
-        // Never expose Keycloak response bodies, token errors or request headers.
+        // Never expose Keycloak response bodies, token errors or request headers;
+        // the status alone tells a missing realm-management grant (403) from an outage.
         if !response.status().is_success() {
-            return Err(unavailable());
+            let mut error = unavailable();
+            error.upstream_status = Some(response.status().as_u16());
+            return Err(error);
         }
         Ok(response)
     }
@@ -271,4 +274,315 @@ fn read_secret(path: &Path, client_id: &str) -> Result<String, Error> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .ok_or_else(unavailable)
+}
+
+/// Realm user administration for accounts (requires `manage-users` and
+/// `view-events` on the supervisor-admin service account).
+impl KeycloakAdmin {
+    fn relative(&self, path: &str, query: &[(&str, &str)]) -> Result<String, Error> {
+        let mut url = self
+            .admin_base
+            .join(path)
+            .map_err(|_| Error::invalid("Invalid Keycloak admin URL"))?;
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in query {
+                pairs.append_pair(key, value);
+            }
+        }
+        url.as_str()
+            .strip_prefix(self.admin_base.as_str())
+            .map(str::to_owned)
+            .ok_or_else(unavailable)
+    }
+    /// Like `request` but returns non-success responses to the caller.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, Error> {
+        let url = self
+            .admin_base
+            .join(path)
+            .map_err(|_| Error::invalid("Invalid Keycloak admin URL"))?;
+        let token = self
+            .tokens
+            .access_token()
+            .await
+            .map_err(|_| unavailable())?;
+        let request = self
+            .http
+            .request(method, url)
+            .bearer_auth(token)
+            .timeout(std::time::Duration::from_secs(30));
+        if let Some(body) = body {
+            request.json(body)
+        } else {
+            request
+        }
+        .send()
+        .await
+        .map_err(|_| unavailable())
+    }
+    async fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        self.request(reqwest::Method::GET, path, None)
+            .await?
+            .json()
+            .await
+            .map_err(|_| unavailable())
+    }
+    pub async fn find_user(&self, username: &str) -> Result<Option<Value>, Error> {
+        let path = self.relative(
+            "users",
+            &[
+                ("username", username),
+                ("exact", "true"),
+                ("briefRepresentation", "false"),
+            ],
+        )?;
+        let users: Vec<Value> = self.json(&path).await?;
+        Ok(users
+            .into_iter()
+            .find(|u| u["username"].as_str() == Some(username)))
+    }
+    pub async fn get_user(&self, id: &str) -> Result<Value, Error> {
+        self.json(&format!("users/{}", user_id(id)?)).await
+    }
+    /// Creates a realm user that must change its password at first login. A user
+    /// that already existed before `not_before_ms` belongs to someone else.
+    pub async fn create_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        email: Option<&str>,
+        not_before_ms: i64,
+    ) -> Result<String, Error> {
+        if let Some(existing) = self.find_user(username).await? {
+            return adopt(&existing, not_before_ms);
+        }
+        let (first, last) = realm_names(display_name, username);
+        let mut user = json!({
+            "username": username, "enabled": true, "firstName": first,
+            "requiredActions": ["UPDATE_PASSWORD"],
+        });
+        if let Some(last) = last {
+            user["lastName"] = json!(last);
+        }
+        if let Some(email) = email {
+            user["email"] = json!(email);
+        }
+        let response = self
+            .send(reqwest::Method::POST, "users", Some(&user))
+            .await?;
+        if !(response.status().is_success() || response.status() == http::StatusCode::CONFLICT) {
+            return Err(unavailable());
+        }
+        let created = self.find_user(username).await?.ok_or_else(unavailable)?;
+        adopt(&created, not_before_ms)
+    }
+    /// Grants a realm role. The role is resolved from the user's available
+    /// mappings, which `manage-users` may read (unlike `GET /roles/{name}`).
+    pub async fn grant_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let assigned: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm"))
+            .await?;
+        if assigned.iter().any(|r| r["name"].as_str() == Some(role)) {
+            return Ok(());
+        }
+        let available: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm/available"))
+            .await?;
+        let representation = available
+            .into_iter()
+            .find(|r| r["name"].as_str() == Some(role))
+            .ok_or_else(|| {
+                Error::new(
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                    "capability_unavailable",
+                    format!("Realm role {role} is not configured"),
+                )
+            })?;
+        self.request(
+            reqwest::Method::POST,
+            &format!("users/{id}/role-mappings/realm"),
+            Some(&json!([representation])),
+        )
+        .await?;
+        Ok(())
+    }
+    /// Removes a directly assigned realm role; absent is already done.
+    pub async fn revoke_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let assigned: Vec<Value> = self
+            .json(&format!("users/{id}/role-mappings/realm"))
+            .await?;
+        let Some(representation) = assigned
+            .into_iter()
+            .find(|r| r["name"].as_str() == Some(role))
+        else {
+            return Ok(());
+        };
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("users/{id}/role-mappings/realm"),
+            Some(&json!([representation])),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), Error> {
+        let path = format!("users/{}", user_id(id)?);
+        let response = self.send(reqwest::Method::GET, &path, None).await?;
+        if response.status() == http::StatusCode::NOT_FOUND && !enabled {
+            // A deleted realm user is already unable to sign in.
+            return Ok(());
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let mut user: Value = response.json().await.map_err(|_| unavailable())?;
+        if user["enabled"].as_bool() == Some(enabled) {
+            return Ok(());
+        }
+        user["enabled"] = json!(enabled);
+        self.request(reqwest::Method::PUT, &path, Some(&user))
+            .await?;
+        Ok(())
+    }
+    /// Ends every browser session and revokes offline tokens of every client.
+    pub async fn logout_everywhere(&self, id: &str) -> Result<(), Error> {
+        let id = user_id(id)?;
+        let response = self
+            .send(reqwest::Method::POST, &format!("users/{id}/logout"), None)
+            .await?;
+        if response.status() == http::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let consents: Vec<Value> = self.json(&format!("users/{id}/consents")).await?;
+        for consent in consents {
+            let Some(client) = consent["clientId"].as_str() else {
+                continue;
+            };
+            let path = format!("users/{id}/consents/{}", client_segment(client)?);
+            let response = self.send(reqwest::Method::DELETE, &path, None).await?;
+            if !(response.status().is_success() || response.status() == http::StatusCode::NOT_FOUND)
+            {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
+    /// Emails a 72-hour `UPDATE_PASSWORD` action link through the realm SMTP server.
+    pub async fn send_password_email(&self, id: &str) -> Result<(), Error> {
+        let path = self.relative(
+            &format!("users/{}/execute-actions-email", user_id(id)?),
+            &[("lifespan", "259200")],
+        )?;
+        self.request(
+            reqwest::Method::PUT,
+            &path,
+            Some(&json!(["UPDATE_PASSWORD"])),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn set_temporary_password(&self, id: &str, password: &str) -> Result<(), Error> {
+        self.request(
+            reqwest::Method::PUT,
+            &format!("users/{}/reset-password", user_id(id)?),
+            Some(&json!({"type": "password", "value": password, "temporary": true})),
+        )
+        .await?;
+        Ok(())
+    }
+    /// One page of login events at or after `from_ms`, newest first.
+    pub async fn events(&self, from_ms: i64, first: u32) -> Result<Vec<Value>, Error> {
+        let from = from_ms.to_string();
+        let first = first.to_string();
+        let path = self.relative(
+            "events",
+            &[
+                ("type", "LOGIN"),
+                ("type", "LOGIN_ERROR"),
+                ("type", "LOGOUT"),
+                ("type", "UPDATE_PASSWORD"),
+                ("dateFrom", &from),
+                ("first", &first),
+                ("max", "500"),
+            ],
+        )?;
+        self.json(&path).await
+    }
+}
+fn adopt(user: &Value, not_before_ms: i64) -> Result<String, Error> {
+    let created = user["createdTimestamp"].as_i64().unwrap_or(0);
+    if created < not_before_ms {
+        return Err(Error::conflict("The username already exists in the realm"));
+    }
+    user["id"]
+        .as_str()
+        .map(user_id)
+        .transpose()?
+        .map(str::to_owned)
+        .ok_or_else(unavailable)
+}
+/// `firstName`/`lastName` for a display name: split at the first whitespace so
+/// Keycloak's "first last" rendering reproduces it. Characters Keycloak's
+/// `person-name-prohibited-characters` validator rejects are dropped (the platform
+/// keeps the display name verbatim); an empty result falls back to the username.
+fn realm_names(display_name: &str, username: &str) -> (String, Option<String>) {
+    let allowed = |c: &char| !c.is_control() && !"<>&\"$%!#?§;*~/\\|^=[]{}()".contains(*c);
+    let cleaned: String = display_name.chars().filter(allowed).collect();
+    let mut parts = cleaned.trim().splitn(2, char::is_whitespace);
+    let first = parts.next().filter(|p| !p.is_empty()).unwrap_or(username);
+    let last = parts.next().map(str::trim).filter(|p| !p.is_empty());
+    (first.to_owned(), last.map(str::to_owned))
+}
+fn user_id(id: &str) -> Result<&str, Error> {
+    if !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        Ok(id)
+    } else {
+        Err(unavailable())
+    }
+}
+fn client_segment(id: &str) -> Result<&str, Error> {
+    if !id.is_empty()
+        && id.len() <= 255
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+    {
+        Ok(id)
+    } else {
+        Err(unavailable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::realm_names;
+
+    #[test]
+    fn realm_names_reproduce_the_display_name_without_prohibited_characters() {
+        let names = |display: &str| realm_names(display, "u2024001");
+        assert_eq!(names("张三"), ("张三".to_owned(), None));
+        assert_eq!(
+            names("Alice  van Dyke"),
+            ("Alice".to_owned(), Some("van Dyke".to_owned()))
+        );
+        assert_eq!(
+            names("M8B 学生"),
+            ("M8B".to_owned(), Some("学生".to_owned()))
+        );
+        assert_eq!(names("Bob (TA)"), ("Bob".to_owned(), Some("TA".to_owned())));
+        assert_eq!(names("<$>"), ("u2024001".to_owned(), None));
+    }
 }

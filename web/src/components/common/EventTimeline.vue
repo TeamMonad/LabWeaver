@@ -12,15 +12,7 @@
           <time class="event-timeline__time" :datetime="event.timestamp">{{ event.timestamp }}</time>
         </div>
         <p v-if="event.description" class="event-timeline__description">{{ event.description }}</p>
-        <DiagnosticBanner
-          v-if="event.diagnostic"
-          :code="event.diagnostic.code"
-          :request-id="event.diagnostic.requestId"
-          :next-step="event.diagnostic.nextStep"
-          :message="event.diagnostic.message"
-          :retryable="event.diagnostic.retryable"
-          severity="info"
-        />
+        <DiagnosticBanner v-if="event.diagnostic" :diagnostic="event.diagnostic" severity="info" />
       </div>
     </li>
   </ol>

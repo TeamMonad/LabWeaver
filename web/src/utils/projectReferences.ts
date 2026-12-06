@@ -1,5 +1,25 @@
-import type { ProjectReference } from '@labweaver/client-sdk'
+import type { Violation } from '@labweaver/client-sdk'
 import type { RouteLocationRaw } from 'vue-router'
+
+/** An object that still refers to a project or organization. */
+export interface ProjectReference {
+  service: string
+  kind: string
+  objectId: string
+}
+
+/**
+ * The project references of a refused delete: Supervisor reports each one as a
+ * violation with field `projectReference` and message `<service> <kind> <objectId>`
+ * (`contracts::platform::ProjectReference::violation`).
+ */
+export function projectReferencesOf(violations: readonly Violation[] | undefined): ProjectReference[] {
+  return (violations ?? []).flatMap((violation) => {
+    if (violation.field !== 'projectReference') return []
+    const [service, kind, objectId, ...rest] = violation.message.split(' ')
+    return service && kind && objectId && rest.length === 0 ? [{ service, kind, objectId }] : []
+  })
+}
 
 /**
  * Chinese names of the `kind`s the per-service `project_references` views
@@ -29,6 +49,9 @@ const KIND_LABEL: Record<string, string> = {
   consumer: '应用接入',
   billing_project: '以本项目计费的项目',
   external_subject: '外部用户映射',
+  // References that keep an organization from being deleted.
+  organization: '下级组织',
+  project: '项目',
 }
 
 export function projectReferenceLabel(reference: ProjectReference): string {

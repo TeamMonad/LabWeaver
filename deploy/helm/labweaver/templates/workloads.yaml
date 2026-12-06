@@ -60,13 +60,6 @@ spec:
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           env:
             - {name: LABWEAVER_STAGE, value: {{ $.Values.stage | quote }}}
-            - {name: LABWEAVER_BIND_ADDR, value: {{ printf "0.0.0.0:%v" $service.port | quote }}}
-            - {name: LABWEAVER_OIDC_ISSUER, value: {{ required "issuer is required (deployment-site file)" $.Values.issuer | quote }}}
-            - {name: LABWEAVER_SERVICE_OIDC_ISSUER, value: {{ $.Values.issuer | quote }}}
-            - {name: LABWEAVER_SERVER_CERT_PATH, value: /run/tls/tls.crt}
-            - {name: LABWEAVER_SERVER_KEY_PATH, value: /run/tls/tls.key}
-            - {name: LABWEAVER_SERVICE_CA_PATH, value: /run/tls/ca.crt}
-            - {name: LABWEAVER_CONFIG_FILE, value: /etc/labweaver/config.yaml}
             {{- if or (eq $name "resource-service") (eq $name "resource-worker") }}
             - {name: LABWEAVER_RESOURCE_CONFIG, value: /etc/labweaver/config.yaml}
             {{- else if eq $name "access-gateway" }}
@@ -74,15 +67,6 @@ spec:
             {{- else if ne $name "web" }}
             - {name: {{ printf "LABWEAVER_%s_CONFIG" ($name | trimSuffix "-service" | upper) }}, value: /etc/labweaver/config.yaml}
             {{- end }}
-            {{- if eq $name "resource-worker" }}
-            - {name: LABWEAVER_LEADER_ELECTION_LEASE, value: resource-worker}
-            - {name: LABWEAVER_LEADER_ELECTION_NAMESPACE, value: {{ $.Release.Namespace | quote }}}
-            - name: LABWEAVER_WORKER_ID
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
-            {{- end }}
-          {{- if ne $name "web" }}
-          envFrom: [{secretRef: {name: {{ $name }}-environment}}]
-          {{- end }}
           volumeMounts:
             {{- if ne $name "web" }}
             - {name: tls, mountPath: /run/tls, readOnly: true}

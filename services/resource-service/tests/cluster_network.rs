@@ -1,9 +1,10 @@
 //! Dedicated `network` cluster suite: Kube-OVN subnets, Multus container
 //! interfaces, point-to-point links and their delete fences on the deployed stage.
 mod common;
-use common::{Cluster, IPV4_OF, PING3, TestResult};
+use common::{Cluster, IPV4_OF, PING3};
 use serde_json::{Value, json};
 use std::time::Duration;
+use test_support::TestResult;
 use uuid::Uuid;
 
 const READY: Duration = Duration::from_mins(6);

@@ -257,7 +257,7 @@ pub async fn admin_create(
     MutationJson { typed: body, .. }: MutationJson<CreateEgressPolicy>,
 ) -> Result<Response, Error> {
     admin(&a)?;
-    if !crate::profile::valid_dns_label(&body.name) {
+    if !contracts::names::dns_label(&body.name) {
         return Err(Error::invalid("policy name must be a DNS label"));
     }
     let ports = normalized_ports(body.mode, body.tcp_ports);

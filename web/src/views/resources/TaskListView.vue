@@ -6,7 +6,8 @@
     </header>
 
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
-      <p class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交、取消或删除任务。</p>
+      <p v-if="isOrgAdmin(role)" class="hint" data-testid="task-readonly">你以组织管理员身份访问当前项目：可以查看任务、日志和产物，也可以取消运行中的任务，不能提交或删除任务，也不能删除产物。</p>
+      <p v-else class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交、取消或删除任务。</p>
     </section>
     <section v-else class="md-card form-card" aria-labelledby="task-create-title">
       <h2 id="task-create-title">提交任务</h2>
@@ -196,16 +197,19 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import { taskQueueReasonLabel } from '@/utils/queues'
 import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { TASK_DELETE_DESCRIPTION, canOperateTask, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskDeleteFailure, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
+import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskDeleteFailure, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
 
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
-const canWrite = computed(() => canOperateTask(projects.selectedProject?.effectiveRole))
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+/** Submitting and deleting are Mutate; organization administrators and viewers get the read-only notice. */
+const canWrite = computed(() => canMutate(role.value))
 
 const tasks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)

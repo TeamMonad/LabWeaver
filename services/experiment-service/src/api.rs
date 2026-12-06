@@ -213,20 +213,14 @@ async fn dispatch(
             if let Some(cursor) = value["nextCursor"].as_str() {
                 response.headers_mut().insert(
                     "x-next-cursor",
-                    http::HeaderValue::from_str(cursor).map_err(|_| Error::unavailable())?,
+                    http::HeaderValue::from_str(cursor).map_err(|_| crate::downstream())?,
                 );
             }
             return Ok(response);
         }
         return Ok(Json(value).into_response());
     }
-    let key = req
-        .headers()
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty() && v.len() <= 128)
-        .ok_or_else(|| Error::invalid("Idempotency-Key is required"))?
-        .to_owned();
+    let key = persistence::idempotency_key(req.headers())?.to_owned();
     let bytes = axum::body::to_bytes(req.into_body(), 2 * 1024 * 1024)
         .await
         .map_err(|_| Error::invalid("Body exceeds 2 MiB"))?;
@@ -281,7 +275,7 @@ async fn dispatch(
         )
         .await?;
     Ok((
-        StatusCode::from_u16(response.status).map_err(|_| Error::unavailable())?,
+        StatusCode::from_u16(response.status).map_err(|_| crate::downstream())?,
         Json(response.body),
     )
         .into_response())

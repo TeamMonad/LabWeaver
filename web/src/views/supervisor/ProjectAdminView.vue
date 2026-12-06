@@ -1,8 +1,8 @@
 <template>
   <div class="project-admin-view">
     <header class="page-header">
-      <h1>项目与成员</h1>
-      <p>项目角色：owner 管理成员与项目设置；editor 可以创建、修改、执行和发布产物；viewer 只能查看和下载有权访问的文件。成员变更在成员的下一次请求时生效。</p>
+      <h1>{{ adminPage ? '项目与成员' : '我的项目' }}</h1>
+      <p>项目角色：owner 管理成员与项目设置；editor 可以创建、修改、执行和发布产物；viewer 只能查看和下载有权访问的文件。组织管理员可以查看本组织的项目、停止资源和打开终端/VNC/文件，不能修改成员或删除项目。成员变更在成员的下一次请求时生效。</p>
     </header>
 
     <div v-if="projects.outcome" class="outcome" data-testid="project-outcome">
@@ -26,6 +26,10 @@
         <form class="create-form" @submit.prevent="createProject">
           <input v-model.trim="newProject.name" class="text-input" maxlength="120" placeholder="项目名称" aria-label="项目名称" data-testid="project-new-name" />
           <input v-model.trim="newProject.description" class="text-input" maxlength="2000" placeholder="说明（可选）" aria-label="项目说明" />
+          <AppSelect v-model="newProject.organizationId" aria-label="所属组织" data-testid="project-new-organization">
+            <option value="">不属于组织（平台直属）</option>
+            <option v-for="organization in myOrganizations" :key="organization.id" :value="organization.id">{{ organization.name }}</option>
+          </AppSelect>
           <button type="submit" class="filled-button small" :disabled="!newProject.name || Boolean(projects.acting)">创建项目</button>
         </form>
         <AsyncStateView :state="projects.projects" empty-text="还没有项目。" @retry="projects.load()">
@@ -35,6 +39,7 @@
                 <button type="button" class="project-item" :class="{ active: selectedId === project.id }" @click="select(project)">
                   <strong>{{ project.name }}</strong>
                   <span><code>{{ shortId(project.id) }}</code> · 你的角色 {{ EFFECTIVE_ROLE_LABEL[project.effectiveRole] }} · 计费项目 {{ project.billingProjectId === project.id ? '本项目' : shortId(project.billingProjectId) }}</span>
+                  <span v-if="project.access?.viaOrganizationAdmin" class="via-org" data-testid="project-via-org-admin">经组织管理员授权</span>
                 </button>
               </li>
             </ul>
@@ -46,7 +51,8 @@
 
       <section v-if="selected" class="md-card detail-card" aria-labelledby="admin-project-title">
         <h2 id="admin-project-title">{{ selected.name }}</h2>
-        <form class="edit-form" @submit.prevent="saveProject">
+        <p v-if="selected.access?.viaOrganizationAdmin" class="hint" data-testid="project-detail-via-org-admin">你是该项目所属组织的管理员。</p>
+        <form v-if="canManage" class="edit-form" @submit.prevent="saveProject">
           <label class="field">
             <span class="field-label">名称</span>
             <input v-model.trim="edit.name" class="text-input" maxlength="120" />
@@ -57,17 +63,25 @@
           </label>
           <div class="actions">
             <button type="submit" class="tonal-button small" :disabled="!edit.name || Boolean(projects.acting)">保存</button>
-            <button type="button" class="outlined-button small danger-button" :disabled="Boolean(projects.acting)" @click="confirmDelete = true">删除项目</button>
+            <button type="button" class="outlined-button small danger-button" :disabled="Boolean(projects.acting)" data-testid="project-delete" @click="confirmDelete = true">删除项目</button>
           </div>
         </form>
+        <p v-else-if="selected.description" class="hint">{{ selected.description }}</p>
 
         <div class="tabs" role="tablist" aria-label="项目设置">
           <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'members' }" :aria-selected="detailTab === 'members'" @click="detailTab = 'members'">成员</button>
-          <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'limits' }" :aria-selected="detailTab === 'limits'" data-testid="project-tab-limits" @click="detailTab = 'limits'">配额</button>
+          <button v-if="canAudit" type="button" role="tab" class="tab" :class="{ active: detailTab === 'audit' }" :aria-selected="detailTab === 'audit'" data-testid="project-tab-audit" @click="detailTab = 'audit'">审计</button>
+          <button v-if="selected.effectiveRole === 'platform_admin'" type="button" role="tab" class="tab" :class="{ active: detailTab === 'limits' }" :aria-selected="detailTab === 'limits'" data-testid="project-tab-limits" @click="detailTab = 'limits'">配额</button>
         </div>
-        <ProjectLimitsPanel v-if="detailTab === 'limits'" :project-id="selected.id" />
+        <ProjectLimitsPanel v-if="detailTab === 'limits' && selected.effectiveRole === 'platform_admin'" :project-id="selected.id" />
+        <AuditEventsTable
+          v-else-if="detailTab === 'audit' && canAudit"
+          :key="`audit:${selected.id}`"
+          :fetch-page="(query) => listProjectAuditEvents({ path: { id: selected!.id }, query })"
+        />
         <template v-else>
         <h3>成员</h3>
+        <template v-if="canManage">
         <form class="member-search" role="search" @submit.prevent="directory.load(searchText)">
           <input v-model.trim="searchText" class="text-input" placeholder="按用户名、姓名或邮箱搜索组织账号" aria-label="搜索组织账号" data-testid="member-search" />
           <AppSelect v-model="newMemberRole" aria-label="新成员角色">
@@ -97,18 +111,20 @@
             </ul>
           </template>
         </AsyncStateView>
+        </template>
         <AsyncStateView :state="members.memberships" empty-text="没有成员。" @retry="members.load()">
           <template #success="{ data }">
             <DataTable :columns="memberColumns" :rows="data" aria-label="项目成员">
               <template #subjectId="{ row }"><code>{{ row.subjectId }}</code></template>
               <template #issuer="{ row }"><code class="issuer">{{ row.issuer }}</code></template>
               <template #role="{ row }">
-                <AppSelect :model-value="row.role" :aria-label="`${row.subjectId} 的角色`" :disabled="Boolean(members.acting)" @update:model-value="(role) => members.changeRole(row, role as ProjectRole)">
+                <AppSelect v-if="canManage" :model-value="row.role" :aria-label="`${row.subjectId} 的角色`" :disabled="Boolean(members.acting)" @update:model-value="(role) => members.changeRole(row, role as ProjectRole)">
                   <option v-for="role in ROLES" :key="role" :value="role">{{ ROLE_LABEL[role] }}</option>
                 </AppSelect>
+                <span v-else>{{ ROLE_LABEL[row.role as ProjectRole] }}</span>
               </template>
               <template #actions="{ row }">
-                <button type="button" class="text-button small error" :disabled="Boolean(members.acting)" @click="members.remove(row)">移除</button>
+                <button type="button" class="text-button small error" :disabled="Boolean(members.acting)" :data-testid="`member-remove-${row.subjectId}`" @click="members.remove(row)">移除</button>
               </template>
             </DataTable>
             <button v-if="members.hasMore" type="button" class="outlined-button small" :disabled="members.loadingMore" @click="members.loadMore()">加载更多成员</button>
@@ -136,8 +152,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { listProjectAuditEvents } from '@labweaver/client-sdk'
 import type { DirectoryUser, EffectiveProjectRole, PlatformProject, ProjectRole } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -145,36 +162,58 @@ import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import AuditEventsTable from '@/components/supervisor/AuditEventsTable.vue'
 import ProjectLimitsPanel from '@/components/supervisor/ProjectLimitsPanel.vue'
+import { useMe } from '@/composables/useAccount'
 import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { shortId } from '@/utils/format'
 import { projectReferenceLabel, projectReferenceLink } from '@/utils/projectReferences'
 
 const ROLES: ProjectRole[] = ['owner', 'editor', 'viewer']
 const ROLE_LABEL: Record<ProjectRole, string> = { owner: 'owner（所有者）', editor: 'editor（编辑者）', viewer: 'viewer（查看者）' }
-const EFFECTIVE_ROLE_LABEL: Record<EffectiveProjectRole, string> = { owner: 'owner', editor: 'editor', viewer: 'viewer', platform_admin: '平台管理员' }
+const EFFECTIVE_ROLE_LABEL: Record<EffectiveProjectRole, string> = { owner: 'owner', editor: 'editor', viewer: 'viewer', org_admin: '组织管理员', platform_admin: '平台管理员' }
+
+/**
+ * One page for two routes: "Supervisor → 项目与成员" (platform administrators,
+ * every project) and "个人设置 → 我的项目" (any signed-in user). What a reader
+ * may change follows their effective role in the selected project; the server
+ * checks every request.
+ */
+const route = useRoute()
+const adminPage = computed(() => Boolean(route?.path.startsWith('/supervisor/')))
+const { me, load: loadMe } = useMe()
 
 const projects = useProjects()
 const selectedId = ref<string | null>(null)
 const members = useProjectMemberships(selectedId)
-const newProject = reactive({ name: '', description: '' })
+const newProject = reactive({ name: '', description: '', organizationId: '' })
 const edit = reactive({ name: '', description: '' })
 const directory = useDirectoryUsers()
 const searchText = ref('')
 const newMemberRole = ref<ProjectRole>('viewer')
 const confirmDelete = ref(false)
-const detailTab = ref<'members' | 'limits'>('members')
+const detailTab = ref<'members' | 'limits' | 'audit'>('members')
 
-const memberColumns: DataTableColumn[] = [
-  { key: 'subjectId', title: '用户标识' },
-  { key: 'issuer', title: '签发方', truncate: true },
-  { key: 'role', title: '角色' },
-  { key: 'actions', title: '操作' },
-]
+/** Only the caller's own organizations may own a new project. */
+const myOrganizations = computed(() => (me.value.kind === 'success' ? me.value.data.organizations : []))
 
 const selected = computed<PlatformProject | null>(() => projects.projects.kind === 'success'
   ? projects.projects.data.find((project) => project.id === selectedId.value) ?? null
   : null)
+
+/** Members and project settings: owners and platform administrators; organization administrators only view. */
+const canManage = computed(() => selected.value?.effectiveRole === 'owner' || selected.value?.effectiveRole === 'platform_admin')
+/** The project audit trail is served to owners (and platform administrators). */
+const canAudit = canManage
+
+const memberColumns = computed<DataTableColumn[]>(() => [
+  { key: 'subjectId', title: '用户标识' },
+  { key: 'issuer', title: '签发方', truncate: true },
+  { key: 'role', title: '角色' },
+  ...(canManage.value ? [{ key: 'actions', title: '操作' }] : []),
+])
+
+onMounted(() => void loadMe())
 
 /** The objects that kept the selected project from being deleted, with the page that shows each one. */
 const references = computed(() => (projects.outcome?.references ?? []).map((reference) => ({
@@ -200,10 +239,11 @@ watch(selected, (project) => {
 }, { immediate: true })
 
 async function createProject() {
-  const created = await projects.create(newProject.name, newProject.description)
+  const created = await projects.create(newProject.name, newProject.description, newProject.organizationId || null)
   if (!created) return
   newProject.name = ''
   newProject.description = ''
+  newProject.organizationId = ''
   selectedId.value = created.id
 }
 
@@ -359,6 +399,15 @@ async function addMember(user: DirectoryUser) {
 .mono,
 .issuer {
   font-family: var(--md-sys-font-family-mono);
+}
+
+.project-item .via-org {
+  width: fit-content;
+  padding: 0 var(--space-2);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-label-small);
 }
 
 .references {

@@ -12,6 +12,25 @@ import urllib.request
 import uuid
 
 
+def wait_forwarded_port(forward, port, seconds=60):
+    """Block until `kubectl port-forward` accepts connections on 127.0.0.1:port.
+
+    The forward needs a moment to reach the pod; a client that probes it before it
+    listens sees 'connection refused'. A forward that exited raises with its status.
+    """
+    until = time.monotonic() + seconds
+    while True:
+        if forward.poll() is not None:
+            raise RuntimeError('kubectl port-forward exited with status ' + str(forward.returncode) + ' before listening on ' + str(port))
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(('127.0.0.1', port)) == 0:
+                return
+        if time.monotonic() >= until:
+            raise RuntimeError('kubectl port-forward did not listen on ' + str(port) + ' within ' + str(seconds) + 's')
+        time.sleep(0.5)
+
+
 # Node names, addresses, roles, data-disk UUID and VFIO device come from the deployment-site file.
 NESTED_SYSCALLS = ['unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'keyctl', 'add_key', 'request_key', 'clone', 'clone3',
                    'sethostname', 'setdomainname', 'fsopen', 'fsconfig', 'fsmount', 'fspick', 'move_mount', 'open_tree', 'mount_setattr', 'umount']
@@ -102,6 +121,7 @@ def verify_platform(kubectl, get, apply, wait, private, stage, image, lock, site
     port = {'dev': 19500, 'test': 19501, 'prod': 19502}[stage]
     forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', 'lw-registry', 'port-forward', '--address=127.0.0.1', 'deployment/docker-mirror', str(port) + ':5000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        wait_forwarded_port(forward, port)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         request = urllib.request.Request('http://127.0.0.1:' + str(port) + '/v2/library/busybox/manifests/1.37', headers={'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'})
         until = time.monotonic() + 90
@@ -361,6 +381,7 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
     metric_port = {'dev': 19090, 'test': 19091, 'prod': 19092}[stage]
     forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', 'lw-monitoring', 'port-forward', '--address=127.0.0.1', 'service/monitoring-kube-prometheus-prometheus', str(metric_port) + ':9090'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        wait_forwarded_port(forward, metric_port)
         until = time.monotonic() + 120
         while True:
             try:

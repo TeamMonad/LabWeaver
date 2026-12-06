@@ -8,10 +8,10 @@
             <h1>VM <code>{{ shortId(data.resourceId) }}</code></h1>
             <p class="subtitle"><GcpStatusPill :state="data.status" :label="vmStateLabel(data)" size="sm" data-testid="vm-state" /></p>
           </div>
-          <div v-if="canWrite" class="actions">
-            <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'stopped'" data-testid="vm-start" @click="act('start')">启动</button>
+          <div v-if="operable" class="actions">
+            <button v-if="mutable" type="button" class="tonal-button small" :disabled="busy || data.status !== 'stopped'" data-testid="vm-start" @click="act('start')">启动</button>
             <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'ready'" data-testid="vm-stop" @click="act('stop')">停止</button>
-            <button type="button" class="outlined-button small danger-button" :disabled="busy || data.status === 'deleting' || data.status === 'deleted'" data-testid="vm-delete" @click="confirmDelete = true">删除</button>
+            <button v-if="mutable" type="button" class="outlined-button small danger-button" :disabled="busy || data.status === 'deleting' || data.status === 'deleted'" data-testid="vm-delete" @click="confirmDelete = true">删除</button>
           </div>
         </header>
         <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
@@ -39,7 +39,7 @@
             <h2>SSH 登录</h2>
             <p>安装 <code>lw</code> 命令行工具并登录后，经平台隧道连接 VM 的 22 端口，不需要公网 IP：</p>
             <p class="command"><code>{{ sshHint(data.resourceId) }}</code><CopyButton :text="sshHint(data.resourceId)" label="复制命令" /></p>
-            <p class="hint">登录用户取决于镜像（Ubuntu 云镜像为 <code>ubuntu</code>）。<code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。只有项目 owner 和 editor 可以建立隧道。</p>
+            <p class="hint">登录用户取决于镜像（Ubuntu 云镜像为 <code>ubuntu</code>）。<code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。项目 owner、editor 和组织管理员可以建立隧道，viewer 不能。</p>
           </div>
         </section>
 
@@ -48,8 +48,8 @@
             :key="tab"
             :resource-id="data.resourceId"
             :kind="tab"
-            :can-open="canWrite && data.status === 'ready'"
-            :disabled-reason="!canWrite ? 'viewer 不能打开控制台。' : 'VM 运行后才能打开控制台。'"
+            :can-open="operable && data.status === 'ready'"
+            :disabled-reason="!operable ? 'viewer 不能打开控制台。' : 'VM 运行后才能打开控制台。'"
           />
         </section>
       </template>
@@ -85,8 +85,9 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, shortId } from '@/utils/format'
+import { canMutate, canOperate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { canOperateVm, sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
+import { sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
 
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [
@@ -98,7 +99,9 @@ const TABS: { id: Tab; label: string }[] = [
 const route = useRoute()
 const projects = useProjects()
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-const canWrite = computed(() => canOperateVm(role.value))
+/** Stop, consoles and tunnels (Operate) reach organization administrators; start and delete (Mutate) do not. */
+const operable = computed(() => canOperate(role.value))
+const mutable = computed(() => canMutate(role.value))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
 const initialTab = String(route.query.tab ?? '')
 const tab = ref<Tab>(initialTab === 'vnc' || initialTab === 'serial' ? initialTab : 'overview')

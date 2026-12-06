@@ -1,10 +1,7 @@
 //! Real registry uniqueness/unknown persistence cases; run only in cluster suite.
-#[path = "../../../crates/persistence/tests/support/mod.rs"]
-mod support;
-
 use resource_service::clusters::{ClusterError, ClusterRegistration, ClusterStatus, ClusterStore};
 use std::collections::BTreeMap;
-use support::TestResult;
+use test_support::{TestResult, postgres};
 use uuid::Uuid;
 
 fn registration(name: &str) -> ClusterRegistration {
@@ -20,7 +17,7 @@ fn registration(name: &str) -> ClusterRegistration {
 
 #[tokio::test]
 async fn duplicate_physical_cluster_and_missing_id() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let store = ClusterStore::new(pool.clone());
         let id = Uuid::now_v7();
         let mut tx = pool.begin().await?;
@@ -75,7 +72,7 @@ async fn duplicate_physical_cluster_and_missing_id() -> TestResult {
 
 #[tokio::test]
 async fn concurrent_registration_has_one_physical_identity() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let mut jobs = Vec::new();
         for index in 0..10 {
             let pool = pool.clone();

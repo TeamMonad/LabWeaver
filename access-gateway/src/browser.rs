@@ -1,7 +1,8 @@
 //! Port of browser-bound one-time PKCE login, synchronizer CSRF and session rotation.
 use crate::{
-    Error, State as App,
+    Checked, Error, State as App,
     store::{self, Session},
+    supervisor,
 };
 use auth::{
     CsrfToken, OidcProviderError, OidcTransaction, ServiceAuthError, caller::VerifiedCaller,
@@ -24,7 +25,7 @@ pub fn cookie(name: &str, value: &str, ttl: u32) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(&format!(
         "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={ttl}"
     ))
-    .map_err(|_| Error::invalid())
+    .map_err(|_| crate::invalid())
 }
 pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> {
     let mut found = None;
@@ -57,20 +58,20 @@ pub fn require_origin(app: &App, headers: &HeaderMap) -> Result<(), Error> {
                     .as_str(),
             )
     {
-        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+        return Err(crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
     }
     Ok(())
 }
 pub fn require_csrf(app: &App, headers: &HeaderMap, session: &Session) -> Result<(), Error> {
     require_origin(app, headers)?;
     if headers.get_all("x-csrf-token").iter().count() != 1 {
-        return Err(Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
+        return Err(crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"));
     }
     auth::verify_csrf_token(
         &CsrfToken::from_secret(session.secrets.csrf.clone()),
         headers.get("x-csrf-token").and_then(|v| v.to_str().ok()),
     )
-    .map_err(|_| Error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"))
+    .map_err(|_| crate::error(StatusCode::FORBIDDEN, "LW_AUTH_CSRF_REJECTED"))
 }
 pub struct Identity {
     pub caller: VerifiedCaller,
@@ -91,32 +92,49 @@ pub async fn authenticate(
     method: &Method,
 ) -> Result<Identity, Error> {
     if headers.contains_key(header::AUTHORIZATION) {
+        let mut values = headers.get_all(header::AUTHORIZATION).iter();
+        let token = match (values.next(), values.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .filter(|v| !v.is_empty()),
+            _ => None,
+        }
+        .ok_or_else(Error::unauthenticated)?;
+        // Personal access token: exchanged here for a Keycloak access token.
+        if token.starts_with(crate::tokens::PREFIX) {
+            return crate::tokens::authenticate(app, token).await;
+        }
         let caller = app
             .callers
             .authenticate(headers)
             .await
             .map_err(|_| Error::unauthenticated())?;
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(Error::unauthenticated)?
-            .to_owned();
         return Ok(Identity {
             caller,
-            token,
+            token: token.to_owned(),
             session: None,
         });
     }
     let secret = cookie_value(headers, SESSION_COOKIE)?;
     for _ in 0..200 {
-        let mut session = store::load_session(
+        let mut session = match store::load_session(
             &app.pool,
             &app.keys,
             secret,
             app.config.session_idle_seconds,
         )
-        .await?;
+        .await
+        {
+            Ok(session) => session,
+            // The row exists but is no longer live (a concurrent request already revoked
+            // it): the account behind it decides the answer, not the missing credential.
+            Err(error) if error.status == StatusCode::UNAUTHORIZED => {
+                return Err(ended_session(app, secret).await?);
+            }
+            Err(error) => return Err(error),
+        };
         if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             require_csrf(app, headers, &session)?;
         }
@@ -159,15 +177,37 @@ pub async fn authenticate(
                 );
                 if failure == RefreshFailure::Transient {
                     store::release_refresh(&app.pool, session_id).await?;
-                    Err(Error::unavailable())
+                    Err(crate::unavailable())
                 } else {
+                    // A definitive refusal is about the provider credential; the account
+                    // behind the session still decides which 401 the browser is told.
                     store::revoke(&app.pool, session_id).await?;
-                    Err(Error::unauthenticated())
+                    Err(ended_session(app, secret).await?)
                 }
             }
         };
     }
-    Err(Error::unavailable())
+    Err(crate::unavailable())
+}
+
+/// The answer for a browser session that is no longer live: the credential stays dead
+/// (`unauthenticated`), except that an account still listed as disabled keeps
+/// `account_disabled`, which is the fact the browser needs for as long as the disable
+/// lasts. Once the account is active again the ended session is only `unauthenticated`.
+async fn ended_session(app: &App, secret: &str) -> Result<Error, Error> {
+    let Some((issuer, subject)) = store::ended_session(&app.pool, secret).await? else {
+        return Ok(Error::unauthenticated());
+    };
+    if !store::account_disabled(&app.pool, &issuer, &subject).await? {
+        return Ok(Error::unauthenticated());
+    }
+    app.pat.forget_subject(&issuer, &subject);
+    tracing::warn!(
+        event = "gateway.account_disabled",
+        actor_id = %store::actor_id(&issuer, &subject),
+        session = "ended"
+    );
+    Ok(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"))
 }
 
 /// Why a browser session could not be refreshed. Only a definitive provider verdict
@@ -242,19 +282,19 @@ fn return_url(app: &App, path: Option<&str>) -> Result<url::Url, Error> {
         || path.contains('\\')
         || path.chars().any(char::is_control)
     {
-        return Err(Error::invalid());
+        return Err(crate::invalid());
     }
     let url = app
         .config
         .portal_origin
         .join(path)
-        .map_err(|_| Error::invalid())?;
+        .map_err(|_| crate::invalid())?;
     if url.origin() != app.config.portal_origin.origin() {
-        return Err(Error::invalid());
+        return Err(crate::invalid());
     }
     Ok(url)
 }
-fn transaction_cookie(state: &str) -> Result<String, Error> {
+pub(crate) fn transaction_cookie(state: &str) -> Result<String, Error> {
     if state.len() != 64
         || !state
             .bytes()
@@ -266,15 +306,15 @@ fn transaction_cookie(state: &str) -> Result<String, Error> {
 }
 pub async fn login(
     State(app): State<Arc<App>>,
-    Query(query): Query<LoginQuery>,
+    Checked(Query(query)): Checked<Query<LoginQuery>>,
 ) -> Result<Response, Error> {
     return_url(&app, query.return_to.as_deref())?;
-    let mut transaction = OidcTransaction::generate().map_err(|_| Error::unavailable())?;
+    let mut transaction = OidcTransaction::generate().map_err(|_| crate::unavailable())?;
     transaction.return_to = query.return_to;
     let url = app
         .provider
         .authorization_url(&transaction)
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     store::save_transaction(&app.pool, &app.keys, &transaction).await?;
     let mut response = Redirect::temporary(url.as_str()).into_response();
     response.headers_mut().append(
@@ -296,7 +336,7 @@ pub struct CallbackQuery {
 pub async fn callback(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Query(query): Query<CallbackQuery>,
+    Checked(Query(query)): Checked<Query<CallbackQuery>>,
 ) -> Result<Response, Error> {
     let name = transaction_cookie(&query.state)?;
     let result = complete_login(&app, &headers, &query, &name).await;
@@ -312,7 +352,7 @@ async fn complete_login(
     query: &CallbackQuery,
     name: &str,
 ) -> Result<Response, Error> {
-    let transaction = store::consume_transaction(
+    let transaction: OidcTransaction = store::consume_transaction(
         &app.pool,
         &app.keys,
         &query.state,
@@ -333,7 +373,7 @@ async fn complete_login(
             .exchange_code_with_tokens(code.clone(), &transaction, &app.http),
     )
     .await
-    .map_err(|_| Error::unavailable())?
+    .map_err(|_| crate::unavailable())?
     .map_err(|_| Error::unauthenticated())?;
     let caller = app
         .callers
@@ -380,13 +420,16 @@ async fn complete_login(
 fn timestamp(value: time::OffsetDateTime) -> Result<String, Error> {
     value
         .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|_| Error::unavailable())
+        .map_err(|_| crate::unavailable())
 }
 pub async fn session(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Error> {
     let identity = authenticate(&app, &headers, &Method::GET).await?;
+    // The gateway's own auth routes never reach the consent gate, but a disabled
+    // account is refused here too: every `/api/v1/*` answer names the disable.
+    supervisor::refuse_disabled(&app, &identity).await?;
     let expires = identity.session.as_ref().map_or_else(
         || {
             time::OffsetDateTime::from_unix_timestamp(identity.caller.claims.exp)
@@ -409,6 +452,7 @@ pub async fn csrf(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Error> {
     let identity = authenticate(&app, &headers, &Method::GET).await?;
+    supervisor::refuse_disabled(&app, &identity).await?;
     let session = identity.session.ok_or_else(Error::unauthenticated)?;
     Ok(Json(
         json!({"actorId":session.actor_id,"csrfToken":session.secrets.csrf,"expiresAt":timestamp(session.expires_at)?}),
@@ -423,7 +467,7 @@ pub async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<R
             &session.secrets.logout_hint,
             app.config.portal_origin.as_str(),
         )
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|_| crate::unavailable())?;
     store::revoke(&app.pool, session.id).await?;
     let mut response = Json(json!({"logoutUrl":url.as_str()})).into_response();
     response
@@ -459,7 +503,7 @@ pub async fn isolate_host(
                     .port_or_known_default()
                     .unwrap_or(443)
     }) {
-        return Error(StatusCode::NOT_FOUND, "not_found").into_response();
+        return Error::not_found().into_response();
     }
     let mut response = next.run(request).await;
     response

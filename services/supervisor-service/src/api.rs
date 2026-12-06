@@ -68,12 +68,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(resolve_external),
         )
         .route("/internal/v1/consumer", get(current_consumer))
+        .merge(crate::foundation_api::authenticated())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authenticate,
         ));
     public
         .merge(Router::new().route("/internal/v1/user-operations", post(project_operation)))
+        .merge(crate::foundation_api::unauthenticated())
         .route(
             "/internal/v1/billing-bindings/readiness",
             get(billing_bindings),
@@ -123,29 +125,15 @@ async fn authenticate(
     }
     Ok(response)
 }
-fn key(headers: &HeaderMap) -> Result<&str, Error> {
-    headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| Error::invalid("Idempotency-Key is required"))
-}
-fn revision(headers: &HeaderMap) -> Result<u64, Error> {
-    headers
-        .get("if-match")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim_matches('"').parse::<u64>().ok())
-        .filter(|v| *v > 0)
-        .ok_or_else(|| Error::invalid("If-Match must contain the current positive revision"))
-}
-fn id(id: Uuid) -> Result<Uuid, Error> {
+pub(crate) use persistence::{MutationJson, idempotency_key as key, revision};
+pub(crate) fn id(id: Uuid) -> Result<Uuid, Error> {
     if id.get_version_num() == 7 {
         Ok(id)
     } else {
         Err(Error::invalid("Identifier must be UUIDv7"))
     }
 }
-fn response(value: persistence::mutation::MutationResponse) -> Result<Response, Error> {
+pub(crate) fn response(value: persistence::mutation::MutationResponse) -> Result<Response, Error> {
     Ok((
         StatusCode::from_u16(value.status).map_err(|_| Error::invalid("Invalid stored status"))?,
         Json(value.body),
@@ -153,30 +141,7 @@ fn response(value: persistence::mutation::MutationResponse) -> Result<Response, 
         .into_response())
 }
 
-// Retain the original JSON for JCS identity, before defaults or optional fields
-// are normalized by the DTO. Deserializing from &Value avoids cloning its tree.
-struct MutationJson<T> {
-    typed: T,
-    raw: serde_json::Value,
-}
-impl<S, T> axum::extract::FromRequest<S> for MutationJson<T>
-where
-    S: Send + Sync,
-    T: serde::de::DeserializeOwned + Send,
-{
-    type Rejection = Error;
-    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
-        let bytes = axum::body::Bytes::from_request(request, state)
-            .await
-            .map_err(|_| Error::invalid("JSON body is unavailable or exceeds the limit"))?;
-        let raw: serde_json::Value = contracts::parse_strict_json(&bytes)
-            .map_err(|_| Error::invalid("Invalid or duplicate-key JSON body"))?;
-        let typed =
-            T::deserialize(&raw).map_err(|_| Error::invalid("JSON body violates the contract"))?;
-        Ok(Self { typed, raw })
-    }
-}
-struct EmptyMutation;
+pub(crate) struct EmptyMutation;
 impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
     type Rejection = Error;
     async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
@@ -295,8 +260,8 @@ async fn set_member(
     )
 }
 #[derive(serde::Deserialize)]
-struct IssuerQuery {
-    issuer: String,
+pub(crate) struct IssuerQuery {
+    pub issuer: String,
 }
 async fn get_member(
     State(s): State<Arc<ApiState>>,

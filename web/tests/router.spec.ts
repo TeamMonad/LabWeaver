@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import router from '@/router'
+import { clearAccountDisabled, reportAccountDisabled } from '@/api/accountDisabled'
 import { NAVIGATION_SCENARIOS } from '@/utils/navigation'
 
 vi.mock('@/config', () => ({
@@ -93,5 +94,20 @@ describe('router', () => {
     // `useAuth().login()` sends this remembered page as `return_to` (see useAuth.bff.spec).
     expect(sessionStorage.getItem('auth-return-to')).toBe(path)
     expect(router.currentRoute.value.name).toBe('home')
+  })
+
+  it('keeps a disabled account on the protected page instead of sending it to the login', async () => {
+    auth.login.mockReset()
+    auth.loadUser.mockReset()
+    sessionStorage.clear()
+    reportAccountDisabled('req-1')
+    const path = '/sandboxes/0198f3a4-0000-7000-8000-000000000001?projectId=p1'
+
+    await router.push(path)
+
+    // The shell shows the refusal on this page; signing in again cannot help.
+    expect(auth.login).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.fullPath).toBe(path)
+    clearAccountDisabled()
   })
 })

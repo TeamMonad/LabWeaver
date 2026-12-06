@@ -24,6 +24,12 @@ const REASONS: Record<string, string> = {
   profile_in_use: '仍有未删除的会话（含失败或删除中）使用该运行规格，不能删除。',
   cluster_not_found: '所选集群未在平台登记。',
   last_owner_required: '项目至少需要保留一名 owner。',
+  consent_required: '需要先阅读并同意最新的使用规范和个人信息说明，这次操作没有执行。',
+  account_disabled: '该账号已被平台管理员停用。',
+  token_expired: '个人访问令牌已过期。',
+  organization_pool_exhausted: '所选组织的资源池余量不足，项目没有创建。',
+  csv_invalid: 'CSV 内容无法处理：格式、列数或行数不符合要求。',
+  ssh_key_invalid: 'SSH 公钥无效或类型不受支持。',
 }
 
 export interface AdminFailure {
@@ -35,7 +41,8 @@ export interface AdminFailure {
 export function adminFailure(error: unknown, fallbackCode: string, fallbackMessage: string): AdminFailure {
   const diagnostic = diagnosticFromError(error, fallbackCode, fallbackMessage)
   const reason = REASONS[diagnostic.code]
-  if (reason && diagnostic.message !== reason) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
+  // `makeDiagnostic` may already lead with the same reason (keeping the server detail after it).
+  if (reason && !diagnostic.message.startsWith(reason)) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
   return { diagnostic, references: extractProblemDetails(error)?.violations ?? [] }
 }
 

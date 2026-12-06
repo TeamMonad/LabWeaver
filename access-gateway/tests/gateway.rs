@@ -1,6 +1,4 @@
 //! Real stage OIDC and owning-service behavior; no business backend substitutes.
-#[path = "../../crates/persistence/tests/support/mod.rs"]
-mod support;
 use access_gateway::{State, browser, config::Config, proxy, router, store};
 use auth::{
     KeyRing, OidcProvider, ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig,
@@ -12,15 +10,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use std::{collections::BTreeSet, sync::Arc};
-use support::TestResult;
+use test_support::{TestResult, postgres, secret};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-fn token(name: &str) -> TestResult<String> {
-    Ok(std::fs::read_to_string(std::env::var(name)?)?
-        .trim()
-        .to_owned())
-}
 async fn fixture(pool: sqlx::PgPool) -> TestResult<Arc<State>> {
     fixture_with(pool, &[], |_| Ok(())).await
 }
@@ -31,7 +24,7 @@ async fn fixture_with(
     extra_ca: &[u8],
     configure: impl FnOnce(&mut Config) -> TestResult,
 ) -> TestResult<Arc<State>> {
-    let mut config: Config = serde_yaml::from_slice(&std::fs::read(std::env::var(
+    let mut config: Config = serde_yaml::from_slice(&std::fs::read(test_support::var(
         "LABWEAVER_TEST_GATEWAY_CONFIG",
     )?)?)?;
     configure(&mut config)?;
@@ -92,6 +85,7 @@ async fn fixture_with(
             .with_root_certificates(roots)
             .with_no_client_auth(),
     );
+    let pat = access_gateway::tokens::Pat::new(&provider, &config).map_err(|e| e.to_string())?;
     Ok(Arc::new(State {
         web_http: config.web.client().map_err(|e| e.to_string())?,
         config,
@@ -101,6 +95,9 @@ async fn fixture_with(
         callers,
         tokens,
         http,
+        pat,
+        consent: access_gateway::supervisor::ConsentCache::default(),
+        audit: access_gateway::supervisor::Audit::default(),
         ws_tls,
     }))
 }
@@ -146,9 +143,9 @@ fn request(app: &State, method: Method, path: &str) -> http::request::Builder {
 #[tokio::test]
 async fn caller_token_is_stripped_and_replaced_with_verified_original_plus_target_service_jwt()
 -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
-        let original = token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let original = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
         let mut supplied = browser::bearer(&original)?;
         supplied.append("x-labweaver-caller-token", "attacker-one".parse()?);
         supplied.append("x-labweaver-caller-token", "attacker-two".parse()?);
@@ -201,11 +198,11 @@ async fn caller_token_is_stripped_and_replaced_with_verified_original_plus_targe
 #[tokio::test]
 async fn csrf_missing_wrong_origin_and_previous_actor_token_are_rejected_before_proxying()
 -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
         let routes = router(app.clone());
-        let (a, csrf_a) = session(&app, token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?).await?;
-        let (b, csrf_b) = session(&app, token("LABWEAVER_TEST_USER_B_TOKEN_FILE")?).await?;
+        let (a, csrf_a) = session(&app, secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?).await?;
+        let (b, csrf_b) = session(&app, secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?).await?;
         for (cookie, csrf, origin) in [
             (&a, None, None),
             (&b, Some(csrf_a.as_str()), None),
@@ -248,12 +245,7 @@ struct Identities {
 }
 impl Identities {
     fn new(app: &State) -> TestResult<Self> {
-        let auth: serde_json::Value = serde_json::from_slice(&std::fs::read(std::env::var(
-            "LABWEAVER_VERIFICATION_AUTH_FILE",
-        )?)?)?;
-        if auth["issuer"].as_str() != Some(app.config.issuer.as_str()) {
-            return Err("Verification realm mismatch".into());
-        }
+        let auth = test_support::verification_auth(&app.config.issuer)?;
         Ok(Self {
             http: app.http.clone(),
             endpoint: format!("{}/protocol/openid-connect/token", app.config.issuer),
@@ -268,33 +260,9 @@ impl Identities {
         {
             return Ok(token.clone());
         }
-        let field = |value: &serde_json::Value, name: &str| -> TestResult<String> {
-            Ok(value[name]
-                .as_str()
-                .ok_or_else(|| format!("Verification auth lacks {name}"))?
-                .to_owned())
-        };
-        let (client, user) = (&self.auth["passwordClient"], &self.auth["users"][index]);
-        let form = [
-            ("grant_type", "password".to_owned()),
-            ("client_id", field(client, "clientId")?),
-            ("client_secret", field(client, "clientSecret")?),
-            ("username", field(user, "username")?),
-            ("password", field(user, "password")?),
-        ];
-        let response: serde_json::Value = self
-            .http
-            .post(&self.endpoint)
-            .form(&form)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let token = response["access_token"]
-            .as_str()
-            .ok_or("Token response lacks access_token")?
-            .to_owned();
+        let user = &self.auth["users"][index];
+        let token =
+            test_support::password_grant(&self.http, &self.endpoint, &self.auth, user).await?;
         self.cache
             .lock()
             .map_err(|_| "cache")?
@@ -508,7 +476,7 @@ async fn viewer_fixture(
 }
 #[tokio::test]
 async fn terminal_connect_unknown_is_404_and_viewer_is_403_without_handoff() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
         let routes = router(app.clone());
         let ids = Identities::new(&app)?;
@@ -604,10 +572,10 @@ async fn terminal_connect_unknown_is_404_and_viewer_is_403_without_handoff() -> 
 }
 #[tokio::test]
 async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
         let routes = router(app.clone());
-        let (cookie, _) = session(&app, token("LABWEAVER_TEST_USER_A_TOKEN_FILE")?).await?;
+        let (cookie, _) = session(&app, secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?).await?;
         for host in [
             format!("app.{}", app.config.runtime_base_domain),
             "attacker.invalid".into(),
@@ -636,7 +604,7 @@ async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() ->
 /// header); isolation must accept the portal's and still 404 any other or none.
 #[tokio::test]
 async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
-    support::run(|pool| async move {
+    postgres::run(|pool| async move {
         let app = fixture(pool).await?;
         let guarded = axum::Router::new()
             .route("/probe", axum::routing::get(|| async { "isolated" }))
@@ -689,5 +657,6 @@ async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
 }
 
 mod oidc_navigation;
+mod platform;
 mod relays;
 mod session_refresh;
