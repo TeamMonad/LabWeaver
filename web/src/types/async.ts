@@ -68,6 +68,7 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   ssh_key_invalid: '/help/student#ssh_key_invalid',
   ssh_key_duplicate: '/help/student#ssh_key_duplicate',
   token_expired: '/help/student#token_expired',
+  CONSOLE_UPSTREAM_UNAVAILABLE: '/help/student#console_upstream_unavailable',
   last_owner_required: '/help/teacher#last_owner_required',
   csv_invalid: '/help/admin#csv_invalid',
   username_taken: '/help/admin#username_taken',
@@ -111,6 +112,8 @@ function codeNextStep(code: string): string | undefined {
       return '每个 department 值只能对应一个组织。请先在已有该规则的组织中删除它，再在这里添加。'
     case 'organization_not_empty':
       return '请先删除下列下级组织和项目，再删除该组织。'
+    case 'CONSOLE_UPSTREAM_UNAVAILABLE':
+      return '图形或串口控制台的上游连接中断了。请点击“重新连接”；持续失败请把下方诊断信息发给管理员。'
     default:
       return undefined
   }

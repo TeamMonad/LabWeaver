@@ -132,6 +132,10 @@ router.beforeEach(async (to) => {
     }
     const auth = useAuth()
     await auth.loadUser()
+    // The session read may itself be the first answer that reports the account as
+    // disabled. Keep the requested page and let the shell show the refusal; signing
+    // in again is only offered from that refusal's own button.
+    if (accountDisabled.value) return true
     if (!auth.isAuthenticated.value) {
       window.sessionStorage.setItem('auth-return-to', to.fullPath)
       await auth.login()

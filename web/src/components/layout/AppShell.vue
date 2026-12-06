@@ -16,25 +16,11 @@
     />
     <main ref="appMain" class="app-main">
       <AnnouncementBanner v-if="auth.isAuthenticated.value && !accountDisabled" :key="`announcements:${sessionEpoch}`" />
-      <section
-        v-if="refusalShown"
-        class="project-context-error"
-        aria-labelledby="account-disabled-title"
-        data-testid="account-disabled"
-      >
-        <h1 id="account-disabled-title">账号已停用</h1>
-        <p>该账号已不能使用平台，本页暂不打开。</p>
-        <DiagnosticBanner :diagnostic="accountDisabled" />
-        <p class="project-context-note">平台管理员重新启用账号后，可以点击“重新登录”。停用前创建的个人访问令牌不会恢复，需要重新创建。</p>
-        <div class="project-context-actions">
-          <button type="button" class="outlined-button" data-testid="account-disabled-login" @click="auth.login()">
-            <SvgIcon name="login" size="sm" aria-hidden="true" />
-            <span>重新登录</span>
-          </button>
-        </div>
-      </section>
+      <!-- A disabled account keeps its page mounted: an open terminal or VNC panel
+           has to stay on screen with its own refusal and manual link, so every
+           context gate below yields to the routed view while the refusal is held. -->
       <div
-        v-else-if="context.state.value.kind === 'loading'"
+        v-if="!refusalShown && context.state.value.kind === 'loading'"
         class="project-context-loading"
         role="status"
       >
@@ -42,7 +28,7 @@
         <span>正在确认项目…</span>
       </div>
       <section
-        v-else-if="context.state.value.kind === 'signed-out' && auth.identityUnknown.value"
+        v-else-if="!refusalShown && context.state.value.kind === 'signed-out' && auth.identityUnknown.value"
         class="project-context-error"
         aria-labelledby="project-context-identity-unknown-title"
         data-testid="project-context-identity-unknown"
@@ -63,7 +49,7 @@
         <p v-if="recoveryMessage" class="project-context-feedback" role="alert" data-testid="identity-recovery-message">{{ recoveryMessage }}</p>
       </section>
       <section
-        v-else-if="context.state.value.kind === 'signed-out'"
+        v-else-if="!refusalShown && context.state.value.kind === 'signed-out'"
         class="project-context-error"
         aria-labelledby="project-context-signed-out-title"
         data-testid="project-context-signed-out"
@@ -71,14 +57,14 @@
         <h1 id="project-context-signed-out-title">需要重新登录</h1>
         <p>登录已失效。为避免显示或操作其他账号的数据，本页暂不打开。</p>
         <div>
-          <button type="button" class="filled-button" @click="auth.login()">
+          <button type="button" class="filled-button" @click="relogin">
             <SvgIcon name="login" size="sm" aria-hidden="true" />
             <span>重新登录</span>
           </button>
         </div>
       </section>
       <section
-        v-else-if="context.state.value.kind === 'list-error'"
+        v-else-if="!refusalShown && context.state.value.kind === 'list-error'"
         class="project-context-error"
         aria-labelledby="project-context-error-title"
         data-testid="project-context-list-error"
@@ -91,7 +77,7 @@
         />
       </section>
       <ProjectContextRecovery
-        v-else-if="context.state.value.kind === 'unavailable'"
+        v-else-if="!refusalShown && context.state.value.kind === 'unavailable'"
         :key="context.state.value.projectId"
         :state="context.state.value"
       />
@@ -101,6 +87,23 @@
              actor's forms while new requests are in flight. -->
         <component :is="Component" :key="viewKey" />
       </RouterView>
+      <section
+        v-if="refusalShown"
+        class="project-context-error"
+        aria-labelledby="account-disabled-title"
+        data-testid="account-disabled"
+      >
+        <h1 id="account-disabled-title">账号已停用</h1>
+        <p>该账号已不能使用平台；已打开的终端与控制台会显示各自的停用提示。</p>
+        <DiagnosticBanner :diagnostic="accountDisabled" />
+        <p class="project-context-note">平台管理员重新启用账号后，可以点击“重新登录”。停用前创建的个人访问令牌不会恢复，需要重新创建。</p>
+        <div class="project-context-actions">
+          <button type="button" class="outlined-button" data-testid="account-disabled-login" @click="relogin">
+            <SvgIcon name="login" size="sm" aria-hidden="true" />
+            <span>重新登录</span>
+          </button>
+        </div>
+      </section>
       <AppFooter :signed-in="auth.isAuthenticated.value" />
     </main>
     <ConsentDialog />
@@ -120,7 +123,7 @@ import SvgIcon from '@/components/common/SvgIcon.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useProjectContextSync } from '@/composables/useProjectContext'
 import { sessionEpoch } from '@/api/session'
-import { accountDisabled } from '@/api/accountDisabled'
+import { accountDisabled, clearAccountDisabled } from '@/api/accountDisabled'
 import { useThemeStore } from '@/stores/theme'
 const themeStore = useThemeStore()
 const route = useRoute()
@@ -131,6 +134,12 @@ const drawerOpen = ref(false)
 const drawerRail = ref(false)
 const context = useProjectContextSync()
 const auth = useAuth()
+// Signing in again is an explicit user decision: only this clears the disabled
+// refusal, so a redirect can never drop it on the way to the identity provider.
+async function relogin() {
+  clearAccountDisabled()
+  await auth.login()
+}
 const viewKey = computed(() => {
   const state = context.state.value
   return `${sessionEpoch.value}:${state.kind === 'ready' ? `project:${state.project.id}` : 'global'}`

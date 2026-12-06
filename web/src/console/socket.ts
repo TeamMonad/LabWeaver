@@ -27,12 +27,18 @@ const CLOSE_CODES: Record<number, string> = {
   4403: 'CONSOLE_DENIED',
   4404: 'CONSOLE_GONE',
 }
+/** Upstream could not be reached, or the socket ended without a close frame. */
+export const ABNORMAL_CLOSE_CODE = 'CONSOLE_UPSTREAM_UNAVAILABLE'
+/** 1005 no close frame, 1006 transport ended, 1011 upstream unavailable. */
+export function isAbnormalClose(close: { code: number; reason: string }): boolean {
+  return close.code === 1005 || close.code === 1006 || close.code === 1011
+}
 export function gatewayCloseCode(close: { code: number; reason: string }): string | undefined {
   if (close.code === 4401 && (close.reason === 'account_disabled' || accountDisabled.value)) {
     if (!accountDisabled.value) reportAccountDisabled()
     return 'account_disabled'
   }
-  return CLOSE_CODES[close.code]
+  return CLOSE_CODES[close.code] ?? (isAbnormalClose(close) ? ABNORMAL_CLOSE_CODE : undefined)
 }
 export function createWebSocketConsoleSocket(
   locator: string,

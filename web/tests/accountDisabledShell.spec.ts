@@ -85,7 +85,8 @@ describe('AppShell for an account disabled while signed in', () => {
     expect(notice.get('.diagnostic-help').attributes('href')).toBe('/help/student#account_disabled')
     expect(notice.get('.diagnostic-request-id').text()).toBe('req-disabled')
     expect(wrapper.find('[data-testid="project-context-signed-out"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="page"]').exists()).toBe(false)
+    // The page stays mounted so an open terminal or console keeps its own refusal.
+    expect(wrapper.find('[data-testid="page"]').exists()).toBe(true)
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -120,7 +121,7 @@ describe('AppShell for an account disabled while signed in', () => {
     expect(notice.get('.diagnostic-request-id').text()).toBe('req-disabled')
     expect(wrapper.find('[data-testid="project-context-identity-unknown"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="project-context-signed-out"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="page"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="page"]').exists()).toBe(true)
     expect(navigate).not.toHaveBeenCalled()
   })
 

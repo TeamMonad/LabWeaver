@@ -10,7 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import RFB from '@novnc/novnc/lib/rfb'
 import type { ConsoleTarget } from '@/composables/useConsoleSession'
-import { gatewayCloseCode } from '@/console/socket'
+import { gatewayCloseCode, ABNORMAL_CLOSE_CODE } from '@/console/socket'
 interface Props {
   target: ConsoleTarget
 }
@@ -29,7 +29,12 @@ const accessibleState = computed(() => ({
 let rfb: RFB | null = null
 let connected = false
 let connectTimer: ReturnType<typeof setTimeout> | null = null
+let closeTimer: ReturnType<typeof setTimeout> | null = null
 const CONNECT_TIMEOUT_MS = 5000
+// noVNC takes over the socket and normally reports the close itself; when it does
+// not (a socket disposed before the close frame arrives), classify it here instead
+// of leaving the panel on a reasonless "已断开".
+const CLOSE_FALLBACK_MS = 250
 function toWebSocketUrl(locator: string): string {
   const base = new URL(locator, window.location.origin)
   base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -39,13 +44,17 @@ function clearConnectTimer() {
   if (connectTimer) clearTimeout(connectTimer)
   connectTimer = null
 }
+function clearCloseTimer() {
+  if (closeTimer) clearTimeout(closeTimer)
+  closeTimer = null
+}
 onMounted(() => {
   if (!rfbEl.value) return
   emit('stateChange', 'connecting')
   connectTimer = setTimeout(() => {
     if (!connected) {
       state.value = 'error'
-      emit('stateChange', 'error', 'CONSOLE_UPSTREAM_UNAVAILABLE')
+      emit('stateChange', 'error', ABNORMAL_CLOSE_CODE)
     }
   }, CONNECT_TIMEOUT_MS)
   try {
@@ -54,6 +63,11 @@ onMounted(() => {
     let closeCode: string | undefined
     socket.addEventListener('close', (event) => {
       closeCode = gatewayCloseCode(event)
+      clearCloseTimer()
+      closeTimer = setTimeout(() => {
+        state.value = 'closed'
+        emit('stateChange', 'closed', closeCode ?? ABNORMAL_CLOSE_CODE)
+      }, CLOSE_FALLBACK_MS)
     })
     rfb = new RFB(rfbEl.value, socket)
     rfb.addEventListener('connect', () => {
@@ -64,24 +78,27 @@ onMounted(() => {
     })
     rfb.addEventListener('disconnect', (e) => {
       clearConnectTimer()
+      clearCloseTimer()
       state.value = 'closed'
       const detail = (e as CustomEvent<{ clean?: boolean }>).detail
-      emit('stateChange', 'closed', closeCode ?? (detail?.clean ? undefined : 'CONSOLE_UPSTREAM_UNAVAILABLE'))
+      emit('stateChange', 'closed', closeCode ?? (detail?.clean ? undefined : ABNORMAL_CLOSE_CODE))
     })
     rfb.addEventListener('securityfailure', (e) => {
       clearConnectTimer()
+      clearCloseTimer()
       state.value = 'error'
       const detail = (e as CustomEvent<{ reason?: number }>).detail
-      emit('stateChange', 'error', detail?.reason === 1 ? 'CONSOLE_DENIED' : 'CONSOLE_UPSTREAM_UNAVAILABLE')
+      emit('stateChange', 'error', detail?.reason === 1 ? 'CONSOLE_DENIED' : ABNORMAL_CLOSE_CODE)
     })
   } catch {
     clearConnectTimer()
     state.value = 'error'
-    emit('stateChange', 'error', 'CONSOLE_UPSTREAM_UNAVAILABLE')
+    emit('stateChange', 'error', ABNORMAL_CLOSE_CODE)
   }
 })
 onBeforeUnmount(() => {
   clearConnectTimer()
+  clearCloseTimer()
   rfb?.disconnect()
   rfb = null
 })
