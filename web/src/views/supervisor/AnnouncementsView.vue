@@ -4,7 +4,6 @@
       <h1>公告</h1>
       <p>公告在生效期间显示为全站横幅；发布时平台给全部正常账号写一条通知。会停止或重启用户环境的维护公告须至少提前 24 小时开始，否则必须填写紧急原因。</p>
     </header>
-
     <section class="md-card lw-card" aria-labelledby="announcement-create-title">
       <h2 id="announcement-create-title">发布公告</h2>
       <form class="lw-form" @submit.prevent="create">
@@ -41,7 +40,6 @@
         <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" />
       </form>
     </section>
-
     <section class="md-card lw-card" aria-labelledby="announcement-list-title">
       <h2 id="announcement-list-title">全部公告</h2>
       <AsyncStateView :state="items" empty-text="还没有公告。" @retry="load">
@@ -70,7 +68,6 @@
         </template>
       </AsyncStateView>
     </section>
-
     <ConfirmDialog
       :open="Boolean(pendingWithdraw)"
       title="撤回公告？"
@@ -82,7 +79,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import { createAnnouncement, listAnnouncements, withdrawAnnouncement } from '@labweaver/client-sdk'
@@ -96,9 +92,7 @@ import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticVi
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
 const DAY_MS = 24 * 60 * 60 * 1000
-
 const columns: DataTableColumn[] = [
   { key: 'title', title: '公告' },
   { key: 'period', title: '时间' },
@@ -106,7 +100,6 @@ const columns: DataTableColumn[] = [
   { key: 'state', title: '状态' },
   { key: 'actions', title: '操作' },
 ]
-
 const form = reactive({ title: '', body: '', startsAt: '', endsAt: '', disruptive: false, emergencyReason: '' })
 const formError = ref('')
 const sending = ref(false)
@@ -114,27 +107,22 @@ const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel
 const items = ref<AsyncState<Announcement[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const pendingWithdraw = shallowRef<Announcement | null>(null)
-// The site banner shows the same announcements; it follows a publish or withdraw at once.
 const { refresh: refreshBanner } = useCurrentAnnouncements()
 let seen = new Set<string>()
-
 const needsReason = computed(() => {
   if (!form.disruptive) return false
   const start = Date.parse(form.startsAt)
   return Number.isNaN(start) || start < Date.now() + DAY_MS
 })
-
 function stateLabel(announcement: Announcement): string {
   if (announcement.withdrawnAt) return `已撤回（${formatTimestamp(announcement.withdrawnAt)}）`
   const now = Date.now()
   if (Date.parse(announcement.endsAt) <= now) return '已结束'
   return Date.parse(announcement.startsAt) > now ? '未开始' : '生效中'
 }
-
 function readPage(cursor: string | undefined) {
   return readCursorPage((next) => listAnnouncements({ query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
 }
-
 async function load() {
   seen = new Set<string>()
   items.value = { kind: 'loading' }
@@ -146,7 +134,6 @@ async function load() {
     items.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ANNOUNCEMENTS_LOAD_FAILED', '加载公告失败。') }
   }
 }
-
 async function loadMore() {
   const loaded = items.value
   if (!nextCursor.value || loaded.kind !== 'success') return
@@ -158,7 +145,6 @@ async function loadMore() {
     outcome.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ANNOUNCEMENTS_MORE_FAILED', '加载更多公告失败。') }
   }
 }
-
 async function create() {
   formError.value = ''
   outcome.value = null
@@ -193,7 +179,6 @@ async function create() {
     sending.value = false
   }
 }
-
 async function withdraw() {
   const announcement = pendingWithdraw.value
   pendingWithdraw.value = null
@@ -205,10 +190,8 @@ async function withdraw() {
   }
   await Promise.all([load(), refreshBanner()])
 }
-
 onMounted(load)
 </script>
-
 <style scoped>
 .announcement-check {
   display: flex;
@@ -216,9 +199,5 @@ onMounted(load)
   gap: var(--space-2);
   font: var(--md-sys-body-medium);
 }
-
-.announcement-title {
-  display: grid;
-  gap: 2px;
-}
+.announcement-title { display: grid; gap: 2px; }
 </style>

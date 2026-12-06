@@ -4,7 +4,6 @@
       <h1>运行规格</h1>
       <p>运行规格决定新会话的镜像、资源、能力（sudo、Docker、GPU）、节点分组、出网策略、时限和并发。保存前平台会校验镜像能力、出网策略和 GPU 是否可放置；修改会生成新版本，已经创建的会话保留创建时的规格快照。</p>
     </header>
-
     <div class="layout">
       <section class="md-card list-card" aria-labelledby="profiles-title">
         <div class="list-header">
@@ -25,7 +24,6 @@
           </template>
         </AsyncStateView>
       </section>
-
       <section v-if="editing !== null" class="md-card form-card" aria-labelledby="profile-form-title">
         <h2 id="profile-form-title">{{ editing === '' ? '新建规格' : `编辑 ${editing}（当前版本 v${revision}）` }}</h2>
         <DiagnosticBanner v-if="optionsDiagnostic" :diagnostic="optionsDiagnostic" @retry="loadOptions" />
@@ -35,7 +33,6 @@
             <input v-model.trim="form.name" class="text-input mono" :disabled="editing !== ''" data-testid="profile-name" />
             <span v-if="errors.name" class="field-error" data-testid="error-name">{{ errors.name }}</span>
           </label>
-
           <label class="field">
             <span class="field-label">镜像（只列出可用的容器镜像）</span>
             <AppSelect v-model="form.imageId" aria-label="镜像" data-testid="profile-image">
@@ -47,7 +44,6 @@
             </span>
             <span v-if="errors.imageId" class="field-error" data-testid="error-imageId">{{ errors.imageId }}</span>
           </label>
-
           <div class="grid">
             <label class="field">
               <span class="field-label">CPU</span>
@@ -66,13 +62,11 @@
               <span v-if="errors.diskGiB" class="field-error" data-testid="error-diskGiB">{{ errors.diskGiB }}</span>
             </label>
           </div>
-
           <label class="checkbox">
             <input v-model="form.sudo" type="checkbox" data-testid="profile-sudo" />
             <span>允许 sudo（要求镜像自检报告 sudo 可用）</span>
           </label>
           <span v-if="errors.sudo" class="field-error" data-testid="error-sudo">{{ errors.sudo }}</span>
-
           <div class="grid">
             <label class="field">
               <span class="field-label">Docker</span>
@@ -101,7 +95,6 @@
               <span v-if="errors.egressPolicy" class="field-error" data-testid="error-egressPolicy">{{ errors.egressPolicy }}</span>
             </label>
           </div>
-
           <fieldset class="field">
             <legend class="field-label">GPU</legend>
             <div class="checks">
@@ -126,7 +119,6 @@
             <span v-if="form.gpuMode === 'time_slice'" class="field-hint">时间片每个会话占用 1 份，没有显存隔离。</span>
             <span v-if="errors.gpuMode" class="field-error" data-testid="error-gpuMode">{{ errors.gpuMode }}</span>
           </fieldset>
-
           <div class="grid">
             <label class="field">
               <span class="field-label">单条命令时限上限（秒）</span>
@@ -188,7 +180,6 @@
         </form>
       </section>
     </div>
-
     <ConfirmDialog
       :open="confirmDelete"
       :title="`删除规格 ${editing ?? ''}？`"
@@ -200,7 +191,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { createSandboxProfile, deleteSandboxProfile, listEgressPolicySummaries, listImages, listNodeGroups, listSandboxProfiles, updateSandboxProfile } from '@labweaver/client-sdk'
@@ -225,9 +215,7 @@ import {
   type ProfileErrors,
   type ProfileForm,
 } from '@/utils/sandboxProfile'
-
 const profiles = ref<AsyncState<SandboxProfile[]>>({ kind: 'idle' })
-/** Name of the profile being edited, '' for a new one, null when the form is closed. */
 const editing = ref<string | null>(null)
 const revision = ref(1)
 const form = ref<ProfileForm>(emptyProfileForm())
@@ -239,25 +227,19 @@ const images = ref<Image[]>([])
 const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
-/** Key of the save whose outcome is unknown, reused when the same profile is saved again. */
 let pendingSave: { key: string; body: string } | null = null
 const confirmDelete = ref(false)
 const deleting = ref(false)
 const deleteFailure = ref<AdminFailure | null>(null)
 const deletedNotice = ref('')
-/** Key of the delete whose outcome is unknown, reused when the same profile revision is deleted again. */
 let pendingDelete: { key: string; target: string } | null = null
-
 const selectedImage = computed(() => images.value.find((image) => image.imageId === form.value.imageId) ?? null)
 const exclusiveGroups = computed(() => gpuGroups(nodeGroups.value, 'exclusive', form.value.nodeGroup))
 const timeSliceGroups = computed(() => gpuGroups(nodeGroups.value, 'time_slice', form.value.nodeGroup))
-
-// A GPU mode the chosen node group cannot provide falls back to none rather than staying silently unsatisfiable.
 watch([exclusiveGroups, timeSliceGroups], () => {
   if (form.value.gpuMode === 'exclusive' && exclusiveGroups.value.length === 0 && nodeGroups.value.length > 0) form.value.gpuMode = 'none'
   if (form.value.gpuMode === 'time_slice' && timeSliceGroups.value.length === 0 && nodeGroups.value.length > 0) form.value.gpuMode = 'none'
 })
-
 async function load() {
   profiles.value = { kind: 'loading', message: '加载规格…' }
   try {
@@ -267,8 +249,6 @@ async function load() {
     profiles.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败。') }
   }
 }
-
-/** Ready container images, node groups and policies the form chooses from. */
 async function loadOptions() {
   optionsDiagnostic.value = null
   const [imageResult, groupResult, policyResult] = await Promise.all([
@@ -282,7 +262,6 @@ async function loadOptions() {
   if (!groupResult.error) nodeGroups.value = groupResult.data.items
   if (!policyResult.error) egressPolicies.value = policyResult.data.items
 }
-
 function reset() {
   errors.value = {}
   saved.value = false
@@ -292,22 +271,18 @@ function reset() {
   pendingSave = null
   pendingDelete = null
 }
-
 function startCreate() {
   reset()
   editing.value = ''
   revision.value = 1
   form.value = emptyProfileForm()
 }
-
 function startEdit(profile: SandboxProfile) {
   reset()
   editing.value = profile.name
   revision.value = profile.revision
   form.value = profileToForm(profile)
 }
-
-/** Put a relayed Resource rejection on the field it is about; anything else goes to the banner. */
 function showSaveFailure(error: unknown) {
   const failure = adminFailure(error, 'SANDBOX_PROFILE_SAVE_FAILED', '保存规格失败；表单内容已保留。')
   const problem = extractProblemDetails(error)
@@ -315,7 +290,6 @@ function showSaveFailure(error: unknown) {
   if (fields) errors.value = fields
   else saveDiagnostic.value = failure.diagnostic
 }
-
 async function save() {
   saved.value = false
   saveDiagnostic.value = null
@@ -351,7 +325,6 @@ async function save() {
     saving.value = false
   }
 }
-
 async function removeProfile() {
   confirmDelete.value = false
   const name = editing.value
@@ -377,11 +350,9 @@ async function removeProfile() {
     deleting.value = false
   }
 }
-
 void load()
 void loadOptions()
 </script>
-
 <style scoped>
 .sandbox-settings-view {
   display: grid;
@@ -389,55 +360,24 @@ void loadOptions()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.field-hint,
-.profile-item span {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .field-hint, .profile-item span {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
 }
-
 .layout {
   display: grid;
   grid-template-columns: minmax(240px, 320px) 1fr;
   gap: var(--space-4);
   align-items: start;
 }
-
 @media (max-width: 900px) {
-  .layout {
-    grid-template-columns: 1fr;
-  }
+.layout { grid-template-columns: 1fr; }
 }
-
-.list-card,
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.list-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.list-card h2,
-.form-card h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.profile-list {
-  display: grid;
-  gap: var(--space-1);
-  list-style: none;
-}
-
+.list-card, .form-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.list-header { display: flex; align-items: center; justify-content: space-between; }
+.list-card h2, .form-card h2 { font: var(--md-sys-title-medium); }
+.profile-list { display: grid; gap: var(--space-1); list-style: none; }
 .profile-item {
   display: grid;
   width: 100%;
@@ -448,52 +388,22 @@ void loadOptions()
   background: transparent;
   text-align: start;
 }
-
-.profile-item.active,
-.profile-item:hover {
+.profile-item.active, .profile-item:hover {
   border-color: var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-low);
 }
-
-.profile-form {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.checks,
-.checkbox,
-.badges {
+.profile-form { display: grid; gap: var(--space-3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.checks, .checkbox, .badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.gpu-count {
-  max-width: 200px;
-}
-
+.gpu-count { max-width: 200px; }
 .badge {
   padding: 0 var(--space-2);
   border-radius: var(--md-sys-shape-full);
@@ -501,36 +411,11 @@ void loadOptions()
   color: var(--md-sys-color-on-secondary-container);
   font: var(--md-sys-label-small);
 }
-
-.badge--off {
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
-
-.form-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.form-actions .danger-button {
-  margin-left: auto;
-}
-
-.delete-failure {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.references {
-  padding-left: var(--space-5);
-  font: var(--md-sys-body-small);
-}
-
-.saved {
-  color: var(--md-sys-color-on-surface-variant);
-}
+.badge--off { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.mono { font-family: var(--md-sys-font-family-mono); }
+.form-actions { display: flex; gap: var(--space-2); }
+.form-actions .danger-button { margin-left: auto; }
+.delete-failure { display: grid; gap: var(--space-2); }
+.references { padding-left: var(--space-5); font: var(--md-sys-body-small); }
+.saved { color: var(--md-sys-color-on-surface-variant); }
 </style>

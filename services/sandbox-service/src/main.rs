@@ -1,5 +1,3 @@
-//! TLS-only Sandbox API/MCP and durable continuation worker.
-#![allow(clippy::missing_errors_doc)]
 use auth::{
     ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
     TransportSecurityMode, caller::CallerTokenVerifier,
@@ -44,7 +42,6 @@ struct Config {
     supervisor_base: url::Url,
     resource_base: url::Url,
     public_base: url::Url,
-    /// This service's own in-cluster URL; the access-gateway sends its authority as Host.
     internal_base: url::Url,
     default_cluster_id: uuid::Uuid,
     migrations_root: PathBuf,
@@ -105,7 +102,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(32)
+        .min_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .idle_timeout(std::time::Duration::from_secs(300))
         .connect(&secret(&config.database_url_secret_ref)?)
         .await?;
     let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
@@ -176,8 +176,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ))
     .await
 }
-/// Readiness requires a ready schema and every configured builtin profile. Builtins are
-/// seeded once Resource has imported their builtin images.
 #[derive(Clone)]
 struct Readiness {
     profiles: Profiles,
@@ -230,9 +228,13 @@ async fn serve(
 ) -> Result<(), http_transport::HttpTransportError> {
     let server = http_transport::serve_tls(listener, application, tls);
     let work = Box::pin(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        let mut wake = persistence::wake::PgWake::new(
+            worker.store.pool.clone(),
+            "lw_sandbox",
+            std::time::Duration::from_secs(2),
+        );
         let mut next_seed = tokio::time::Instant::now();
-        while service_runtime::worker_tick(&mut interval).await {
+        while service_runtime::worker_wake(&mut wake).await {
             if !seeder.seeded.load(Ordering::Acquire) && tokio::time::Instant::now() >= next_seed {
                 next_seed = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
                 match seeder
@@ -260,7 +262,6 @@ async fn serve(
     tokio::try_join!(server, work)?;
     Ok(())
 }
-
 impl Config {
     fn validate_urls(&self) -> Result<(), Box<dyn std::error::Error>> {
         for base in [

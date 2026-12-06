@@ -1,24 +1,15 @@
 import type { ProblemDetails } from '@labweaver/client-sdk'
 import { headerRequestId } from '@/api/requestId'
-
 export interface DiagnosticViewModel {
   code: string
   traceId?: string
-  /**
-   * Server request identifier: the RFC 9457 body `requestId`, or else the
-   * `x-request-id` response header. Never generated in the browser.
-   */
   requestId?: string
-  /** HTTP status of the failed request, when the server answered. */
   status?: number
   message: string
-  /** Chinese next step shown after the reason. */
   nextStep?: string
-  /** Manual section (`/help/<chapter>#<anchor>`) that explains the next step. */
   helpLink?: string
   retryable: boolean
 }
-
 export type AsyncState<T> =
   | { kind: 'idle' }
   | { kind: 'loading'; message?: string }
@@ -31,10 +22,8 @@ export type AsyncState<T> =
   | { kind: 'unauthorized'; diagnostic: DiagnosticViewModel }
   | { kind: 'revoked'; diagnostic: DiagnosticViewModel }
   | { kind: 'sse-gap'; diagnostic: DiagnosticViewModel }
-
 function readableDiagnosticMessage(code: string, message: string): string {
   switch (code) {
-    // Browser session codes (#198): the request was not carried out for the current actor.
     case 'LW_AUTH_CSRF_REJECTED':
       return '登录会话已在其他页面变化或安全校验已失效，这次操作没有执行。'
     case 'LW_SDK_SESSION_CHANGED':
@@ -59,27 +48,19 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '这个 department 值已经有自动加入规则。'
     case 'organization_not_empty':
       return '组织仍有下级组织或项目，没有删除。'
-    // The server detail names the offending row or key, so it is kept after the reason.
     case 'csv_invalid':
       return withServerDetail('CSV 内容无法处理：格式、列数或行数不符合要求。', code, message)
     case 'ssh_key_invalid':
       return withServerDetail('SSH 公钥无效或类型不受支持。', code, message)
-    // In a CSV the detail names the row that already uses the username.
     case 'username_taken':
       return withServerDetail('该学号或工号已有账号。', code, message)
     default:
       return message
   }
 }
-
 function withServerDetail(reason: string, code: string, detail: string): string {
   return detail && detail !== code ? `${reason}（${detail}）` : reason
 }
-
-/**
- * Manual sections that explain a diagnostic. Each anchor is an explicit
- * `{#anchor}` heading in `docs/usage/<chapter>.md`; a test keeps them in sync.
- */
 export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   consent_required: '/help/student#consent_required',
   account_disabled: '/help/student#account_disabled',
@@ -93,8 +74,6 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   org_rule_duplicate: '/help/admin#org_rule_duplicate',
   organization_not_empty: '/help/admin#organization_not_empty',
 }
-
-/** Next step tied to a specific diagnostic code; it takes precedence over the HTTP-status fallback. */
 function codeNextStep(code: string): string | undefined {
   switch (code) {
     case 'LW_AUTH_CSRF_REJECTED':
@@ -136,12 +115,6 @@ function codeNextStep(code: string): string | undefined {
       return undefined
   }
 }
-
-/**
- * Next step for a failed request, derived only from the HTTP status the
- * server returned. Domain-specific advice belongs in the server detail or in
- * `readableDiagnosticMessage`; this fallback never guesses a business cause.
- */
 export function diagnosticNextStep(status: number | undefined, retryable: boolean): string | undefined {
   switch (status) {
     case 401:
@@ -167,9 +140,7 @@ export function diagnosticNextStep(status: number | undefined, retryable: boolea
       return undefined
   }
 }
-
 type DiagnosticProblem = Pick<Partial<ProblemDetails>, 'requestId' | 'status' | 'traceId'> | null | undefined
-
 export function makeDiagnostic(code: string, message: string, retryable = false, problem?: DiagnosticProblem): DiagnosticViewModel {
   const diagnostic: DiagnosticViewModel = { code, message: readableDiagnosticMessage(code, message), retryable }
   const specificNextStep = codeNextStep(code)
@@ -187,8 +158,6 @@ export function makeDiagnostic(code: string, message: string, retryable = false,
   }
   return diagnostic
 }
-
-/** Build a diagnostic from a generated-SDK error, keeping requestId and status for support. */
 export function diagnosticFromError(error: unknown, fallbackCode: string, fallbackMessage: string, fallbackRetryable = true): DiagnosticViewModel {
   const problem = extractProblemDetails(error)
   if (problem) {
@@ -205,23 +174,11 @@ export function diagnosticFromError(error: unknown, fallbackCode: string, fallba
   if (isTransportError(error)) diagnostic.nextStep = '无法连接平台服务。请检查网络连接后重试。'
   return diagnostic
 }
-
 function isTransportError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
   const candidate = error as { isAxiosError?: boolean; response?: unknown; code?: unknown }
   return candidate.isAxiosError === true && candidate.response === undefined
 }
-
-/**
- * Extract RFC 9457 ProblemDetails from a generated-SDK error result.
- *
- * The hey-api axios transport exposes the response body as `result.error`
- * (already the ProblemDetails object). Some call sites instead hold the raw
- * AxiosError (e.g. throwOnError flows), where the body lives at
- * `error.response.data`. Both shapes are normalized here; anything that is
- * not a ProblemDetails body (transport errors, cancellations) returns
- * undefined so callers fall back to their own diagnostic.
- */
 export function extractProblemDetails(error: unknown): ProblemDetails | undefined {
   if (!error || typeof error !== 'object') return undefined
   const axiosBody = (error as { response?: { data?: unknown } }).response?.data

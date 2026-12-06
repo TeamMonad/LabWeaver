@@ -4,7 +4,6 @@
       <h1>网络</h1>
       <p>出网策略决定使用它的容器能访问哪些外部地址。所有策略都允许 DNS 和平台端点。修改策略后，平台会逐个重编译引用它的资源的网络策略，运行中的资源无需重启。</p>
     </header>
-
     <section class="md-card form-card" aria-labelledby="policy-form-title">
       <h2 id="policy-form-title">{{ editing ? `修改出网策略 ${editing.name}` : '新建出网策略' }}</h2>
       <form class="policy-form" novalidate @submit.prevent="review">
@@ -28,14 +27,12 @@
             </label>
           </div>
         </fieldset>
-
         <label v-if="form.mode === 'public'" class="field">
           <span class="field-label">TCP 端口（逗号或空格分隔）</span>
           <input v-model="form.tcpPorts" class="text-input mono" data-testid="policy-ports" />
           <span class="field-hint">放行到所有公网地址的这些端口；集群、节点和内网地址始终排除。</span>
           <span v-if="errors.tcpPorts" class="field-error">{{ errors.tcpPorts }}</span>
         </label>
-
         <div v-if="form.mode === 'allowlist'" class="field">
           <span class="field-label">规则（最多 64 条）</span>
           <div v-for="(row, index) in form.rules" :key="row.key" class="rule-row" :data-testid="`rule-${index}`">
@@ -71,9 +68,7 @@
           <span class="field-hint">域名规则通过 DNS 解析结果放行；网段只能是公网 IPv4，不能与集群、节点或内网网段重叠。</span>
           <span v-if="errors.rules" class="field-error">{{ errors.rules }}</span>
         </div>
-
         <p v-if="form.mode === 'none'" class="hint">除 DNS 和平台端点外不允许任何出网。</p>
-
         <div class="actions">
           <button type="submit" class="filled-button" :disabled="saving" data-testid="policy-submit">{{ editing ? '检查并保存' : '创建策略' }}</button>
           <button v-if="editing" type="button" class="text-button" :disabled="saving" @click="startCreate">取消</button>
@@ -81,7 +76,6 @@
         <DiagnosticBanner v-if="submitFailure" :diagnostic="submitFailure" />
       </form>
     </section>
-
     <section class="list-section" aria-labelledby="policies-title">
       <div class="list-header">
         <h2 id="policies-title">出网策略</h2>
@@ -113,7 +107,6 @@
         </ul>
       </div>
     </section>
-
     <ConfirmDialog
       :open="pendingSave !== null"
       :title="editing ? `保存出网策略 ${editing.name}？` : `创建出网策略 ${form.name}？`"
@@ -134,7 +127,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { createEgressPolicy, deleteEgressPolicy, listEgressPolicies, updateEgressPolicy } from '@labweaver/client-sdk'
@@ -160,9 +152,7 @@ import {
   type PolicyForm,
 } from '@/utils/egress'
 import { ifMatch } from '@/utils/format'
-
 const MODES: EgressMode[] = ['public', 'allowlist', 'none']
-
 const policies = ref<AsyncState<EgressPolicy[]>>({ kind: 'idle' })
 const form = ref<PolicyForm>(emptyPolicyForm())
 const editing = shallowRef<EgressPolicy | null>(null)
@@ -172,7 +162,6 @@ const submitFailure = ref<DiagnosticViewModel | null>(null)
 const pendingSave = shallowRef<PolicyBody | null>(null)
 const pendingDelete = shallowRef<EgressPolicy | null>(null)
 const deleteFailure = shallowRef<AdminFailure | null>(null)
-
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'mode', title: '模式' },
@@ -180,7 +169,6 @@ const columns: DataTableColumn[] = [
   { key: 'affectedResources', title: '使用中的资源', align: 'end' },
   { key: 'actions', title: '操作' },
 ]
-
 const saveDescription = computed(() => {
   const policy = editing.value
   if (!policy) return '新策略创建后即可在运行规格中选择。'
@@ -188,7 +176,6 @@ const saveDescription = computed(() => {
     ? `当前有 ${policy.affectedResources} 个资源使用该策略。保存后平台会逐个重编译它们的网络策略（通常在 60 秒内生效，无需重启）；收紧规则会立即切断这些资源的相应连接。`
     : '当前没有资源使用该策略，保存后对新资源生效。'
 })
-
 async function load() {
   policies.value = { kind: 'loading', message: '加载出网策略…' }
   const result = await listEgressPolicies()
@@ -198,26 +185,21 @@ async function load() {
   }
   policies.value = result.data.items.length > 0 ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
-
 function startCreate() {
   editing.value = null
   form.value = emptyPolicyForm()
   errors.value = { rows: {} }
   submitFailure.value = null
 }
-
 function startEdit(policy: EgressPolicy) {
   editing.value = policy
   form.value = policyToForm(policy)
   errors.value = { rows: {} }
   submitFailure.value = null
 }
-
 function removeRule(key: number) {
   form.value.rules = form.value.rules.filter((row) => row.key !== key)
 }
-
-/** Validate, then show the impact (resources using the policy) before anything is sent. */
 function review() {
   submitFailure.value = null
   const result = validatePolicyForm(form.value, !editing.value)
@@ -232,8 +214,6 @@ function review() {
   }
   pendingSave.value = result.body
 }
-
-/** Put a `cidr_excluded` answer on the rule row it names; other failures stay in the banner. */
 function showSaveFailure(error: unknown) {
   const failure = adminFailure(error, 'EGRESS_POLICY_SAVE_FAILED', '保存出网策略失败；表单内容已保留。')
   if (failure.diagnostic.code === 'cidr_excluded') {
@@ -246,7 +226,6 @@ function showSaveFailure(error: unknown) {
   }
   submitFailure.value = failure.diagnostic
 }
-
 async function save() {
   const body = pendingSave.value
   pendingSave.value = null
@@ -267,7 +246,6 @@ async function save() {
     saving.value = false
   }
 }
-
 async function runDelete() {
   const policy = pendingDelete.value
   pendingDelete.value = null
@@ -281,10 +259,8 @@ async function runDelete() {
   if (editing.value?.name === policy.name) startCreate()
   await load()
 }
-
 void load()
 </script>
-
 <style scoped>
 .network-admin-view {
   display: grid;
@@ -292,102 +268,36 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint,
-.field-hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.policy-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 880px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint, .field-hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.policy-form { display: grid; gap: var(--space-3); max-width: 880px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .rule-row {
   display: grid;
   grid-template-columns: 120px minmax(200px, 2fr) minmax(120px, 1fr) auto;
   align-items: start;
   gap: var(--space-2);
 }
-
-.add-rule {
-  justify-self: start;
-}
-
-.checks,
-.checkbox,
-.actions,
-.row-actions {
+.add-rule { justify-self: start; }
+.checks, .checkbox, .actions, .row-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
 .list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-3);
 }
-
-.summary {
-  font: var(--md-sys-body-small);
-  word-break: break-all;
-}
-
-.failure,
-.references {
-  display: grid;
-  gap: var(--space-1);
-  margin-top: var(--space-2);
-}
-
-.references {
-  padding-left: var(--space-4);
-  font: var(--md-sys-body-small);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.summary { font: var(--md-sys-body-small); word-break: break-all; }
+.failure, .references { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.references { padding-left: var(--space-4); font: var(--md-sys-body-small); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

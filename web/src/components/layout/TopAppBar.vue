@@ -18,11 +18,9 @@
       </RouterLink>
       <GcpProjectSelector class="top-project-selector" />
     </div>
-
     <div class="top-app-bar__center">
       <GcpSearchBar />
     </div>
-
     <div class="top-app-bar__trailing">
       <button
         type="button"
@@ -35,7 +33,6 @@
       <RouterLink to="/help/student" class="icon-button" aria-label="帮助：使用手册" title="使用手册">
         <SvgIcon name="help" size="md" aria-hidden="true" />
       </RouterLink>
-
       <span
         v-if="auth.error.value"
         class="login-error"
@@ -43,11 +40,9 @@
       >
         认证操作失败：{{ auth.error.value.message }}
       </span>
-
       <template v-if="auth.isLoading.value">
         <span class="login-status" role="status">加载中…</span>
       </template>
-
       <template v-else-if="auth.isAuthenticated.value">
         <NotificationBell />
         <RouterLink to="/account/profile" class="user-chip" :title="`个人设置：${userDisplayName}`">
@@ -59,7 +54,6 @@
           <span class="text-button__label">退出</span>
         </button>
       </template>
-
       <!-- The session may still exist while its identity cannot be read: keep a way to end it. -->
       <template v-else-if="auth.identityUnknown.value">
         <span class="login-status">账号未确认</span>
@@ -68,7 +62,6 @@
           <span class="text-button__label">退出</span>
         </button>
       </template>
-
       <template v-else>
         <span class="login-status">未认证</span>
         <button v-if="oidcEnabled" type="button" class="filled-button" aria-label="登录" @click="login">
@@ -79,7 +72,6 @@
     </div>
   </header>
 </template>
-
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -92,22 +84,17 @@ import { useMe, useSite } from '@/composables/useAccount'
 import { useAuth } from '@/composables/useAuth'
 import { useThemeStore } from '@/stores/theme'
 import { OIDC_ENABLED } from '@/config'
-
 defineProps<{
   drawerOpen: boolean
 }>()
-
 defineEmits<{
   toggleDrawer: []
 }>()
-
 const auth = useAuth()
 const { site, load: loadSite } = useSite()
 onMounted(() => void loadSite())
 const themeStore = useThemeStore()
 const oidcEnabled = OIDC_ENABLED
-
-// Browser (BFF) sessions carry no profile claims in the page; `/api/v1/me` names the account.
 const { me, load: loadMe } = useMe()
 watch(
   () => [auth.isAuthenticated.value, sessionEpoch.value] as const,
@@ -116,9 +103,7 @@ watch(
   },
   { immediate: true },
 )
-
 const userDisplayName = computed(() => (me.value.kind === 'success' && (me.value.data.displayName || me.value.data.username)) || '已登录用户')
-
 const themeIcon = computed(() => {
   switch (themeStore.preference) {
     case 'light':
@@ -129,26 +114,21 @@ const themeIcon = computed(() => {
       return 'brightness_auto'
   }
 })
-
 async function login() {
   await auth.login()
 }
-
 async function logout() {
   await auth.logout()
 }
-
 async function endBrowserSession() {
   await auth.endBrowserSession()
 }
-
 function cycleTheme() {
   const order: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark']
   const next = order[(order.indexOf(themeStore.preference) + 1) % order.length]
   themeStore.setTheme(next)
 }
 </script>
-
 <style scoped>
 .top-app-bar {
   position: sticky;
@@ -164,23 +144,14 @@ function cycleTheme() {
   box-shadow: var(--md-sys-elevation-1);
   gap: var(--space-4);
 }
-
-.top-app-bar__leading,
-.top-app-bar__trailing {
+.top-app-bar__leading, .top-app-bar__trailing {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex-shrink: 0;
 }
-
-.top-app-bar__leading {
-  gap: var(--space-3);
-}
-
-.top-project-selector {
-  margin-left: var(--space-2);
-}
-
+.top-app-bar__leading { gap: var(--space-3); }
+.top-project-selector { margin-left: var(--space-2); }
 .top-app-bar__center {
   display: flex;
   align-items: center;
@@ -189,13 +160,7 @@ function cycleTheme() {
   max-width: 540px;
   min-width: 0;
 }
-
-.context-label {
-  font: var(--md-sys-label-large);
-  color: var(--md-sys-color-on-surface-variant);
-  white-space: nowrap;
-}
-
+.context-label { font: var(--md-sys-label-large); color: var(--md-sys-color-on-surface-variant); white-space: nowrap; }
 .context-button {
   display: inline-flex;
   align-items: center;
@@ -211,25 +176,14 @@ function cycleTheme() {
   opacity: 0.7;
   white-space: nowrap;
 }
-
 .context-button__text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 160px;
 }
-
-.brand-logo {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-}
-
+.brand-logo { width: 32px; height: 32px; object-fit: contain; }
+.brand-text { display: flex; flex-direction: column; }
 .brand-link {
   display: flex;
   align-items: center;
@@ -238,27 +192,10 @@ function cycleTheme() {
   text-decoration: none;
   color: var(--md-sys-color-on-surface);
 }
-
-.brand-name {
-  font: var(--md-sys-title-medium);
-}
-
-.brand-subtitle {
-  font: var(--md-sys-body-small);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.login-status,
-.user-name {
-  font: var(--md-sys-label-large);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.login-error {
-  font: var(--md-sys-label-large);
-  color: var(--md-sys-color-error);
-}
-
+.brand-name { font: var(--md-sys-title-medium); }
+.brand-subtitle { font: var(--md-sys-body-small); color: var(--md-sys-color-on-surface-variant); }
+.login-status, .user-name { font: var(--md-sys-label-large); color: var(--md-sys-color-on-surface-variant); }
+.login-error { font: var(--md-sys-label-large); color: var(--md-sys-color-error); }
 .user-chip {
   display: inline-flex;
   text-decoration: none;
@@ -274,85 +211,37 @@ function cycleTheme() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 @media (min-width: 840px) {
-  .top-app-bar {
-    padding: 0 var(--space-6) 0 var(--space-4);
-  }
-
-  .top-app-bar__context {
-    display: flex;
-  }
+.top-app-bar { padding: 0 var(--space-6) 0 var(--space-4); }
+.top-app-bar__context { display: flex; }
 }
-
 @media (min-width: 1200px) {
-  .user-chip {
-    max-width: 200px;
-  }
-
-  .context-button__text {
-    max-width: 240px;
-  }
+.user-chip { max-width: 200px; }
+.context-button__text { max-width: 240px; }
 }
-
 @media (max-width: 599px) {
-  .top-app-bar {
-    gap: var(--space-1);
-    padding-right: var(--space-2);
-  }
-
-  .top-app-bar__leading,
-  .top-app-bar__trailing {
-    min-width: 0;
-    gap: var(--space-1);
-  }
-
-  .top-app-bar__leading {
-    flex: 1 1 auto;
-  }
-
-  .top-app-bar__trailing {
-    flex: 0 1 auto;
-  }
-
-  .top-app-bar .top-project-selector,
-  .top-app-bar .shell-button {
-    display: none;
-  }
-
-  .brand-subtitle,
-  .text-button__label,
-  .filled-button__label {
-    display: none;
-  }
+.top-app-bar { gap: var(--space-1); padding-right: var(--space-2); }
+.top-app-bar__leading, .top-app-bar__trailing { min-width: 0; gap: var(--space-1); }
+.top-app-bar__leading { flex: 1 1 auto; }
+.top-app-bar__trailing { flex: 0 1 auto; }
+.top-app-bar .top-project-selector, .top-app-bar .shell-button { display: none; }
+.brand-subtitle, .text-button__label, .filled-button__label { display: none; }
 }
-
 @media (max-width: 480px) {
-  .top-app-bar__leading {
-    overflow: hidden;
-  }
-
-  .brand-link,
-  .brand-name {
+.top-app-bar__leading { overflow: hidden; }
+  .brand-link, .brand-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .top-app-bar .user-chip,
-  .top-app-bar .text-button,
-  .top-app-bar .filled-button {
+  .top-app-bar .user-chip, .top-app-bar .text-button, .top-app-bar .filled-button {
     flex: 0 0 36px;
     width: 36px;
     justify-content: center;
     padding-right: 0;
     padding-left: 0;
   }
-
-  .top-app-bar .user-name,
-  .top-app-bar .login-status {
-    display: none;
-  }
+.top-app-bar .user-name, .top-app-bar .login-status { display: none; }
 }
 </style>

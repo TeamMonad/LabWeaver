@@ -1,40 +1,29 @@
 import { sandboxExecutionEvents } from '@labweaver/client-sdk'
 import { ExecutionOutput, isExecutionEvent } from '@/utils/executionOutput'
-
 export type ExecutionStreamStatus =
   | 'connecting'
   | 'streaming'
   | 'reconnecting'
-  /** The terminal result arrived. */
   | 'finished'
-  /** 410: the output was released with the sandbox volume. */
   | 'released'
-  /** 401/403/404: the stream cannot be read by this account. */
   | 'denied'
-  /** Bytes were skipped by the server; the shown output is incomplete. */
   | 'gap'
   | 'stopped'
-
 export interface FollowExecutionOptions {
   sandboxId: string
   executionId: string
   output: ExecutionOutput
   signal: AbortSignal
   onStatus: (status: ExecutionStreamStatus, httpStatus?: number) => void
-  /** Called after each event that changed the output. */
   onOutput: () => void
   open?: typeof sandboxExecutionEvents
   sleep?: (ms: number) => Promise<void>
 }
-
 const MAX_BACKOFF_MS = 15_000
-
-/** The generated SSE loop reports a refused stream as `Error("SSE failed: <status> ...")`. */
 function httpStatusOf(error: unknown): number | null {
   const match = error instanceof Error ? /^SSE failed: (\d{3})\b/.exec(error.message) : null
   return match ? Number(match[1]) : null
 }
-
 function parseEvent(data: unknown): unknown {
   if (typeof data !== 'string') return data
   try {
@@ -43,7 +32,6 @@ function parseEvent(data: unknown): unknown {
     return null
   }
 }
-
 function defaultSleep(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     const timer = setTimeout(done, ms)
@@ -55,15 +43,6 @@ function defaultSleep(ms: number, signal: AbortSignal) {
     signal.addEventListener('abort', done, { once: true })
   })
 }
-
-/**
- * Follow one execution's events until its result arrives. Each connection
- * makes one request; when it drops, the next connection sends the id of the
- * last applied event as `Last-Event-ID`, so the server resumes from the
- * persisted log and the output neither repeats nor loses bytes. Replayed
- * events are ignored by offset. The command keeps running on the sandbox
- * whether or not this page is connected.
- */
 export async function followExecution(options: FollowExecutionOptions): Promise<ExecutionStreamStatus> {
   const { output, signal } = options
   const open = options.open ?? sandboxExecutionEvents

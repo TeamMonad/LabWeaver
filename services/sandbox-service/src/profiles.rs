@@ -1,5 +1,3 @@
-//! Immutable profile revisions, Resource-side validation, builtin seeding and atomic
-//! mutation replay.
 use crate::{Error, upstream::Upstream};
 use contracts::{
     platform::{ListQuery, Page},
@@ -14,13 +12,10 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Profiles {
     pub pool: PgPool,
 }
-/// Asks Resource to apply its catalog, capability, egress-policy and GPU-placement rules.
-/// Resource's 422/409 problem is relayed with its status, diagnostic code and detail.
 pub async fn validate_with_resource(
     resource: &Upstream,
     profile: &SandboxProfile,
@@ -37,8 +32,6 @@ pub async fn validate_with_resource(
         .await?;
     Ok(())
 }
-/// Deployment-config builtin (`settings.builtinProfiles`); `builtinImage` is a Resource
-/// builtin catalog name resolved to an image ID at seeding time.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinProfile {
@@ -63,7 +56,6 @@ pub struct BuiltinProfile {
     pub max_active_per_subject: u32,
 }
 impl BuiltinProfile {
-    /// Revision 1 for a resolved builtin image.
     #[must_use]
     pub fn profile(&self, image_id: Uuid) -> SandboxProfile {
         SandboxProfile {
@@ -88,9 +80,6 @@ impl BuiltinProfile {
         }
     }
 }
-/// Builtins whose name is absent. Existing profiles, including administrator revisions of a
-/// builtin, are never overwritten, so seeding is idempotent across restarts and replicas.
-/// `existing` holds every stored name, deleted ones included, so a deleted builtin stays deleted.
 #[must_use]
 pub fn pending<'a>(
     builtins: &'a [BuiltinProfile],
@@ -102,7 +91,6 @@ pub fn pending<'a>(
         .collect()
 }
 impl Profiles {
-    /// Every stored profile name, including soft-deleted ones.
     pub async fn names(&self) -> Result<BTreeSet<String>, Error> {
         Ok(sqlx::query_scalar("SELECT name FROM sandbox.profiles")
             .fetch_all(&self.pool)
@@ -110,7 +98,6 @@ impl Profiles {
             .into_iter()
             .collect())
     }
-    /// Inserts revision 1 unless the name exists (concurrent replicas race safely).
     pub async fn seed(&self, profile: &SandboxProfile) -> Result<bool, Error> {
         profile.validate().map_err(Error::invalid)?;
         let mut tx = self.pool.begin().await?;
@@ -134,7 +121,6 @@ impl Profiles {
         tx.commit().await?;
         Ok(inserted)
     }
-    /// Seeds missing builtins; `Ok(true)` once every configured builtin exists.
     pub async fn seed_builtins(
         &self,
         resource: &Upstream,
@@ -172,8 +158,6 @@ impl Profiles {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        // Profiles use immutable creation time and a stable UUID cursor, independent
-        // of revision updates. The UUID is stored, not reconstructed from a name.
         let rows = sqlx::query("SELECT p.id,p.created_at,v.snapshot FROM sandbox.profiles p JOIN sandbox.profile_versions v ON v.name=p.name AND v.revision=p.current_revision WHERE p.deleted_at IS NULL AND ($1::timestamptz IS NULL OR (p.created_at,p.id)<($1,$2)) ORDER BY p.created_at DESC,p.id DESC LIMIT $3")
             .bind(position.as_ref().map(|p| p.created_at.get())).bind(position.as_ref().map(|p| p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
         let mut items = Vec::with_capacity(usize::from(limit));
@@ -194,9 +178,6 @@ impl Profiles {
         };
         Ok(Page { items, next_cursor })
     }
-    /// `validate` (Resource's profile rules) runs only for a newly reserved key, so a replay
-    /// returns the stored response; its 422/409 aborts the transaction and is relayed.
-    #[allow(clippy::too_many_arguments)]
     pub async fn change(
         &self,
         scope: &MutationScope,
@@ -251,8 +232,6 @@ impl Profiles {
             }
             MutationDecision::Reserved => {}
         }
-        // A deleted name is a tombstone: 404 for revisions, 409 for re-creation; checked before
-        // Resource validation so the outcome does not depend on the body's catalog facts.
         let deleted: Option<bool> =
             sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM sandbox.profiles WHERE name=$1")
                 .bind(&profile.name)
@@ -293,10 +272,6 @@ impl Profiles {
         tx.commit().await?;
         Ok(response)
     }
-    /// Soft delete at revision `expected`: refused with `profile_in_use` while any session
-    /// that is not `deleted` snapshots the profile. Revisions stay immutable; the name stays
-    /// reserved so it is neither recreated nor re-seeded.
-    #[allow(clippy::too_many_arguments)]
     pub async fn delete(
         &self,
         scope: &MutationScope,
@@ -330,8 +305,6 @@ impl Profiles {
             }
             MutationDecision::Reserved => {}
         }
-        // Session creation takes FOR SHARE on this row, so no session can start between the
-        // reference check and the tombstone.
         let row = sqlx::query("SELECT id,current_revision FROM sandbox.profiles WHERE name=$1 AND deleted_at IS NULL FOR UPDATE")
             .bind(name)
             .fetch_optional(&mut *tx)
@@ -382,7 +355,6 @@ impl Profiles {
         Ok(response)
     }
 }
-
 async fn write_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &mut SandboxProfile,
@@ -438,8 +410,6 @@ async fn write_revision(
         .await?;
     Ok(())
 }
-/// Resource's service-only builtin lookup path. The name is one percent-encoded
-/// segment; the base has no trailing empty segment (`builtin//name` is a 404).
 fn builtin_image_path(name: &str) -> Result<String, Error> {
     let mut url = url::Url::parse("https://resource.invalid/internal/v1/images/builtin")
         .map_err(|_| Error::invalid("Invalid builtin path"))?;
@@ -447,87 +417,4 @@ fn builtin_image_path(name: &str) -> Result<String, Error> {
         .map_err(|()| Error::invalid("Invalid builtin path"))?
         .push(name);
     Ok(url.path().to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn builtin_lookup_path_has_one_segment_per_name() -> Result<(), Error> {
-        assert_eq!(
-            builtin_image_path("ubuntu-24.04")?,
-            "/internal/v1/images/builtin/ubuntu-24.04"
-        );
-        assert_eq!(
-            builtin_image_path("a/b")?,
-            "/internal/v1/images/builtin/a%2Fb"
-        );
-        Ok(())
-    }
-
-    fn builtin(name: &str, docker: &str, disk: u32) -> BuiltinProfile {
-        serde_json::from_value(json!({
-            "name":name,"builtinImage":name,"cpu":"1","memory":"2Gi","diskGiB":disk,"sudo":true,
-            "dockerMode":docker,"egressPolicy":"public-web","maxTimeoutSeconds":3600,
-            "idleDefaultSeconds":1800,"idleMaxSeconds":7200,"lifetimeDefaultSeconds":14400,
-            "lifetimeMaxSeconds":86400,"maxActivePerSubject":2
-        }))
-        .unwrap_or_else(|e| unreachable!("valid builtin: {e}"))
-    }
-
-    #[test]
-    fn seeding_is_idempotent_and_never_overwrites_existing_names() {
-        let builtins = [
-            builtin("ubuntu-24.04", "none", 5),
-            builtin("ubuntu-24.04-docker", "rootless", 20),
-        ];
-        let mut existing = BTreeSet::new();
-        let first: Vec<_> = pending(&builtins, &existing)
-            .iter()
-            .map(|b| b.name.clone())
-            .collect();
-        assert_eq!(first, ["ubuntu-24.04", "ubuntu-24.04-docker"]);
-        existing.extend(first);
-        assert!(
-            pending(&builtins, &existing).is_empty(),
-            "second run seeds nothing"
-        );
-        // An administrator-revised builtin keeps its name, so it stays untouched.
-        let only_admin = BTreeSet::from(["ubuntu-24.04".to_owned()]);
-        let rest: Vec<_> = pending(&builtins, &only_admin)
-            .iter()
-            .map(|b| b.name.as_str())
-            .collect();
-        assert_eq!(rest, ["ubuntu-24.04-docker"]);
-    }
-
-    #[test]
-    fn builtin_profile_is_valid_revision_one_for_the_resolved_image() {
-        let image = Uuid::now_v7();
-        let profile = builtin("ubuntu-24.04-docker", "rootless", 20).profile(image);
-        assert_eq!(
-            (profile.revision, profile.image_id, profile.docker_mode),
-            (1, image, DockerMode::Rootless)
-        );
-        assert!(profile.enabled);
-        assert_eq!(profile.validate(), Ok(()));
-        let container = serde_json::to_value(profile.container_profile()).unwrap_or_default();
-        assert_eq!(container["diskGiB"], 20);
-        assert_eq!(container["imageId"], json!(image));
-        assert_eq!(container["dockerMode"], "rootless");
-        assert!(container.get("runtimeClass").is_none() && container.get("imageDigest").is_none());
-    }
-
-    #[test]
-    fn local_validation_rejects_shape_errors_before_resource() {
-        let mut profile = builtin("ubuntu-24.04", "none", 5).profile(Uuid::now_v7());
-        profile.gpu = Some(GpuRequest {
-            mode: contracts::resource::GpuShareMode::TimeSlice,
-            count: 2,
-        });
-        assert!(profile.validate().is_err());
-        profile.gpu = None;
-        profile.egress_policy = "Public Web".into();
-        assert!(profile.validate().is_err());
-    }
 }

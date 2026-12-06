@@ -18,7 +18,6 @@
       </span>
       <SvgIcon name="expand_more" size="sm" class="trigger-arrow" aria-hidden="true" />
     </button>
-
     <div v-if="isOpen" class="selector-menu" role="dialog" aria-label="项目选择器" @keydown.esc.stop.prevent="close(true)">
       <div class="menu-header">
         <span class="menu-title">选择项目</span>
@@ -88,7 +87,6 @@
     </div>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { routeLocationKey, routerKey, type LocationQueryRaw } from 'vue-router'
@@ -99,9 +97,7 @@ import { PROJECT_OWNED_QUERY_KEYS } from '@/composables/useProjectContext'
 import { useProjects } from '@/composables/useProjects'
 import type { PlatformProject } from '@labweaver/client-sdk'
 import { projectScopedBasePath } from '@/utils/navigation'
-
 const projects = useProjects()
-// Injected instead of useRoute() so the selector also renders outside a router (tests, fixtures).
 const route = inject(routeLocationKey, null)
 const router = inject(routerKey, null)
 const isOpen = ref(false)
@@ -110,25 +106,18 @@ const activeIndex = ref(-1)
 const containerRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
-
 const routeProjectId = computed(() => {
   const value = route?.query.projectId
   return typeof value === 'string' && value.trim() ? value.trim() : null
 })
-/** On a scoped page the address names the project; the page, title and requests follow it. */
 const routeNamesProject = computed(() => Boolean(route?.meta.projectScoped && routeProjectId.value))
-/** A linked project that the account cannot list; the shell shows recovery instead of its data. */
 const routeProjectUnavailable = computed(() => {
   const settled = projects.settledProjects
   if (!routeNamesProject.value) return false
-  // Unread pages may still list it (a failed page waits for its retry).
   if (projects.locating === routeProjectId.value) return false
   if (settled.kind === 'empty') return true
   return settled.kind === 'success' && !settled.data.some((project) => project.id === routeProjectId.value)
 })
-// The trigger names the project the page shows. A selection whose navigation
-// is still pending (the guard reads the session first) is not current yet:
-// naming it early reports a switch the page has not made.
 const activeProject = computed<PlatformProject | null>(() => {
   if (!routeNamesProject.value) return projects.selectedProject
   const settled = projects.settledProjects
@@ -138,14 +127,12 @@ const triggerLabel = computed(() => {
   if (routeProjectUnavailable.value) return '项目不可用'
   return activeProject.value?.name ?? '选择项目'
 })
-
 function filteredProjects(items: PlatformProject[]) {
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return items
   return items.filter((project) => project.name.toLowerCase().includes(query) || project.id.toLowerCase().includes(query))
 }
 const visibleProjects = computed(() => projects.projects.kind === 'success' ? filteredProjects(projects.projects.data) : [])
-
 function optionId(projectId: string) {
   return `project-option-${projectId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 }
@@ -153,12 +140,10 @@ const activeOptionId = computed(() => {
   const project = visibleProjects.value[activeIndex.value]
   return project ? optionId(project.id) : undefined
 })
-
 function resetActive() {
   const selectedIndex = visibleProjects.value.findIndex((project) => project.id === projects.selectedProjectId)
   activeIndex.value = selectedIndex >= 0 ? selectedIndex : (visibleProjects.value.length ? 0 : -1)
 }
-
 function moveActive(step: 1 | -1 | 'first' | 'last') {
   const count = visibleProjects.value.length
   if (!count) return
@@ -170,21 +155,16 @@ function moveActive(step: 1 | -1 | 'first' | 'last') {
     if (id) containerRef.value?.querySelector(`#${id}`)?.scrollIntoView?.({ block: 'nearest' })
   })
 }
-
 function selectActive() {
   const project = visibleProjects.value[activeIndex.value]
   if (project) selectProject(project.id)
 }
-
 watch(searchQuery, () => {
   activeIndex.value = visibleProjects.value.length ? 0 : -1
 })
-
-// The catalog may still be loading when the menu opens; start on the current project once it arrives.
 watch(() => visibleProjects.value.length, () => {
   if (isOpen.value && activeIndex.value < 0) resetActive()
 })
-
 function toggleOpen() {
   if (isOpen.value) {
     close(false)
@@ -194,14 +174,12 @@ function toggleOpen() {
   resetActive()
   void nextTick(() => searchInputRef.value?.focus())
 }
-
 function close(restoreFocus: boolean) {
   if (!isOpen.value) return
   isOpen.value = false
   searchQuery.value = ''
   if (restoreFocus) void nextTick(() => triggerRef.value?.focus())
 }
-
 function selectProject(id: string) {
   const currentProjectId = routeProjectId.value ?? projects.selectedProjectId
   const routeProjectChanged = routeProjectId.value !== id
@@ -236,7 +214,6 @@ onScopeDispose(() => {
   document.removeEventListener('keydown', handleKeydown)
 })
 </script>
-
 <style scoped>
 .gcp-project-selector { position: relative; display: inline-flex; align-items: center; }
 .selector-trigger { display: inline-flex; align-items: center; gap: var(--space-2); height: 36px; max-width: 280px; padding: 0 var(--space-3); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-small); background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface); cursor: pointer; }

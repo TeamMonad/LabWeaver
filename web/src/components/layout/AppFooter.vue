@@ -12,33 +12,26 @@
     <FeedbackDialog :open="feedbackOpen" @close="feedbackOpen = false" @sent="onSent" />
   </footer>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import FeedbackDialog from './FeedbackDialog.vue'
 import { useSite } from '@/composables/useAccount'
-
 defineProps<{ signedIn: boolean }>()
-
 const { site, load } = useSite()
 const feedbackOpen = ref(false)
 const sent = ref(false)
-
 function openFeedback() {
   sent.value = false
   feedbackOpen.value = true
 }
-
 function onSent() {
   feedbackOpen.value = false
   sent.value = true
 }
-
 onMounted(() => void load())
 </script>
-
 <style scoped>
 .app-footer {
   display: flex;
@@ -53,19 +46,7 @@ onMounted(() => void load())
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
 }
-
-.app-footer__links {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.app-footer__links a {
-  color: var(--md-sys-color-primary);
-}
-
-.app-footer__sent {
-  flex-basis: 100%;
-  color: var(--md-sys-color-primary);
-}
+.app-footer__links { display: flex; align-items: center; gap: var(--space-3); }
+.app-footer__links a { color: var(--md-sys-color-primary); }
+.app-footer__sent { flex-basis: 100%; color: var(--md-sys-color-primary); }
 </style>

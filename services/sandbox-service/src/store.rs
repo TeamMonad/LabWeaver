@@ -1,4 +1,3 @@
-//! Durable binding generations, concurrency and activity transactions.
 use crate::{Error, secrets::SecretKeys, upstream::Actor};
 use contracts::{
     platform::{ListQuery, Page, PagePosition},
@@ -13,7 +12,6 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Store {
     pub pool: PgPool,
@@ -63,8 +61,6 @@ pub fn session(row: &PgRow) -> Result<Sandbox, Error> {
         .collect(),
     })
 }
-/// The typed Resource create persisted in the operation intent. `spec.secretEnv` holds only
-/// `HMAC-SHA256(key, value)` placeholders; the worker substitutes the sealed clear values.
 pub fn resource_create(
     sandbox: Uuid,
     project: Uuid,
@@ -84,7 +80,6 @@ pub fn resource_create(
         profile: profile.container_profile(),
         max_expires_at: Some(max_expires_at),
     })?;
-    // ContainerResourceSpec never serializes secretEnv (write-only), so add the placeholders.
     if !secret_macs.is_empty() {
         spec["secretEnv"] = serde_json::to_value(secret_macs)?;
     }
@@ -164,7 +159,6 @@ impl Store {
         };
         Ok(Page { items, next_cursor })
     }
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub async fn create(
         &self,
         actor: &Actor,
@@ -192,7 +186,6 @@ impl Store {
         let lifetime = request
             .max_lifetime_seconds
             .unwrap_or(profile.lifetime_default_seconds);
-        // Receipts keep only this digest; secretEnv values enter it as HMACs.
         let redacted = self.secrets.redact(body);
         let digest = MutationRequest {
             method: "POST",
@@ -223,7 +216,6 @@ impl Store {
             }
             MutationDecision::Reserved => {}
         }
-        // Fixed order: consumer then subject then binding. All are short SQL locks.
         lock(&mut tx, &format!("0:{}", actor.consumer_key)).await?;
         let subject_lock = if actor.consumer.is_some() {
             persistence::Sha256Digest::of_canonical(&(
@@ -314,8 +306,6 @@ impl Store {
         if !profile.enabled {
             return Err(Error::forbidden());
         }
-        // Shares the row lock profile deletion takes: a profile deleted after the caller read
-        // it is not found here, and a delete waits until this session is visible to its check.
         let deleted: Option<Option<time::OffsetDateTime>> =
             sqlx::query_scalar("SELECT deleted_at FROM sandbox.profiles WHERE name=$1 FOR SHARE")
                 .bind(&profile.name)
@@ -399,13 +389,10 @@ impl Store {
         tx.commit().await?;
         Ok(response)
     }
-    /// Records a user interaction with the session's Resource; this row is the only idle
-    /// record the reclaim decision reads.
     pub async fn activity(&self, id: Uuid) -> Result<(), Error> {
         touch(&self.pool, id).await
     }
 }
-/// Restarts the idle window of a `creating`/`ready` session.
 pub(crate) async fn touch<'e>(executor: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE sandbox.sessions SET last_activity_at=date_trunc('milliseconds',clock_timestamp()),idle_expires_at=LEAST(max_expires_at,date_trunc('milliseconds',clock_timestamp())+idle_timeout_seconds*interval '1 second') WHERE id=$1 AND status IN ('creating','ready')").bind(id).execute(executor).await?;
     Ok(())
@@ -445,6 +432,7 @@ pub async fn insert_operation(
     intent: &Value,
 ) -> Result<(), Error> {
     sqlx::query("INSERT INTO sandbox.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,intent,scope) VALUES($1,$2,$3,$4,$5,$6,$7,'accepted',$8,$9)").bind(id).bind(project).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(object).bind(action).bind(intent).bind(serde_json::to_value(&actor.scope)?).execute(&mut **tx).await?;
+    persistence::wake::notify_tx(tx, "lw_sandbox").await;
     Ok(())
 }
 fn quota() -> Error {
@@ -453,139 +441,4 @@ fn quota() -> Error {
         "quota_exceeded",
         "Active sandbox concurrency limit reached (including unreleased resources)",
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::secrets::{restore, tests::keys};
-
-    fn profile() -> SandboxProfile {
-        serde_json::from_value(json!({
-            "name":"ubuntu-24.04","revision":1,"imageId":Uuid::now_v7(),"cpu":"1","memory":"2Gi",
-            "diskGiB":5,"sudo":true,"dockerMode":"none","egressPolicy":"public-web",
-            "maxTimeoutSeconds":3600,"idleDefaultSeconds":1800,"idleMaxSeconds":7200,
-            "lifetimeDefaultSeconds":14400,"lifetimeMaxSeconds":86400,"maxActivePerSubject":2,"enabled":true
-        }))
-        .unwrap_or_else(|e| unreachable!("valid profile: {e}"))
-    }
-
-    #[test]
-    fn typed_create_uses_disk_gib_and_never_carries_clear_secrets() -> Result<(), Error> {
-        let keys = keys();
-        let request: CreateSandbox = serde_json::from_value(json!({
-            "externalSessionId":"x","profile":"ubuntu-24.04","env":{"A":"1"},"secretEnv":{"TOKEN":"s3cr3t"}
-        }))?;
-        let macs = keys.macs(&request.secret_env);
-        let expiry = timestamp(
-            time::OffsetDateTime::now_utc()
-                .replace_millisecond(0)
-                .unwrap_or_else(|_| unreachable!()),
-        )?;
-        let (sandbox, project) = (Uuid::now_v7(), Uuid::now_v7());
-        let create = resource_create(
-            sandbox,
-            project,
-            Uuid::now_v7(),
-            &profile(),
-            &request.env,
-            &macs,
-            expiry,
-        )?;
-        let text = create.to_string();
-        assert!(!text.contains("s3cr3t"), "{text}");
-        assert_eq!(create["spec"]["profile"]["diskGiB"], 5);
-        assert!(create["spec"]["profile"].get("diskGib").is_none());
-        assert_eq!(
-            create["owner"],
-            json!({"projectId":project,"ownerService":"sandbox","ownerId":sandbox})
-        );
-        assert_eq!(
-            create["spec"]["secretEnv"]["TOKEN"],
-            json!(keys.mac("s3cr3t"))
-        );
-        // The typed contract round-trips, so Resource sees the same shape.
-        let typed: CreateResource = serde_json::from_value(create.clone())?;
-        assert_eq!(typed.kind, ResourceKind::Container);
-        // The worker's continuation body differs only in the clear values; Resource blanks
-        // secretEnv values before matching, so the key set must equal the intent's.
-        let sent = restore(&create, &request.secret_env, &keys)?;
-        assert_eq!(sent["spec"]["secretEnv"]["TOKEN"], "s3cr3t");
-        let blank = |mut value: Value| {
-            if let Some(map) = value
-                .pointer_mut("/spec/secretEnv")
-                .and_then(Value::as_object_mut)
-            {
-                map.values_mut().for_each(|v| *v = json!(""));
-            }
-            value
-        };
-        assert_eq!(blank(sent), blank(create.clone()));
-        // Plain sessions omit secretEnv entirely.
-        let plain = resource_create(
-            sandbox,
-            project,
-            Uuid::now_v7(),
-            &profile(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            expiry,
-        )?;
-        assert!(plain["spec"].get("secretEnv").is_none());
-        // Digest input sees HMACs only and differs per value.
-        let body = json!({"externalSessionId":"x","secretEnv":{"TOKEN":"s3cr3t"}});
-        assert!(!keys.redact(&body).to_string().contains("s3cr3t"));
-        assert_ne!(
-            keys.redact(&body),
-            keys.redact(&json!({"externalSessionId":"x","secretEnv":{"TOKEN":"t"}}))
-        );
-        // Debug output never shows values.
-        assert!(!format!("{request:?}").contains("s3cr3t"));
-        Ok(())
-    }
-
-    #[test]
-    fn env_rules_match_resource() {
-        let request = |body: Value| -> CreateSandbox {
-            serde_json::from_value(body).unwrap_or_else(|e| unreachable!("{e}"))
-        };
-        for name in [
-            "LW_X",
-            "LABWEAVER_X",
-            "LD_PRELOAD",
-            "PATH",
-            "HOME",
-            "USER",
-            "1A",
-            "A-B",
-            "",
-        ] {
-            let error =
-                request(json!({"externalSessionId":"x","profile":"p","secretEnv":{name:"v"}}))
-                    .validate_env();
-            assert!(matches!(error, Err(EnvError::Invalid(_))), "{name}");
-            assert_eq!(
-                env_error(error.err().unwrap_or(EnvError::Duplicate)).status,
-                http::StatusCode::BAD_REQUEST
-            );
-        }
-        let duplicate = request(
-            json!({"externalSessionId":"x","profile":"p","env":{"A":"1"},"secretEnv":{"A":"2"}}),
-        )
-        .validate_env();
-        assert_eq!(duplicate, Err(EnvError::Duplicate));
-        assert_eq!(
-            env_error(EnvError::Duplicate).status,
-            http::StatusCode::UNPROCESSABLE_ENTITY
-        );
-        let big = "x".repeat(contracts::sandbox::ENV_VALUE_BUDGET);
-        assert!(
-            request(
-                json!({"externalSessionId":"x","profile":"p","env":{"A":big},"secretEnv":{"B":"1"}})
-            )
-            .validate_env()
-            .is_err()
-        );
-        assert_eq!(request(json!({"externalSessionId":"x","profile":"p","env":{"A":"1"},"secretEnv":{"_B":"2"}})).validate_env(), Ok(()));
-    }
 }

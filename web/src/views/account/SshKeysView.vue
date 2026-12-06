@@ -4,7 +4,6 @@
       <h1>SSH 公钥</h1>
       <p>登记的公钥属于你的账号。只接受 ed25519、ECDSA P-256/P-384 和不少于 3072 位的 RSA。</p>
     </header>
-
     <section class="md-card lw-card" aria-labelledby="ssh-add-title">
       <h2 id="ssh-add-title">添加公钥</h2>
       <form class="lw-form" @submit.prevent="add">
@@ -28,7 +27,6 @@
         </div>
       </form>
     </section>
-
     <section class="md-card lw-card" aria-labelledby="ssh-list-title">
       <h2 id="ssh-list-title">已登记的公钥</h2>
       <AsyncStateView :state="keys" empty-text="还没有登记公钥。" @retry="load">
@@ -46,7 +44,6 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="deleteFailure" :diagnostic="deleteFailure" />
     </section>
-
     <ConfirmDialog
       :open="Boolean(pendingDelete)"
       title="删除公钥？"
@@ -58,7 +55,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref, shallowRef } from 'vue'
 import { addSshKey, deleteSshKey, listSshKeys } from '@labweaver/client-sdk'
@@ -70,7 +66,6 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 import { sshKeyInputError } from '@/utils/sshKeys'
-
 const columns: DataTableColumn[] = [
   { key: 'algorithm', title: '类型' },
   { key: 'fingerprint', title: '指纹', truncate: true },
@@ -78,7 +73,6 @@ const columns: DataTableColumn[] = [
   { key: 'createdAt', title: '添加时间' },
   { key: 'actions', title: '操作' },
 ]
-
 const keys = ref<AsyncState<SshKey[]>>({ kind: 'idle' })
 const publicKey = ref('')
 const inputError = ref('')
@@ -86,7 +80,6 @@ const adding = ref(false)
 const addFailure = ref<DiagnosticViewModel | null>(null)
 const pendingDelete = shallowRef<SshKey | null>(null)
 const deleteFailure = ref<DiagnosticViewModel | null>(null)
-
 async function load() {
   keys.value = { kind: 'loading', message: '加载公钥…' }
   const result = await listSshKeys()
@@ -96,7 +89,6 @@ async function load() {
   }
   keys.value = result.data.length ? { kind: 'success', data: result.data } : { kind: 'empty' }
 }
-
 async function add() {
   addFailure.value = null
   inputError.value = sshKeyInputError(publicKey.value)
@@ -114,7 +106,6 @@ async function add() {
     adding.value = false
   }
 }
-
 async function remove() {
   const key = pendingDelete.value
   pendingDelete.value = null
@@ -127,6 +118,5 @@ async function remove() {
   }
   await load()
 }
-
 onMounted(load)
 </script>

@@ -1,7 +1,6 @@
 use crate::protocol::Result;
 use std::io;
 use std::path::Path;
-
 #[repr(C)]
 struct CapHeader {
     version: u32,
@@ -13,7 +12,6 @@ struct CapData {
     permitted: u32,
     inheritable: u32,
 }
-
 fn caps(mask: u32) -> Result<()> {
     let header = CapHeader {
         version: 0x2008_0522,
@@ -37,9 +35,6 @@ fn caps(mask: u32) -> Result<()> {
     }
     Ok(())
 }
-
-/// Restrict the root runtime itself. `no_new_privs` is deliberately not set here: the
-/// Pod-selected sudo/Docker modes need setuid helpers and a full-capability dockerd.
 pub fn root_caps() -> Result<()> {
     // SAFETY: these syscalls accept no pointers.
     if unsafe { libc::geteuid() } != 0 {
@@ -47,7 +42,6 @@ pub fn root_caps() -> Result<()> {
     }
     caps((1 << 0) | (1 << 5) | (1 << 6) | (1 << 7)) // CHOWN,KILL,SETGID,SETUID
 }
-
 fn no_new_privileges() -> Result<()> {
     // SAFETY: fixed prctl argument.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -55,9 +49,6 @@ fn no_new_privileges() -> Result<()> {
     }
     Ok(())
 }
-
-/// Become UID1000 with only its primary group and no capabilities. Async-signal-safe:
-/// callable from `pre_exec`.
 pub fn drop_user(gid: u32, no_new_privs: bool) -> Result<()> {
     if no_new_privs {
         no_new_privileges()?;
@@ -72,7 +63,6 @@ pub fn drop_user(gid: u32, no_new_privs: bool) -> Result<()> {
     }
     caps(0)
 }
-
 pub fn chown(path: &Path, uid: u32, gid: u32) -> Result<()> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
     // SAFETY: path is NUL terminated.

@@ -20,7 +20,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "jwt authorizer middleware for axum and tonic"
-readme = "docs/README.md"
 keywords = [
     "jwt",
     "axum",

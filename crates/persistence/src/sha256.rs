@@ -1,34 +1,25 @@
-#![allow(missing_docs)]
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-
-/// Canonical lowercase SHA-256 digest. Private to persistence after ARC-09
-/// hash deletion from contracts; retained here only for migration/catalog
-/// identity and idempotency payload hashing which remain infrastructure-internal.
 #[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd)]
 #[schemars(
     with = "String",
     extend("pattern" = "^[0-9a-f]{64}$", "minLength" = 64, "maxLength" = 64)
 )]
 pub struct Sha256Digest([u8; 32]);
-
 impl Sha256Digest {
     #[must_use]
     pub fn of_bytes(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
     }
-
     pub fn of_canonical<T: Serialize>(value: &T) -> Result<Self, Sha256Error> {
         let bytes = serde_jcs::to_vec(value)
             .map_err(|error| Sha256Error::CanonicalJson(error.to_string()))?;
         Ok(Self::of_bytes(&bytes))
     }
 }
-/// Derives a stable, domain-separated identifier for a cursor signing key.
 #[must_use]
 pub fn cursor_key_id(domain: &str, key: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -39,7 +30,6 @@ pub fn cursor_key_id(domain: &str, key: &[u8]) -> String {
     let digest = format!("{:x}", hasher.finalize());
     digest[..32].to_owned()
 }
-
 impl Display for Sha256Digest {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         for byte in self.0 {
@@ -48,10 +38,8 @@ impl Display for Sha256Digest {
         Ok(())
     }
 }
-
 impl FromStr for Sha256Digest {
     type Err = Sha256Error;
-
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Sha256Error::InvalidSha256);
@@ -67,7 +55,6 @@ impl FromStr for Sha256Digest {
         Ok(Self(bytes))
     }
 }
-
 impl Serialize for Sha256Digest {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -76,7 +63,6 @@ impl Serialize for Sha256Digest {
         serializer.serialize_str(&self.to_string())
     }
 }
-
 impl<'de> Deserialize<'de> for Sha256Digest {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -87,7 +73,6 @@ impl<'de> Deserialize<'de> for Sha256Digest {
             .map_err(serde::de::Error::custom)
     }
 }
-
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Sha256Error {
     #[error("invalid lowercase SHA-256 digest")]
@@ -95,11 +80,9 @@ pub enum Sha256Error {
     #[error("canonical JSON serialization failed: {0}")]
     CanonicalJson(String),
 }
-
 #[cfg(test)]
 mod tests {
     use super::cursor_key_id;
-
     #[test]
     fn cursor_key_id_is_domain_separated_and_32_hex_bytes() {
         let key = b"cursor-key";

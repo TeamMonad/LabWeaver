@@ -1,14 +1,9 @@
-//! Workload account, Pod-selected privilege modes, toolbox paths and child environment.
-//!
-//! PID1 resolves (and if needed creates) the UID1000 account once; helpers spawned later
-//! read the same `/etc/passwd` and container environment without mutating anything.
 use crate::{protocol::Result, security};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-
 pub const UID: u32 = 1000;
 pub const RUNTIME: &str = "/opt/labweaver/bin/lw-runtime";
 pub const TMUX: &str = "/opt/labweaver/bin/tmux";
@@ -25,8 +20,6 @@ pub const DOCKER_DATA: &str = "/var/lib/lw-docker";
 const ROOTLESS_RUNTIME_DIR: &str = "/run/user/1000";
 const RESERVED_ENV: &[&str] = &["PATH", "HOME", "USER"];
 const RESERVED_ENV_PREFIXES: &[&str] = &["LW_", "LABWEAVER_", "LD_"];
-
-/// Startup failure with a stable diagnostic code for the termination message.
 #[derive(Debug)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -38,20 +31,17 @@ impl std::fmt::Display for Diagnostic {
     }
 }
 impl std::error::Error for Diagnostic {}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockerMode {
     None,
     Rootless,
     Privileged,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub name: String,
     pub gid: u32,
     pub home: String,
-    /// False when the image has no UID1000 entry and PID1 must append `sandbox`.
     pub exists: bool,
 }
 impl Account {
@@ -59,7 +49,6 @@ impl Account {
         parse_account(&fs::read_to_string("/etc/passwd")?)
     }
 }
-
 fn parse_account(passwd: &str) -> Result<Account> {
     for line in passwd.lines() {
         let fields: Vec<&str> = line.split(':').collect();
@@ -72,7 +61,6 @@ fn parse_account(passwd: &str) -> Result<Account> {
             home: fields[5].into(),
             exists: true,
         };
-        // The name is written into sudoers and subid files; the home is chowned.
         if account.name.is_empty()
             || !account
                 .name
@@ -92,8 +80,6 @@ fn parse_account(passwd: &str) -> Result<Account> {
         exists: false,
     })
 }
-
-/// Resolved workload identity plus the Pod's `LW_SUDO`/`LW_DOCKER_MODE` contract.
 #[derive(Clone, Debug)]
 pub struct Context {
     pub account: Account,
@@ -141,11 +127,9 @@ impl Context {
             image_path: image_path(std::env::var("PATH").ok()),
         })
     }
-    /// Setuid helpers (sudo, newuidmap) must remain usable when either feature is enabled.
     pub fn no_new_privs(&self) -> bool {
         !self.sudo && self.docker == DockerMode::None
     }
-    /// The image's own PATH (PID1 environment) without the toolbox suffix.
     pub fn image_path(&self) -> &str {
         &self.image_path
     }
@@ -163,8 +147,6 @@ impl Context {
             DockerMode::Privileged => Some("unix:///var/run/docker.sock"),
         }
     }
-    /// Platform variables for user processes. Callers apply these after the user's own
-    /// environment so the account, PATH rule and Docker socket cannot be overridden.
     pub fn env(&self, terminal: bool) -> Vec<(&'static str, String)> {
         let mut env = vec![
             ("PATH", format!("{}:{TOOLBOX_BIN}", self.image_path)),
@@ -184,13 +166,10 @@ impl Context {
         env
     }
 }
-
 fn image_path(path: Option<String>) -> String {
     path.filter(|p| !p.is_empty())
         .unwrap_or_else(|| DEFAULT_PATH.into())
 }
-
-/// PID1 only: create the account if absent, private home, sudo and Docker prerequisites.
 pub fn prepare() -> Result<Context> {
     let mut context = Context::load()?;
     if !context.account.exists {
@@ -240,7 +219,6 @@ pub fn prepare() -> Result<Context> {
     }
     Ok(context)
 }
-
 fn append_account(account: &Account) -> Result<()> {
     append_line(
         Path::new("/etc/passwd"),
@@ -255,7 +233,6 @@ fn append_account(account: &Account) -> Result<()> {
     }
     Ok(())
 }
-
 fn append_line(path: &Path, line: &str) -> Result<()> {
     let existing = fs::read(path)?;
     let mut file = OpenOptions::new().append(true).open(path)?;
@@ -266,15 +243,11 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
-
-/// Chown/chmod using only CAP_CHOWN: become root-owned, set mode, then hand over.
 fn owned_dir(path: &Path, uid: u32, gid: u32, mode: u32) -> Result<()> {
     security::chown(path, 0, 0)?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     security::chown(path, uid, gid)
 }
-
-/// Write a sibling temporary file and rename it; works for read-only existing modes.
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let name = path.file_name().ok_or("no file name")?.to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.lw-partial"));
@@ -293,7 +266,6 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     fs::rename(&temp, path)?;
     Ok(())
 }
-
 fn configure_sudo(context: &Context) -> Result<()> {
     if !context.sudo {
         return match fs::remove_file(SUDOERS) {
@@ -315,14 +287,10 @@ fn configure_sudo(context: &Context) -> Result<()> {
         0o440,
     )
 }
-
 pub fn setuid_root(path: &Path) -> bool {
     fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.mode() & 0o4000 != 0)
 }
-
-/// Root-owned, not group/other-writable file whose `security.capability` xattr grants
-/// `cap` in permitted with the effective flag set (VFS cap v2 or v3 layout).
 pub fn root_file_capability(path: &Path, cap: u32) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(meta) = fs::metadata(path) else {
@@ -351,7 +319,6 @@ pub fn root_file_capability(path: &Path, cap: u32) -> bool {
         cap,
     )
 }
-
 fn file_capability_grants(raw: &[u8], cap: u32) -> bool {
     let word = |at: usize| {
         raw.get(at..at + 4)
@@ -368,7 +335,6 @@ fn file_capability_grants(raw: &[u8], cap: u32) -> bool {
     };
     valid_len && magic & 1 == 1 && permitted & (1 << cap) != 0
 }
-
 #[cfg(test)]
 mod capability_tests {
     use super::file_capability_grants;
@@ -397,8 +363,6 @@ mod capability_tests {
         assert!(!file_capability_grants(&[], 7));
     }
 }
-
-/// Rootless Docker maps every Pod-namespace ID except container root and the user itself.
 fn subids(existing: &str, name: &str) -> String {
     let mut text: String = existing
         .lines()
@@ -408,8 +372,6 @@ fn subids(existing: &str, name: &str) -> String {
     text.push_str(&format!("{name}:1:999\n{name}:1001:64535\n"));
     text
 }
-
-/// PID1 reads the mounted Secret once; values are never logged or written elsewhere.
 pub fn load_user_env() -> Result<BTreeMap<String, String>> {
     let file = match File::open(ENV_FILE) {
         Ok(file) => file,
@@ -420,12 +382,10 @@ pub fn load_user_env() -> Result<BTreeMap<String, String>> {
     file.take(ENV_LIMIT + 1).read_to_end(&mut bytes)?;
     parse_user_env(&bytes)
 }
-
 pub fn parse_user_env(bytes: &[u8]) -> Result<BTreeMap<String, String>> {
     if bytes.len() as u64 > ENV_LIMIT {
         return Err("user environment exceeds 256 KiB".into());
     }
-    // serde errors can quote input; report a fixed message instead.
     let env: BTreeMap<String, String> = serde_json::from_slice(bytes)
         .map_err(|_| "user environment must be a JSON object of string values")?;
     for (name, value) in &env {
@@ -443,11 +403,9 @@ pub fn parse_user_env(bytes: &[u8]) -> Result<BTreeMap<String, String>> {
     }
     Ok(env)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn account_uses_image_uid1000_or_appends_sandbox() {
         let image = parse_account(
@@ -471,13 +429,11 @@ mod tests {
         assert!(parse_account("bad name:x:1000:1000::/home/x:/bin/sh\n").is_err());
         assert!(parse_account("x:x:1000:1000::/:/bin/sh\n").is_err());
     }
-
     #[test]
     fn subids_replace_only_the_workload_user() {
         let text = subids("ubuntu:100000:65536\nother:5:5\n", "ubuntu");
         assert_eq!(text, "other:5:5\nubuntu:1:999\nubuntu:1001:64535\n");
     }
-
     #[test]
     fn user_env_rejects_reserved_and_malformed_entries() {
         let env = parse_user_env(br#"{"A":"1","TOKEN":"s3cr3t"}"#).unwrap();
@@ -496,7 +452,6 @@ mod tests {
         let error = parse_user_env(br#"{"A":5}"#).unwrap_err().to_string();
         assert!(!error.contains('5'), "{error}");
     }
-
     #[test]
     fn child_env_appends_toolbox_and_cannot_be_overridden() {
         let context = Context {

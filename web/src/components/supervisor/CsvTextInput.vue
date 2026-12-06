@@ -19,12 +19,9 @@
     <p class="lw-hint">{{ hint }} 最多 2000 行数据；第一行第一个单元格为 username 时作为表头跳过。</p>
   </div>
 </template>
-
 <script setup lang="ts">
-/** CSV text for the account and organization imports: typed or read from a chosen file. */
 defineProps<{ modelValue: string; label: string; hint: string; placeholder?: string; testid?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
-
 async function readFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -32,13 +29,8 @@ async function readFile(event: Event) {
   input.value = ''
 }
 </script>
-
 <style scoped>
-.csv-input {
-  display: grid;
-  gap: var(--space-2);
-}
-
+.csv-input { display: grid; gap: var(--space-2); }
 .csv-input__file {
   display: flex;
   flex-wrap: wrap;

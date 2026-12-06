@@ -4,7 +4,6 @@
       <h1>个人资料</h1>
       <p>账号信息来自组织登录系统；所属组织由平台管理员维护。</p>
     </header>
-
     <AsyncStateView :state="me" empty-text="没有个人资料。" @retry="load(true)">
       <template #success="{ data }">
         <section class="md-card lw-card" aria-labelledby="profile-account-title">
@@ -23,7 +22,6 @@
             <dt>签发方</dt><dd><code class="lw-mono">{{ data.issuer }}</code></dd>
           </dl>
         </section>
-
         <section class="md-card lw-card" aria-labelledby="profile-orgs-title">
           <h2 id="profile-orgs-title">所属组织</h2>
           <p v-if="data.organizations.length === 0" class="lw-hint">你还不属于任何组织。</p>
@@ -36,7 +34,6 @@
             </li>
           </ul>
         </section>
-
         <section class="md-card lw-card" aria-labelledby="profile-consent-title">
           <h2 id="profile-consent-title">使用规范与个人信息说明</h2>
           <p v-if="!data.consent.terms && !data.consent.privacy" data-testid="profile-consent">尚未发布使用规范和个人信息说明，不需要同意。</p>
@@ -50,20 +47,16 @@
     </AsyncStateView>
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import type { AccountStatus } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import { useMe } from '@/composables/useAccount'
-
 const ACCOUNT_STATUS_LABEL: Record<AccountStatus, string> = { active: '正常', disabled: '已停用', provisioning: '开通中' }
 const ROLE_LABEL: Record<string, string> = { platform_admin: '平台管理员', teacher: '教师' }
-
 const { me, load } = useMe()
 onMounted(() => void load(true))
 </script>
-
 <style scoped>
 .profile-fields {
   display: grid;
@@ -71,11 +64,7 @@ onMounted(() => void load(true))
   gap: var(--space-2) var(--space-4);
   font: var(--md-sys-body-medium);
 }
-
-.profile-fields dt {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
+.profile-fields dt { color: var(--md-sys-color-on-surface-variant); }
 .profile-fields dd {
   display: flex;
   flex-wrap: wrap;
@@ -83,13 +72,7 @@ onMounted(() => void load(true))
   margin: 0;
   min-width: 0;
 }
-
-.profile-orgs {
-  display: grid;
-  gap: var(--space-2);
-  list-style: none;
-}
-
+.profile-orgs { display: grid; gap: var(--space-2); list-style: none; }
 .profile-orgs li {
   display: flex;
   flex-wrap: wrap;

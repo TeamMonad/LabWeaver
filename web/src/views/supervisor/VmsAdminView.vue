@@ -4,7 +4,6 @@
       <h1>虚拟机</h1>
       <p>全平台的 VM。可以停止或删除任何项目的 VM，并打开它的控制台。删除会同时删除系统盘，不可恢复；操作会记入审计。</p>
     </header>
-
     <div class="list-header">
       <h2>VM 列表</h2>
       <button type="button" class="text-button small" @click="load()">刷新</button>
@@ -38,7 +37,6 @@
       </template>
     </AsyncStateView>
     <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       title="删除 VM？"
@@ -50,7 +48,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -69,7 +66,6 @@ import { readCursorPage } from '@/utils/cursorPagination'
 import { idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { vmGpuLabel, vmStateLabel } from '@/utils/vms'
-
 const projects = useProjects()
 const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
@@ -77,7 +73,6 @@ const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const operations = reactive<Record<string, { statusUrl: string; label: string }>>({})
 let seen = new Set<string>()
-
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: 'VM' },
   { key: 'status', title: '状态' },
@@ -86,22 +81,16 @@ const columns: DataTableColumn[] = [
   { key: 'project', title: '项目' },
   { key: 'actions', title: '操作' },
 ]
-
 const projectNames = computed(() => new Map(projects.projects.kind === 'success' ? projects.projects.data.map((project) => [project.id, project.name]) : []))
-
 function projectName(id: string) {
   return projectNames.value.get(id) ?? shortId(id)
 }
-
 function consoleLink(vm: Resource) {
   return { path: `/resources/vms/${vm.resourceId}`, query: { projectId: vm.projectId, tab: 'vnc' } }
 }
-
-/** Without `projectId` Resource lists every project the caller can see; a platform admin sees all. */
 function page(cursor: string | undefined) {
   return listResources({ query: { kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } })
 }
-
 async function load() {
   seen = new Set<string>()
   vms.value = { kind: 'loading', message: '加载 VM…' }
@@ -113,7 +102,6 @@ async function load() {
     vms.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ADMIN_VM_LIST_FAILED', '加载 VM 失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = vms.value
@@ -126,7 +114,6 @@ async function loadMore() {
     actionDiagnostic.value = diagnosticFromError(error, 'ADMIN_VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
   }
 }
-
 async function stop(vm: Resource) {
   actionDiagnostic.value = null
   const result = await stopResource({ path: { id: vm.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
@@ -136,7 +123,6 @@ async function stop(vm: Resource) {
   }
   operations[vm.resourceId] = { statusUrl: result.data.statusUrl, label: '停止' }
 }
-
 async function runDelete() {
   const vm = pendingDelete.value
   pendingDelete.value = null
@@ -149,7 +135,6 @@ async function runDelete() {
   }
   operations[vm.resourceId] = { statusUrl: result.data.statusUrl, label: '删除' }
 }
-
 async function onDone(resourceId: string, snapshot: StatusSnapshot) {
   const label = operations[resourceId]?.label ?? '操作'
   delete operations[resourceId]
@@ -163,10 +148,8 @@ async function onDone(resourceId: string, snapshot: StatusSnapshot) {
       : vms.value.data.map((vm) => (vm.resourceId === resourceId ? refreshed.data : vm)),
   }
 }
-
 void load()
 </script>
-
 <style scoped>
 .vms-admin-view {
   display: grid;
@@ -174,35 +157,15 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.list-header,
-.row-actions {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.list-header, .row-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.list-header {
-  justify-content: space-between;
-}
-
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-3);
-}
+.list-header { justify-content: space-between; }
+.list-header h2 { font: var(--md-sys-title-medium); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

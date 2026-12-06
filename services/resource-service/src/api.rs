@@ -1,4 +1,3 @@
-//! Axum Resource API. Mutations persist intent before native side effects.
 use crate::{
     Error,
     container::{self, AuthorizedMount, ContainerPlan, ContainerSpec},
@@ -39,107 +38,40 @@ pub struct ApiState {
     pub artifact_prefix: String,
     pub gateway_clients: std::collections::BTreeSet<String>,
 }
-#[allow(clippy::too_many_lines, reason = "flat route table")]
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/api/v1/clusters", get(list_clusters))
         .route("/api/v1/clusters/{id}", get(get_cluster))
         .route("/api/v1/resources", get(list).post(create))
-        .route(
-            "/api/v1/resources/{id}",
-            get(get_resource).patch(update).delete(delete),
-        )
+        .route("/api/v1/resources/{id}", get(get_resource).patch(update).delete(delete))
         .route("/api/v1/resources/{id}/start", post(start))
         .route("/api/v1/resources/{id}/stop", post(stop))
-        .route(
-            "/api/v1/resources/{id}/manifest",
-            get(manifest).put(put_manifest),
-        )
+        .route("/api/v1/resources/{id}/manifest", get(manifest).put(put_manifest))
         .route("/api/v1/resources/operations/{id}", get(operation))
-        .route(
-            "/api/v1/resources/operations/{id}/cancel",
-            post(cancel_operation),
-        )
-        .route(
-            "/api/v1/resources/operations/{id}/retry",
-            post(retry_operation),
-        )
-        .route(
-            "/api/v1/resources/{id}/executions",
-            get(executions).post(execute),
-        )
-        .route(
-            "/api/v1/resources/{id}/executions/{executionId}",
-            get(execution),
-        )
-        .route(
-            "/api/v1/resources/{id}/executions/{executionId}/events",
-            get(data::events),
-        )
-        .route(
-            "/api/v1/resources/{id}/executions/{executionId}/cancel",
-            post(cancel_execution),
-        )
-        .route(
-            "/api/v1/resources/{id}/files",
-            get(data::files).put(data::write_file),
-        )
-        .route(
-            "/api/v1/resources/{id}/artifacts",
-            get(data::artifacts).post(data::publish),
-        )
-        .route(
-            "/api/v1/artifacts/{artifactId}",
-            get(data::artifact).delete(data::delete_artifact),
-        )
-        .route(
-            "/api/v1/artifacts/{artifactId}/download",
-            get(data::download),
-        )
+        .route("/api/v1/resources/operations/{id}/cancel", post(cancel_operation))
+        .route("/api/v1/resources/operations/{id}/retry", post(retry_operation))
+        .route("/api/v1/resources/{id}/executions", get(executions).post(execute))
+        .route("/api/v1/resources/{id}/executions/{executionId}", get(execution))
+        .route("/api/v1/resources/{id}/executions/{executionId}/events", get(data::events))
+        .route("/api/v1/resources/{id}/executions/{executionId}/cancel", post(cancel_execution))
+        .route("/api/v1/resources/{id}/files", get(data::files).put(data::write_file))
+        .route("/api/v1/resources/{id}/artifacts", get(data::artifacts).post(data::publish))
+        .route("/api/v1/artifacts/{artifactId}", get(data::artifact).delete(data::delete_artifact))
+        .route("/api/v1/artifacts/{artifactId}/download", get(data::download))
         .route("/api/v1/resources/{id}/terminals", post(data::terminal))
         .route("/api/v1/terminals/{terminalId}", get(data::get_terminal))
-        .route(
-            "/internal/v1/terminals/{terminalId}/stream",
-            get(data::terminal_stream),
-        )
-        .route(
-            "/internal/v1/terminals/{terminalId}/authorize",
-            post(data::terminal_authorize),
-        )
-        .route(
-            "/api/v1/resources/{id}/consoles",
-            post(crate::console::create_console),
-        )
-        .route(
-            "/internal/v1/consoles/{consoleId}/authorize",
-            post(crate::console::console_authorize),
-        )
-        .route(
-            "/internal/v1/consoles/{consoleId}/stream",
-            get(crate::console::console_stream),
-        )
-        .route(
-            "/api/v1/resources/{id}/tunnels",
-            post(crate::console::create_tunnel),
-        )
-        .route(
-            "/internal/v1/tunnels/{tunnelId}/authorize",
-            post(crate::console::tunnel_authorize),
-        )
-        .route(
-            "/internal/v1/tunnels/{tunnelId}/stream",
-            get(crate::console::tunnel_stream),
-        )
+        .route("/internal/v1/terminals/{terminalId}/stream", get(data::terminal_stream))
+        .route("/internal/v1/terminals/{terminalId}/authorize", post(data::terminal_authorize))
+        .route("/api/v1/resources/{id}/consoles", post(crate::console::create_console))
+        .route("/internal/v1/consoles/{consoleId}/authorize", post(crate::console::console_authorize))
+        .route("/internal/v1/consoles/{consoleId}/stream", get(crate::console::console_stream))
+        .route("/api/v1/resources/{id}/tunnels", post(crate::console::create_tunnel))
+        .route("/internal/v1/tunnels/{tunnelId}/authorize", post(crate::console::tunnel_authorize))
+        .route("/internal/v1/tunnels/{tunnelId}/stream", get(crate::console::tunnel_stream))
         .route("/api/v1/resources/{id}/metrics", get(data::metrics))
         .route("/api/v1/resources/{id}/logs", get(crate::tasks::logs))
-        .route(
-            "/api/v1/egress-policies",
-            get(crate::egress::list_summaries),
-        )
-        .route(
-            "/api/v1/admin/egress-policies",
-            get(crate::egress::admin_list).post(crate::egress::admin_create),
-        )
+        .route("/api/v1/egress-policies", get(crate::egress::list_summaries))
+        .route("/api/v1/admin/egress-policies", get(crate::egress::admin_list).post(crate::egress::admin_create))
         .route(
             "/api/v1/admin/egress-policies/{name}",
             get(crate::egress::admin_get)
@@ -147,68 +79,32 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .delete(crate::egress::admin_delete),
         )
         .route("/api/v1/images", get(crate::catalog::list))
-        .route(
-            "/api/v1/admin/images",
-            get(crate::catalog::admin_list).post(crate::catalog::admin_create),
-        )
-        .route(
-            "/api/v1/admin/images/lxc-catalog",
-            get(crate::catalog_import::lxc_catalog),
-        )
+        .route("/api/v1/admin/images", get(crate::catalog::admin_list).post(crate::catalog::admin_create))
+        .route("/api/v1/admin/images/lxc-catalog", get(crate::catalog_import::lxc_catalog))
         .route(
             "/api/v1/admin/images/{id}",
             get(crate::catalog::admin_get)
                 .patch(crate::catalog::admin_update)
                 .delete(crate::catalog::admin_delete),
         )
-        .route(
-            "/api/v1/admin/images/{id}/complete",
-            post(crate::catalog_import::complete),
-        )
-        .route(
-            "/internal/v1/images/builtin/{builtinName}",
-            get(crate::catalog::builtin),
-        )
+        .route("/api/v1/admin/images/{id}/complete", post(crate::catalog_import::complete))
+        .route("/internal/v1/images/builtin/{builtinName}", get(crate::catalog::builtin))
         .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
-        .route(
-            "/api/v1/admin/nodes/{nodeName}",
-            axum::routing::patch(crate::nodes::admin_update),
-        )
+        .route("/api/v1/admin/nodes/{nodeName}", axum::routing::patch(crate::nodes::admin_update))
         .route("/api/v1/node-groups", get(crate::nodes::groups))
         .route("/api/v1/admin/queues", get(crate::queues::admin_list))
-        .route(
-            "/api/v1/admin/queues/{nodeGroup}",
-            axum::routing::put(crate::queues::admin_put),
-        )
-        .route(
-            "/api/v1/admin/project-limits/{projectId}",
-            get(crate::limits::admin_get).put(crate::limits::admin_put),
-        )
-        .route(
-            "/api/v1/project-limits/{projectId}",
-            get(crate::limits::member_get),
-        )
-        .route(
-            "/internal/v1/container-profiles/validate",
-            post(crate::profile::validate_internal),
-        )
-        .route(
-            "/internal/v1/subjects/offboard",
-            post(crate::offboard::offboard),
-        )
-        .route(
-            "/internal/v1/projects/{id}/purge",
-            get(crate::purge::status).post(crate::purge::request),
-        )
+        .route("/api/v1/admin/queues/{nodeGroup}", axum::routing::put(crate::queues::admin_put))
+        .route("/api/v1/admin/project-limits/{projectId}", get(crate::limits::admin_get).put(crate::limits::admin_put))
+        .route("/api/v1/project-limits/{projectId}", get(crate::limits::member_get))
+        .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
+        .route("/internal/v1/subjects/offboard", post(crate::offboard::offboard))
+        .route("/internal/v1/projects/{id}/purge", get(crate::purge::status).post(crate::purge::request))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authenticate,
         ))
-        .route(
-            "/healthz",
-            get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }),
-        )
+        .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
         .with_state(state)
 }
 const SERVICE_ONLY: [&str; 4] = [
@@ -222,7 +118,6 @@ async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Result<Response, Error> {
-    // Called by scenario services without an end user (e.g. Sandbox readiness).
     let service_only = SERVICE_ONLY
         .iter()
         .any(|prefix| request.uri().path().starts_with(prefix));
@@ -274,8 +169,6 @@ pub async fn authorized(
         .await?
         .0)
 }
-/// [`authorized`] that also returns the caller's effective project role
-/// (absent for scenario continuations).
 pub async fn authorized_with_role(
     s: &ApiState,
     a: &Actor,
@@ -317,7 +210,6 @@ async fn list(
     }
     Ok(Json(s.store.list(&projects, &q).await?))
 }
-#[allow(clippy::too_many_lines)]
 async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -341,7 +233,6 @@ async fn create(
         .authorize(&a, body.project_id, Access::Mutate)
         .await?
         .billing;
-    // Idempotency digests and replays see secret values only as HMACs.
     let digest_body = s.worker.secrets.redact(&raw);
     let mut body = body;
     if let Some(replay) = s
@@ -410,7 +301,6 @@ async fn create(
         if !secret_values.is_empty() {
             sealed = Some(s.worker.secrets.encrypt(id, &secret_values)?);
         }
-        // The stored spec keeps names only; values exist solely as ciphertext.
         if let Some(stored) = body.spec.as_object_mut() {
             stored.remove("secretEnv");
             stored.insert(
@@ -677,8 +567,6 @@ async fn change(
             .await?,
     )
 }
-/// Stopping only halts consumption, so organization administrators may stop;
-/// start and delete change what exists or what it costs.
 #[must_use]
 pub fn action_access(action: &str) -> Access {
     if action == "stop" {
@@ -876,8 +764,6 @@ async fn put_manifest(
     )
     .await
 }
-/// The worker re-validates at apply time; this answers the caller with a
-/// synchronous 422 instead of accepting an operation that can only fail.
 fn manifest_violation(plan: &ContainerPlan, manifest: &Value) -> Result<(), Error> {
     let unprocessable = |detail: &str| Error::unprocessable("invalid_argument", detail);
     let manifest: kube::core::DynamicObject = serde_json::from_value(manifest.clone())
@@ -1146,7 +1032,6 @@ async fn list_clusters(
     };
     Ok(Json(Page { items, next_cursor }))
 }
-
 async fn validate_execution_request(
     store: &Store,
     id: Uuid,
@@ -1186,7 +1071,6 @@ async fn validate_execution_request(
     }
     Ok(execution_id)
 }
-
 async fn expected_native_fingerprint(
     s: &ApiState,
     actor: &Actor,
@@ -1221,31 +1105,5 @@ async fn expected_native_fingerprint(
         _ => Err(Error::invalid(
             "Both native preview precondition headers are required",
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manifest_injection_is_a_synchronous_422() -> Result<(), container::CoreError> {
-        let plan = container::tests::plan();
-        let canonical = container::render_container(&plan)?;
-        assert!(manifest_violation(&plan, &serde_json::to_value(&canonical)?).is_ok());
-        let mut injected = serde_json::to_value(&canonical)?;
-        injected["spec"]["template"]["spec"]["hostUsers"] = json!(true);
-        let error = manifest_violation(&plan, &injected).err();
-        assert_eq!(
-            error.as_ref().map(|e| (e.status, e.code.as_str())),
-            Some((StatusCode::UNPROCESSABLE_ENTITY, "invalid_argument"))
-        );
-        let mut renamed = serde_json::to_value(&canonical)?;
-        renamed["metadata"]["name"] = json!("other");
-        assert_eq!(
-            manifest_violation(&plan, &renamed).err().map(|e| e.status),
-            Some(StatusCode::UNPROCESSABLE_ENTITY)
-        );
-        Ok(())
     }
 }

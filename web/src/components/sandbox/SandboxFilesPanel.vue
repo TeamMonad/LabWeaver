@@ -10,7 +10,6 @@
         </template>
       </nav>
     </header>
-
     <div class="file-actions">
       <template v-if="writable">
         <label class="tonal-button small upload-button" :aria-disabled="upload.kind === 'uploading'">
@@ -31,7 +30,6 @@
       </template>
       <button type="button" class="text-button small" :disabled="listing.kind === 'loading'" @click="load">刷新</button>
     </div>
-
     <div v-if="upload.kind !== 'idle'" class="upload-status" role="status" data-testid="sandbox-upload-status">
       <template v-if="upload.kind === 'uploading'">
         <span>正在上传 {{ upload.path }}</span>
@@ -45,7 +43,6 @@
       </template>
       <DiagnosticBanner v-else :diagnostic="upload.diagnostic" />
     </div>
-
     <AsyncStateView :state="listing" empty-text="目录为空。" @retry="load">
       <template #success="{ data }">
         <DataTable :columns="columns" :rows="data" aria-label="目录内容">
@@ -75,7 +72,6 @@
       </template>
     </AsyncStateView>
     <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
     <section v-if="editor.path" class="editor md-card-filled" aria-labelledby="sandbox-editor-title">
       <header class="panel-header">
         <h3 id="sandbox-editor-title">编辑 {{ editor.path }}</h3>
@@ -110,7 +106,6 @@
     </section>
   </section>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { getSandboxFiles, putSandboxFile } from '@labweaver/client-sdk'
@@ -123,26 +118,18 @@ import { useSandboxTextFile } from '@/composables/useSandboxTextFile'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
 import { downloadBlob, joinWorkspacePath } from '@/utils/sandbox'
-
 const props = defineProps<{
   sandboxId: string
-  /** The sandbox is ready and the caller's role may write files (Operate); otherwise the panel only lists and downloads. */
   writable: boolean
-  /** The caller may publish artifacts (Mutate); organization administrators write files but do not publish. */
   canPublish: boolean
 }>()
-
-/** `activity`: a write changed the session's last-activity time; the page reloads the session. */
 const emit = defineEmits<{ publish: [path: string]; activity: [] }>()
-
 const TEXT_LIMIT = 1024 * 1024
-
 type UploadState =
   | { kind: 'idle' }
   | { kind: 'uploading'; path: string; percent: number | null; loaded: number }
   | { kind: 'done'; path: string; size: number; sha256: string }
   | { kind: 'error'; diagnostic: DiagnosticViewModel }
-
 const directory = ref('')
 const listing = ref<AsyncState<FileEntry[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
@@ -152,32 +139,26 @@ const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const newFileName = ref('')
 let uploadAbort: AbortController | null = null
 let listGeneration = 0
-
 const editor = useSandboxTextFile(() => props.sandboxId)
-
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'size', title: '大小', align: 'end' },
   { key: 'modifiedAt', title: '修改时间' },
   { key: 'actions', title: '操作' },
 ]
-
 const breadcrumbs = computed(() => {
   const parts = directory.value ? directory.value.split('/') : []
   return parts.map((name, index) => ({ name, path: parts.slice(0, index + 1).join('/') }))
 })
-
 function isFileList(value: unknown): value is SandboxFileList {
   return Boolean(value) && Array.isArray((value as SandboxFileList).entries)
 }
-
 async function readPage(cursor: string | null) {
   return getSandboxFiles({
     path: { id: props.sandboxId },
     query: { path: directory.value || '.', view: 'list', limit: 200, ...(cursor ? { cursor } : {}) },
   })
 }
-
 async function load() {
   const generation = ++listGeneration
   listing.value = { kind: 'loading', message: '读取目录…' }
@@ -191,7 +172,6 @@ async function load() {
   nextCursor.value = result.data.nextCursor ?? null
   listing.value = result.data.entries.length > 0 ? { kind: 'success', data: result.data.entries } : { kind: 'empty' }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = listing.value
@@ -211,11 +191,9 @@ async function loadMore() {
     loadingMore.value = false
   }
 }
-
 function enter(path: string) {
   directory.value = path
 }
-
 async function onFileChosen(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -230,7 +208,6 @@ async function onFileChosen(event: Event) {
     headers: { 'Idempotency-Key': idempotencyKey() },
     body: file,
     signal: uploadAbort.signal,
-    // Large files take longer than the default request deadline; the server bounds the size (1 GiB).
     timeout: 0,
     onUploadProgress: (progress) => {
       if (upload.value.kind !== 'uploading') return
@@ -251,14 +228,11 @@ async function onFileChosen(event: Event) {
   emit('activity')
   void load()
 }
-
 function cancelUpload() {
   uploadAbort?.abort()
 }
-
 async function download(entry: FileEntry) {
   actionDiagnostic.value = null
-  // The SDK reads view=content as raw bytes (Blob).
   const result = await getSandboxFiles({ path: { id: props.sandboxId }, query: { path: entry.path, view: 'content' }, timeout: 0 })
   if (result.error) {
     actionDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_FILE_DOWNLOAD_FAILED', '下载文件失败。')
@@ -270,44 +244,31 @@ async function download(entry: FileEntry) {
   }
   downloadBlob(result.data, entry.name)
 }
-
 function openNewFile() {
   if (!newFileName.value) return
   void editor.open(joinWorkspacePath(directory.value, newFileName.value))
   newFileName.value = ''
 }
-
-/** A saved file moves the session's last activity; the listing shows the new size and time. */
 function afterWrite(saved: boolean) {
   if (!saved) return
   emit('activity')
   void load()
 }
-
 async function saveEditor() {
   afterWrite(await editor.save())
 }
-
 async function overwriteEditor() {
   afterWrite(await editor.overwrite())
 }
-
 function closeEditor() {
   if (editor.dirty && !window.confirm('草稿尚未保存，确定关闭？')) return
   editor.close()
 }
-
 watch(() => [props.sandboxId, directory.value], () => { void load() }, { immediate: true })
-
 defineExpose({ reload: load })
 </script>
-
 <style scoped>
-.files-panel {
-  display: grid;
-  gap: var(--space-3);
-}
-
+.files-panel { display: grid; gap: var(--space-3); }
 .panel-header {
   display: flex;
   flex-wrap: wrap;
@@ -315,59 +276,20 @@ defineExpose({ reload: load })
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.panel-header h2,
-.panel-header h3 {
-  font: var(--md-sys-title-medium);
-}
-
-.breadcrumb,
-.file-actions,
-.new-file,
-.upload-status,
-.row-actions,
-.editor-buttons,
-.file-name {
+.panel-header h2, .panel-header h3 { font: var(--md-sys-title-medium); }
+.breadcrumb, .file-actions, .new-file, .upload-status, .row-actions, .editor-buttons, .file-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.new-file .text-input {
-  width: 240px;
-}
-
-.upload-button {
-  cursor: pointer;
-}
-
-.upload-status {
-  font: var(--md-sys-body-small);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-2);
-}
-
-.editor {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.editor-text {
-  font-family: var(--md-sys-font-family-mono);
-  font-size: 13px;
-}
-
-.editor-dirty {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
+.new-file .text-input { width: 240px; }
+.upload-button { cursor: pointer; }
+.upload-status { font: var(--md-sys-body-small); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-2); }
+.editor { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.editor-text { font-family: var(--md-sys-font-family-mono); font-size: 13px; }
+.editor-dirty { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .editor-conflict {
   display: grid;
   gap: var(--space-2);

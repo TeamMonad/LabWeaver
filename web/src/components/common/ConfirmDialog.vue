@@ -40,15 +40,7 @@
     </AlertDialogPortal>
   </AlertDialogRoot>
 </template>
-
 <script setup lang="ts">
-/**
- * Confirmation for consequential actions, built on Reka UI AlertDialog: focus is
- * trapped inside, lands on Cancel so an accidental Enter never confirms, Esc
- * cancels, and focus returns to the opening control when the dialog closes.
- * The dialog is controlled by `open`; it never closes itself, the parent does
- * on `confirm` or `cancel`.
- */
 import { computed, ref } from 'vue'
 import {
   AlertDialogCancel,
@@ -60,7 +52,6 @@ import {
   AlertDialogTitle,
 } from 'reka-ui'
 import SvgIcon from './SvgIcon.vue'
-
 interface Props {
   open: boolean
   title: string
@@ -70,35 +61,26 @@ interface Props {
   dismissible?: boolean
   severity?: 'error' | 'warning' | 'info'
 }
-
 const props = withDefaults(defineProps<Props>(), {
   confirmText: '确认',
   cancelText: '取消',
   dismissible: true,
   severity: 'warning',
 })
-
 const emit = defineEmits<{
   confirm: []
   cancel: []
 }>()
-
 const confirmButtonRef = ref<HTMLButtonElement | null>(null)
-
 function onEscape(event: KeyboardEvent) {
-  // Esc never closes the dialog by itself: a dismissible dialog reports cancel,
-  // a non-dismissible one ignores it.
   event.preventDefault()
   if (props.dismissible) emit('cancel')
 }
-
 function onOpenAutoFocus(event: Event) {
-  // Reka focuses Cancel by default; without Cancel the only action gets focus.
   if (props.dismissible) return
   event.preventDefault()
   confirmButtonRef.value?.focus()
 }
-
 const icon = computed(() => {
   switch (props.severity) {
     case 'error':
@@ -110,7 +92,6 @@ const icon = computed(() => {
   }
 })
 </script>
-
 <style scoped>
 .confirm-dialog__scrim {
   position: fixed;
@@ -118,7 +99,6 @@ const icon = computed(() => {
   z-index: 2000;
   background: var(--md-sys-color-scrim);
 }
-
 .confirm-dialog {
   position: fixed;
   top: 50%;
@@ -139,35 +119,19 @@ const icon = computed(() => {
   transform: translate(-50%, -50%);
   box-shadow: var(--md-sys-elevation-3);
 }
-
-.confirm-dialog__icon {
-  color: var(--md-sys-color-primary);
-}
-
-.confirm-dialog__title {
-  font: var(--md-sys-headline-small);
-}
-
+.confirm-dialog__icon { color: var(--md-sys-color-primary); }
+.confirm-dialog__title { font: var(--md-sys-headline-small); }
 .confirm-dialog__description {
   margin-top: var(--space-2);
   font: var(--md-sys-body-medium);
   color: var(--md-sys-color-on-surface-variant);
 }
-
 .confirm-dialog__actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
 }
-
-.filled-button--warning {
-  background: var(--md-sys-color-warning-container);
-  color: var(--md-sys-color-on-surface);
-}
-
-.filled-button--error {
-  background: var(--md-sys-color-error);
-  color: var(--md-sys-color-on-error);
-}
+.filled-button--warning { background: var(--md-sys-color-warning-container); color: var(--md-sys-color-on-surface); }
+.filled-button--error { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
 </style>

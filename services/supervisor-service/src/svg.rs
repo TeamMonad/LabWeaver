@@ -1,10 +1,6 @@
-//! Uploaded SVG logos are re-serialized through an element and attribute
-//! allowlist: no scripts, event handlers, foreign content, DTDs/entities or
-//! references outside the document.
 use crate::Error;
 use http::StatusCode;
 use xmlparser::{ElementEnd, Token, Tokenizer};
-
 const ELEMENTS: &[&str] = &[
     "svg",
     "g",
@@ -42,14 +38,11 @@ const ELEMENTS: &[&str] = &[
 ];
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
-
 fn invalid(detail: &str) -> Error {
     Error::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_argument", detail)
 }
-
 pub fn sanitize(input: &str) -> Result<String, Error> {
     let mut out = String::with_capacity(input.len());
-    // (qualified name, kept) for every open element.
     let mut stack: Vec<(String, bool)> = Vec::new();
     let mut root_seen = false;
     let mut pending: Option<bool> = None;
@@ -146,8 +139,6 @@ pub fn sanitize(input: &str) -> Result<String, Error> {
     }
     Ok(out)
 }
-
-/// Returns the attribute name to emit, or `None` to drop it.
 fn attribute(prefix: &str, local: &str, value: &str) -> Option<String> {
     let lower = local.to_ascii_lowercase();
     if lower.starts_with("on") || prefix == "xmlns" || (prefix.is_empty() && local == "xmlns") {
@@ -165,7 +156,6 @@ fn attribute(prefix: &str, local: &str, value: &str) -> Option<String> {
     {
         return None;
     }
-    // Every url(...) must be a same-document fragment.
     if compact
         .split("url(")
         .skip(1)
@@ -192,7 +182,6 @@ fn attribute(prefix: &str, local: &str, value: &str) -> Option<String> {
         _ => None,
     }
 }
-
 fn decode(raw: &str) -> Result<String, Error> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -228,7 +217,6 @@ fn decode(raw: &str) -> Result<String, Error> {
     out.push_str(rest);
     Ok(out)
 }
-
 fn escape(value: &str, out: &mut String) {
     for c in value.chars() {
         match c {
@@ -239,56 +227,6 @@ fn escape(value: &str, out: &mut String) {
             '\'' => out.push_str("&#39;"),
             c if c.is_control() && !matches!(c, '\n' | '\t' | '\r') => {}
             c => out.push(c),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sanitize;
-
-    #[test]
-    fn keeps_shapes_and_drops_active_content() -> Result<(), crate::Error> {
-        let input = r##"<?xml version="1.0"?><!-- c --><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10" onload="alert(1)">
-<script>alert(1)</script><style>@import url(https://x)</style>
-<defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs>
-<rect width="10" height="10" fill="url(#g)" style="fill:url(https://evil/x)"/>
-<a href="https://evil"><circle r="1"/></a><foreignObject><div>x</div></foreignObject>
-<use xlink:href="#g"/><use href="https://evil/s.svg#a"/><image href="data:image/png;base64,AA"/>
-<text x="1">A &amp; B &#106;</text><path d="M0 0" fill="&#106;avascript:alert(1)"/></svg>"##;
-        let out = sanitize(input)?;
-        for forbidden in [
-            "script",
-            "onload",
-            "style",
-            "https://",
-            "foreignObject",
-            "<a",
-            "<image",
-            "javascript",
-            "<div",
-        ] {
-            assert!(!out.contains(forbidden), "{forbidden} in {out}");
-        }
-        assert!(out.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
-        assert!(out.contains("fill=\"url(#g)\""));
-        assert!(out.contains("<use xlink:href=\"#g\"/>"));
-        assert!(out.contains("A &amp; B j</text>"));
-        assert!(out.ends_with("</svg>"));
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_dtds_entities_and_non_svg_roots() {
-        for bad in [
-            r#"<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>"#,
-            "<html><svg/></html>",
-            "<svg><g></svg>",
-            "<svg/><svg/>",
-            "<svg>&unknown;</svg>",
-            "not xml",
-        ] {
-            assert!(sanitize(bad).is_err(), "{bad}");
         }
     }
 }

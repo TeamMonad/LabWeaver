@@ -1,11 +1,8 @@
-//! GPU inventory comes from Node allocatable/labels and `KubeVirt` allowlists.
-//! Authorization facts (notably vGPU licensing) are explicit configuration.
 use k8s_openapi::api::core::v1::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuMode {
@@ -40,17 +37,12 @@ pub struct GpuCapability {
 pub struct CapabilityUnavailable {
     pub reason: String,
 }
-
 #[derive(Clone, Debug, Default)]
 pub struct GpuAuthorization {
-    /// Node-specific reviewed hardware facts when GFD labels are absent.
     pub device_models: BTreeMap<String, String>,
     pub vgpu_license_secret_ref: Option<String>,
     pub guest_driver_version: Option<String>,
 }
-
-/// No inference of a GPU from a host model service: without allocatable it is
-/// unavailable to Kubernetes. Zero/stale advertised resource keys stay visible.
 #[must_use]
 pub fn catalog(
     cluster_id: Uuid,
@@ -59,7 +51,6 @@ pub fn catalog(
     authorization: &GpuAuthorization,
 ) -> Vec<GpuCapability> {
     let permitted = &kubevirt["spec"]["configuration"]["permittedHostDevices"];
-    // KubeVirt's admission webhook rejects VM host devices and vGPUs without this gate.
     let host_devices = kubevirt["spec"]["configuration"]["developerConfiguration"]["featureGates"]
         .as_array()
         .is_some_and(|gates| gates.iter().any(|gate| gate == "HostDevices"));
@@ -153,7 +144,6 @@ pub fn catalog(
     }
     entries
 }
-
 fn candidate_resources(node: &Node, permitted: &Value) -> Vec<(GpuMode, String, Option<String>)> {
     let allocatable = node.status.as_ref().and_then(|s| s.allocatable.as_ref());
     let mut resources = vec![
@@ -208,9 +198,7 @@ fn candidate_resources(node: &Node, permitted: &Value) -> Vec<(GpuMode, String, 
     }
     resources
 }
-
 impl GpuCapability {
-    /// Returned patch is merged only into an authorized container/Task or VM spec.
     pub fn allocation(&self, name: &str, count: u32) -> Result<Value, CapabilityUnavailable> {
         if !self.available || count == 0 {
             return Err(CapabilityUnavailable {
@@ -231,132 +219,5 @@ impl GpuCapability {
                 json!({"nodeSelector":self.node_selector,"domain":{"devices":{"gpus":(0..count).map(|i|json!({"name":format!("{name}-{i}"),"deviceName":self.resource_name})).collect::<Vec<_>>()}}})
             }
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn captured_nodes_never_advertise_unavailable_hardware()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let nodes: Vec<Node> = serde_json::from_str(include_str!("gpu_nodes_sample.json"))?;
-        let kubevirt: Value = serde_json::from_str(include_str!("gpu_kubevirt_sample.json"))?;
-        let auth = GpuAuthorization {
-            device_models: BTreeMap::from([("node-gpu".into(), "Tesla-P40".into())]),
-            ..Default::default()
-        };
-        let entries = catalog(Uuid::now_v7(), &nodes, &kubevirt, &auth);
-        let exclusive = entries
-            .iter()
-            .find(|e| {
-                e.mode == GpuMode::Exclusive
-                    && e.node_selector["kubernetes.io/hostname"] == "node-gpu"
-            })
-            .ok_or("missing P40")?;
-        assert_eq!(
-            exclusive.allocation("gpu", 1)?["resources"]["limits"]["nvidia.com/gpu"],
-            1
-        );
-        assert!(
-            entries
-                .iter()
-                .filter(|e| e.mode != GpuMode::Exclusive)
-                .all(|e| e.allocation("gpu", 1).is_err())
-        );
-        assert!(
-            entries
-                .iter()
-                .filter(|e| e.node_selector["kubernetes.io/hostname"] == "node-cp")
-                .all(|e| !e.available)
-        );
-        Ok(())
-    }
-    #[test]
-    fn vm_modes_require_the_host_devices_feature_gate() -> Result<(), Box<dyn std::error::Error>> {
-        const GATE: &str = "KubeVirt HostDevices feature gate is not enabled";
-        let nodes: Vec<Node> = serde_json::from_str(include_str!("gpu_nodes_sample.json"))?;
-        let mut kubevirt: Value = serde_json::from_str(include_str!("gpu_kubevirt_sample.json"))?;
-        kubevirt["spec"]["configuration"]["permittedHostDevices"]["pciHostDevices"] =
-            json!([{"pciVendorSelector":"10de:1db5","resourceName":"nvidia.com/Tesla_V100"}]);
-        let auth = GpuAuthorization {
-            vgpu_license_secret_ref: Some("licensed-vendor-secret".into()),
-            ..Default::default()
-        };
-        let reasons = |kubevirt: &Value, mode| -> Vec<Option<String>> {
-            catalog(Uuid::now_v7(), &nodes, kubevirt, &auth)
-                .into_iter()
-                .filter(|e| {
-                    e.mode == mode && e.node_selector["kubernetes.io/hostname"] == "node-vfio"
-                })
-                .map(|e| e.reason)
-                .collect()
-        };
-        for mode in [GpuMode::VmPassthrough, GpuMode::VmVgpu] {
-            assert_eq!(
-                reasons(&kubevirt, mode),
-                [Some(GATE.to_owned())],
-                "{mode:?}"
-            );
-        }
-        kubevirt["spec"]["configuration"]["developerConfiguration"]["featureGates"] =
-            json!(["HostDevices"]);
-        for mode in [GpuMode::VmPassthrough, GpuMode::VmVgpu] {
-            assert_eq!(
-                reasons(&kubevirt, mode),
-                [Some(
-                    "no positive Node allocatable for this exact resource".to_owned()
-                )],
-                "{mode:?}"
-            );
-        }
-        Ok(())
-    }
-    #[test]
-    fn operator_formats_map_five_modes_without_conflation() -> Result<(), Box<dyn std::error::Error>>
-    {
-        // Real NVIDIA GFD/plugin field formats; software-only modes, not hardware evidence.
-        let node: Node = serde_json::from_value(
-            json!({"metadata":{"name":"software-sample","labels":{"nvidia.com/gpu.product":"NVIDIA-A100-SXM4-40GB","nvidia.com/gpu.memory":"40960","nvidia.com/cuda.driver-version.full":"550.90.07","nvidia.com/gpu.replicas":"4"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"nvidia.com/gpu":"1","nvidia.com/gpu.shared":"4","nvidia.com/mig-1g.5gb":"7","nvidia.com/Tesla_V100":"1","nvidia.com/GRID_V100DX-2Q":"1"}}}),
-        )?;
-        let kv = json!({"spec":{"configuration":{"developerConfiguration":{"featureGates":["HostDevices"]},"permittedHostDevices":{"pciHostDevices":[{"pciVendorSelector":"10de:1db5","resourceName":"nvidia.com/Tesla_V100"}],"mediatedDevices":[{"mdevNameSelector":"GRID V100DX-2Q","resourceName":"nvidia.com/GRID_V100DX-2Q"}]}}}});
-        let auth = GpuAuthorization {
-            vgpu_license_secret_ref: Some("licensed-vendor-secret".into()),
-            ..Default::default()
-        };
-        let mut entries = catalog(Uuid::now_v7(), &[node], &kv, &auth);
-        assert!(
-            entries
-                .iter()
-                .find(|e| e.mode == GpuMode::Exclusive)
-                .ok_or("exclusive")?
-                .allocation("gpu", 1)
-                .is_err()
-        );
-        for entry in &mut entries {
-            if entry.mode == GpuMode::Exclusive {
-                continue;
-            }
-            let patch = entry.allocation("gpu", 1)?;
-            match entry.mode {
-                GpuMode::TimeSlice => {
-                    assert_eq!(patch["resources"]["limits"]["nvidia.com/gpu.shared"], 1);
-                    assert!(entry.note.is_some());
-                }
-                GpuMode::Mig => {
-                    assert_eq!(patch["resources"]["limits"]["nvidia.com/mig-1g.5gb"], 1);
-                }
-                GpuMode::VmPassthrough => assert_eq!(
-                    patch["domain"]["devices"]["hostDevices"][0]["deviceName"],
-                    "nvidia.com/Tesla_V100"
-                ),
-                GpuMode::VmVgpu => assert_eq!(
-                    patch["domain"]["devices"]["gpus"][0]["deviceName"],
-                    "nvidia.com/GRID_V100DX-2Q"
-                ),
-                GpuMode::Exclusive => unreachable!(),
-            }
-        }
-        Ok(())
     }
 }

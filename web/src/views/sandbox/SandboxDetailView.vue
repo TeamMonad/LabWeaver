@@ -4,7 +4,6 @@
       <SvgIcon name="arrow_back" size="sm" aria-hidden="true" />
       <span>返回会话列表</span>
     </RouterLink>
-
     <DiagnosticBanner v-if="refreshDiagnostic" :diagnostic="refreshDiagnostic" severity="warning" data-testid="sandbox-refresh-failure" @retry="load" />
     <AsyncStateView :state="sandboxState" @retry="load">
       <template #success="{ data }">
@@ -27,7 +26,6 @@
             </button>
           </div>
         </header>
-
         <section class="md-card status-card" aria-label="会话状态">
           <dl class="facts">
             <div>
@@ -86,7 +84,6 @@
           <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
           <OperationStatus v-if="deletion.state.kind !== 'idle'" :state="deletion.state" label="删除" @retry="deletion.retry()" />
         </section>
-
         <template v-if="data.status === 'ready' || data.status === 'creating'">
           <section class="md-card section-card">
             <SandboxExecutionsPanel
@@ -109,7 +106,6 @@
         <section v-if="data.status !== 'creating'" class="md-card section-card">
           <SandboxArtifactsPanel ref="artifactsPanel" :sandbox-id="data.sandboxId" :can-publish="mutable && data.status === 'ready'" :can-delete="mutable" @activity="load" />
         </section>
-
         <ConfirmDialog
           :open="confirmDelete"
           title="删除会话？"
@@ -123,7 +119,6 @@
     </AsyncStateView>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -148,23 +143,15 @@ import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { actorIdFromProfile } from '@/utils/navigation'
 import { canMutate, canOperate } from '@/utils/projectAccess'
 import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, formatSeconds, readSandboxMetrics, resourceStatusLabel, type MetricsView } from '@/utils/sandbox'
-
 const METRICS_REFRESH_MS = 30_000
-
 const route = useRoute()
 const auth = useAuth()
 const actorId = computed(() => actorIdFromProfile(auth.user.value?.profile))
 const projects = useProjects()
-/**
- * Role in the project the shell resolved from `?projectId=`. Commands, files
- * and the terminal are Operate (organization administrators too); deleting,
- * renewing and publishing or deleting artifacts are Mutate. Viewers only read.
- */
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
 const operable = computed(() => Boolean(actorId.value) && canOperate(role.value))
 const mutable = computed(() => Boolean(actorId.value) && canMutate(role.value))
 const sandboxId = computed(() => String(route.params.sandboxId ?? ''))
-
 const sandboxState = ref<AsyncState<Sandbox>>({ kind: 'idle' })
 const renewIdle = ref('')
 const renewError = ref('')
@@ -172,18 +159,14 @@ const renewing = ref(false)
 const deleting = ref(false)
 const confirmDelete = ref(false)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
-/** A background refresh that failed while the page already shows the session: the panels (and an open terminal) stay. */
 const refreshDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifactsPanel = ref<InstanceType<typeof SandboxArtifactsPanel> | null>(null)
 const deletion = useOperationFollower(() => { void load() })
-
 const sandbox = computed(() => (sandboxState.value.kind === 'success' ? sandboxState.value.data : null))
 const transitional = computed(() => sandbox.value?.status === 'creating' || sandbox.value?.status === 'deleting')
-/** CPU and memory of a running session's container, read again every 30 s while the tab is visible. */
 const metrics = ref<MetricsView | null>(null)
 const metricsResource = computed(() => (sandbox.value?.status === 'ready' ? sandbox.value.resourceId ?? null : null))
 const metricsActive = computed(() => metricsResource.value !== null)
-
 let generation = 0
 async function load() {
   const current = ++generation
@@ -200,7 +183,6 @@ async function load() {
   refreshDiagnostic.value = null
   sandboxState.value = { kind: 'success', data: result.data }
 }
-
 let metricsGeneration = 0
 async function loadMetrics() {
   const current = sandbox.value
@@ -209,7 +191,6 @@ async function loadMetrics() {
   const view = await readSandboxMetrics(current)
   if (run === metricsGeneration && metricsResource.value === current.resourceId) metrics.value = view
 }
-
 async function renew(data: Sandbox) {
   renewError.value = ''
   actionDiagnostic.value = null
@@ -239,7 +220,6 @@ async function renew(data: Sandbox) {
     renewing.value = false
   }
 }
-
 async function remove(data: Sandbox) {
   confirmDelete.value = false
   if (deleting.value) return
@@ -257,7 +237,6 @@ async function remove(data: Sandbox) {
     deleting.value = false
   }
 }
-
 useVisiblePolling(load, transitional, 3_000, 15_000)
 useVisiblePolling(loadMetrics, metricsActive, METRICS_REFRESH_MS, METRICS_REFRESH_MS)
 watch(metricsResource, (id) => {
@@ -267,7 +246,6 @@ watch(metricsResource, (id) => {
 })
 void load()
 </script>
-
 <style scoped>
 .sandbox-detail-view {
   display: grid;
@@ -275,14 +253,12 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
 .back-link {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   font: var(--md-sys-label-large);
 }
-
 .page-header {
   display: flex;
   flex-wrap: wrap;
@@ -291,45 +267,22 @@ void load()
   gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.subtitle,
-.fact-note,
-.status-note {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.header-actions,
-.renew {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.subtitle, .fact-note, .status-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.header-actions, .renew {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-2);
 }
-
-.status-card,
-.section-card {
+.status-card, .section-card {
   display: grid;
   gap: var(--space-3);
   padding: var(--space-5);
   margin-bottom: var(--space-4);
 }
-
-.facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--space-3) var(--space-4);
-}
-
-.facts dt {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-label-medium);
-}
-
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3) var(--space-4); }
+.facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
 .facts dd {
   display: flex;
   flex-wrap: wrap;
@@ -338,38 +291,16 @@ void load()
   font: var(--md-sys-body-medium);
   word-break: break-all;
 }
-
-.status-note--error {
-  color: var(--md-sys-color-error);
-}
-
+.status-note--error { color: var(--md-sys-color-error); }
 .failure {
   max-height: 200px;
   overflow: auto;
   font-size: 12px;
   white-space: pre-wrap;
 }
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.renew .text-input {
-  width: 160px;
-}
-
-.form-error {
-  color: var(--md-sys-color-error);
-}
-
-.env-fact {
-  display: inline-block;
-  margin: 0 var(--space-2) var(--space-1) 0;
-  word-break: break-all;
-}
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-medium); }
+.renew .text-input { width: 160px; }
+.form-error { color: var(--md-sys-color-error); }
+.env-fact { display: inline-block; margin: 0 var(--space-2) var(--space-1) 0; word-break: break-all; }
 </style>

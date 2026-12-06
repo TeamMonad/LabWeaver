@@ -16,11 +16,9 @@
         </header>
         <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
         <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
         <div class="tabs" role="tablist" aria-label="VM">
           <button v-for="item in TABS" :key="item.id" type="button" role="tab" class="tab" :class="{ active: tab === item.id }" :aria-selected="tab === item.id" :data-testid="`vm-tab-${item.id}`" @click="tab = item.id">{{ item.label }}</button>
         </div>
-
         <section v-if="tab === 'overview'" class="md-card section-card" aria-label="概况">
           <dl class="facts">
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId }}</code></dd></div>
@@ -42,7 +40,6 @@
             <p class="hint">登录用户取决于镜像（Ubuntu 云镜像为 <code>ubuntu</code>）。<code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。项目 owner、editor 和组织管理员可以建立隧道，viewer 不能。</p>
           </div>
         </section>
-
         <section v-else class="md-card section-card">
           <VmConsolePanel
             :key="tab"
@@ -54,7 +51,6 @@
         </section>
       </template>
     </AsyncStateView>
-
     <ConfirmDialog
       :open="confirmDelete"
       title="删除 VM？"
@@ -66,7 +62,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -88,18 +83,15 @@ import { idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, canOperate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
-
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: '概况与 SSH' },
   { id: 'vnc', label: 'VNC' },
   { id: 'serial', label: '串口' },
 ]
-
 const route = useRoute()
 const projects = useProjects()
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Stop, consoles and tunnels (Operate) reach organization administrators; start and delete (Mutate) do not. */
 const operable = computed(() => canOperate(role.value))
 const mutable = computed(() => canMutate(role.value))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
@@ -110,11 +102,9 @@ const busy = ref(false)
 const confirmDelete = ref(false)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const operation = ref<{ statusUrl: string; label: string } | null>(null)
-
 const spec = computed(() => (vm.value.kind === 'success' ? vmSpecOf(vm.value.data) : null))
 const transitional = computed(() => vm.value.kind === 'success' && ['creating', 'deleting'].includes(vm.value.data.status))
 useVisiblePolling(() => load(), transitional, 5_000, 15_000)
-
 async function load() {
   const id = resourceId.value
   if (vm.value.kind !== 'success') vm.value = { kind: 'loading', message: '加载 VM…' }
@@ -126,7 +116,6 @@ async function load() {
   }
   vm.value = { kind: 'success', data: result.data }
 }
-
 async function act(action: 'start' | 'stop') {
   busy.value = true
   actionDiagnostic.value = null
@@ -142,7 +131,6 @@ async function act(action: 'start' | 'stop') {
     busy.value = false
   }
 }
-
 async function runDelete() {
   confirmDelete.value = false
   busy.value = true
@@ -158,21 +146,18 @@ async function runDelete() {
     busy.value = false
   }
 }
-
 function onDone(snapshot: StatusSnapshot) {
   const label = operation.value?.label ?? '操作'
   operation.value = null
   if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'VM_OPERATION_FAILED', `${label}未完成。`, false)
   void load()
 }
-
 watch(resourceId, () => {
   vm.value = { kind: 'idle' }
   operation.value = null
   void load()
 }, { immediate: true })
 </script>
-
 <style scoped>
 .vm-detail-view {
   display: grid;
@@ -180,7 +165,6 @@ watch(resourceId, () => {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
 .detail-header {
   display: flex;
   flex-wrap: wrap;
@@ -188,22 +172,9 @@ watch(resourceId, () => {
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.detail-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.tabs {
-  display: flex;
-  gap: var(--space-1);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
+.detail-header h1 { font: var(--md-sys-headline-small); }
+.actions { display: flex; gap: var(--space-2); }
+.tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .tab {
   padding: var(--space-2) var(--space-4);
   border: none;
@@ -213,55 +184,27 @@ watch(resourceId, () => {
   font: var(--md-sys-title-small);
   cursor: pointer;
 }
-
-.tab.active {
-  border-bottom-color: var(--md-sys-color-primary);
-  color: var(--md-sys-color-primary);
-}
-
-.section-card {
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-4);
-}
-
+.tab.active { border-bottom-color: var(--md-sys-color-primary); color: var(--md-sys-color-primary); }
+.section-card { display: grid; gap: var(--space-4); padding: var(--space-4); }
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: var(--space-3);
   font: var(--md-sys-body-medium);
 }
-
-.facts dt {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-label-medium);
-}
-
-.ssh-hint {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.ssh-hint h2 {
-  font: var(--md-sys-title-small);
-}
-
+.facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
+.ssh-hint { display: grid; gap: var(--space-2); }
+.ssh-hint h2 { font: var(--md-sys-title-small); }
 .command {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
 .command code {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container-low);
 }
-
-.hint,
-.subtitle {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
+.hint, .subtitle { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 </style>

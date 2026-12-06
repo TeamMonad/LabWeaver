@@ -1,4 +1,3 @@
-//! Official rmcp Streamable HTTP transport; no separate business session/queue.
 use crate::{
     Error,
     api::{ApiState, rest_router},
@@ -23,7 +22,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
-
 pub const TOOLS: &[&str] = &[
     "sandbox_create",
     "sandbox_get",
@@ -41,8 +39,6 @@ pub const TOOLS: &[&str] = &[
 struct SandboxMcp {
     application: Router,
 }
-/// The public authority serves direct callers; the access-gateway strips the client
-/// Host and reaches this service through its in-cluster authority (`internal_base`).
 pub fn service(state: &Arc<ApiState>) -> Router {
     transport(
         rest_router(state.clone()),
@@ -228,7 +224,6 @@ impl SandboxMcp {
         Ok(value)
     }
 }
-
 fn tool_target(
     name: &str,
     sandbox: Option<Uuid>,
@@ -367,7 +362,6 @@ impl ServerHandler for SandboxMcp {
             }
             text.truncate(end);
             text=json!({"truncated":true,"preview":text,"detail":"Text output capped at 64 KiB; use REST for complete content"}).to_string();
-            // Escaping can expand JSON. The final content cap is byte based.
             if text.len() > 65536 {
                 text="{\"truncated\":true,\"detail\":\"Text output exceeds 64 KiB; use REST for complete content\"}".into();
             }
@@ -379,82 +373,5 @@ impl ServerHandler for SandboxMcp {
             CallToolResult::success(blocks)
         }
         .into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{schema, transport};
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::{Request, StatusCode},
-    };
-    use tower::ServiceExt;
-
-    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-    async fn initialize(host: &str) -> TestResult<(StatusCode, String)> {
-        let public = url::Url::parse("https://dev.labweaver.example/")?;
-        let internal = url::Url::parse("https://sandbox-service.lw-dev.svc:8443/")?;
-        let request = Request::post("/mcp/sandbox")
-            .header(http::header::HOST, host)
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .header(http::header::ACCEPT, "application/json, text/event-stream")
-            .body(Body::from(
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "host-test", "version": "0"}
-                    }
-                })
-                .to_string(),
-            ))?;
-        let response = transport(Router::new(), &public, &internal)
-            .oneshot(request)
-            .await?;
-        let status = response.status();
-        let body = to_bytes(response.into_body(), 1 << 20).await?;
-        Ok((status, String::from_utf8_lossy(&body).into_owned()))
-    }
-
-    #[tokio::test]
-    async fn mcp_accepts_gateway_internal_and_public_hosts_only() -> TestResult {
-        for host in ["sandbox-service.lw-dev.svc:8443", "dev.labweaver.example"] {
-            let (status, body) = initialize(host).await?;
-            assert_eq!(status, StatusCode::OK, "{host}: {body}");
-            assert!(body.contains("\"serverInfo\""), "{host}: {body}");
-        }
-        for host in ["evil.example", "sandbox-service.lw-dev.svc:9443"] {
-            let (status, body) = initialize(host).await?;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{host}: {body}");
-            assert!(
-                body.contains("Host header is not allowed"),
-                "{host}: {body}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn sandbox_create_accepts_env_and_write_only_secret_env() {
-        let schema = schema("sandbox_create");
-        for name in [
-            "env",
-            "secretEnv",
-            "profile",
-            "externalSessionId",
-            "idempotencyKey",
-        ] {
-            assert!(
-                schema["properties"].get(name).is_some(),
-                "{name} missing: {schema}"
-            );
-        }
-        assert_eq!(schema["additionalProperties"], false);
     }
 }

@@ -1,4 +1,3 @@
-//! Sandbox REST catalog, reusing Resource data-plane DTOs and operations.
 use crate::{
     platform::{AcceptedOperation, Page},
     platform_catalog::register,
@@ -8,7 +7,6 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     register::<Sandbox>(document, "Sandbox")?;
     register::<CreateSandbox>(document, "CreateSandbox")?;
@@ -167,8 +165,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         document["paths"][path][method] = operation;
     }
-    // Soft delete: no body; 409 `profile_in_use` lists live sessions as `sandboxId`
-    // violations, 409 `conflict` when If-Match is stale, 404 once deleted.
     document["paths"]["/api/v1/sandbox-profiles/{name}"]["delete"] = json!({"operationId":"deleteSandboxProfile","tags":["Sandbox"],"security":[{"bffSession":[]},{"bearerJwt":[]}],"parameters":[
         {"name":"name","in":"path","required":true,"schema":{"type":"string"}},
         {"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}},

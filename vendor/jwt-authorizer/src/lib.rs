@@ -1,4 +1,4 @@
-#![doc = include_str!("../docs/README.md")]
+//! Vendored jwt-authorizer with shared trust-store HTTP client on JWKS refresh.
 
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
 use jsonwebtoken::TokenData;

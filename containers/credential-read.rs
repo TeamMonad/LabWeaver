@@ -1,4 +1,3 @@
-//! Operator-only reader for a completed Supervisor credential receipt in its private mount.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -14,7 +13,6 @@ fn read_receipt() -> io::Result<()> {
     if path == root || !path.starts_with(&root) {
         return Err(io::Error::other("receipt outside private directory"));
     }
-    // Linux O_NOFOLLOW. The parent directory is private to this service UID.
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(0o400000)

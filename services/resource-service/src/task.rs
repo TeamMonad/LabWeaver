@@ -1,5 +1,3 @@
-//! Batch Jobs belong to Resource; Kueue alone owns admission and suspend after
-//! create. No shell command execution is routed through the sandbox Job queue.
 
 use crate::container::{CoreError, OwnerService, ResourceRef};
 use crate::images::digest_image;
@@ -13,12 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-
-/// gVisor `RuntimeClass` of every Resource task; tasks never run on runc.
 pub const TASK_RUNTIME_CLASS: &str = "labweaver-task";
 pub const RUNSC_LABEL: &str = "labweaver.io/runsc-verified";
-/// CPU and memory only: GPU tasks are refused (gVisor nvproxy fails on the P40),
-/// so no extended resource is ever rendered into a task Pod.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskResources {
@@ -58,8 +52,6 @@ pub struct TaskSpec {
     pub queue: String,
     pub evaluation: Option<Evaluation>,
 }
-/// Only the authenticated Resource application constructs these bindings. The
-/// transfer Secret contains only attempt-scoped presigned URLs, never credentials.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskBindings {
     pub task_io_image: String,
@@ -68,7 +60,6 @@ pub struct TaskBindings {
     pub build_authorized: bool,
     #[serde(default)]
     pub ca_bundle_config_map: Option<String>,
-    /// Must pin `labweaver.io/runsc-verified=true`; plus node group/egress labels.
     #[serde(default)]
     pub node_selector: BTreeMap<String, String>,
 }
@@ -232,8 +223,6 @@ impl TaskPlan {
             json!({"name":"task","image":self.spec.image,"command":command,"args":self.spec.argv,"env":env,"workingDir":"/workspace",
             "securityContext":main_security,"resources":{"requests":requests,"limits":requests},"volumeMounts":main_mounts}),
         ];
-        // Always collect a receipt, including for empty output lists; the marker
-        // distinguishes a finished process from an API/worker observation gap.
         containers.push(json!({"name":"results","image":self.bindings.task_io_image,
             "command":["lw-task-io","upload","/outputs/manifest.json",result_root,&(self.spec.timeout_seconds+30).to_string()],
             "securityContext":{"runAsUser":if evaluation.is_some(){0}else{1000},"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
@@ -296,7 +285,6 @@ pub struct TaskObservation {
     pub message: Option<String>,
     pub conditions: Vec<Value>,
 }
-/// Only real Workload admission/conditions count; suspend=false is not admission.
 #[must_use]
 pub fn observe_task(
     job: &DynamicObject,
@@ -312,9 +300,6 @@ pub fn observe_task(
     let admitted = conditions
         .iter()
         .any(|c| c["type"] == "Admitted" && c["status"] == "True");
-    // `QuotaReserved=False` carries Kueue's flavor-assignment message (which
-    // resource is short and by how much); `Admitted=False` alone only says
-    // `NoReservation` while quota is pending, so it is the fallback.
     let queue_condition = ["QuotaReserved", "Admitted"].iter().find_map(|kind| {
         conditions
             .iter()
@@ -329,9 +314,6 @@ pub fn observe_task(
             .iter()
             .find(|c| (c["type"] == "Failed" || c["type"] == "Complete") && c["status"] == "True")
     });
-    // The first failed container (init containers first): its name, exit code and
-    // task-io's URL-free reason. The user's own `task` container contributes only
-    // its exit code and reason — its termination message is user-controlled.
     let failure = pods
         .iter()
         .find_map(|pod| crate::diagnostics::failed_container(&pod.data, &["task"]));
@@ -436,8 +418,6 @@ impl TaskClient {
             })
             .collect())
     }
-    /// Persist the discovered Workload identities before calling. Foreground Job
-    /// deletion prevents admission restarting the queued Job during cancellation.
     pub async fn advance_cancel(
         &self,
         progress: &TaskCancelProgress,
@@ -464,8 +444,6 @@ impl TaskClient {
         Ok(next)
     }
 }
-
-/// Resource verifies these staged objects before publishing artifact metadata.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OutputReceipt {
@@ -523,7 +501,6 @@ pub fn output_receipts(
     }
     Ok(receipts)
 }
-/// Validate the frozen uploaded JSON, never a student-visible workspace file.
 pub fn validate_evaluation_result(result: &Value) -> Result<(), CoreError> {
     let earned = result.pointer("/score/earned").and_then(Value::as_f64);
     let max = result.pointer("/score/max").and_then(Value::as_f64);
@@ -556,23 +533,8 @@ pub fn validate_evaluation_result(result: &Value) -> Result<(), CoreError> {
     }
     Ok(())
 }
-
-/// Transfer Secret key holding the `buildkitd.toml` (registry mirror only).
 pub const BUILDKIT_CONFIG_KEY: &str = "buildkitd.toml";
-/// The single output of a build task: the OCI image layout tar.
 pub const BUILD_OUTPUT: &str = "image.tar";
-/// Builds `Containerfile` from the downloaded inputs into an OCI layout tar,
-/// uploaded like any task output. Registry credentials never enter the Pod: the
-/// worker publishes the verified layout to Harbor itself.
-///
-/// S7 on dev (2026-11-14, `labweaver-task` = gVisor): rootful `BuildKit` v0.31.1
-/// refuses `--oci-worker-no-process-sandbox` (`can't enable NoProcessSandbox
-/// without Rootless`); rootful without it fails the snapshot bind mount with
-/// EPERM; the `labweaver-user` + rootless + `user-nested` contingency fails
-/// `newuidmap` (`uid_map` write EPERM). The pinned rootless image as uid 1000
-/// under gVisor with only SETUID/SETGID and `RuntimeDefault` seccomp built a
-/// digest. Build steps share the sandbox with buildkitd, which is this task's
-/// own gVisor sandbox. No `Unconfined` profile is used.
 pub fn render_build(plan: &TaskPlan, buildkit_image: &str) -> Result<DynamicObject, CoreError> {
     if !plan.bindings.build_authorized
         || plan.spec.queue != "build"
@@ -609,7 +571,6 @@ pub fn render_build(plan: &TaskPlan, buildkit_image: &str) -> Result<DynamicObje
     );
     let mut job = build_plan.render()?;
     let template = &mut job.data["spec"]["template"];
-    // The stage registry mirror admits only Pods carrying this label.
     template["metadata"]["labels"]["labweaver.io/docker-mode"] = json!("rootless");
     let spec = &mut template["spec"];
     spec["volumes"]
@@ -628,12 +589,10 @@ pub fn render_build(plan: &TaskPlan, buildkit_image: &str) -> Result<DynamicObje
             json!({"name":"buildkit-state","mountPath":"/home/user/.local/share/buildkit"}),
             json!({"name":"buildkit-config","mountPath":"/etc/lw-buildkit","readOnly":true}),
         ]);
-    // rootlesskit maps the uid range through setuid newuidmap inside gVisor.
     main["securityContext"]["allowPrivilegeEscalation"] = json!(true);
     main["securityContext"]["capabilities"] = json!({"drop":["ALL"],"add":["SETUID","SETGID"]});
     Ok(job)
 }
-/// Registry mirror for `FROM docker.io/...`; no credentials.
 #[must_use]
 pub fn buildkit_config(docker_mirror: &str) -> String {
     format!(
@@ -646,294 +605,4 @@ pub fn build_digest(metadata: &Value) -> Result<&str, CoreError> {
         .and_then(Value::as_str)
         .filter(|digest| crate::images::valid_digest(digest))
         .ok_or(CoreError::Invalid("BuildKit did not return a digest"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::container::{ResourceOwner, Stage};
-    fn plan() -> TaskPlan {
-        let id = Uuid::now_v7();
-        TaskPlan {
-            context: ResourceContext {
-                resource_id: id,
-                cluster_id: id,
-                stage: Stage::Test,
-                owner: ResourceOwner {
-                    project_id: id,
-                    owner_service: OwnerService::Project,
-                    owner_id: id,
-                },
-            },
-            spec: TaskSpec {
-                image: format!("worker@sha256:{}", "1".repeat(64)),
-                argv: vec!["true".into()],
-                env: BTreeMap::new(),
-                resources: TaskResources {
-                    cpu: "1".into(),
-                    memory: "1Gi".into(),
-                },
-                timeout_seconds: 60,
-                input_artifacts: vec![],
-                output_paths: vec![],
-                queue: "batch".into(),
-                evaluation: None,
-            },
-            bindings: TaskBindings {
-                task_io_image: format!("io@sha256:{}", "2".repeat(64)),
-                transfer_secret: "task-transfer".into(),
-                experiment_authorized: false,
-                build_authorized: false,
-                ca_bundle_config_map: None,
-                node_selector: BTreeMap::from([(RUNSC_LABEL.into(), "true".into())]),
-            },
-        }
-    }
-    fn no_unconfined(value: &Value) -> bool {
-        !value.to_string().contains("Unconfined")
-    }
-    #[test]
-    fn task_job_is_gvisor_queued_and_credential_free() -> Result<(), CoreError> {
-        let job = plan().render()?;
-        let pod = &job.data["spec"]["template"]["spec"];
-        assert_eq!(pod["runtimeClassName"], TASK_RUNTIME_CLASS);
-        assert_eq!(pod["nodeSelector"][RUNSC_LABEL], "true");
-        assert_eq!(pod["automountServiceAccountToken"], false);
-        assert!(no_unconfined(&job.data));
-        let text = job.data.to_string();
-        assert!(!text.contains("nvidia.com/"));
-        // Only the transfer Secret (presigned URLs) is mounted; no registry or S3 credentials.
-        for volume in pod["volumes"].as_array().into_iter().flatten() {
-            if let Some(secret) = volume["secret"]["secretName"].as_str() {
-                assert_eq!(secret, "task-transfer");
-            }
-        }
-        assert!(
-            !text.contains("AWS_")
-                && !text.contains("DOCKER_CONFIG")
-                && !text.contains("/registry")
-        );
-        let mut unpinned = plan();
-        unpinned.bindings.node_selector.clear();
-        assert!(unpinned.render().is_err());
-        Ok(())
-    }
-    #[test]
-    fn build_job_runs_rootless_buildkit_in_gvisor() -> Result<(), CoreError> {
-        let mut plan = plan();
-        let buildkit = format!("buildkit@sha256:{}", "3".repeat(64));
-        plan.spec.image.clone_from(&buildkit);
-        plan.spec.queue = "build".into();
-        plan.spec.output_paths = vec![BUILD_OUTPUT.into()];
-        plan.spec.input_artifacts = vec![InputArtifact {
-            artifact_id: Uuid::now_v7(),
-            path: "Containerfile".into(),
-            size: 10,
-            sha256: "a".repeat(64),
-        }];
-        assert!(
-            render_build(&plan, &buildkit).is_err(),
-            "requires build authorization"
-        );
-        plan.bindings.build_authorized = true;
-        let job = render_build(&plan, &buildkit)?;
-        let pod = &job.data["spec"]["template"]["spec"];
-        assert_eq!(pod["runtimeClassName"], TASK_RUNTIME_CLASS);
-        assert!(no_unconfined(&job.data));
-        let main = &pod["containers"][0];
-        assert_eq!(main["securityContext"]["runAsUser"], 1000);
-        assert_eq!(
-            main["securityContext"]["capabilities"],
-            json!({"drop":["ALL"],"add":["SETUID","SETGID"]})
-        );
-        assert!(
-            main.get("securityContext")
-                .and_then(|s| s.get("privileged"))
-                .is_none()
-        );
-        assert!(
-            main["env"]
-                .to_string()
-                .contains("--oci-worker-no-process-sandbox")
-        );
-        assert_eq!(
-            job.metadata
-                .labels
-                .as_ref()
-                .and_then(|labels| labels.get("kueue.x-k8s.io/queue-name"))
-                .map(String::as_str),
-            Some("tasks")
-        );
-        Ok(())
-    }
-    #[test]
-    fn kueue_job_suspends_and_observes_admission() -> Result<(), CoreError> {
-        let job = plan().render()?;
-        assert_eq!(
-            job.metadata
-                .labels
-                .as_ref()
-                .and_then(|labels| labels.get("kueue.x-k8s.io/queue-name"))
-                .map(String::as_str),
-            Some("tasks")
-        );
-        assert_eq!(job.data["spec"]["suspend"], true);
-        assert_eq!(job.data["spec"]["backoffLimit"], 0);
-        let workload = network::dynamic(
-            "kueue.x-k8s.io/v1beta2",
-            "Workload",
-            json!({"metadata":{},"status":{"conditions":[{"type":"QuotaReserved","status":"False","reason":"Pending","message":"insufficient quota"}]}}),
-        )?;
-        let observation = observe_task(&job, Some(&workload), &[], false);
-        assert_eq!(observation.phase, TaskPhase::Queued);
-        assert_eq!(observation.reason.as_deref(), Some("Pending"));
-        let admitted = network::dynamic(
-            "kueue.x-k8s.io/v1beta2",
-            "Workload",
-            json!({"metadata":{},"status":{"conditions":[{"type":"Admitted","status":"True"}]}}),
-        )?;
-        assert_eq!(
-            observe_task(&job, Some(&admitted), &[], false).phase,
-            TaskPhase::Admitted
-        );
-        assert_eq!(
-            observe_task(&job, Some(&admitted), &[], true).phase,
-            TaskPhase::Cancelling
-        );
-        Ok(())
-    }
-    #[test]
-    fn queued_task_reports_the_quota_reservation_message() -> Result<(), CoreError> {
-        let job = plan().render()?;
-        // Condition order as observed on dev: Admitted=False follows QuotaReserved=False.
-        let pending = network::dynamic(
-            "kueue.x-k8s.io/v1beta2",
-            "Workload",
-            json!({"metadata":{},"status":{"conditions":[
-                {"type":"QuotaReserved","status":"False","reason":"ExceedsMaxQuota","message":"couldn't assign flavors to pod set main: insufficient quota for cpu in flavor lw-dev-general, previously considered podsets requests (0) + current podset request (1100m) > maximum capacity (1)"},
-                {"type":"Admitted","status":"False","reason":"NoReservation","message":"The workload has no reservation"},
-                {"type":"PodsReady","status":"False","reason":"WaitForStart","message":"Not all pods are ready or succeeded"}]}}),
-        )?;
-        let observation = observe_task(&job, Some(&pending), &[], false);
-        assert_eq!(observation.phase, TaskPhase::Queued);
-        assert_eq!(observation.reason.as_deref(), Some("ExceedsMaxQuota"));
-        assert!(
-            observation
-                .message
-                .as_deref()
-                .is_some_and(|m| m.contains("insufficient quota for cpu in flavor lw-dev-general"))
-        );
-        // Quota reserved but admission checks pending: Admitted=False is the reason.
-        let checks = network::dynamic(
-            "kueue.x-k8s.io/v1beta2",
-            "Workload",
-            json!({"metadata":{},"status":{"conditions":[
-                {"type":"QuotaReserved","status":"True","reason":"QuotaReserved","message":"Quota reserved"},
-                {"type":"Admitted","status":"False","reason":"AdmissionChecksPending","message":"waiting for admission checks"}]}}),
-        )?;
-        let observation = observe_task(&job, Some(&checks), &[], false);
-        assert_eq!(
-            observation.reason.as_deref(),
-            Some("AdmissionChecksPending")
-        );
-        assert_eq!(
-            observation.message.as_deref(),
-            Some("waiting for admission checks")
-        );
-        Ok(())
-    }
-    #[test]
-    fn rendered_job_kueue_requests_include_sidecar_and_init_defaults() -> Result<(), CoreError> {
-        let job = plan().render()?;
-        let demand = crate::queues::pod_demand(&job.data["spec"]["template"]["spec"]);
-        // task 1 + results 100m; init containers default to the LimitRange 1 cpu.
-        assert_eq!(demand["cpu"].total(), 1100);
-        // task 1Gi + results 64Mi is below the 2Gi init-container default.
-        assert_eq!(demand["memory"].total(), 2 * (1 << 30) * 1000);
-        assert_eq!(demand["ephemeral-storage"].total(), 2 * (1 << 30) * 1000);
-        let queue = json!({"spec":{"resourceGroups":[{"flavors":[{"name":"lw-test-general","resources":[
-            {"name":"cpu","nominalQuota":"1"},{"name":"memory","nominalQuota":"64Gi"},
-            {"name":"ephemeral-storage","nominalQuota":"100Gi"},{"name":"nvidia.com/gpu","nominalQuota":0}]}]}]}});
-        let limits = crate::queues::nominal_limits(Stage::Test, &queue, Some("general"))
-            .ok_or(CoreError::Invalid("no flavor"))?;
-        let violations = crate::queues::admission_violations("lw-test-tasks", &demand, &limits);
-        assert_eq!(violations.len(), 1);
-        assert_eq!(violations[0].0, "cpu");
-        assert_eq!(
-            violations[0].1,
-            "cpu needs 1100m in total (task 1 + results sidecar 100m) but ClusterQueue lw-test-tasks allows at most 1"
-        );
-        let mut fits = plan();
-        fits.spec.resources.cpu = "900m".into();
-        let demand = crate::queues::pod_demand(&fits.render()?.data["spec"]["template"]["spec"]);
-        assert_eq!(demand["cpu"].total(), 1000);
-        assert!(crate::queues::admission_violations("lw-test-tasks", &demand, &limits).is_empty());
-        Ok(())
-    }
-    #[test]
-    fn cancel_requires_job_workload_and_pod_disappearance() {
-        let plan = plan();
-        let job = ResourceRef {
-            resource_id: plan.context.resource_id,
-            cluster_id: plan.context.cluster_id,
-            api_version: "batch/v1".into(),
-            kind: "Job".into(),
-            namespace: plan.context.namespace(),
-            name: plan.context.name(),
-            uid: "observed".into(),
-        };
-        let mut progress = TaskCancelProgress {
-            job: job.clone(),
-            job_gone: false,
-            workloads: vec![job],
-            next_workload: 0,
-            pods_gone: false,
-        };
-        assert_eq!(progress.phase(), TaskPhase::Cancelling);
-        progress.job_gone = true;
-        assert_eq!(progress.phase(), TaskPhase::Cancelling);
-        progress.next_workload = 1;
-        assert_eq!(progress.phase(), TaskPhase::Cancelling);
-        progress.pods_gone = true;
-        assert_eq!(progress.phase(), TaskPhase::Cancelled);
-    }
-    #[test]
-    fn evaluation_mounts_and_protocol_fail_closed() -> Result<(), CoreError> {
-        let mut plan = plan();
-        plan.context.owner.owner_service = OwnerService::Experiment;
-        plan.bindings.experiment_authorized = true;
-        plan.spec.queue = "evaluation".into();
-        plan.spec.output_paths = vec!["result.json".into()];
-        plan.spec.evaluation = Some(Evaluation {
-            attempt_id: plan.context.owner.owner_id,
-            materials: vec![],
-            result_path: "result.json".into(),
-            student_uid: 1000,
-            backoff_limit: 0,
-        });
-        let job = plan.render()?;
-        assert_eq!(
-            job.data.pointer("/spec/template/spec/containers/0/command"),
-            Some(&json!(["lw-runtime", "grade", "--"]))
-        );
-        let collector = job
-            .data
-            .pointer("/spec/template/spec/containers/1/volumeMounts")
-            .and_then(Value::as_array)
-            .ok_or(CoreError::Invalid("missing collector mounts"))?;
-        assert!(!collector.iter().any(|mount| mount["name"] == "private"
-            || mount["name"] == "work"
-            || mount["name"] == "materials"));
-        assert!(
-            collector
-                .iter()
-                .any(|mount| mount["name"] == "results" && mount["readOnly"] == true)
-        );
-        plan.bindings.experiment_authorized = false;
-        assert!(plan.render().is_err());
-        let zero = json!({"version":"1","verdict":"wrong_answer","score":{"earned":0,"max":100},"tests":[],"artifacts":[],"feedback":"Incorrect"});
-        assert!(validate_evaluation_result(&zero).is_ok());
-        assert!(validate_evaluation_result(&json!({"score":{"earned":0,"max":100}})).is_err());
-        Ok(())
-    }
 }

@@ -1,4 +1,3 @@
-//! SQL teaching facts, scoped receipts and short durable command admission.
 use crate::{Error, validation};
 use contracts::{
     experiment::{
@@ -15,7 +14,6 @@ use persistence::{
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Store {
     pub pool: PgPool,
@@ -100,7 +98,6 @@ pub(crate) fn wire(value: Value) -> Value {
 const COURSE_VISIBLE: &str = "($1 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3))";
 const LAB_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND l.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3))";
 const ASSIGNMENT_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND a.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3 AND (m.role IN ('teacher','assistant') OR (NOT a.preview AND a.project_id=ANY($4) AND ((a.subject_issuer=$2 AND a.subject_id=$3) OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=a.group_id AND gm.issuer=$2 AND gm.subject_id=$3))))))";
-
 impl Store {
     pub async fn read(
         &self,
@@ -256,7 +253,6 @@ impl Store {
         body: &Value,
     ) -> Result<MutationResponse, Error> {
         let mut tx = self.pool.begin().await?;
-        // Permission is checked before receipt replay as well as before a fresh mutation.
         authorize_route(&mut tx, actor, route.id, id, body).await?;
         let params = json!({"id":id,"attemptId":attempt});
         let digest = MutationRequest {
@@ -338,7 +334,6 @@ impl Store {
         Ok(response)
     }
 }
-
 async fn course(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -539,7 +534,6 @@ async fn inserted(
         .await?;
     Ok(wire(v))
 }
-
 async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     a: &Actor,
@@ -574,7 +568,6 @@ async fn apply(
             let b: SetCourseMember = parse(b)?;
             validation::text(&b.issuer, 2000)?;
             validation::text(&b.subject_id, 200)?;
-            // Lock the course before changing membership, preserving its last teacher.
             sqlx::query("SELECT id FROM experiment.courses WHERE id=$1 FOR UPDATE")
                 .bind(parent)
                 .execute(&mut **tx)
@@ -939,7 +932,6 @@ async fn create_attempt(
         json!({"resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},"body":request}],"resourceRequest":request,"assignmentId":row.try_get::<Uuid,_>("assignment_id")?,"billingProjectId":row.try_get::<Uuid,_>("billing_project_id")?,"resourceOperationId":null}),
     ))
 }
-
 impl Store {
     pub(crate) async fn complete_freeze(
         &self,

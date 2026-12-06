@@ -1,4 +1,3 @@
-//! Real `PostgreSQL` ledger behavior; executed only in the stage test runner.
 use resource_service::billing::{
     self, BillingActor, BillingError, BillingStore, CreditOperation, MeterAllocation,
     ProjectionObservation,
@@ -7,7 +6,6 @@ use sqlx::PgPool;
 use test_support::{TestResult, postgres};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-
 async fn actor() -> TestResult<BillingActor> {
     let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
     Ok(BillingActor {
@@ -53,7 +51,6 @@ async fn resource(pool: &PgPool, project: Uuid, payer: Uuid) -> TestResult<Uuid>
     Ok(id)
 }
 async fn enable_fixture(pool: &PgPool, at: OffsetDateTime) -> TestResult {
-    // Database fixture represents an already enabled install, not a bypass in production APIs.
     sqlx::query("INSERT INTO resource.billing_settings(version,billing_enabled,effective_from) SELECT COALESCE(max(version),0)+1,true,$1 FROM resource.billing_settings").bind(at).execute(pool).await?;
     sqlx::query("INSERT INTO resource.rate_versions(id,meter,resource_class,credits_per_unit,unit,effective_from) VALUES($1,'vcpu_hour','container',1,'vcpu_hour',$2)").bind(Uuid::now_v7()).bind(at).execute(pool).await?;
     Ok(())
@@ -76,25 +73,18 @@ fn observation(id: Uuid, at: OffsetDateTime) -> ProjectionObservation {
         allocation: vec![meter()],
     }
 }
-
 #[tokio::test]
 async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResult {
     postgres::run(|pool|async move {
         let actor=actor().await?;let source=project(&pool).await?;let payer=project(&pool).await?;let store=BillingStore::new(pool.clone());let id=resource(&pool,source,payer).await?;
         grant(&store,&actor,payer,"0.500000","fund").await?;
         let at=OffsetDateTime::now_utc()-Duration::hours(2);
-        // Native observation times carry sub-millisecond precision; the stored cursor is
-        // millisecond precision. Below-half fractions once rounded the cursor down and
-        // turned a replay into a zero-length interval.
         let at=at.replace_nanosecond(at.nanosecond()/1_000_000*1_000_000+400_000)?;enable_fixture(&pool,at-Duration::seconds(1)).await?;
         let mut tx=pool.begin().await?;billing::admit(&mut tx,payer,&[meter()],at).await?;tx.commit().await?;
-        // Continuous 30-second native observations establish 1800 seconds, not a fabricated long gap.
         for i in 0..=60 {
             let observation=observation(id,at+Duration::seconds(i*30));
             store.observe(&observation).await?;
             store.observe(&observation).await?;
-            // A later sample inside the same stored (rounded) millisecond does not advance
-            // the cursor: .400 ms and .450 ms both store as the same timestamptz(3) value.
             store.observe(&self::observation(id,observation.observed_at+Duration::microseconds(50))).await?;
             if i>1 {store.observe(&self::observation(id,at+Duration::seconds((i-2)*30))).await?;}
         }
@@ -112,7 +102,6 @@ async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResul
         Ok(())
     }).await
 }
-
 #[tokio::test]
 async fn grant_transfer_replay_and_reverse_append_only() -> TestResult {
     postgres::run(|pool| async move {
@@ -178,7 +167,6 @@ async fn grant_transfer_replay_and_reverse_append_only() -> TestResult {
     })
     .await
 }
-
 #[tokio::test]
 async fn rate_boundaries_and_retained_volume_keep_distinct_cursors() -> TestResult {
     postgres::run(|pool|async move {

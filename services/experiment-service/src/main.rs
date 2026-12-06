@@ -1,5 +1,3 @@
-//! TLS-only teaching API and durable command worker.
-#![allow(clippy::missing_errors_doc)]
 use auth::{
     ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
     TransportSecurityMode, caller::CallerTokenVerifier,

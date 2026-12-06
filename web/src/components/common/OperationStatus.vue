@@ -10,14 +10,11 @@
     <DiagnosticBanner v-else-if="state.kind === 'error'" :diagnostic="{ ...state.diagnostic, retryable: true }" @retry="$emit('retry')" />
   </div>
 </template>
-
 <script setup lang="ts">
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import type { FollowState } from '@/composables/useOperationFollower'
-
 defineProps<{ state: FollowState; label: string }>()
 defineEmits<{ retry: [] }>()
-
 const OPERATION_STATUS_LABEL: Record<string, string> = {
   accepted: '已受理',
   running: '处理中',
@@ -30,7 +27,6 @@ const OPERATION_STATUS_LABEL: Record<string, string> = {
   deleted: '已删除',
 }
 </script>
-
 <style scoped>
 .operation-status {
   display: flex;
@@ -39,11 +35,7 @@ const OPERATION_STATUS_LABEL: Record<string, string> = {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
 }
-
-.failed {
-  color: var(--md-sys-color-error);
-}
-
+.failed { color: var(--md-sys-color-error); }
 .spinner {
   width: 14px;
   height: 14px;
@@ -52,7 +44,6 @@ const OPERATION_STATUS_LABEL: Record<string, string> = {
   border-radius: 50%;
   animation: operation-spin 0.8s linear infinite;
 }
-
 @keyframes operation-spin {
   to { transform: rotate(360deg); }
 }

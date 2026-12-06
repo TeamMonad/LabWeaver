@@ -1,4 +1,3 @@
-//! Original-caller JWT propagation over authenticated service TLS.
 use crate::{
     BearerClaims, ServiceAuthConfig, ServiceAuthError, ServiceIdentity, ServiceTokenClient,
     ServiceTokenClientError, ServiceTokenVerifier,
@@ -6,30 +5,20 @@ use crate::{
 use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use jwt_authorizer::{Authorizer, JwtAuthorizer, Refresh, RefreshStrategy, Validation};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
-
-/// Header is overwritten by the gateway; it is never an unsigned identity.
 pub const CALLER_TOKEN: &str = "x-labweaver-caller-token";
-/// Optional delegation headers are meaningful only after consumer authorization.
 pub const TENANT: &str = "x-labweaver-tenant";
-/// Optional issuer-local delegated subject.
 pub const SUBJECT: &str = "x-labweaver-subject";
-
-/// Signature-verified original actor. Raw token is intentionally not Debug.
 #[derive(Clone)]
 pub struct VerifiedCaller {
-    /// Signature-verified registered and provider claims.
     pub claims: BearerClaims,
-    /// Exact issuer used for verification.
     pub issuer: String,
     token: String,
 }
 impl VerifiedCaller {
-    /// Signed OAuth client binding.
     #[must_use]
     pub fn client_id(&self) -> &str {
         self.claims.azp.as_deref().unwrap_or("")
     }
-    /// Signed realm role; never inferred from request headers.
     #[must_use]
     pub fn platform_admin(&self) -> bool {
         self.claims
@@ -40,16 +29,12 @@ impl VerifiedCaller {
             .is_some_and(|roles| roles.iter().any(|v| v.as_str() == Some("platform_admin")))
     }
 }
-
-/// Verifies labweaver-api access tokens. Client enablement is checked against
-/// current Supervisor consumer facts or the configured interactive allowlist.
 #[derive(Clone)]
 pub struct CallerTokenVerifier {
     authorizer: Arc<Authorizer<BearerClaims>>,
     issuer: String,
 }
 impl CallerTokenVerifier {
-    /// Discovers issuer JWKS using the same asymmetric algorithms, CA and refresh policy.
     pub async fn discover(
         config: &ServiceAuthConfig,
         http: reqwest::Client,
@@ -85,7 +70,6 @@ impl CallerTokenVerifier {
             issuer: config.issuer.to_string(),
         })
     }
-    /// Verifies an external Authorization header. Caller-token headers are ignored.
     pub async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -109,7 +93,6 @@ impl CallerTokenVerifier {
             .check_auth(token)
             .await
             .map_err(|error| match error {
-                // The signing keys could not be fetched: not a verdict on the token.
                 jwt_authorizer::error::AuthError::JwksRefreshError(_) => {
                     ServiceAuthError::JwksUnavailable
                 }
@@ -125,7 +108,6 @@ impl CallerTokenVerifier {
             token: token.to_owned(),
         })
     }
-    /// Verifies both independent JWTs; no fixed or header-derived principal.
     pub async fn authenticate_forwarded(
         &self,
         service: &ServiceTokenVerifier,
@@ -144,8 +126,6 @@ impl CallerTokenVerifier {
         Ok((identity, self.verify(token).await?))
     }
 }
-
-/// Replaces all caller-supplied credentials before forwarding over service TLS.
 pub async fn forward_caller(
     headers: &mut HeaderMap,
     caller: &VerifiedCaller,
@@ -168,8 +148,6 @@ pub async fn forward_caller(
     headers.insert(CALLER_TOKEN, value);
     tokens.bearer_auth_for(headers, audience, permissions).await
 }
-
-/// Rejects ordinary-user impersonation before any mapping or business write.
 pub fn delegation_headers(
     headers: &HeaderMap,
     may_delegate: bool,

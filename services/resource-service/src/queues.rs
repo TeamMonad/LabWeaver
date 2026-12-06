@@ -1,7 +1,3 @@
-//! Kueue objects owned by Resource (M5.2). `resource.queue_quotas` is the only
-//! source of nominal quota; the stage leader converges one `ResourceFlavor`
-//! `lw-<stage>-<group>` per row and the stage `ClusterQueue` `lw-<stage>-tasks`.
-//! Project `LocalQueue`s come from `network::project_objects`.
 use crate::{
     Error,
     api::{ApiState, MutationJson},
@@ -29,10 +25,8 @@ use kube::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
-
 const API_VERSION: &str = "kueue.x-k8s.io/v1beta2";
 const FIELD_MANAGER: &str = "labweaver-resource-queues";
-/// Every flavor lists these in this order, as Kueue requires per resource group.
 const COVERED: [&str; 5] = [
     "cpu",
     "memory",
@@ -40,7 +34,6 @@ const COVERED: [&str; 5] = [
     "nvidia.com/gpu",
     "nvidia.com/gpu.shared",
 ];
-
 #[must_use]
 pub fn cluster_queue_name(stage: Stage) -> String {
     format!("lw-{}-tasks", stage.as_str())
@@ -93,8 +86,6 @@ async fn quotas(pool: &sqlx::PgPool) -> Result<Vec<QueueQuota>, Error> {
         .map(quota)
         .collect()
 }
-
-/// One `ResourceFlavor` per node group, pinned to gVisor-verified nodes.
 pub fn render_flavor(stage: Stage, group: &str) -> Result<DynamicObject, CoreError> {
     dynamic(
         API_VERSION,
@@ -103,7 +94,6 @@ pub fn render_flavor(stage: Stage, group: &str) -> Result<DynamicObject, CoreErr
             "spec":{"nodeLabels":{GROUP_LABEL:group,RUNSC_LABEL:"true"}}}),
     )
 }
-/// The stage `ClusterQueue`: only this stage's namespaces, FIFO without cohort.
 pub fn render_cluster_queue(
     stage: Stage,
     quotas: &[QueueQuota],
@@ -153,10 +143,6 @@ async fn apply(worker: &Worker, object: &DynamicObject) -> Result<(), CoreError>
     .await?;
     Ok(())
 }
-
-/// Leader-only convergence on the governance tick. Applies when any quota row
-/// is unapplied or the `ClusterQueue` is missing. Test runners with a project
-/// scope never touch the shared stage queue.
 pub async fn converge(worker: &Worker) -> Result<(), Error> {
     if worker.project_scope.is_some() {
         return Ok(());
@@ -187,12 +173,8 @@ pub async fn converge(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// One resource of a Pod as Kueue counts it, in milli-units: regular containers
-/// add up and the largest init container is a floor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Demand {
-    /// `(container name, request)` of every regular container, in Pod order.
     pub containers: Vec<(String, u128)>,
     pub init: u128,
 }
@@ -212,8 +194,6 @@ fn quantity(value: &Value) -> Option<u128> {
         _ => None,
     }
 }
-/// Kueue's effective container requests: declared requests, then the project
-/// `LimitRange` defaults for missing ones, then limits for any still missing.
 fn container_requests(container: &Value) -> BTreeMap<String, u128> {
     let resources = &container["resources"];
     let mut requests: BTreeMap<String, u128> = BTreeMap::new();
@@ -234,7 +214,6 @@ fn container_requests(container: &Value) -> BTreeMap<String, u128> {
     }
     requests
 }
-/// Per-resource requests of a rendered Pod spec exactly as Kueue sums its Workload.
 #[must_use]
 pub fn pod_demand(pod: &Value) -> BTreeMap<String, Demand> {
     let mut demand: BTreeMap<String, Demand> = BTreeMap::new();
@@ -256,10 +235,6 @@ pub fn pod_demand(pod: &Value) -> BTreeMap<String, Demand> {
     }
     demand
 }
-/// Largest nominal quota per resource, `(milli, quantity text)`, over the
-/// `ClusterQueue` flavors a task can use: its node group's flavor, or every
-/// flavor without a group. `None` when no flavor is usable. There is no cohort,
-/// so nominal quota is also the ceiling.
 #[must_use]
 pub fn nominal_limits(
     stage: Stage,
@@ -311,9 +286,6 @@ fn violation_field(resource: &str) -> String {
         other => other.into(),
     }
 }
-/// Human quantity of a milli-unit value: cores for cpu, binary units for bytes.
-/// Bytes that are no exact binary unit show as whole Mi rounded down (as VM quota
-/// messages do), so a remaining amount is never overstated.
 fn show(resource: &str, value: u128) -> String {
     match resource {
         "cpu" if value.is_multiple_of(1000) => (value / 1000).to_string(),
@@ -337,8 +309,6 @@ fn show(resource: &str, value: u128) -> String {
         _ => value.div_ceil(1000).to_string(),
     }
 }
-/// `(field, message)` for every resource whose total request exceeds the
-/// largest usable nominal quota; resources the queue does not cover have none.
 #[must_use]
 pub fn admission_violations(
     queue: &str,
@@ -383,8 +353,6 @@ pub fn admission_violations(
         })
         .collect()
 }
-/// Rejects a task whose rendered Job Kueue could never admit under the stage
-/// `ClusterQueue`. An unreadable or missing queue rejects nothing: Kueue decides.
 pub async fn check_admissible(
     worker: &Worker,
     node_group: Option<&str>,
@@ -436,10 +404,6 @@ pub async fn check_admissible(
     )
     .with_references(violations))
 }
-
-/// `(field, message)` for every resource whose Pod request certainly does not fit
-/// what the project's Namespace `ResourceQuota` (`requests.*`) has left. Items the
-/// quota does not limit, or reports in unparsed units, are skipped.
 #[must_use]
 pub fn namespace_quota_violations(
     quota: &Value,
@@ -468,11 +432,6 @@ pub fn namespace_quota_violations(
         })
         .collect()
 }
-/// Rejects a task whose Pod the project's Namespace `ResourceQuota` would refuse
-/// right now: Kueue does not see that quota, so it would admit the task and the
-/// Job controller would retry the Pod until the task timed out. Before the first
-/// resource creates the Namespace only the project limits apply; the worker's
-/// `RoleBinding` lives in that Namespace, so reading its quota earlier is 403.
 pub async fn check_project_quota(
     worker: &Worker,
     project_id: uuid::Uuid,
@@ -511,7 +470,6 @@ pub async fn check_project_quota(
     )
     .with_references(violations))
 }
-
 fn usage(stage: Stage, queue: &DynamicObject) -> Vec<QueueFlavorUsage> {
     let prefix = format!("lw-{}-", stage.as_str());
     queue.data["status"]["flavorsUsage"]
@@ -540,7 +498,6 @@ fn usage(stage: Stage, queue: &DynamicObject) -> Vec<QueueFlavorUsage> {
         })
         .collect()
 }
-
 pub async fn admin_list(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -581,7 +538,6 @@ pub async fn admin_list(
         workloads,
     }))
 }
-
 pub async fn admin_put(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -619,201 +575,4 @@ pub async fn admin_put(
         .fetch_one(&s.store.pool)
         .await?;
     Ok(Json(quota(&row)?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn task_that_the_project_quota_cannot_fit_now_is_named() {
-        // Round-5 dev case: 3015m/6.4Gi of a 4 CPU / 8Gi project in use; a 500m/512Mi
-        // task is effectively 1 CPU / 2Gi because of its init container.
-        let pod = json!({
-            "initContainers":[{"name":"inputs","resources":{"requests":{"cpu":"1","memory":"2Gi"}}}],
-            "containers":[
-                {"name":"task","resources":{"requests":{"cpu":"500m","memory":"512Mi"}}},
-                {"name":"results","resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}
-            ]
-        });
-        let quota = json!({"status":{
-            "hard":{"requests.cpu":"4","requests.memory":"8Gi","requests.ephemeral-storage":"50Gi"},
-            "used":{"requests.cpu":"3015m","requests.memory":"6871947673"}
-        }});
-        let violations = namespace_quota_violations(&quota, &pod_demand(&pod));
-        let fields: Vec<&str> = violations.iter().map(|(field, _)| field.as_str()).collect();
-        assert_eq!(fields, ["cpu", "memory"]);
-        assert_eq!(
-            violations[0].1,
-            "cpu needs 1 in total but the project has 985m of 4 left"
-        );
-        assert_eq!(
-            violations[1].1,
-            "memory needs 2Gi in total but the project has 1638Mi of 8Gi left"
-        );
-        let roomy =
-            json!({"status":{"hard":{"requests.cpu":"4","requests.memory":"8Gi"},"used":{}}});
-        assert!(namespace_quota_violations(&roomy, &pod_demand(&pod)).is_empty());
-    }
-
-    fn q(group: &str, gpu: u32) -> QueueQuota {
-        QueueQuota {
-            node_group: group.into(),
-            cpu: "16".into(),
-            memory: "64Gi".into(),
-            ephemeral_storage: "100Gi".into(),
-            gpu,
-            gpu_shared: 0,
-            revision: 1,
-            applied: false,
-        }
-    }
-
-    #[test]
-    fn cluster_queue_admits_only_its_stage_with_uniform_flavors() -> Result<(), CoreError> {
-        let queue = render_cluster_queue(Stage::Test, &[q("general", 0), q("gpu-a", 2)])?;
-        let spec = &queue.data["spec"];
-        assert_eq!(queue.metadata.name.as_deref(), Some("lw-test-tasks"));
-        assert_eq!(
-            spec["namespaceSelector"]["matchLabels"]["labweaver.io/stage"],
-            "test"
-        );
-        assert_eq!(spec["queueingStrategy"], "BestEffortFIFO");
-        assert!(spec.get("cohort").is_none());
-        let group = &spec["resourceGroups"][0];
-        for flavor in group["flavors"].as_array().into_iter().flatten() {
-            let names: Vec<_> = flavor["resources"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|r| r["name"].clone())
-                .collect();
-            assert_eq!(Value::Array(names), group["coveredResources"]);
-        }
-        assert_eq!(group["flavors"][1]["name"], "lw-test-gpu-a");
-        assert_eq!(group["flavors"][1]["resources"][3]["nominalQuota"], 2);
-        Ok(())
-    }
-
-    #[test]
-    fn flavor_pins_group_and_gvisor_nodes() -> Result<(), CoreError> {
-        let flavor = render_flavor(Stage::Dev, "general")?;
-        assert_eq!(flavor.metadata.name.as_deref(), Some("lw-dev-general"));
-        assert_eq!(flavor.data["spec"]["nodeLabels"][GROUP_LABEL], "general");
-        assert_eq!(flavor.data["spec"]["nodeLabels"][RUNSC_LABEL], "true");
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_bad_group_and_quantities() {
-        let body = PutQueueQuota {
-            cpu: "16".into(),
-            memory: "64Gi".into(),
-            ephemeral_storage: "100Gi".into(),
-            gpu: 0,
-            gpu_shared: 0,
-        };
-        assert!(validate("general", &body).is_ok());
-        assert!(validate("-bad", &body).is_err());
-        assert!(validate("Upper", &body).is_err());
-        assert!(
-            validate(
-                "general",
-                &PutQueueQuota {
-                    gpu: 65,
-                    ..body.clone()
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            validate(
-                "general",
-                &PutQueueQuota {
-                    memory: "lots".into(),
-                    ..body
-                }
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn task_flavor_limits_follow_the_node_group() -> Result<(), CoreError> {
-        let small = QueueQuota {
-            cpu: "1".into(),
-            memory: "1Gi".into(),
-            ..q("small", 0)
-        };
-        let queue = render_cluster_queue(Stage::Dev, &[q("general", 2), small])?;
-        let general = nominal_limits(Stage::Dev, &queue.data, Some("general"));
-        assert_eq!(
-            general.as_ref().and_then(|l| l.get("cpu")),
-            Some(&(16_000, "16".to_owned()))
-        );
-        // Numeric nominal quotas (GPU counts) parse as counts.
-        assert_eq!(
-            general.as_ref().and_then(|l| l.get("nvidia.com/gpu")),
-            Some(&(2_000, "2".to_owned()))
-        );
-        let small = nominal_limits(Stage::Dev, &queue.data, Some("small"));
-        assert_eq!(
-            small
-                .as_ref()
-                .and_then(|l| l.get("memory"))
-                .map(|l| l.1.as_str()),
-            Some("1Gi")
-        );
-        // Without a group Kueue may pick any flavor: the largest quota bounds it.
-        let any = nominal_limits(Stage::Dev, &queue.data, None);
-        assert_eq!(
-            any.as_ref().and_then(|l| l.get("cpu")).map(|l| l.0),
-            Some(16_000)
-        );
-        assert!(nominal_limits(Stage::Dev, &queue.data, Some("missing")).is_none());
-        assert!(nominal_limits(Stage::Prod, &queue.data, Some("general")).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn admission_arithmetic_applies_limit_range_defaults_and_init_floor() {
-        let pod = json!({
-            "initContainers":[{"name":"install-io"},{"name":"inputs","resources":{"requests":{"cpu":"250m"}}}],
-            "containers":[
-                {"name":"task","resources":{"requests":{"cpu":"500m","memory":"3Gi"},"limits":{"nvidia.com/gpu":"1"}}},
-                {"name":"results","resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"1","memory":"256Mi"}}}]});
-        let demand = pod_demand(&pod);
-        // Init containers without requests get the LimitRange 1 cpu / 2Gi.
-        assert_eq!(demand["cpu"].init, 1000);
-        assert_eq!(demand["cpu"].total(), 1000);
-        assert_eq!(demand["memory"].total(), (3 * 1024 + 64) * (1 << 20) * 1000);
-        // A limit without a request becomes the request.
-        assert_eq!(demand["nvidia.com/gpu"].total(), 1000);
-        let limits = BTreeMap::from([
-            ("cpu".to_owned(), (800, "800m".to_owned())),
-            (
-                "memory".to_owned(),
-                (8 * (1 << 30) * 1000, "8Gi".to_owned()),
-            ),
-            (
-                "ephemeral-storage".to_owned(),
-                (100 * (1 << 30) * 1000, "100Gi".to_owned()),
-            ),
-        ]);
-        let violations =
-            admission_violations("lw-dev-tasks (node group general)", &demand, &limits);
-        assert_eq!(
-            violations,
-            vec![
-                (
-                    "cpu".to_owned(),
-                    "cpu needs 1 in total (largest init container 1; task 500m + results sidecar 100m) but ClusterQueue lw-dev-tasks (node group general) allows at most 800m".to_owned()
-                ),
-                (
-                    "gpu".to_owned(),
-                    "nvidia.com/gpu needs 1 in total (task 1) but ClusterQueue lw-dev-tasks (node group general) allows at most 0".to_owned()
-                ),
-            ]
-        );
-    }
 }

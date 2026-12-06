@@ -12,7 +12,6 @@
         {{ item.title }}
       </RouterLink>
     </nav>
-
     <div v-if="chapter" class="help-layout">
       <nav class="help-toc" aria-label="本章目录">
         <a
@@ -32,18 +31,13 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, nextTick, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { chapters } from 'virtual:labweaver-manual'
-
 const route = useRoute()
 const router = useRouter()
-
 const chapter = computed(() => chapters.find((item) => item.id === route.params.chapter) ?? null)
-
-/** Links between chapters stay inside the SPA; in-page anchors are left to the browser. */
 function followLink(event: MouseEvent) {
   const link = (event.target as HTMLElement | null)?.closest('a')
   const href = link?.getAttribute('href')
@@ -51,7 +45,6 @@ function followLink(event: MouseEvent) {
   event.preventDefault()
   void router.push(href)
 }
-
 watch(
   () => [chapter.value?.id, route.hash] as const,
   async ([id, hash]) => {
@@ -64,7 +57,6 @@ watch(
   { immediate: true },
 )
 </script>
-
 <style scoped>
 .help-view {
   display: grid;
@@ -72,13 +64,7 @@ watch(
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.help-chapters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
+.help-chapters { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .help-chapter {
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -87,26 +73,20 @@ watch(
   font: var(--md-sys-label-large);
   text-decoration: none;
 }
-
 .help-chapter.active {
   border-color: var(--md-sys-color-primary);
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
-
 .help-layout {
   display: grid;
   grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
   gap: var(--space-6);
   align-items: start;
 }
-
 @media (max-width: 900px) {
-  .help-layout {
-    grid-template-columns: 1fr;
-  }
+.help-layout { grid-template-columns: 1fr; }
 }
-
 .help-toc {
   position: sticky;
   top: 0;
@@ -114,75 +94,25 @@ watch(
   gap: var(--space-1);
   font: var(--md-sys-body-small);
 }
-
-.help-toc__item {
-  color: var(--md-sys-color-on-surface-variant);
-  text-decoration: none;
-}
-
-.help-toc__item:hover {
-  color: var(--md-sys-color-primary);
-}
-
-.help-toc__item--3 {
-  padding-left: var(--space-4);
-}
-
-.help-article {
-  min-width: 0;
-  font: var(--md-sys-body-large);
-  line-height: 1.7;
-}
-
-.help-article :deep(h1) {
-  margin-bottom: var(--space-4);
-  font: var(--md-sys-headline-medium);
-}
-
-.help-article :deep(h2) {
-  margin: var(--space-8) 0 var(--space-3);
-  font: var(--md-sys-headline-small);
-}
-
-.help-article :deep(h3) {
-  margin: var(--space-6) 0 var(--space-2);
-  font: var(--md-sys-title-large);
-}
-
-.help-article :deep(h2),
-.help-article :deep(h3) {
-  scroll-margin-top: var(--space-4);
-}
-
-.help-article :deep(p),
-.help-article :deep(ul),
-.help-article :deep(ol),
-.help-article :deep(pre) {
+.help-toc__item { color: var(--md-sys-color-on-surface-variant); text-decoration: none; }
+.help-toc__item:hover { color: var(--md-sys-color-primary); }
+.help-toc__item--3 { padding-left: var(--space-4); }
+.help-article { min-width: 0; font: var(--md-sys-body-large); line-height: 1.7; }
+.help-article :deep(h1) { margin-bottom: var(--space-4); font: var(--md-sys-headline-medium); }
+.help-article :deep(h2) { margin: var(--space-8) 0 var(--space-3); font: var(--md-sys-headline-small); }
+.help-article :deep(h3) { margin: var(--space-6) 0 var(--space-2); font: var(--md-sys-title-large); }
+.help-article :deep(h2), .help-article :deep(h3) { scroll-margin-top: var(--space-4); }
+.help-article :deep(p), .help-article :deep(ul), .help-article :deep(ol), .help-article :deep(pre) {
   margin-bottom: var(--space-3);
 }
-
-.help-article :deep(ul),
-.help-article :deep(ol) {
-  padding-left: var(--space-6);
-}
-
-.help-article :deep(code) {
-  font-family: var(--md-sys-font-family-mono);
-  font-size: 0.9em;
-}
-
+.help-article :deep(ul), .help-article :deep(ol) { padding-left: var(--space-6); }
+.help-article :deep(code) { font-family: var(--md-sys-font-family-mono); font-size: 0.9em; }
 .help-article :deep(pre) {
   padding: var(--space-3) var(--space-4);
   overflow-x: auto;
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container);
 }
-
-.help-article :deep(a) {
-  color: var(--md-sys-color-primary);
-}
-
-.help-missing h1 {
-  font: var(--md-sys-headline-small);
-}
+.help-article :deep(a) { color: var(--md-sys-color-primary); }
+.help-missing h1 { font: var(--md-sys-headline-small); }
 </style>

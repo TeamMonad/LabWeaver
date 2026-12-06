@@ -9,7 +9,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { listAuditEvents } from '@labweaver/client-sdk'
 import AuditEventsTable from '@/components/supervisor/AuditEventsTable.vue'

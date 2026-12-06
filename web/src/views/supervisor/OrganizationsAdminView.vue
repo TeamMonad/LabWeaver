@@ -17,7 +17,6 @@
         </li>
       </ul>
     </div>
-
     <div class="org-layout">
       <section class="md-card lw-card" aria-labelledby="org-list-title">
         <h2 id="org-list-title">组织列表</h2>
@@ -54,7 +53,6 @@
           </template>
         </AsyncStateView>
       </section>
-
       <section v-if="selected" class="md-card lw-card" aria-labelledby="org-detail-title">
         <h2 id="org-detail-title">{{ selected.name }}</h2>
         <form class="lw-form-row" @submit.prevent="rename">
@@ -65,13 +63,10 @@
           <button type="submit" class="tonal-button small" :disabled="!editName || editName === selected.name || acting">保存</button>
           <button type="button" class="outlined-button small danger-button" :disabled="acting" @click="confirmDelete = true">删除组织</button>
         </form>
-
         <div class="lw-tabs" role="tablist" aria-label="组织设置">
           <button v-for="(label, tab) in TABS" :key="tab" type="button" role="tab" class="lw-tab" :class="{ active: detailTab === tab }" :aria-selected="detailTab === tab" @click="detailTab = tab">{{ label }}</button>
         </div>
-
         <OrganizationSubjectsPanel v-if="detailTab === 'members' || detailTab === 'admins'" :key="`${selected.id}:${detailTab}`" :organization-id="selected.id" :kind="detailTab" />
-
         <div v-else-if="detailTab === 'import'" class="lw-form">
           <CsvTextInput
             v-model="csvText"
@@ -86,7 +81,6 @@
           <OperationTracker v-if="importResult?.statusUrl" :status-url="importResult.statusUrl" label="后台处理" @done="onImportDone" />
           <CsvResultsTable v-if="importResult" :rows="importResult.rows" title="逐行结果" :pending="Boolean(importResult.statusUrl)" />
         </div>
-
         <div v-else class="lw-form">
           <p class="lw-hint">统一认证用户首次登录时，department 属性等于规则值的用户自动加入本组织。规则只在首次登录建档时执行。</p>
           <form class="lw-form-row" @submit.prevent="addRule">
@@ -116,7 +110,6 @@
         </div>
       </section>
     </div>
-
     <ConfirmDialog
       :open="confirmDelete"
       title="删除组织？"
@@ -128,7 +121,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, watch, onMounted } from 'vue'
 import {
@@ -158,20 +150,14 @@ import { collectCursorPages } from '@/utils/cursorPagination'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { projectReferenceLabel, projectReferencesOf, type ProjectReference } from '@/utils/projectReferences'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-
 const TABS = { members: '成员', admins: '管理员', import: 'CSV 导入', rules: '自动加入规则' } as const
 type Tab = keyof typeof TABS
-
 const organizations = ref<AsyncState<Organization[]>>({ kind: 'idle' })
 const selectedId = ref<string | null>(null)
 const detailTab = ref<Tab>('members')
 const draft = reactive<{ name: string; kind: OrganizationKind; parentId: string }>({ name: '', kind: 'college', parentId: '' })
 const editName = ref('')
 const acting = ref(false)
-/**
- * Result of the last action. A `rule` failure is shown under the rule input;
- * `references` are the groups and projects that keep an organization from being deleted.
- */
 interface Outcome {
   kind: 'success' | 'error'
   diagnostic: DiagnosticViewModel
@@ -184,28 +170,22 @@ const csvText = ref('')
 const importResult = ref<{ rows: AccountResultRow[]; statusUrl: string | null } | null>(null)
 const rules = ref<AsyncState<AssignmentRule[]>>({ kind: 'idle' })
 const ruleValue = ref('')
-
 const all = computed(() => (organizations.value.kind === 'success' ? organizations.value.data : []))
 const colleges = computed(() => all.value.filter((organization) => !organization.parentId))
 const selected = computed(() => all.value.find((organization) => organization.id === selectedId.value) ?? null)
-
 function groupsOf(parentId: string) {
   return all.value.filter((organization) => organization.parentId === parentId)
 }
-
 function fail(error: unknown, code: string, message: string, target: Outcome['target'] = 'page') {
   const failure = adminFailure(error, code, message)
   outcome.value = { kind: 'error', diagnostic: failure.diagnostic, target, references: projectReferencesOf(failure.references) }
 }
-
 function succeed(code: string, message: string) {
   outcome.value = { kind: 'success', diagnostic: makeDiagnostic(code, message), target: 'page', references: [] }
 }
-
 function organizationName(id: string): string | undefined {
   return all.value.find((organization) => organization.id === id)?.name
 }
-
 async function load() {
   organizations.value = { kind: 'loading', message: '加载组织…' }
   try {
@@ -215,7 +195,6 @@ async function load() {
     organizations.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ORGS_LOAD_FAILED', '加载组织失败。') }
   }
 }
-
 function select(id: string) {
   if (selectedId.value !== id) {
     importResult.value = null
@@ -223,7 +202,6 @@ function select(id: string) {
   }
   selectedId.value = id
 }
-
 async function run(work: () => Promise<void>) {
   acting.value = true
   outcome.value = null
@@ -233,7 +211,6 @@ async function run(work: () => Promise<void>) {
     acting.value = false
   }
 }
-
 const create = () => run(async () => {
   const result = await createOrganization({
     headers: { 'Idempotency-Key': idempotencyKey() },
@@ -245,7 +222,6 @@ const create = () => run(async () => {
   await load()
   selectedId.value = result.data.id
 })
-
 const rename = () => run(async () => {
   const organization = selected.value
   if (!organization) return
@@ -258,7 +234,6 @@ const rename = () => run(async () => {
   succeed('ORG_UPDATED', '组织名称已保存。')
   await load()
 })
-
 const remove = () => run(async () => {
   confirmDelete.value = false
   const organization = selected.value
@@ -272,7 +247,6 @@ const remove = () => run(async () => {
   selectedId.value = null
   await load()
 })
-
 const importMembers = () => run(async () => {
   const organization = selected.value
   if (!organization) return
@@ -283,14 +257,12 @@ const importMembers = () => run(async () => {
   importResult.value = { rows: result.data.rows, statusUrl: background }
   csvText.value = ''
 })
-
 function onImportDone(snapshot: StatusSnapshot) {
   const current = importResult.value
   if (!current) return
   importResult.value = { rows: mergeAccountRows(current.rows, accountResultRows(snapshot.result)), statusUrl: null }
   if (!snapshot.succeeded) fail(snapshot.result, 'ORG_IMPORT_INCOMPLETE', '后台导入没有完成。')
 }
-
 async function loadRules() {
   const organization = selected.value
   if (!organization) return
@@ -302,14 +274,12 @@ async function loadRules() {
   }
   rules.value = result.data.length ? { kind: 'success', data: result.data } : { kind: 'empty' }
 }
-
 const addRule = () => run(async () => {
   const organization = selected.value
   if (!organization) return
   const result = await createAssignmentRule({ path: { id: organization.id }, headers: { 'Idempotency-Key': idempotencyKey() }, body: { attribute: 'department', value: ruleValue.value } })
   if (result.error) {
     fail(result.error, 'ORG_RULE_CREATE_FAILED', '添加规则失败。', 'rule')
-    // The server names the organization that already owns the value.
     const owner = extractProblemDetails(result.error)?.violations?.find((violation) => violation.field === 'value')?.message
     const ownerName = owner && organizationName(owner)
     if (outcome.value?.diagnostic.code === 'org_rule_duplicate' && ownerName) {
@@ -320,24 +290,19 @@ const addRule = () => run(async () => {
   ruleValue.value = ''
   await loadRules()
 })
-
 const removeRule = (rule: AssignmentRule) => run(async () => {
   const result = await deleteAssignmentRule({ path: { id: rule.organizationId, ruleId: rule.id }, headers: { 'Idempotency-Key': idempotencyKey() } })
   if (result.error) return fail(result.error, 'ORG_RULE_DELETE_FAILED', '删除规则失败。')
   await loadRules()
 })
-
 watch(selected, (organization) => {
   editName.value = organization?.name ?? ''
 }, { immediate: true })
-
 watch([selectedId, detailTab], ([id, tab]) => {
   if (id && tab === 'rules') void loadRules()
 })
-
 onMounted(load)
 </script>
-
 <style scoped>
 .org-layout {
   display: grid;
@@ -345,24 +310,11 @@ onMounted(load)
   gap: var(--space-4);
   align-items: start;
 }
-
 @media (max-width: 900px) {
-  .org-layout {
-    grid-template-columns: 1fr;
-  }
+.org-layout { grid-template-columns: 1fr; }
 }
-
-.org-tree {
-  display: grid;
-  gap: var(--space-1);
-  list-style: none;
-}
-
-.org-tree--nested {
-  margin-top: var(--space-1);
-  padding-left: var(--space-4);
-}
-
+.org-tree { display: grid; gap: var(--space-1); list-style: none; }
+.org-tree--nested { margin-top: var(--space-1); padding-left: var(--space-4); }
 .org-item {
   display: flex;
   width: 100%;
@@ -376,38 +328,24 @@ onMounted(load)
   text-align: start;
   cursor: pointer;
 }
-
-.org-item.active,
-.org-item:hover {
+.org-item.active, .org-item:hover {
   border-color: var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-low);
 }
-
-.org-rules {
-  display: grid;
-  gap: var(--space-1);
-  list-style: none;
-}
-
+.org-rules { display: grid; gap: var(--space-1); list-style: none; }
 .org-rules li {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.org-outcome {
-  display: grid;
-  gap: var(--space-2);
-}
-
+.org-outcome { display: grid; gap: var(--space-2); }
 .org-references {
   display: grid;
   gap: var(--space-1);
   padding-left: var(--space-5);
   font: var(--md-sys-body-small);
 }
-
 .org-references li {
   display: flex;
   flex-wrap: wrap;

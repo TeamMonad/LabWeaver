@@ -1,5 +1,3 @@
-//! TLS Resource API or per-cluster active worker process.
-#![allow(clippy::missing_errors_doc)]
 #[path = "../../http_transport.rs"]
 mod http_transport;
 #[path = "../../service_runtime.rs"]
@@ -20,7 +18,6 @@ use resource_service::{
 use service_runtime::read_secret as secret;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use uuid::Uuid;
-#[allow(clippy::too_many_lines, reason = "one linear process wiring sequence")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
@@ -30,7 +27,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (callers, services, tokens) = load_authentication(&mut config, http.clone()).await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(32)
+        .min_connections(2)
+        .acquire_timeout(Duration::from_secs(5))
+        .idle_timeout(Duration::from_secs(300))
         .connect(&secret(&config.database_url_secret_ref)?)
         .await?;
     let expected = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?
@@ -91,7 +91,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &config.access_base_url,
             )
             .await?;
-        // One process-long allocation bounds the composed worker state-machine frame.
         let worker = Box::pin(worker.run());
         return Ok(service_runtime::supervise("resource-service", worker).await?);
     }
@@ -103,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         supervisor: config.supervisor_base,
         interactive: config.allowed_client_ids,
         scenarios: config.scenarios,
+        auth_cache: Default::default(),
     };
     let state = Arc::new(ApiState {
         store,
@@ -126,9 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     Ok(())
 }
-
 fn prepare_staging(config: &Config) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
     if config.supervisor_base.scheme() != "https"
         || config
             .scenarios
@@ -139,10 +137,14 @@ fn prepare_staging(config: &Config) -> Result<std::path::PathBuf, Box<dyn std::e
         return Err("Internal endpoints require HTTPS; presigns require 300-second TTL".into());
     }
     std::fs::create_dir_all(&config.staging_directory)?;
-    std::fs::set_permissions(
-        &config.staging_directory,
-        std::fs::Permissions::from_mode(0o700),
-    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &config.staging_directory,
+            std::fs::Permissions::from_mode(0o700),
+        )?;
+    }
     Ok(std::fs::canonicalize(&config.staging_directory)?)
 }
 async fn load_authentication(
@@ -193,10 +195,7 @@ async fn load_authentication(
     .await?;
     Ok((callers, services, tokens))
 }
-/// Request, watch and interactive-stream clients for the selected cluster
-/// (timeouts per [`ClusterClients`]).
 async fn selected_cluster(config: &Config) -> Result<ClusterClients, Box<dyn std::error::Error>> {
-    // Only explicitly selected credentials; never the host's default admin config.
     secret(&config.kubeconfig_secret_ref)?;
     let credentials = kube::config::Kubeconfig::read_from(&config.kubeconfig_secret_ref)?;
     let connection = kube::Config::from_custom_kubeconfig(
@@ -234,7 +233,6 @@ fn with_readiness(
         }),
     )
 }
-
 fn load_options() -> Result<(bool, Config), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--mode") {

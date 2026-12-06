@@ -1,15 +1,12 @@
-//! Workspace and immutable template wire contracts.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Parameter {
     pub default: Option<Value>,
-    /// JSON pointers into resource specs; only these exact fields are substituted.
     pub fields: Vec<ParameterField>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -34,7 +31,6 @@ pub struct TemplateResource {
     #[serde(default)]
     pub depends_on: Vec<String>,
     pub delete_policy: DeletePolicy,
-    /// Required and true for a VM that mounts the shared directory.
     #[serde(default)]
     pub guest_supports_virtiofs: bool,
 }
@@ -68,7 +64,6 @@ pub struct SshEndpoint {
     pub host: String,
     pub port: u16,
     pub user: String,
-    /// OpenSSH public host key, verified against the remote endpoint on save.
     pub host_key: String,
     pub credential_secret_ref: String,
 }

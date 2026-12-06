@@ -62,7 +62,6 @@
     />
   </section>
 </template>
-
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { connectTerminal, createSandboxTerminal, getResourceTerminal } from '@labweaver/client-sdk'
@@ -74,14 +73,11 @@ import { useConsoleSession } from '@/composables/useConsoleSession'
 import { accountDisabled } from '@/api/accountDisabled'
 import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
-
 const props = defineProps<{
   sandboxId: string
   actorId: string
-  /** The sandbox is ready and the viewer may write. */
   canOpen: boolean
 }>()
-
 const session = useConsoleSession()
 const auth = useAuth()
 const goneNotice = ref(false)
@@ -89,9 +85,7 @@ const terminal = shallowRef<Terminal | null>(null)
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const consoleRef = ref<InstanceType<typeof XtermConsole> | null>(null)
-
 session.onData((data) => consoleRef.value?.handleData(data))
-
 const STATUS_LABEL: Record<string, string> = {
   idle: '未连接',
   connecting: '连接中…',
@@ -104,28 +98,15 @@ const STATUS_LABEL: Record<string, string> = {
   error: '连接失败',
 }
 const statusLabel = computed(() => (refusal.value ? '账号已停用' : terminal.value ? STATUS_LABEL[session.status] : '未打开'))
-
-/**
- * The account was disabled: the Gateway closed this stream for that reason, or
- * the shell already holds the refusal this tab was answered with (the Gateway
- * may have revoked the session before the stream's own recheck learned why).
- * Reconnecting or signing in again cannot help, so this refusal replaces every
- * prompt to reconnect or to sign in.
- */
 const refusal = computed<DiagnosticViewModel | null>(() => accountDisabled.value ?? (session.status === 'disabled' ? session.diagnostic : null))
-
-/** The terminal of this sandbox in this tab, so a refresh reattaches the same tmux session. */
 const storageKey = computed(() => `labweaver.sandbox-terminal:${props.actorId}:${props.sandboxId}`)
-
 function rememberTerminal(value: Terminal | null) {
   try {
     if (value) window.sessionStorage.setItem(storageKey.value, value.terminalId)
     else window.sessionStorage.removeItem(storageKey.value)
   } catch {
-    // Storage unavailable: the terminal is still reachable from this page.
   }
 }
-
 async function restoreTerminal() {
   let terminalId: string | null = null
   try {
@@ -136,13 +117,11 @@ async function restoreTerminal() {
   if (!terminalId) return
   const result = await getResourceTerminal({ path: { terminalId } })
   if (result.error) {
-    // Deleted with the sandbox or no longer authorized: open a new one on request.
     rememberTerminal(null)
     return
   }
   terminal.value = result.data
 }
-
 async function openTerminal() {
   if (busy.value) return
   busy.value = true
@@ -165,8 +144,6 @@ async function openTerminal() {
   }
   await connect()
 }
-
-/** Each connection asks the Gateway for a new one-use handoff; authorization is checked again every time. */
 async function connect() {
   const current = terminal.value
   if (!current || busy.value) return
@@ -193,28 +170,20 @@ async function connect() {
     busy.value = false
   }
 }
-
 watch(() => session.status, (status) => {
   if (status === 'error' && session.diagnostic) diagnostic.value = session.diagnostic
   if (status === 'gone') {
-    // The tmux session is gone with its terminal; a new one must be opened.
     terminal.value = null
     rememberTerminal(null)
     goneNotice.value = true
   }
   if (status === 'open') goneNotice.value = false
 })
-
 void restoreTerminal()
 onBeforeUnmount(() => session.disconnect())
 </script>
-
 <style scoped>
-.terminal-panel {
-  display: grid;
-  gap: var(--space-3);
-}
-
+.terminal-panel { display: grid; gap: var(--space-3); }
 .panel-header {
   display: flex;
   flex-wrap: wrap;
@@ -222,17 +191,8 @@ onBeforeUnmount(() => session.disconnect())
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.panel-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.panel-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
+.panel-header h2 { font: var(--md-sys-title-medium); }
+.panel-actions { display: flex; align-items: center; gap: var(--space-2); }
 .panel-alert {
   display: flex;
   flex-wrap: wrap;
@@ -243,11 +203,5 @@ onBeforeUnmount(() => session.disconnect())
   background: var(--md-sys-color-surface-container-low);
   font: var(--md-sys-body-small);
 }
-
-.terminal-status,
-.panel-note,
-.panel-meta {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
+.terminal-status, .panel-note, .panel-meta { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 </style>

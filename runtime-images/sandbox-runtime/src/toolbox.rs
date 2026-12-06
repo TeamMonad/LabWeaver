@@ -1,4 +1,3 @@
-//! Toolbox installation (init container) and image capability self-test.
 use crate::{
     protocol::Result,
     security,
@@ -10,16 +9,12 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
 const DOCKER_TOOLS: &[&str] = &[
     "dockerd",
     "dockerd-rootless.sh",
     "rootlesskit",
     "slirp4netns",
 ];
-
-/// Copy `bin/{lw-runtime,bash,tmux}` and `share/terminfo` from the toolbox image root
-/// (the parent of this executable's `bin`) into `destination`, root-owned.
 pub fn install(destination: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
     let root = exe
@@ -38,14 +33,12 @@ pub fn install(destination: &Path) -> Result<()> {
         &destination.join("share/terminfo"),
     )
 }
-
 fn directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     security::chown(path, 0, 0)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
-
 fn file(source: &Path, target: &Path, mode: u32) -> Result<()> {
     if !fs::symlink_metadata(source)?.is_file() {
         return Err(format!("toolbox source {} is not a regular file", source.display()).into());
@@ -59,7 +52,6 @@ fn file(source: &Path, target: &Path, mode: u32) -> Result<()> {
     fs::rename(partial, target)?;
     Ok(())
 }
-
 fn tree(source: &Path, target: &Path) -> Result<()> {
     directory(target)?;
     for entry in fs::read_dir(source)? {
@@ -76,7 +68,6 @@ fn tree(source: &Path, target: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 fn search(path: &str, name: &str) -> Option<PathBuf> {
     path.split(':')
         .filter(|dir| dir.starts_with('/'))
@@ -86,10 +77,6 @@ fn search(path: &str, name: &str) -> Option<PathBuf> {
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
 }
-
-/// Docker is usable when the daemon/RootlessKit tools are on the child PATH and the ID
-/// mappers carry file capabilities. Inside a Pod user namespace setuid-root mappers get
-/// EPERM writing `uid_map`; `cap_setuid`/`cap_setgid` file capabilities work (dev S2).
 pub fn docker_ok(context: &Context) -> bool {
     let path = format!("{}:/usr/local/sbin:/usr/sbin:/sbin", context.image_path());
     DOCKER_TOOLS
@@ -101,7 +88,6 @@ pub fn docker_ok(context: &Context) -> bool {
                 search(&path, tool).is_some_and(|p| user::root_file_capability(&p, *cap))
             })
 }
-
 pub fn selftest() -> Result<()> {
     let context = Context::load()?;
     let Account { name, home, .. } = &context.account;
@@ -124,7 +110,6 @@ pub fn selftest() -> Result<()> {
         "tmux": "ok",
     })
     .to_string();
-    // The image-verification Pod reads the container termination message.
     if let Ok(mut log) = fs::OpenOptions::new()
         .write(true)
         .truncate(true)

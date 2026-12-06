@@ -4,7 +4,6 @@
       <h1>队列</h1>
       <p>任务（Task）在 gVisor 中运行，并由 Kueue 按节点分组排队：每个节点分组对应一个配额，任务请求超过剩余配额时保持排队，直到其他任务结束。配额只限制任务，不影响 Sandbox 会话和 VM。</p>
     </header>
-
     <section aria-labelledby="queue-quota-title">
       <div class="list-header">
         <h2 id="queue-quota-title">节点分组配额</h2>
@@ -35,7 +34,6 @@
         </template>
       </AsyncStateView>
     </section>
-
     <section aria-labelledby="queue-workloads-title">
       <div class="list-header">
         <h2 id="queue-workloads-title">任务</h2>
@@ -53,7 +51,6 @@
       </DataTable>
       <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
     </section>
-
     <FormDialog :open="editing !== null" :title="editing?.revision ? `编辑 ${editing.nodeGroup} 的配额` : '新增节点分组配额'" :busy="saving" @close="closeDialog">
       <form id="queue-quota-form" class="dialog-form" novalidate @submit.prevent="save">
         <label class="field">
@@ -96,7 +93,6 @@
         <button type="submit" form="queue-quota-form" class="filled-button" :disabled="saving" data-testid="queue-save">保存</button>
       </template>
     </FormDialog>
-
     <ConfirmDialog
       :open="pendingCancel !== null"
       title="取消任务？"
@@ -109,7 +105,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { listAdminQueues, putAdminQueueQuota, stopResource } from '@labweaver/client-sdk'
@@ -127,10 +122,8 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { QUEUE_RESOURCES, emptyQueueQuotaForm, flavorUsage, quotaToForm, taskCancellable, taskPhaseLabel, taskQueueReasonLabel, validateQueueQuotaForm, type QueueQuotaErrors, type QueueQuotaForm } from '@/utils/queues'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-
 const projects = useProjects()
 const overview = ref<AsyncState<QueueOverview>>({ kind: 'idle' })
-/** The quota being edited; `revision: 0` adds a node group. */
 const editing = shallowRef<{ nodeGroup: string; revision: number } | null>(null)
 const form = ref<QueueQuotaForm>(emptyQueueQuotaForm())
 const errors = ref<QueueQuotaErrors>({})
@@ -139,7 +132,6 @@ const saveFailure = ref<DiagnosticViewModel | null>(null)
 const pendingCancel = shallowRef<QueueWorkload | null>(null)
 const cancelling = reactive<Record<string, string>>({})
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
-
 const quotaColumns: DataTableColumn[] = [
   { key: 'nodeGroup', title: '节点分组' },
   ...QUEUE_RESOURCES.map((resource) => ({ key: resource.name, title: resource.label })),
@@ -153,13 +145,10 @@ const workloadColumns: DataTableColumn[] = [
   { key: 'reason', title: '排队原因' },
   { key: 'actions', title: '操作' },
 ]
-
 const projectNames = computed(() => new Map(projects.projects.kind === 'success' ? projects.projects.data.map((project) => [project.id, project.name]) : []))
-
 function projectName(id: string) {
   return projectNames.value.get(id) ?? shortId(id)
 }
-
 function quotaValue(quota: QueueQuota, resource: string): string {
   switch (resource) {
     case 'cpu': return quota.cpu
@@ -169,13 +158,11 @@ function quotaValue(quota: QueueQuota, resource: string): string {
     default: return String(quota.gpuShared)
   }
 }
-
 function usedValue(data: QueueOverview, nodeGroup: string, resource: string): string {
   const usage = flavorUsage(data.usage, nodeGroup)
   if (usage === null) return '不可用'
   return usage[resource] ?? '0'
 }
-
 async function load() {
   if (overview.value.kind !== 'success') overview.value = { kind: 'loading', message: '加载队列…' }
   const result = await listAdminQueues()
@@ -185,26 +172,22 @@ async function load() {
   }
   overview.value = { kind: 'success', data: result.data }
 }
-
 function openCreate() {
   form.value = emptyQueueQuotaForm()
   errors.value = {}
   saveFailure.value = null
   editing.value = { nodeGroup: '', revision: 0 }
 }
-
 function openEdit(quota: QueueQuota) {
   form.value = quotaToForm(quota)
   errors.value = {}
   saveFailure.value = null
   editing.value = { nodeGroup: quota.nodeGroup, revision: quota.revision }
 }
-
 function closeDialog() {
   if (saving.value) return
   editing.value = null
 }
-
 async function save() {
   const target = editing.value
   if (!target) return
@@ -234,7 +217,6 @@ async function save() {
     saving.value = false
   }
 }
-
 async function runCancel() {
   const workload = pendingCancel.value
   pendingCancel.value = null
@@ -247,16 +229,13 @@ async function runCancel() {
   }
   cancelling[workload.resourceId] = result.data.statusUrl
 }
-
 function onCancelled(resourceId: string, snapshot: StatusSnapshot) {
   delete cancelling[resourceId]
   if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'QUEUE_CANCEL_INCOMPLETE', '取消任务未完成。', false)
   void load()
 }
-
 void load()
 </script>
-
 <style scoped>
 .queues-admin-view {
   display: grid;
@@ -264,68 +243,22 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-section {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.list-header,
-.row-actions {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+section { display: grid; gap: var(--space-3); }
+.list-header, .row-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.list-header {
-  justify-content: space-between;
-}
-
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.quota-cell {
-  display: grid;
-}
-
-.dialog-form {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.list-header { justify-content: space-between; }
+.list-header h2 { font: var(--md-sys-title-medium); }
+.quota-cell { display: grid; }
+.dialog-form { display: grid; gap: var(--space-3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

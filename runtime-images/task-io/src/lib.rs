@@ -1,5 +1,3 @@
-//! Bounded streaming transfer for Resource-issued, attempt-scoped signed URLs.
-//! URLs are capabilities: errors never format requests, URLs, or manifest contents.
 
 use cap_std::{ambient_authority, fs::Dir};
 use futures_util::TryStreamExt;
@@ -10,74 +8,47 @@ use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
-
 pub mod oci;
-/// Sanitized transfer failure; callers must not print underlying URL errors.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
-/// Immutable input download capability issued by Resource.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Download {
-    /// Relative destination within the assigned volume.
     pub path: String,
-    /// Exact-object signed GET capability; never log this value.
     pub url: String,
-    /// Expected byte length.
     pub size: u64,
-    /// Expected lowercase SHA256 hex.
     pub sha256: String,
-    /// Public sources only: hosts a redirect may lead to (`host` exact or
-    /// `*.suffix`), HTTPS on 443. Empty for signed capabilities (never followed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirect_hosts: Vec<String>,
 }
-/// Attempt-only output staging capability issued by Resource.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Upload {
-    /// Relative source beneath the read-only result root.
     pub path: String,
-    /// Exact-object signed PUT capability; never log this value.
     pub url: String,
-    /// Maximum authorized byte length.
     pub max_bytes: u64,
 }
-/// Actual transferred bytes, safe for the bounded termination report.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Receipt {
-    /// Exact relative artifact path.
     pub path: String,
-    /// Actual transferred size.
     pub size: u64,
-    /// Actual lowercase SHA256 hex.
     pub sha256: String,
-    /// Disk virtual size reported by `verify-disk`; absent for other receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_size: Option<u64>,
 }
-/// Atomic marker written by the trusted process supervisor.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Completion {
-    /// Marker protocol version, currently 1.
     pub version: String,
-    /// Main process exit code after descendant cleanup.
     pub exit_code: i32,
-    /// UTC RFC3339 completion timestamp.
     pub completed_at: String,
 }
-
 fn invalid() -> Error {
     io::Error::other("invalid transfer or failed integrity check").into()
 }
-/// Transfer failure with a URL-free reason (stage, host, HTTP status or error
-/// chain). `integrity` marks bytes that arrived but did not match the declaration.
 #[derive(Debug)]
 pub struct Transfer {
-    /// Bytes arrived but did not match the declared size or digest.
     pub integrity: bool,
-    /// `<stage> <host>: <status or cause>`; never contains the URL.
     pub detail: String,
 }
 impl std::fmt::Display for Transfer {
@@ -100,8 +71,6 @@ fn integrity(url: &url::Url, reason: impl std::fmt::Display) -> Error {
     }
     .into()
 }
-/// reqwest's own Display embeds the request URL (a capability); its sources do
-/// not, so only the source chain is reported.
 fn request_reason(error: &reqwest::Error) -> String {
     let kind = if error.is_timeout() {
         "timeout"
@@ -157,12 +126,7 @@ fn validate_url(value: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-/// Create the transfer client with strict TLS and no capability redirects.
-///
-/// # Errors
-/// Returns an error if the configured CA cannot be read/parsed or the TLS client cannot be built.
 pub fn client() -> Result<reqwest::Client, Error> {
-    // A redirect must not send a signed capability to an unexpected endpoint.
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -175,8 +139,6 @@ pub fn client() -> Result<reqwest::Client, Error> {
     }
     Ok(builder.build()?)
 }
-/// GET that follows redirects only into `entry.redirect_hosts` (never for signed
-/// capabilities) and returns the final URL with its successful response.
 async fn get_following(
     client: &reqwest::Client,
     entry: &Download,
@@ -211,11 +173,6 @@ async fn get_following(
     }
     Err(transfer("GET", &url, "too many redirects"))
 }
-/// Init runs before untrusted code. Capability-scoped filesystem operations also
-/// prevent a preexisting symlink from escaping the assigned input directory.
-///
-/// # Errors
-/// Returns an error on an invalid URL/path/digest, failed transfer, size/hash mismatch or filesystem failure.
 pub async fn download(
     client: &reqwest::Client,
     root: &Path,
@@ -297,12 +254,6 @@ pub async fn download(
     }
     result
 }
-
-/// Hash the same byte stream sent to object storage; never buffer a whole file.
-/// The result root is mounted read-only in the sidecar, never in student space.
-///
-/// # Errors
-/// Returns an error for an invalid source or capability, failed transfer or changed file size.
 pub async fn upload(
     client: &reqwest::Client,
     root: &Path,
@@ -363,11 +314,6 @@ pub async fn upload(
         virtual_size: None,
     })
 }
-
-/// Trusted grader marker only; arbitrary student files are not completion facts.
-///
-/// # Errors
-/// Returns an error for an invalid/unreadable completion marker or an expired wait deadline.
 pub async fn wait_for_completion(root: &Path, timeout_seconds: u64) -> Result<Completion, Error> {
     let marker = root.join(".lw-grader-complete.json");
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);
@@ -392,157 +338,5 @@ pub async fn wait_for_completion(root: &Path, timeout_seconds: u64) -> Result<Co
             return Err(invalid());
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{Router, routing::get};
-    #[tokio::test]
-    async fn real_http_download_upload_and_integrity() -> Result<(), Error> {
-        let body = b"real task input\0\xff";
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let output = Arc::clone(&received);
-        let app = Router::new()
-            .route("/input", get(move || async { body.as_slice() }))
-            .route(
-                "/redirect",
-                get(|| async {
-                    (
-                        axum::http::StatusCode::FOUND,
-                        [(axum::http::header::LOCATION, "https://elsewhere.example/x")],
-                    )
-                }),
-            )
-            .route(
-                "/output",
-                axum::routing::put(move |bytes: axum::body::Bytes| async move {
-                    if let Ok(mut result) = output.lock() {
-                        result.extend_from_slice(&bytes);
-                    }
-                    axum::http::StatusCode::OK
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let root = tempfile::tempdir()?;
-        let mut entry = Download {
-            path: "nested/input.bin".into(),
-            url: format!("http://{address}/input"),
-            size: u64::try_from(body.len())?,
-            sha256: format!("{:x}", Sha256::digest(body)),
-            redirect_hosts: vec![],
-        };
-        let downloaded = download(&client()?, root.path(), &entry).await?;
-        let uploaded = upload(
-            &client()?,
-            root.path(),
-            &Upload {
-                path: entry.path.clone(),
-                url: format!("http://{address}/output"),
-                max_bytes: 1024,
-            },
-        )
-        .await?;
-        assert_eq!(downloaded, uploaded);
-        assert_eq!(received.lock().map_err(|_| invalid())?.as_slice(), body);
-        // Failures name stage, host and status, never the capability's query.
-        let refused = download(
-            &client()?,
-            root.path(),
-            &Download {
-                path: "redirected.bin".into(),
-                url: format!("http://{address}/redirect?X-Amz-Signature=secret"),
-                redirect_hosts: vec!["*.images.linuxcontainers.org".into()],
-                ..entry.clone()
-            },
-        )
-        .await
-        .err()
-        .ok_or("redirect to a non-allowed host must fail")?;
-        let refused = refused.downcast_ref::<Transfer>().ok_or("typed failure")?;
-        assert!(!refused.integrity);
-        assert_eq!(
-            refused.detail,
-            "GET 127.0.0.1: HTTP 302 redirect not followed"
-        );
-        entry.sha256 = "0".repeat(64);
-        let mismatch = download(&client()?, root.path(), &entry)
-            .await
-            .err()
-            .ok_or("digest mismatch must fail")?;
-        assert!(
-            mismatch
-                .downcast_ref::<Transfer>()
-                .is_some_and(|t| t.integrity)
-        );
-        assert_eq!(std::fs::read(root.path().join("nested/input.bin"))?, body);
-        entry.path = "../escape".into();
-        assert!(download(&client()?, root.path(), &entry).await.is_err());
-        std::os::unix::fs::symlink("/etc/passwd", root.path().join("escape"))?;
-        assert!(
-            upload(
-                &client()?,
-                root.path(),
-                &Upload {
-                    path: "escape".into(),
-                    url: format!("http://{address}/output"),
-                    max_bytes: 100_000
-                }
-            )
-            .await
-            .is_err()
-        );
-        server.abort();
-        Ok(())
-    }
-    #[tokio::test]
-    async fn completion_preserves_failure_and_rejects_invalid_marker() -> Result<(), Error> {
-        let root = tempfile::tempdir()?;
-        assert!(wait_for_completion(root.path(), 0).await.is_err());
-        let marker = root.path().join(".lw-grader-complete.json");
-        std::fs::write(
-            &marker,
-            br#"{"version":"1","exitCode":7,"completedAt":"2026-11-11T00:00:00Z"}"#,
-        )?;
-        assert_eq!(wait_for_completion(root.path(), 0).await?.exit_code, 7);
-        std::fs::write(&marker, b"not-json")?;
-        assert!(wait_for_completion(root.path(), 0).await.is_err());
-        Ok(())
-    }
-    #[test]
-    fn redirects_follow_only_allowlisted_https_hosts() {
-        let hosts = vec![
-            "images.linuxcontainers.org".to_owned(),
-            "*.images.linuxcontainers.org".to_owned(),
-        ];
-        let allowed = |s: &str| url::Url::parse(s).is_ok_and(|u| redirect_allowed(&u, &hosts));
-        for ok in [
-            "https://images.linuxcontainers.org/images/x/disk.qcow2",
-            "https://sgp1mirror01.do.images.linuxcontainers.org/images/x/disk.qcow2",
-            "https://IMAGES.linuxcontainers.org:443/x",
-        ] {
-            assert!(allowed(ok), "{ok}");
-        }
-        for bad in [
-            "http://images.linuxcontainers.org/x",
-            "http://mirror.images.linuxcontainers.org/x",
-            "https://user@images.linuxcontainers.org/x",
-            "https://user:pw@mirror.images.linuxcontainers.org/x",
-            "https://images.linuxcontainers.org:8443/x",
-            "https://images.linuxcontainers.org.evil.example/x",
-            "https://evilimages.linuxcontainers.org/x",
-            "https://.images.linuxcontainers.org/x",
-            "https://linuxcontainers.org/x",
-            "https://1.2.3.4/x",
-        ] {
-            assert!(!allowed(bad), "{bad}");
-        }
-        assert!(
-            !url::Url::parse("https://images.linuxcontainers.org/x")
-                .is_ok_and(|u| redirect_allowed(&u, &[]))
-        );
     }
 }

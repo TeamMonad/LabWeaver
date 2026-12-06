@@ -1,8 +1,6 @@
-//! Typed private transport shared by Resource and the runtime binary.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
-
 pub type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,7 +90,6 @@ pub enum CancelReason {
     SessionDeleted,
     MaxLifetime,
 }
-/// Exactly result (ok=true) or error (ok=false) is present on the wire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response<T> {
     pub ok: bool,
@@ -244,7 +241,6 @@ pub struct Terminal {
     pub attach_argv: Vec<String>,
     pub activity_path: String,
 }
-
 pub fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
@@ -273,8 +269,9 @@ pub fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value
             Some(libc::ELOOP | libc::EXDEV) => (400, "path_outside_workspace"),
             Some(libc::EISDIR | libc::ENOTDIR | libc::EEXIST) => (409, "conflict"),
             Some(libc::EACCES | libc::EPERM) => (403, "forbidden"),
-            // The workspace PVC is full: a user condition, retryable once space is freed.
-            Some(libc::ENOSPC | libc::EDQUOT) => (507, "quota_exceeded"),
+            Some(libc::ENOSPC) => (507, "quota_exceeded"),
+            #[cfg(unix)]
+            Some(libc::EDQUOT) => (507, "quota_exceeded"),
             _ => (500, "runtime_error"),
         }
     } else if message.starts_with("conflict") {
@@ -288,7 +285,6 @@ pub fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value
     };
     serde_json::json!({"ok":false,"error":{"status":status,"diagnosticCode":code,"detail":message}})
 }
-
 #[cfg(test)]
 mod tests {
     #[test]

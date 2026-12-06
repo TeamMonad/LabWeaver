@@ -19,7 +19,6 @@
         </ul>
       </template>
     </AsyncStateView>
-
     <AsyncStateView :state="subjects" :empty-text="kind === 'admins' ? '还没有组织管理员。' : '还没有成员。'" @retry="load">
       <template #success="{ data }">
         <DataTable :columns="columns" :rows="data" :aria-label="kind === 'admins' ? '组织管理员' : '组织成员'">
@@ -39,7 +38,6 @@
     <DiagnosticBanner v-if="failure" :diagnostic="failure" />
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import {
@@ -59,10 +57,7 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
-/** Members or administrators of one organization: list, add from the account directory, remove. */
 const props = defineProps<{ organizationId: string; kind: 'members' | 'admins' }>()
-
 const columns: DataTableColumn[] = [
   { key: 'username', title: '用户名' },
   { key: 'displayName', title: '姓名' },
@@ -70,7 +65,6 @@ const columns: DataTableColumn[] = [
   { key: 'createdAt', title: '加入时间' },
   { key: 'actions', title: '操作' },
 ]
-
 const directory = useDirectoryUsers()
 const searchText = ref('')
 const subjects = ref<AsyncState<OrganizationSubject[]>>({ kind: 'idle' })
@@ -78,12 +72,10 @@ const nextCursor = ref<string | null>(null)
 const acting = ref(false)
 const failure = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
-
 function readPage(cursor: string | undefined) {
   const list = props.kind === 'admins' ? listOrganizationAdmins : listOrganizationMembers
   return readCursorPage((next) => list({ path: { id: props.organizationId }, query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
 }
-
 async function load() {
   seen = new Set<string>()
   subjects.value = { kind: 'loading' }
@@ -95,7 +87,6 @@ async function load() {
     subjects.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ORG_SUBJECTS_LOAD_FAILED', '加载列表失败。') }
   }
 }
-
 async function loadMore() {
   const loaded = subjects.value
   if (!nextCursor.value || loaded.kind !== 'success') return
@@ -107,11 +98,9 @@ async function loadMore() {
     failure.value = diagnosticFromError(error, 'ORG_SUBJECTS_MORE_FAILED', '加载更多失败。')
   }
 }
-
 function listed(user: DirectoryUser): boolean {
   return subjects.value.kind === 'success' && subjects.value.data.some((subject) => subject.issuer === user.issuer && subject.subjectId === user.subjectId)
 }
-
 async function add(user: DirectoryUser) {
   acting.value = true
   failure.value = null
@@ -127,7 +116,6 @@ async function add(user: DirectoryUser) {
     acting.value = false
   }
 }
-
 async function remove(subject: OrganizationSubject) {
   acting.value = true
   failure.value = null
@@ -147,16 +135,10 @@ async function remove(subject: OrganizationSubject) {
     acting.value = false
   }
 }
-
 onMounted(load)
 </script>
-
 <style scoped>
-.org-subjects {
-  display: grid;
-  gap: var(--space-3);
-}
-
+.org-subjects { display: grid; gap: var(--space-3); }
 .org-subjects__results {
   display: grid;
   gap: var(--space-1);
@@ -164,7 +146,6 @@ onMounted(load)
   overflow-y: auto;
   list-style: none;
 }
-
 .org-subjects__results li {
   display: flex;
   align-items: center;

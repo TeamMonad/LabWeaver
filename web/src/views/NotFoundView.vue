@@ -6,11 +6,9 @@
     <RouterLink to="/" class="home-btn"> 返回首页 </RouterLink>
   </div>
 </template>
-
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 </script>
-
 <style scoped>
 .not-found {
   display: flex;
@@ -21,26 +19,18 @@ import { RouterLink } from 'vue-router'
   text-align: center;
   min-height: 420px;
 }
-
 .not-found-code {
   font: 700 96px/1 var(--md-sys-font-family);
   color: var(--md-sys-color-primary);
   margin-bottom: var(--space-4);
 }
-
-.not-found-title {
-  font: var(--md-sys-headline-small);
-  color: var(--md-sys-color-on-surface);
-  margin-bottom: var(--space-2);
-}
-
+.not-found-title { font: var(--md-sys-headline-small); color: var(--md-sys-color-on-surface); margin-bottom: var(--space-2); }
 .not-found-desc {
   font: var(--md-sys-body-large);
   color: var(--md-sys-color-on-surface-variant);
   margin-bottom: var(--space-8);
   max-width: 420px;
 }
-
 .home-btn {
   display: inline-flex;
   align-items: center;
@@ -53,8 +43,5 @@ import { RouterLink } from 'vue-router'
   font: var(--md-sys-label-large);
   transition: box-shadow var(--motion-duration-base) var(--motion-ease-out);
 }
-
-.home-btn:hover {
-  box-shadow: var(--md-sys-elevation-1);
-}
+.home-btn:hover { box-shadow: var(--md-sys-elevation-1); }
 </style>

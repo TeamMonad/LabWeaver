@@ -4,7 +4,6 @@
       <h1>虚拟机</h1>
       <p>需要内核、特权或完整操作系统的实验使用 VM。系统盘从镜像目录中的 VM 磁盘克隆；VM 可以通过 VNC、串口控制台或 <code>lw vm ssh</code> 访问。停止后不计算资源，系统盘保留，删除后系统盘一并删除且不可恢复。</p>
     </header>
-
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
       <p v-if="isOrgAdmin(role)" class="hint" data-testid="vm-readonly">你以组织管理员身份访问当前项目：可以查看 VM、停止 VM、打开 VNC/串口控制台和建立隧道，不能创建、启动或删除 VM。</p>
       <p v-else class="hint" data-testid="vm-readonly">你在当前项目中是 viewer，只能查看 VM，不能创建、启停或打开控制台。</p>
@@ -89,7 +88,6 @@
         <OperationTracker :status-url="creating" label="创建 VM" @done="onCreated" />
       </div>
     </section>
-
     <section aria-labelledby="vm-list-title">
       <div class="list-header">
         <h2 id="vm-list-title">VM 列表</h2>
@@ -121,7 +119,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -145,14 +142,11 @@ import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { emptyVmForm, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
-
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Creating is Mutate; organization administrators and viewers get the read-only notice. */
 const canWrite = computed(() => canMutate(role.value))
-
 const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const form = ref<VmForm>(emptyVmForm())
@@ -167,10 +161,8 @@ const networks = ref<Resource[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
-
 const passthroughAvailable = computed(() => passthroughGroups(nodeGroups.value, form.value.nodeGroup))
 watch(passthroughAvailable, (groups) => { if (groups.length === 0) form.value.gpuPassthrough = false })
-
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: 'VM' },
   { key: 'status', title: '状态' },
@@ -180,20 +172,15 @@ const columns: DataTableColumn[] = [
   { key: 'gpu', title: 'GPU' },
   { key: 'createdAt', title: '创建时间' },
 ]
-
-/** Any VM still changing keeps the list fresh. */
 const transitional = computed(() => vms.value.kind === 'success' && vms.value.data.some((vm) => vm.status === 'creating' || vm.status === 'deleting'))
 useVisiblePolling(() => load(true), transitional)
-
 function specLabel(vm: Resource): string {
   const spec = vmSpecOf(vm)
   return spec ? `${spec.cpu} vCPU · ${spec.memory} · ${spec.systemDiskGiB} GiB` : '—'
 }
-
 function page(project: string, cursor: string | undefined) {
   return listResources({ query: { projectId: project, kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } })
 }
-
 async function load(quiet = false) {
   const project = projectId.value
   if (!project) return
@@ -208,7 +195,6 @@ async function load(quiet = false) {
     if (!quiet) vms.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'VM_LIST_FAILED', '加载 VM 失败。') }
   }
 }
-
 async function loadMore() {
   const project = projectId.value
   const cursor = nextCursor.value
@@ -222,8 +208,6 @@ async function loadMore() {
     submitDiagnostic.value = diagnosticFromError(error, 'VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
   }
 }
-
-/** Ready VM disks, node groups, policies, attached networks and the cluster to create in. */
 async function loadOptions() {
   const project = projectId.value
   if (!project) return
@@ -248,7 +232,6 @@ async function loadOptions() {
   if (failed) optionsDiagnostic.value = diagnosticFromError(failed, 'VM_OPTIONS_FAILED', '加载镜像、节点分组、出网策略或网络失败，选项可能不完整。')
   else if (!clusterId.value) optionsDiagnostic.value = diagnosticFromError(null, 'VM_CLUSTER_MISSING', '平台没有登记集群，暂时不能创建 VM。', false)
 }
-
 async function submit() {
   submitDiagnostic.value = null
   const project = projectId.value
@@ -278,21 +261,17 @@ async function submit() {
     submitting.value = false
   }
 }
-
 function onCreated(snapshot: StatusSnapshot) {
   creating.value = null
   if (!snapshot.succeeded) submitDiagnostic.value = diagnosticFromError(snapshot.result, 'VM_CREATE_INCOMPLETE', '创建 VM 未完成。', false)
   void load()
 }
-
 function detailLink(vm: Pick<Resource, 'resourceId' | 'projectId'>) {
   return { path: `/resources/vms/${vm.resourceId}`, query: { projectId: vm.projectId } }
 }
-
 function open(vm: Resource) {
   void router.push(detailLink(vm))
 }
-
 watch(projectId, () => {
   creating.value = null
   void load()
@@ -300,7 +279,6 @@ watch(projectId, () => {
 }, { immediate: true })
 watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptions() })
 </script>
-
 <style scoped>
 .vm-list-view {
   display: grid;
@@ -308,82 +286,23 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.state-cell {
-  display: grid;
-  gap: var(--space-1);
-  justify-items: start;
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.vm-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 880px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.checkbox,
-.actions,
-.list-header {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.state-cell { display: grid; gap: var(--space-1); justify-items: start; }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.vm-form { display: grid; gap: var(--space-3); max-width: 880px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.checkbox, .actions, .list-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.list-header {
-  justify-content: space-between;
-  margin-bottom: var(--space-3);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-3);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.list-header { justify-content: space-between; margin-bottom: var(--space-3); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

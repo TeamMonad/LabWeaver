@@ -1,12 +1,9 @@
-//! Loopback-only coverage for the explicitly acknowledged insecure test transport.
 
 use std::collections::BTreeSet;
-
 use auth::{AuthConfig, OidcProvider, TransportSecurityMode, no_redirect_http_client};
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-
 #[tokio::test]
 async fn insecure_oidc_discovery_is_usable_only_on_loopback()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -21,7 +18,6 @@ async fn insecure_oidc_discovery_is_usable_only_on_loopback()
         .route("/realms/labweaver/jwks", get(jwks))
         .with_state(issuer.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-
     let config = AuthConfig::new_with_transport_security(
         &issuer,
         "labweaver-web".to_owned(),
@@ -34,11 +30,9 @@ async fn insecure_oidc_discovery_is_usable_only_on_loopback()
     )?;
     let http = no_redirect_http_client(None, TransportSecurityMode::InsecureTestOnly)?;
     OidcProvider::discover_with_http_client(&config, http).await?;
-
     server.abort();
     Ok(())
 }
-
 async fn discovery(State(issuer): State<String>) -> Json<Value> {
     Json(json!({
         "issuer": issuer,
@@ -51,7 +45,6 @@ async fn discovery(State(issuer): State<String>) -> Json<Value> {
         "id_token_signing_alg_values_supported": ["RS256"]
     }))
 }
-
 async fn jwks() -> Json<Value> {
     Json(json!({"keys": []}))
 }

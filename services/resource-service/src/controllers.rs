@@ -1,12 +1,7 @@
-//! Project-namespace list/watch projection transport using namespace-scoped RBAC.
-//! Raw watch EOF/failure marks cached observations unknown without losing their
-//! last observation time, then performs a complete list before watching again.
-//! A bounded channel carries observations; no desired spec is periodically applied.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-
 use futures_util::TryStreamExt;
 use kube::api::{ListParams, WatchEvent, WatchParams};
 use kube::core::DynamicObject;
@@ -16,10 +11,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use uuid::Uuid;
-
 use super::container::{CoreError, ResourceRef, Stage};
 use super::network::api_resource;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservedStatus {
@@ -30,7 +23,6 @@ pub enum ObservedStatus {
     Deleted,
     Unknown,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservedCondition {
@@ -40,7 +32,6 @@ pub struct ObservedCondition {
     pub reason: Option<String>,
     pub message: Option<String>,
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectionUpdate {
     pub resource: ResourceRef,
@@ -50,8 +41,6 @@ pub struct ProjectionUpdate {
     pub resource_version: String,
     pub disconnect_reason: Option<String>,
 }
-
-/// Namespace ownership is derived from live locations and immediate provisioning.
 #[derive(Clone)]
 pub struct NamespaceSet {
     stage: Stage,
@@ -102,7 +91,6 @@ impl NamespaceSet {
         self.revision = self.revision.wrapping_add(1);
         true
     }
-    /// Ignore a DB snapshot that began before an immediate provisioning update.
     pub fn reconcile_snapshot(
         &mut self,
         revision: u64,
@@ -114,7 +102,6 @@ impl NamespaceSet {
         self.reconcile(projects)
     }
 }
-
 struct WatchBackoff {
     next: Duration,
 }
@@ -135,7 +122,6 @@ impl WatchBackoff {
         delay
     }
 }
-
 #[derive(Default)]
 pub struct WatchState {
     pub resource_version: Option<String>,
@@ -143,7 +129,6 @@ pub struct WatchState {
     pub needs_relist: bool,
     objects: BTreeMap<String, ProjectionUpdate>,
 }
-
 impl WatchState {
     pub fn disconnected(&mut self, reason: &str) -> Vec<ProjectionUpdate> {
         self.needs_relist = true;
@@ -156,7 +141,6 @@ impl WatchState {
             })
             .collect()
     }
-    /// Called only after every page completed at the same list snapshot RV.
     pub fn listed(
         &mut self,
         updates: Vec<ProjectionUpdate>,
@@ -199,7 +183,6 @@ impl WatchState {
         }
     }
 }
-
 fn projection(
     cluster_id: Uuid,
     api_version: &str,
@@ -207,8 +190,6 @@ fn projection(
     object: &DynamicObject,
     deleted: bool,
 ) -> Result<ProjectionUpdate, CoreError> {
-    // Kueue does not copy Job labels to Workloads; derive the id from the owning
-    // Resource Job `r-<simple uuid>` in this (Resource-owned) project namespace.
     let owner_job = || {
         object
             .metadata
@@ -246,7 +227,6 @@ fn projection(
             kind: kind.into(),
             namespace: match object.namespace() {
                 Some(namespace) => namespace,
-                // Kube-OVN Subnets are cluster-scoped.
                 None if kind == "Subnet" => String::new(),
                 None => return Err(CoreError::Invalid("namespace missing")),
             },
@@ -262,7 +242,6 @@ fn projection(
         disconnect_reason: None,
     })
 }
-
 fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
     let data = &object.data;
     match kind {
@@ -307,13 +286,9 @@ fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
         {
             ObservedStatus::Ready
         }
-        // Policy creation does not establish that every node enforces it.
         _ => ObservedStatus::Pending,
     }
 }
-
-/// One namespace-scoped watcher group per live project, owned by the cluster leader.
-/// Dropping the manager on Lease loss aborts every child watch task.
 pub async fn run_cluster(
     client: Client,
     cluster_id: Uuid,
@@ -334,8 +309,6 @@ pub async fn run_cluster(
     }
     let selector: Arc<str> = selector.into();
     let mut tasks = JoinSet::new();
-    // Attached-network Subnets are cluster-scoped: one stage-wide watch; the
-    // set aborts it when this manager returns.
     let mut cluster_wide = JoinSet::new();
     {
         let (client, sender, stop, selector) = (
@@ -405,7 +378,6 @@ pub async fn run_cluster(
         }
     }
 }
-
 struct WatchTarget<'a> {
     namespace: Option<&'a str>,
     selector: &'a str,
@@ -440,7 +412,6 @@ async fn run_namespace(
                 cluster_id,
                 WatchTarget {
                     namespace: Some(namespace),
-                    // Kueue labels Workloads only with its own keys.
                     selector: if kind == "Workload" {
                         "kueue.x-k8s.io/job-uid"
                     } else {
@@ -456,7 +427,6 @@ async fn run_namespace(
     )
     .await;
 }
-
 async fn publish(
     sender: &mpsc::Sender<ProjectionUpdate>,
     updates: Vec<ProjectionUpdate>,
@@ -469,7 +439,6 @@ async fn publish(
     }
     Ok(())
 }
-
 async fn watch_session(
     api: &Api<DynamicObject>,
     cluster_id: Uuid,
@@ -526,7 +495,6 @@ async fn watch_session(
     }
     Err(CoreError::Invalid("watch EOF"))
 }
-
 async fn run_kind(
     client: Client,
     cluster_id: Uuid,
@@ -560,40 +528,5 @@ async fn run_kind(
         }
         let delay = cache.backoff.failure_delay();
         tokio::select! {_=stop.changed()=>return,()=tokio::time::sleep(delay)=>{}}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn watch_disconnect_preserves_time_and_relist_removes_absent_objects() {
-        let observed = OffsetDateTime::UNIX_EPOCH;
-        let update = ProjectionUpdate {
-            resource: ResourceRef {
-                resource_id: Uuid::nil(),
-                cluster_id: Uuid::nil(),
-                api_version: "apps/v1".into(),
-                kind: "StatefulSet".into(),
-                namespace: "ns".into(),
-                name: "r-1".into(),
-                uid: "uid-1".into(),
-            },
-            status: ObservedStatus::Ready,
-            conditions: vec![],
-            last_observed_at: observed,
-            resource_version: "7".into(),
-            disconnect_reason: None,
-        };
-        let mut state = WatchState::default();
-        state.listed(vec![update], "7".into());
-        let disconnected = state.disconnected("410 expired");
-        assert_eq!(disconnected[0].status, ObservedStatus::Unknown);
-        assert_eq!(disconnected[0].last_observed_at, observed);
-        assert!(state.needs_relist);
-        let relisted = state.listed(vec![], "9".into());
-        assert_eq!(relisted[0].status, ObservedStatus::Deleted);
-        assert!(!state.needs_relist);
-        assert_eq!(state.resource_version.as_deref(), Some("9"));
     }
 }

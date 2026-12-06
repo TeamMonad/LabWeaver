@@ -1,4 +1,3 @@
-//! tmux attachment with a PTY, actual-input activity and resize forwarding.
 use crate::{protocol::Result, security, user};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -10,12 +9,9 @@ static RESIZED: AtomicBool = AtomicBool::new(true);
 extern "C" fn resized(_: i32) {
     RESIZED.store(true, Ordering::Relaxed);
 }
-
 pub fn attach(id: uuid::Uuid) -> Result<()> {
     let context = user::Context::load()?;
-    // The attach client never needs setuid helpers; the tmux server owns the shell.
     security::drop_user(context.account.gid, true)?;
-    // O_NOCTTY keeps the proxy from stealing the caller's controlling terminal.
     let fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error().into());
@@ -151,7 +147,6 @@ pub fn attach(id: uuid::Uuid) -> Result<()> {
             break;
         }
     }
-    // Closing the PTY detaches the tmux client, not its persistent session.
     drop(master);
     let _ = child.kill();
     let _ = child.wait();

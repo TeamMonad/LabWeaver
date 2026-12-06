@@ -36,56 +36,37 @@
     </p>
   </section>
 </template>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import { DIAGNOSTIC_HELP } from '@/types/async'
 import { DELIVERY_LABEL, type AccountResultRow } from '@/utils/accounts'
-
 const props = defineProps<{ rows: AccountResultRow[]; title: string; pending?: boolean }>()
-
 const columns: DataTableColumn[] = [
   { key: 'row', title: '行', align: 'end' },
   { key: 'username', title: '用户名' },
   { key: 'status', title: '结果' },
   { key: 'outcome', title: '说明' },
 ]
-
 const accepted = computed(() => props.rows.filter((row) => row.status === 'accepted').length)
-
 const CODE_REASON: Record<string, string> = {
   invalid_argument: '内容不符合要求',
   conflict: '与已有账号冲突',
   username_taken: '学号或工号已有账号',
   not_found: '找不到对应的账号或组织',
 }
-
 function rejectionReason(row: AccountResultRow): string {
   const reason = (row.diagnosticCode && CODE_REASON[row.diagnosticCode]) || '被拒绝'
   return row.detail ? `${reason}：${row.detail}` : reason
 }
 </script>
-
 <style scoped>
-.csv-results {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.csv-results h3 {
-  font: var(--md-sys-title-small);
-}
-
+.csv-results { display: grid; gap: var(--space-2); }
+.csv-results h3 { font: var(--md-sys-title-small); }
 .csv-results__rejected {
   background: var(--md-sys-color-error-container, var(--md-sys-color-surface-container));
   color: var(--md-sys-color-error);
 }
-
-.csv-results__reason {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
+.csv-results__reason { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
 </style>

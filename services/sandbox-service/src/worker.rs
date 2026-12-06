@@ -1,4 +1,3 @@
-//! Restart-safe continuations; the Resource service rechecks persisted intent.
 use crate::{
     Error,
     store::{Store, insert_operation, session},
@@ -16,7 +15,6 @@ use resource_client::{Authorization, ResourceClient};
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Worker {
     pub store: Store,
@@ -31,13 +29,25 @@ impl Worker {
                 diagnostic_code = error.code
             );
         }
-        let claim = Uuid::now_v7();
-        let row=sqlx::query("UPDATE sandbox.sessions SET claim_id=$1,claim_until=clock_timestamp()+interval '30 seconds' WHERE id=(SELECT id FROM sandbox.sessions WHERE status IN ('creating','ready','deleting') AND (claim_until IS NULL OR claim_until<clock_timestamp()) ORDER BY claim_until NULLS FIRST,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *").bind(claim).fetch_optional(&self.store.pool).await?;
-        let Some(row) = row else { return Ok(()) };
-        let sandbox = session(&row)?;
-        let result = self.reconcile(&row).await;
-        sqlx::query("UPDATE sandbox.sessions SET claim_until=clock_timestamp()+interval '1 second',claim_id=NULL WHERE id=$1 AND claim_id=$2").bind(sandbox.sandbox_id).bind(claim).execute(&self.store.pool).await?;
-        result
+        // Drain a bounded burst per wakeup without letting one failing session stall healthy ones.
+        let mut first_error = None;
+        for _ in 0..16 {
+            let claim = Uuid::now_v7();
+            let row=sqlx::query("UPDATE sandbox.sessions SET claim_id=$1,claim_until=clock_timestamp()+interval '30 seconds' WHERE id=(SELECT id FROM sandbox.sessions WHERE status IN ('creating','ready','deleting') AND (claim_until IS NULL OR claim_until<clock_timestamp()) ORDER BY claim_until NULLS FIRST,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *").bind(claim).fetch_optional(&self.store.pool).await?;
+            let Some(row) = row else { break };
+            let sandbox = session(&row)?;
+            let result = self.reconcile(&row).await;
+            sqlx::query("UPDATE sandbox.sessions SET claim_until=clock_timestamp()+interval '1 second',claim_id=NULL WHERE id=$1 AND claim_id=$2").bind(sandbox.sandbox_id).bind(claim).execute(&self.store.pool).await?;
+            if let Err(err) = result {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        Ok(())
     }
     async fn reconcile(&self, row: &sqlx::postgres::PgRow) -> Result<(), Error> {
         let mut sandbox = session(row)?;
@@ -95,7 +105,6 @@ impl Worker {
             let hard = now >= sandbox.max_expires_at.get();
             if hard || !self.running(resource_id, create_id).await? {
                 let mut tx = self.store.pool.begin().await?;
-                // A simultaneous renew/delete wins if it changed this row first.
                 let current = sqlx::query("SELECT * FROM sandbox.sessions WHERE id=$1 FOR UPDATE")
                     .bind(sandbox.sandbox_id)
                     .fetch_one(&mut *tx)
@@ -118,7 +127,6 @@ impl Worker {
                 tx.commit().await?;
             }
         }
-        // Re-read only DB lifecycle, never cached resource state, before dispatch.
         let current = sqlx::query("SELECT * FROM sandbox.sessions WHERE id=$1")
             .bind(sandbox.sandbox_id)
             .fetch_one(&self.store.pool)
@@ -146,8 +154,6 @@ impl Worker {
         if sandbox.resource_id.is_some() {
             return Ok(true);
         }
-        // Never replay a refused create to delete it: Resource rejects the failed operation's
-        // continuation, which used to keep such sessions `deleting` forever.
         if sandbox.status == SandboxStatus::Deleting
             && self
                 .store
@@ -216,7 +222,6 @@ impl Worker {
                 Authorization::Continuation(create_id),
             )
             .await?;
-        // Resource now owns the encrypted values; drop Sandbox's copy with the binding.
         let mut tx = self.store.pool.begin().await?;
         sqlx::query(
             "UPDATE sandbox.sessions SET resource_id=$2 WHERE id=$1 AND resource_id IS NULL",
@@ -233,8 +238,6 @@ impl Worker {
         sandbox.resource_id = Some(operation.resource_id);
         Ok(true)
     }
-    /// The intent's create with sealed `secretEnv` values substituted for their HMACs.
-    /// Missing or mismatched sealed values fail closed (never create without secrets).
     async fn continuation_body(&self, sandbox: Uuid, create: &Value) -> Result<Value, Error> {
         if create
             .pointer("/spec/secretEnv")

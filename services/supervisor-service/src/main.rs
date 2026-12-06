@@ -1,5 +1,3 @@
-//! TLS-only Supervisor process; configuration contains secret references, not secrets.
-#![allow(clippy::missing_errors_doc)]
 use auth::{
     ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
     TransportSecurityMode, caller::CallerTokenVerifier,
@@ -17,13 +15,11 @@ use supervisor_service::{
     notify::{MailSettings, Mailer},
     store::Store,
 };
-
 #[path = "../../http_transport.rs"]
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
 use service_runtime::read_secret;
-
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -47,13 +43,10 @@ struct Config {
     directory_client_id: String,
     directory_secret_ref: PathBuf,
     migrations_root: PathBuf,
-    /// Outgoing Supervisor service identity (Resource offboarding).
     service_client_id: String,
     service_client_secret_ref: PathBuf,
     resource_base: String,
-    /// Portal origin; absolute links in emails.
     public_base: String,
-    /// Absent: no SMTP, temporary passwords instead of emails, no outbox.
     #[serde(default)]
     smtp: Option<SmtpConfig>,
 }
@@ -107,7 +100,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
     let services = ServiceTokenVerifier::discover(internal_config, http.clone()).await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(32)
+        .min_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .idle_timeout(std::time::Duration::from_secs(300))
         .connect(&read_secret(&config.database_url_secret_ref)?)
         .await?;
     let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
@@ -159,7 +155,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     Ok(())
 }
-
 struct Workers {
     admin: KeycloakAdmin,
     accounts: AccountWorker,
@@ -227,7 +222,6 @@ async fn workers(
         issuer: config.issuer.clone(),
     })
 }
-
 async fn keycloak_dependencies(
     config: &Config,
     http: reqwest::Client,
@@ -286,7 +280,6 @@ async fn keycloak_dependencies(
     admin.validate()?;
     Ok((credential_keys, directory, admin))
 }
-
 async fn serve(
     listener: tokio::net::TcpListener,
     application: axum::Router,
@@ -296,12 +289,7 @@ async fn serve(
 ) -> Result<(), http_transport::HttpTransportError> {
     use std::time::{Duration, Instant};
     let server = http_transport::serve_tls(listener, application, tls);
-    // One allocation for the process-long HTTP/SQL worker state machine keeps
-    // the supervisor's polling stack bounded; there is no per-tick boxing.
     let worker = Box::pin(async move {
-        // `problem_detail` is the client-safe detail; `http_status` is the upstream
-        // answer (for example 403 from the Keycloak admin API before the stage
-        // bootstrap granted `view-events`), which separates a missing grant from an outage.
         let log = |event: &'static str, error: supervisor_service::Error| {
             tracing::error!(
                 event,
@@ -310,16 +298,16 @@ async fn serve(
                 http_status = error.upstream_status
             );
         };
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let mut wake =
+            persistence::wake::PgWake::new(pool.clone(), "lw_supervisor", Duration::from_secs(5));
         let (mut events_at, mut retention_at, mut maintenance_at) =
             (None::<Instant>, None::<Instant>, None::<Instant>);
         let due =
             |last: Option<Instant>, every: Duration| last.is_none_or(|t| t.elapsed() >= every);
-        while service_runtime::worker_tick(&mut interval).await {
+        while service_runtime::worker_wake(&mut wake).await {
             if let Err(error) = workers.admin.tick(&pool).await {
                 log("supervisor.client_command.failed", error);
             }
-            // Bounded batches keep one tick short; leftovers continue next second.
             for _ in 0..10 {
                 match workers.accounts.tick(&pool).await {
                     Ok(true) => {}
@@ -354,7 +342,6 @@ async fn serve(
                     log("supervisor.keycloak_events.failed", error);
                 }
             }
-            // Expired projects advance purge → delete across passes, so the pass is frequent.
             if due(retention_at, Duration::from_mins(5)) {
                 retention_at = Some(Instant::now());
                 if let Err(error) = workers

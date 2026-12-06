@@ -4,7 +4,6 @@
       <h1>通知</h1>
       <p>平台和管理员发给你的通知。顶栏铃铛每 60 秒刷新一次未读数。</p>
     </header>
-
     <section v-if="announcements.length" class="md-card lw-card" aria-labelledby="current-announcements-title">
       <h2 id="current-announcements-title">当前公告</h2>
       <ul class="notification-list">
@@ -18,7 +17,6 @@
         </li>
       </ul>
     </section>
-
     <section class="md-card lw-card" aria-labelledby="notifications-title">
       <div class="notification-toolbar">
         <h2 id="notifications-title">通知列表</h2>
@@ -59,7 +57,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -71,7 +68,6 @@ import { useCurrentAnnouncements, useUnreadNotifications } from '@/composables/u
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
 const { unreadCount, refresh: refreshUnread } = useUnreadNotifications()
 const { announcements, refresh: refreshAnnouncements } = useCurrentAnnouncements()
 const items = ref<AsyncState<Notification[]>>({ kind: 'idle' })
@@ -82,12 +78,9 @@ const marking = ref(false)
 const actionFailure = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
 let generation = 0
-
-/** Only same-origin portal paths are followed; anything else is shown as text in the body. */
 function internalLink(link: string | null | undefined): string | null {
   return link && link.startsWith('/') && !link.startsWith('//') ? link : null
 }
-
 function readPage(cursor: string | undefined) {
   return readCursorPage(
     (next) => listNotifications({ query: { limit: 50, ...(unreadOnly.value ? { unread: true } : {}), ...(next ? { cursor: next } : {}) } }),
@@ -95,7 +88,6 @@ function readPage(cursor: string | undefined) {
     seen,
   )
 }
-
 async function load() {
   const current = ++generation
   seen = new Set<string>()
@@ -109,7 +101,6 @@ async function load() {
     if (current === generation) items.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'NOTIFICATIONS_LOAD_FAILED', '加载通知失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = items.value
@@ -127,7 +118,6 @@ async function loadMore() {
     loadingMore.value = false
   }
 }
-
 async function markRead(body: MarkNotificationsRead) {
   marking.value = true
   actionFailure.value = null
@@ -142,14 +132,12 @@ async function markRead(body: MarkNotificationsRead) {
     marking.value = false
   }
 }
-
 onMounted(() => {
   void refreshUnread()
   void refreshAnnouncements()
 })
 onMounted(load)
 </script>
-
 <style scoped>
 .notification-toolbar {
   display: flex;
@@ -157,24 +145,14 @@ onMounted(load)
   align-items: center;
   gap: var(--space-3);
 }
-
-.notification-toolbar h2 {
-  flex: 1;
-}
-
+.notification-toolbar h2 { flex: 1; }
 .notification-filter {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   font: var(--md-sys-body-medium);
 }
-
-.notification-list {
-  display: grid;
-  gap: var(--space-2);
-  list-style: none;
-}
-
+.notification-list { display: grid; gap: var(--space-2); list-style: none; }
 .notification-item {
   display: grid;
   gap: var(--space-1);
@@ -183,8 +161,5 @@ onMounted(load)
   border-radius: var(--md-sys-shape-small);
   font: var(--md-sys-body-medium);
 }
-
-.notification-item.unread {
-  border-color: var(--md-sys-color-primary);
-}
+.notification-item.unread { border-color: var(--md-sys-color-primary); }
 </style>

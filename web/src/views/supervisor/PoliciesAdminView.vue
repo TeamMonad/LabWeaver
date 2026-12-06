@@ -4,7 +4,6 @@
       <h1>使用规范</h1>
       <p>发布使用规范和个人信息说明的新版本。发布后所有用户在下一次操作时须重新阅读并同意（平台缓存最长 60 秒）；已发布的版本不能修改。</p>
     </header>
-
     <section class="md-card lw-card" aria-labelledby="policy-publish-title">
       <h2 id="policy-publish-title">发布新版本</h2>
       <form class="lw-form" @submit.prevent="confirmPublish = true">
@@ -26,7 +25,6 @@
         <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" />
       </form>
     </section>
-
     <section class="md-card lw-card" aria-labelledby="policy-list-title">
       <h2 id="policy-list-title">已发布的版本</h2>
       <AsyncStateView :state="policies" empty-text="还没有发布任何版本。用户不需要同意。" @retry="load">
@@ -42,7 +40,6 @@
         </template>
       </AsyncStateView>
     </section>
-
     <ConfirmDialog
       :open="confirmPublish"
       :title="`发布新版${KIND_LABEL[kind]}？`"
@@ -53,7 +50,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { listPolicies, publishPolicy } from '@labweaver/client-sdk'
@@ -65,21 +61,17 @@ import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
 const KIND_LABEL: Record<PolicyKind, string> = { terms: '使用规范', privacy: '个人信息说明' }
-
 const policies = ref<AsyncState<PolicyDocument[]>>({ kind: 'idle' })
 const kind = ref<PolicyKind>('terms')
 const body = ref('')
 const publishing = ref(false)
 const confirmPublish = ref(false)
 const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
-
 function latest(policyKind: PolicyKind): PolicyDocument | undefined {
   if (policies.value.kind !== 'success') return undefined
   return policies.value.data.filter((policy) => policy.kind === policyKind).sort((a, b) => b.version - a.version)[0]
 }
-
 async function load() {
   policies.value = { kind: 'loading' }
   const result = await listPolicies()
@@ -90,7 +82,6 @@ async function load() {
   const sorted = [...result.data].sort((a, b) => (a.kind === b.kind ? b.version - a.version : a.kind.localeCompare(b.kind)))
   policies.value = sorted.length ? { kind: 'success', data: sorted } : { kind: 'empty' }
 }
-
 async function publish() {
   confirmPublish.value = false
   publishing.value = true
@@ -108,16 +99,10 @@ async function publish() {
     publishing.value = false
   }
 }
-
 onMounted(load)
 </script>
-
 <style scoped>
-.policy-version {
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
+.policy-version { padding: var(--space-2) 0; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .policy-version summary {
   display: flex;
   flex-wrap: wrap;
@@ -125,7 +110,6 @@ onMounted(load)
   gap: var(--space-2);
   cursor: pointer;
 }
-
 .policy-version__body {
   max-height: 360px;
   margin-top: var(--space-2);

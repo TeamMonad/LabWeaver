@@ -1,4 +1,3 @@
-//! Explicit, secret-reference-only process settings shared with cluster tests.
 use crate::{
     container::Stage,
     identity::ScenarioEndpoint,
@@ -40,30 +39,21 @@ pub struct Config {
     pub access_base_url: String,
     pub network: ClusterNetworkFacts,
     pub platform_endpoints: Vec<PlatformEndpoint>,
-    /// Rawfile RWO class for container workspaces and `local` volumes.
     pub workspace_storage_class: String,
-    /// NFS class for `network` volumes (VM-only).
     pub network_volume_storage_class: String,
     pub vm_disk_storage_class: String,
     pub toolbox_image: String,
     pub task_io_image: String,
-    /// Digest-pinned rootless `BuildKit` image for `build` tasks; absent → 409.
     #[serde(default)]
     pub buildkit_image: Option<String>,
-    /// `host:port` of the plain-HTTP Docker Hub pull-through cache.
     pub docker_mirror: String,
     pub builtin_images: Vec<BuiltinImage>,
     pub project_defaults: ProjectLimits,
-    /// True only on the single stage holding node/GPU administration.
     pub node_admin: bool,
-    /// Stage holding node administration, shown to the other stages.
     #[serde(default)]
     pub node_admin_stage: Option<Stage>,
-    /// `key-id:base64url-32-byte-key` lines, the same format as the gateway keyring.
     pub secret_keyring_ref: PathBuf,
     pub active_secret_key_id: String,
-    /// Stable 32-byte key for secret-value HMACs in intents and idempotency
-    /// digests; independent of keyring rotation so retries keep their digest.
     pub idempotency_hmac_key_ref: PathBuf,
     pub harbor: HarborSettings,
     pub staging_directory: PathBuf,
@@ -77,21 +67,16 @@ pub struct Config {
 pub struct BuiltinImage {
     pub name: String,
     pub kind: ImageKind,
-    /// Digest-pinned Harbor reference recorded by `cargo xtask cluster build`.
     pub reference: String,
 }
-/// Platform Harbor used to verify imports and publish catalog images. Robot
-/// credentials stay in the worker; they never enter Jobs or Pods.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarborSettings {
     pub base: url::Url,
-    /// Repository prefix for published catalog images, e.g. `labweaver/catalog`.
     pub catalog_repository: String,
     pub username_secret_ref: PathBuf,
     pub password_secret_ref: PathBuf,
 }
-/// Settings shared by API and worker after process start.
 #[derive(Clone, Debug)]
 pub struct Platform {
     pub workspace_storage_class: String,
@@ -107,17 +92,20 @@ pub struct Platform {
     pub node_admin_stage: Option<Stage>,
     pub harbor: HarborSettings,
     pub prometheus_base: url::Url,
-    /// PEM trusted by Jobs and CDI importers for the internal S3 endpoint.
     pub transfer_ca_file: Option<PathBuf>,
-    /// Internal S3 endpoint that task/import transfer containers GET/PUT presigns at.
     pub transfer_endpoint: url::Url,
 }
-/// Reads a protected (owner-only) secret file without its trailing newline.
 pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::metadata(path).map_err(|_| "secret reference unreadable".to_owned())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+    if !metadata.is_file() {
         return Err("Secret reference must be a protected regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err("Secret reference must be a protected regular file".into());
+        }
     }
     Ok(std::fs::read_to_string(path)
         .map_err(|_| "secret reference unreadable".to_owned())?
@@ -125,7 +113,6 @@ pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
         .to_owned())
 }
 impl Config {
-    /// Fails closed on inconsistent node-admin facts or non-pinned images.
     pub fn platform(&self) -> Result<Platform, String> {
         if self.node_admin != (self.node_admin_stage == Some(self.stage)) {
             return Err("nodeAdmin must be true exactly on nodeAdminStage".into());
@@ -175,7 +162,6 @@ impl Config {
             transfer_endpoint: self.s3.endpoint.clone(),
         })
     }
-    /// Loads the secretEnv keyring and idempotency HMAC key from their protected files.
     pub fn secret_keys(&self) -> Result<crate::secret::SecretKeys, String> {
         crate::secret::SecretKeys::load(
             &self.secret_keyring_ref,

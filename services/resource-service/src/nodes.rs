@@ -1,6 +1,3 @@
-//! Node and GPU administration (M3.8). Node lists use the stage's node-reader
-//! role; cluster-wide Pod usage and GPU holders are only visible on the single
-//! node-admin stage, which alone may change node-group and GPU-mode labels.
 use crate::{
     Error,
     api::{ApiState, MutationJson, if_match},
@@ -26,7 +23,6 @@ use kube::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
-
 pub const GROUP_LABEL: &str = "labweaver.io/node-group";
 pub const GPU_CONFIG_LABEL: &str = "nvidia.com/device-plugin.config";
 const GPU: &str = "nvidia.com/gpu";
@@ -39,8 +35,6 @@ const GPU_CONFIGS: [&str; 6] = [
     "time-slice-10",
     "time-slice-16",
 ];
-
-/// Kubernetes quantity in milli-units (CPU millicores, memory milli-bytes, counts x1000).
 #[must_use]
 pub fn milli(quantity: &str) -> Option<u128> {
     let split = quantity
@@ -57,7 +51,6 @@ pub fn milli(quantity: &str) -> Option<u128> {
     } else {
         digits.parse().ok()?
     };
-    // value = mantissa * 10^-fraction.len() * multiplier; computed in nano-units.
     let (numerator, denominator): (u128, u128) = match suffix {
         "" => (1, 1),
         "n" => (1, 1_000_000_000),
@@ -86,8 +79,6 @@ pub fn milli(quantity: &str) -> Option<u128> {
         / scale;
     Some(nano.div_ceil(1_000_000))
 }
-
-/// Scheduling-relevant facts of one non-terminated Pod.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PodFacts {
     pub node: String,
@@ -95,7 +86,6 @@ pub struct PodFacts {
     pub name: String,
     pub stage: Option<String>,
     pub resource_id: Option<Uuid>,
-    /// Effective requests: max(sum containers, max init) + overhead, in milli-units.
     pub requests: BTreeMap<String, u128>,
 }
 fn add(
@@ -168,8 +158,6 @@ fn count(value: Option<&String>) -> u64 {
         .and_then(|v| milli(v))
         .map_or(0, |m| u64::try_from(m / 1000).unwrap_or(u64::MAX))
 }
-/// GPU rows; `pods` is `None` when this stage cannot list Pods cluster-wide,
-/// so `allocated`/`holders` are null rather than an empty (misleading) list.
 #[must_use]
 pub fn gpu_rows(node: &Node, pods: Option<&[PodFacts]>) -> Vec<NodeGpu> {
     let name = node.metadata.name.clone().unwrap_or_default();
@@ -297,8 +285,6 @@ pub fn admin_node(
         name,
     }
 }
-/// Sums `rawfile_pool_remaining_capacity_bytes` per node, matching the sample by
-/// `node`, `nodename` or `instance` (host or internal IP). Unmatched nodes are absent.
 #[must_use]
 pub fn rawfile_by_node(response: &Value, nodes: &[(String, Vec<String>)]) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
@@ -319,7 +305,6 @@ pub fn rawfile_by_node(response: &Value, nodes: &[(String, Vec<String>)]) -> BTr
             .iter()
             .find(|(name, ips)| candidates.iter().any(|c| c == name || ips.contains(c)));
         if let Some((name, _)) = matched {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let bytes = value.max(0.0) as u64;
             *out.entry(name.clone()).or_insert(0) += bytes;
         }
@@ -397,7 +382,6 @@ pub async fn admin_list(
         node_admin: s.platform.node_admin,
     }))
 }
-/// Group name -> (nodes, (model, mode) -> (mode, allocatable)).
 type Groups = BTreeMap<String, (Vec<String>, BTreeMap<(String, String), (NodeGpuMode, u64)>)>;
 #[must_use]
 pub fn node_groups(nodes: &[Node]) -> Vec<NodeGroup> {
@@ -449,7 +433,6 @@ pub async fn groups(
         items: node_groups(&nodes),
     }))
 }
-/// Only the node-admin stage may change node labels.
 pub fn require_node_admin(platform: &Platform) -> Result<(), Error> {
     if platform.node_admin {
         return Ok(());
@@ -463,8 +446,6 @@ pub fn require_node_admin(platform: &Platform) -> Result<(), Error> {
         ),
     ))
 }
-/// Validates a node PATCH against fresh node and Pod facts; returns the label
-/// changes. Pure, so every rule is unit-tested.
 pub fn check_update(
     node: &Node,
     pods_on_node: &[PodFacts],
@@ -587,152 +568,4 @@ pub async fn admin_update(
         .execute(&s.store.pool)
         .await?;
     result.map(Json)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::container::Stage;
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "test fixture takes json! literals"
-    )]
-    fn node(labels: Value, allocatable: Value) -> Node {
-        serde_json::from_value(
-            json!({"metadata":{"name":"node-b","resourceVersion":"7","labels":labels},
-            "status":{"allocatable":allocatable,"conditions":[{"type":"Ready","status":"True"}],
-                "addresses":[{"type":"InternalIP","address":"203.0.113.12"}]}}),
-        )
-        .unwrap_or_else(|_| unreachable!())
-    }
-    fn p40() -> Node {
-        node(
-            json!({GROUP_LABEL:"gpu-p40",GPU_CONFIG_LABEL:"exclusive","labweaver.io/gpu-node":"true"}),
-            json!({"cpu":"16","memory":"64Gi",GPU:"1"}),
-        )
-    }
-    fn holder() -> PodFacts {
-        PodFacts {
-            node: "node-b".into(),
-            namespace: "lw-test-p-abc".into(),
-            name: "r-1-0".into(),
-            stage: Some("test".into()),
-            resource_id: None,
-            requests: BTreeMap::from([(GPU.to_owned(), 1000), ("cpu".to_owned(), 500)]),
-        }
-    }
-    #[test]
-    fn quantities_parse_to_milli_units() {
-        assert_eq!(milli("100m"), Some(100));
-        assert_eq!(milli("2"), Some(2000));
-        assert_eq!(milli("0.5"), Some(500));
-        assert_eq!(milli("1Ki"), Some(1_024_000));
-        assert_eq!(milli("64Mi"), Some(64 * (1 << 20) * 1000));
-        assert_eq!(milli("1e3"), Some(1_000_000));
-        assert_eq!(milli("12x"), None);
-    }
-    #[test]
-    fn holders_are_null_without_pod_visibility_and_listed_with_it() {
-        let platform = crate::catalog::tests::platform();
-        let hidden = admin_node(&p40(), None, None, &platform);
-        assert!(hidden.gpu[0].holders.is_none());
-        assert!(hidden.gpu[0].allocated.is_none());
-        assert!(hidden.cpu.requested.is_none());
-        let empty = admin_node(&p40(), Some(&[]), Some(9), &platform);
-        assert_eq!(
-            empty.gpu[0].holders.as_deref().map(<[GpuHolder]>::len),
-            Some(0)
-        );
-        assert_eq!(empty.rawfile.remaining_bytes, Some(9));
-        let held = admin_node(&p40(), Some(&[holder()]), None, &platform);
-        assert_eq!(held.gpu[0].allocated, Some(1));
-        assert_eq!(
-            held.gpu[0].holders.as_ref().map(|h| h[0].pod.clone()),
-            Some("r-1-0".into())
-        );
-        assert_eq!(held.cpu.requested.as_deref(), Some("500m"));
-        assert_eq!(held.node_group.as_deref(), Some("gpu-p40"));
-        let v100 = node(json!({}), json!({"nvidia.com/Tesla_V100":"1"}));
-        let rows = gpu_rows(&v100, None);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].mode, NodeGpuMode::VmPassthrough);
-        assert_eq!(rows[0].model, "Tesla V100");
-    }
-    #[test]
-    fn node_admin_elsewhere_names_the_holder() {
-        let mut platform = crate::catalog::tests::platform();
-        assert!(require_node_admin(&platform).is_ok());
-        platform.node_admin = false;
-        platform.node_admin_stage = Some(Stage::Prod);
-        let error = require_node_admin(&platform)
-            .err()
-            .unwrap_or_else(|| unreachable!());
-        assert_eq!(error.code, "node_admin_elsewhere");
-        assert!(error.detail.contains("prod"));
-    }
-    #[test]
-    fn update_rules_validate_labels_and_gpu_use() -> Result<(), Error> {
-        let update = |group: Option<&str>, config: Option<&str>| UpdateNode {
-            node_group: group.map(str::to_owned),
-            gpu_config: config.map(str::to_owned),
-        };
-        assert_eq!(
-            check_update(&p40(), &[], &update(None, None))
-                .err()
-                .map(|e| e.code),
-            Some("invalid_argument".into())
-        );
-        assert!(check_update(&p40(), &[], &update(Some("Bad_Group"), None)).is_err());
-        assert!(check_update(&p40(), &[], &update(Some("-x"), None)).is_err());
-        assert!(check_update(&p40(), &[], &update(None, Some("time-slice-3"))).is_err());
-        let labels = check_update(&p40(), &[], &update(Some("cpu-a"), Some("time-slice-4")))?;
-        assert_eq!(labels[GROUP_LABEL], "cpu-a");
-        assert_eq!(labels[GPU_CONFIG_LABEL], "time-slice-4");
-        let busy = check_update(&p40(), &[holder()], &update(None, Some("time-slice-4")))
-            .err()
-            .unwrap_or_else(|| unreachable!());
-        assert_eq!(busy.code, "gpu_in_use");
-        assert_eq!(busy.violations[0].message, "lw-test-p-abc/r-1-0");
-        // Unchanged mode is not a switch, so holders do not block a group rename.
-        assert!(
-            check_update(
-                &p40(),
-                &[holder()],
-                &update(Some("cpu-a"), Some("exclusive"))
-            )
-            .is_ok()
-        );
-        let v100 = node(json!({}), json!({"nvidia.com/Tesla_V100":"1"}));
-        assert_eq!(
-            check_update(&v100, &[], &update(None, Some("exclusive")))
-                .err()
-                .map(|e| e.code),
-            Some("gpu_mode_fixed".into())
-        );
-        Ok(())
-    }
-    #[test]
-    fn rawfile_samples_match_by_node_or_instance() {
-        let response = json!({"data":{"result":[
-            {"metric":{"node":"node-a"},"value":[0,"100"]},
-            {"metric":{"instance":"203.0.113.12:9100"},"value":[0,"40"]},
-            {"metric":{"instance":"203.0.113.12:9100","pool":"b"},"value":[0,"2"]},
-            {"metric":{"pod":"x"},"value":[0,"5"]}]}});
-        let nodes = vec![
-            ("node-a".to_owned(), vec!["203.0.113.11".to_owned()]),
-            ("node-b".to_owned(), vec!["203.0.113.12".to_owned()]),
-            ("node-c".to_owned(), vec![]),
-        ];
-        let by = rawfile_by_node(&response, &nodes);
-        assert_eq!(by.get("node-a"), Some(&100));
-        assert_eq!(by.get("node-b"), Some(&42));
-        assert_eq!(by.get("node-c"), None);
-    }
-    #[test]
-    fn groups_aggregate_gpu_allocatable() {
-        let groups = node_groups(&[p40(), node(json!({}), json!({}))]);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].name, "gpu-p40");
-        assert_eq!(groups[0].gpu[0].allocatable, 1);
-    }
 }

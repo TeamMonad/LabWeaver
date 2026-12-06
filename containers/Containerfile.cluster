@@ -9,16 +9,25 @@ WORKDIR /workspace
 COPY . .
 ARG SERVICE
 ARG SOURCE_COMMIT
+ARG CARGO_PROFILE=release
+ARG FAST_DEV=0
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-# The target cache is shared by builds of different checkouts; cargo trusts source
-# mtimes, so an older checkout's files would look fresh against newer artifacts.
-# Touching the workspace sources forces its own crates to rebuild (dependencies stay cached).
+# The release target cache is shared across checkouts; cargo trusts source mtimes, so
+# release builds touch workspace sources to force workspace crates to rebuild while
+# keeping dependency caches intact. Dev-stage --fast builds opt into incremental
+# compilation with an isolated target-fast cache and the dev-fast Cargo profile.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/workspace/target \
-    find /workspace -path /workspace/target -prune -o -type f -exec touch {} + \
-    && cargo build --release --locked --package "${SERVICE}" \
-    && install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service
+    --mount=type=cache,target=/workspace/target-fast \
+    if [ "${FAST_DEV}" = "1" ]; then \
+        CARGO_TARGET_DIR=/workspace/target-fast CARGO_INCREMENTAL=1 cargo build --profile "${CARGO_PROFILE}" --locked --package "${SERVICE}" \
+        && install -D -m 0555 "/workspace/target-fast/${CARGO_PROFILE}/${SERVICE}" /out/service; \
+    else \
+        find /workspace -path /workspace/target -prune -o -type f -exec touch {} + \
+        && cargo build --release --locked --package "${SERVICE}" \
+        && install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service; \
+    fi
 RUN rustc --edition=2024 -O containers/config-install.rs -o /out/lw-config-install
 FROM ${RUST_RUNTIME} AS service
 COPY --from=rust-build /out/service /usr/local/bin/labweaver-service
@@ -73,13 +82,21 @@ ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py"]
 FROM ${RUST_BUILDER} AS migration
 WORKDIR /workspace
 COPY . .
+ARG CARGO_PROFILE=release
+ARG FAST_DEV=0
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/workspace/target \
-    cargo build --release --locked -p persistence --bin lw-migrate \
-    && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
+    --mount=type=cache,target=/workspace/target-fast \
+    if [ "${FAST_DEV}" = "1" ]; then \
+        CARGO_TARGET_DIR=/workspace/target-fast CARGO_INCREMENTAL=1 cargo build --profile "${CARGO_PROFILE}" --locked -p persistence --bin lw-migrate \
+        && install -m 0555 "/workspace/target-fast/${CARGO_PROFILE}/lw-migrate" /usr/local/bin/lw-migrate; \
+    else \
+        cargo build --release --locked -p persistence --bin lw-migrate \
+        && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate; \
+    fi
 RUN chmod -R a+rX /workspace/migrations
 ENV LABWEAVER_MIGRATIONS_ROOT=/workspace/migrations
 USER 1000:1000

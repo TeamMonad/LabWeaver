@@ -1,5 +1,3 @@
-//! Organizations (colleges and their groups, at most two levels), their
-//! members and administrators, and first-login department rules.
 use crate::{
     Error,
     accounts::page_cursor,
@@ -21,7 +19,6 @@ use persistence::mutation;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
-
 fn validate_name(name: &str) -> Result<(), Error> {
     if name.trim().is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         Err(Error::invalid(
@@ -90,7 +87,6 @@ fn depth_error(error: sqlx::Error) -> Error {
         error.into()
     }
 }
-
 pub(crate) async fn create(
     tx: &mut Transaction<'_, Postgres>,
     body: CreateOrganization,
@@ -144,7 +140,6 @@ pub(crate) async fn delete(
             &references,
         ));
     }
-    // Deleted projects keep their history but no longer point at the organization.
     sqlx::query("UPDATE platform.projects SET organization_id=NULL WHERE organization_id=$1")
         .bind(id)
         .execute(&mut **tx)
@@ -223,7 +218,6 @@ pub(crate) async fn create_rule(
     let row = sqlx::query("INSERT INTO platform.org_assignment_rules(id,attribute,value,org_id) VALUES($1,'department',$2,$3) ON CONFLICT (attribute,value) DO NOTHING RETURNING *")
         .bind(rule_id).bind(value).bind(id).fetch_optional(&mut **tx).await?;
     let Some(row) = row else {
-        // A department value maps to exactly one organization platform-wide.
         let owner: Uuid = sqlx::query_scalar("SELECT org_id FROM platform.org_assignment_rules WHERE attribute='department' AND value=$1")
             .bind(value).fetch_one(&mut **tx).await?;
         return Err(Error::new(
@@ -255,12 +249,6 @@ pub(crate) async fn delete_rule(
         200,
     ))
 }
-/// CSV `username[,organization]`: the optional second column names this
-/// organization or one of its groups.
-#[allow(
-    clippy::too_many_lines,
-    reason = "per-row validation reads top to bottom"
-)]
 pub(crate) async fn import(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -368,9 +356,6 @@ pub(crate) async fn import(
         200,
     ))
 }
-
-/// A project may be placed in an organization the caller belongs to or
-/// administers (directly or via its parent college); platform administrators may use any.
 pub(crate) async fn require_project_organization(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -389,7 +374,6 @@ pub(crate) async fn require_project_organization(
         ))
     }
 }
-
 pub async fn list(
     pool: &PgPool,
     actor: &Actor,

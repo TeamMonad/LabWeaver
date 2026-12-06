@@ -1,4 +1,3 @@
-//! Trusted batch grader lifecycle around the existing UID1000 runtime transport.
 use crate::protocol::Result;
 use std::{
     path::Path,
@@ -35,10 +34,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             eprintln!("trusted grader lifecycle failed: {e}");
             1
         });
-        // Stop the scheduler from treating the supervisor's death below as a crash.
         crate::execution::SHUTTING_DOWN.store(true, Ordering::SeqCst);
-        // Only this PID namespace is targeted. PID1 is excluded by kill(-1).
-        // Student children may have reparented or changed process groups; neither avoids cleanup.
         unsafe {
             libc::kill(-1, libc::SIGTERM);
         }
@@ -52,7 +48,6 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         unsafe {
             libc::kill(-1, libc::SIGKILL);
         }
-        // Reap until no descendants remain. Never report completion before they have exited.
         while !reap() {
             unsafe {
                 libc::kill(-1, libc::SIGKILL);
@@ -98,7 +93,6 @@ fn reap() -> bool {
         return pid < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
     }
 }
-
 fn finish(status: i32) -> ! {
     let result = (|| -> Result<()> {
         use std::{

@@ -1,11 +1,8 @@
-//! Dedicated `gpu` cluster suite: exclusive GPU container on the node group that
-//! offers one, CUDA vector add, and the GPU-task refusal on the deployed stage.
 mod common;
 use common::Cluster;
 use serde_json::json;
 use std::time::Duration;
 use test_support::TestResult;
-
 #[tokio::test]
 async fn exclusive_gpu_container_runs_cuda_and_gpu_tasks_are_refused() -> TestResult {
     common::run("gpu", |c| async move {

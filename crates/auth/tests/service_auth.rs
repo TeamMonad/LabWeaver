@@ -1,11 +1,5 @@
-//! Service-token integration coverage against a disposable OIDC authority.
-//!
-//! The tests exercise the complete discovery, signature, registered-claim,
-//! client-binding, permission, refresh, and private-CA paths without using a
-//! fixture that bypasses the HTTP boundary.
 
 use std::{collections::BTreeSet, io::Cursor, sync::Arc, time::Duration};
-
 use auth::{
     ServiceAuthConfig, ServiceAuthError, ServiceIdentity, ServiceTokenClient,
     ServiceTokenClientConfig, ServiceTokenVerifier, TransportSecurityMode, no_redirect_http_client,
@@ -35,38 +29,32 @@ use tokio::{
     sync::{RwLock, oneshot},
 };
 use tokio_rustls::TlsAcceptor;
-
 const AUDIENCE: &str = "labweaver-access";
 const CLIENT_ID: &str = "access-gateway";
 const CLIENT_SECRET: &str = "test-client-secret";
 const REQUIRED_PERMISSION: &str = "access.read";
-
 #[derive(Clone)]
 struct AuthorityState {
     issuer: String,
     key: Arc<RwLock<Arc<SigningMaterial>>>,
     token_endpoint_override: Arc<RwLock<Option<String>>>,
 }
-
 struct SigningMaterial {
     kid: String,
     private_der: Vec<u8>,
     jwk: Value,
 }
-
 struct AuthorityHandle {
     issuer: String,
     state: AuthorityState,
     shutdown: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
-
 impl AuthorityHandle {
     async fn rotate(&self, material: SigningMaterial) {
         *self.state.key.write().await = Arc::new(material);
     }
 }
-
 impl Drop for AuthorityHandle {
     fn drop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
@@ -75,14 +63,11 @@ impl Drop for AuthorityHandle {
         self.task.abort();
     }
 }
-
 #[derive(Deserialize)]
 struct TokenRequest {
     grant_type: Option<String>,
 }
-
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_tokens()
 -> Result<(), Box<dyn std::error::Error>> {
     let key = signing_material("initial")?;
@@ -93,7 +78,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         BTreeSet::from([REQUIRED_PERMISSION.to_owned()]),
     )
     .await?;
-
     assert_eq!(
         verifier.authenticate(&HeaderMap::new()).await,
         Err(ServiceAuthError::CredentialsMissing)
@@ -116,7 +100,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &not_yet_valid).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let valid = token(
         &authority.state,
         &authority.issuer,
@@ -128,7 +111,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
     .await?;
     let identity = authenticate(&verifier, &valid).await?;
     assert_identity(&identity, &authority.issuer);
-
     let forged = signed_token(
         &forged_key,
         &authority.issuer,
@@ -141,7 +123,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &forged).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let expired = token(
         &authority.state,
         &authority.issuer,
@@ -155,7 +136,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &expired).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let current = authority.state.key.read().await.clone();
     let wrong_issuer = signed_token(
         &current,
@@ -169,7 +149,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &wrong_issuer).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let wrong_audience = signed_token(
         &current,
         &authority.issuer,
@@ -182,7 +161,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &wrong_audience).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let wrong_client = signed_token(
         &current,
         &authority.issuer,
@@ -195,13 +173,11 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
         authenticate(&verifier, &wrong_client).await,
         Err(ServiceAuthError::TokenRejected)
     );
-
     let valid_headers = headers(&valid)?;
     let permission_denied = verifier
         .authenticate_with_permission(&valid_headers, "access.write")
         .await;
     assert_eq!(permission_denied, Err(ServiceAuthError::PermissionDenied));
-
     let missing_permission = token(
         &authority.state,
         &authority.issuer,
@@ -217,7 +193,6 @@ async fn verifier_rejects_missing_forged_expired_wrong_binding_and_permission_to
     );
     Ok(())
 }
-
 #[tokio::test]
 async fn verifier_refreshes_jwks_when_keycloak_rotates_signing_key()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -225,7 +200,6 @@ async fn verifier_refreshes_jwks_when_keycloak_rotates_signing_key()
     let rotated = signing_material("rotated")?;
     let authority = spawn_authority(initial).await?;
     let verifier = build_verifier(&authority.issuer, BTreeSet::new()).await?;
-
     let first = token(
         &authority.state,
         &authority.issuer,
@@ -237,7 +211,6 @@ async fn verifier_refreshes_jwks_when_keycloak_rotates_signing_key()
     .await?;
     let first_identity = authenticate(&verifier, &first).await?;
     assert_eq!(first_identity.client_id, CLIENT_ID);
-
     let rotated_kid = rotated.kid.clone();
     authority.rotate(rotated).await;
     tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -258,9 +231,6 @@ async fn verifier_refreshes_jwks_when_keycloak_rotates_signing_key()
     assert_eq!(second_identity.subject, "service-account");
     Ok(())
 }
-
-/// An unknown signing key is a token verdict while the issuer answers, but an
-/// unreachable JWKS endpoint is reported as unavailability, not as a rejected token.
 #[tokio::test]
 async fn caller_verifier_separates_unknown_key_from_unreachable_jwks()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -302,7 +272,6 @@ async fn caller_verifier_separates_unknown_key_from_unreachable_jwks()
     ));
     Ok(())
 }
-
 #[tokio::test]
 async fn client_discovers_and_exchanges_over_a_private_ca() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -328,7 +297,6 @@ async fn client_discovers_and_exchanges_over_a_private_ca() -> Result<(), Box<dy
     );
     Ok(())
 }
-
 #[tokio::test]
 async fn token_exchange_preserves_tls_and_connect_classes_without_raw_errors()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -350,7 +318,6 @@ async fn token_exchange_preserves_tls_and_connect_classes_without_raw_errors()
             http_status: None,
         })
     );
-
     let closed = TcpListener::bind("127.0.0.1:0").await?;
     let address = closed.local_addr()?;
     drop(closed);
@@ -385,7 +352,6 @@ async fn token_exchange_preserves_tls_and_connect_classes_without_raw_errors()
     }
     Ok(())
 }
-
 async fn build_token_client(
     issuer: &str,
 ) -> Result<ServiceTokenClient, Box<dyn std::error::Error>> {
@@ -398,14 +364,12 @@ async fn build_token_client(
         30,
         TransportSecurityMode::InsecureTestOnly,
     )?;
-    // Permit HTTP discovery, but do not disable validation of the HTTPS token endpoint.
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()?;
     Ok(ServiceTokenClient::discover(config, http).await?)
 }
-
 async fn build_verifier(
     issuer: &str,
     required_permissions: BTreeSet<String>,
@@ -423,7 +387,6 @@ async fn build_verifier(
     let http = no_redirect_http_client(None, TransportSecurityMode::InsecureTestOnly)?;
     Ok(ServiceTokenVerifier::discover(config, http).await?)
 }
-
 async fn authenticate(
     verifier: &ServiceTokenVerifier,
     token: &str,
@@ -431,7 +394,6 @@ async fn authenticate(
     let headers = headers(token).map_err(|_| ServiceAuthError::CredentialsMissing)?;
     verifier.authenticate(&headers).await
 }
-
 fn headers(token: &str) -> Result<HeaderMap, http::header::InvalidHeaderValue> {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -440,14 +402,12 @@ fn headers(token: &str) -> Result<HeaderMap, http::header::InvalidHeaderValue> {
     );
     Ok(headers)
 }
-
 fn assert_identity(identity: &ServiceIdentity, issuer: &str) {
     assert_eq!(identity.subject, "service-account");
     assert_eq!(identity.client_id, CLIENT_ID);
     assert_eq!(identity.issuer, issuer);
     assert!(identity.allows(REQUIRED_PERMISSION));
 }
-
 async fn token(
     state: &AuthorityState,
     issuer: &str,
@@ -466,7 +426,6 @@ async fn token(
         exp,
     )?)
 }
-
 fn signed_token(
     material: &SigningMaterial,
     issuer: &str,
@@ -485,7 +444,6 @@ fn signed_token(
         unix_now() - 1,
     )
 }
-
 fn signed_token_with_nbf(
     material: &SigningMaterial,
     issuer: &str,
@@ -514,11 +472,9 @@ fn signed_token_with_nbf(
         &EncodingKey::from_ec_der(&material.private_der),
     )
 }
-
 fn unix_now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
-
 fn signing_material(kid: &str) -> Result<SigningMaterial, Box<dyn std::error::Error>> {
     let key = KeyPair::generate()?;
     let public = key.public_key_raw();
@@ -540,13 +496,11 @@ fn signing_material(kid: &str) -> Result<SigningMaterial, Box<dyn std::error::Er
         }),
     })
 }
-
 async fn spawn_authority(
     key: SigningMaterial,
 ) -> Result<AuthorityHandle, Box<dyn std::error::Error>> {
     spawn_authority_with_server(key, false, None).await
 }
-
 async fn spawn_tls_authority(
     key: SigningMaterial,
     certificate: &str,
@@ -559,7 +513,6 @@ async fn spawn_tls_authority(
     )
     .await
 }
-
 async fn spawn_authority_with_server(
     key: SigningMaterial,
     tls: bool,
@@ -604,7 +557,6 @@ async fn spawn_authority_with_server(
         task,
     })
 }
-
 async fn discovery(State(state): State<AuthorityState>) -> Json<Value> {
     let issuer = state.issuer.clone();
     let token_endpoint = state
@@ -624,12 +576,10 @@ async fn discovery(State(state): State<AuthorityState>) -> Json<Value> {
         "grant_types_supported": ["authorization_code", "client_credentials"]
     }))
 }
-
 async fn jwks(State(state): State<AuthorityState>) -> Json<Value> {
     let key = state.key.read().await;
     Json(json!({"keys": [key.jwk.clone()]}))
 }
-
 async fn token_endpoint(
     State(state): State<AuthorityState>,
     Form(request): Form<TokenRequest>,
@@ -653,7 +603,6 @@ async fn token_endpoint(
         "expires_in": 300
     })))
 }
-
 async fn serve_tls(
     listener: TcpListener,
     router: Router,
@@ -683,7 +632,6 @@ async fn serve_tls(
         });
     }
 }
-
 fn tls_config(
     certificate_pem: &str,
     private_key_pem: &str,
@@ -699,7 +647,6 @@ fn tls_config(
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
-
 fn test_ca() -> Result<CertifiedIssuer<'static, KeyPair>, rcgen::Error> {
     let mut parameters = CertificateParams::new(Vec::<String>::new())?;
     parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -710,7 +657,6 @@ fn test_ca() -> Result<CertifiedIssuer<'static, KeyPair>, rcgen::Error> {
     ];
     CertifiedIssuer::self_signed(parameters, KeyPair::generate()?)
 }
-
 fn leaf_certificate(
     ca: &CertifiedIssuer<'static, KeyPair>,
 ) -> Result<(String, String), rcgen::Error> {

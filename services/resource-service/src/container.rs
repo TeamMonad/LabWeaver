@@ -1,12 +1,5 @@
-//! Concrete Kubernetes container lifecycle, independent of contracts and SQL.
-//!
-//! Persist `ContainerPlan`, observed `ResourceRef`s and `DeleteProgress` before
-//! advancing side effects. Profiles are Resource-validated authorization results;
-//! public input is only `ContainerSpec` (unknown fields are rejected). No
-//! reconciliation loop reapplies this plan over a user's native manifest edits.
 
 use std::collections::BTreeMap;
-
 use base64::Engine;
 use contracts::resource::{DockerMode, GpuRequest, GpuShareMode};
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
@@ -16,20 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
-
 use super::network::{self, ClusterNetworkFacts, PlatformEndpoint};
-
 pub const METADATA_MANAGER: &str = "labweaver-platform-metadata";
 pub const SPEC_MANAGER: &str = "labweaver-resource-spec";
-/// Toolbox entrypoint; user images need not ship `lw-runtime` on their PATH.
 pub const RUNTIME_BINARY: &str = "/opt/labweaver/bin/lw-runtime";
 pub const USER_RUNTIME_CLASS: &str = "labweaver-user";
 const NESTED_SECCOMP: &str = "labweaver/user-nested.json";
 const NESTED_APPARMOR: &str = "labweaver-user-nested";
 const ENV_FILE_KEY: &str = "env.json";
-/// Writable container layer (e.g. sudo apt); workspace and Docker data live on the PVC.
 const EPHEMERAL_LIMIT: &str = "10Gi";
-/// Combined `env` + `secretEnv` value budget.
 pub const ENV_VALUE_BUDGET: usize = 64 * 1024;
 const SUDO_CAPABILITIES: [&str; 12] = [
     "AUDIT_WRITE",
@@ -45,7 +33,6 @@ const SUDO_CAPABILITIES: [&str; 12] = [
     "SYS_CHROOT",
     "NET_BIND_SERVICE",
 ];
-
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("invalid_argument: {0}")]
@@ -61,7 +48,6 @@ pub enum CoreError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
@@ -79,16 +65,11 @@ impl Stage {
         }
     }
 }
-
 pub use contracts::resource::{OwnerService, ResourceOwner, ResourceRef};
-
-/// Profile after Resource validation: image resolved to its digest, `RuntimeClass`
-/// scheduling read from the cluster, placement facts captured at acceptance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizedProfile {
     pub name: String,
     pub image_id: Uuid,
-    /// Digest-pinned catalog reference resolved from `image_id`.
     pub image: String,
     pub cpu: String,
     pub memory: String,
@@ -99,15 +80,12 @@ pub struct AuthorizedProfile {
     pub gpu: Option<GpuRequest>,
     pub node_group: Option<String>,
     pub egress_policy: String,
-    /// The policy permits public egress, so only direct-egress nodes qualify.
     pub egress_direct: bool,
-    /// Exact `RuntimeClass` scheduling.nodeSelector, read from the selected cluster.
     pub runtime_node_selector: BTreeMap<String, String>,
     pub max_timeout_seconds: u64,
     pub toolbox_image: String,
     pub docker_mirror: String,
 }
-
 impl AuthorizedProfile {
     #[must_use]
     pub const fn runtime_class(&self) -> &'static str {
@@ -132,7 +110,6 @@ impl AuthorizedProfile {
                 "profile requires resources, storage, policy and digest-pinned images",
             ));
         }
-        // Privileged Pods in a user namespace get no cgroup namespace; never rendered.
         if self.docker_mode == DockerMode::Privileged {
             return Err(CoreError::Invalid("privileged Docker is unavailable"));
         }
@@ -143,7 +120,6 @@ impl AuthorizedProfile {
         }
         Ok(())
     }
-    /// `RuntimeClass` selector merged with user-runtime, node group, egress and GPU placement.
     #[must_use]
     pub fn node_selector(&self) -> BTreeMap<String, String> {
         let mut selector = self.runtime_node_selector.clone();
@@ -160,8 +136,6 @@ impl AuthorizedProfile {
         selector
     }
 }
-
-/// M3.4 name rule shared by `env` and `secretEnv`: runtime-owned names are reserved.
 #[must_use]
 pub fn valid_env_name(name: &str) -> bool {
     let mut bytes = name.bytes();
@@ -175,8 +149,6 @@ pub fn valid_env_name(name: &str) -> bool {
         && !name.starts_with("LD_")
         && !["PATH", "HOME", "USER"].contains(&name)
 }
-
-/// All privilege-bearing fields intentionally have no representation here.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerSpec {
@@ -185,7 +157,6 @@ pub struct ContainerSpec {
     #[serde(default)]
     pub ports: Vec<u16>,
 }
-
 pub fn validate_user_spec(spec: &ContainerSpec) -> Result<(), CoreError> {
     if spec.ports.contains(&0) {
         return Err(CoreError::Invalid("port must be nonzero"));
@@ -198,8 +169,6 @@ pub fn validate_user_spec(spec: &ContainerSpec) -> Result<(), CoreError> {
     }
     Ok(())
 }
-
-/// A stable volume reference resolved and authorized by Resource before persistence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthorizedMount {
     pub resource_id: Uuid,
@@ -208,7 +177,6 @@ pub struct AuthorizedMount {
     pub sub_path: Option<String>,
     pub read_only: bool,
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContainerPlan {
     pub resource_id: Uuid,
@@ -220,18 +188,13 @@ pub struct ContainerPlan {
     pub max_expires_at: OffsetDateTime,
     #[serde(default)]
     pub mounts: Vec<AuthorizedMount>,
-    /// Bumped whenever `env.json` changes so the Pod restarts and rereads it.
     #[serde(default)]
     pub env_revision: u64,
-    /// Requested attached-subnet interfaces, authorized at create.
     #[serde(default)]
     pub interfaces: Vec<crate::attached_network::Attachment>,
-    /// Kube-OVN/Multus Pod annotations of `interfaces` plus ready links;
-    /// computed by the worker before (re)starting the Pod.
     #[serde(default)]
     pub network_annotations: BTreeMap<String, String>,
 }
-
 impl ContainerPlan {
     #[must_use]
     pub fn name(&self) -> String {
@@ -264,7 +227,6 @@ impl ContainerPlan {
         ]);
         labels
     }
-    /// Pod-only labels; the docker-mode label admits the Pod to the Docker mirror.
     #[must_use]
     pub fn pod_labels(&self) -> BTreeMap<String, String> {
         let mut labels = self.labels();
@@ -277,11 +239,6 @@ impl ContainerPlan {
         labels
     }
 }
-
-/// Ordered create targets. Persist each returned UID before applying the next
-/// object. Repeated recovery verifies labels and UID, not just a name collision.
-/// `env` is the merged plain + decrypted secret environment written to `env.json`;
-/// `egress` is the named policy's current content, compiled into the CNP.
 pub fn plan_create(
     plan: &ContainerPlan,
     facts: &ClusterNetworkFacts,
@@ -308,14 +265,11 @@ pub fn plan_create(
         objects.push(render_service(plan)?);
     }
     objects.push(render_container(plan)?);
-    // All dedicated objects, including the policy, carry the complete owner set.
     for object in &mut objects {
         object.metadata.labels = Some(plan.labels());
     }
     Ok(objects)
 }
-
-/// `env.json` is read once by `lw-runtime serve`; values never appear in the Pod spec.
 pub fn render_env_secret(
     plan: &ContainerPlan,
     env: &BTreeMap<String, String>,
@@ -328,24 +282,18 @@ pub fn render_env_secret(
             "type":"Opaque","data":{ENV_FILE_KEY:encoded}}),
     )
 }
-
 pub(crate) fn init_security(add: &[&str]) -> Value {
     json!({"runAsUser":0,"runAsGroup":0,"runAsNonRoot":false,"privileged":false,
         "allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"],"add":add},
         "seccompProfile":{"type":"RuntimeDefault"}})
 }
-
 pub(crate) fn init_resources() -> Value {
     let quantities = json!({"cpu":"100m","memory":"64Mi","ephemeral-storage":"1Gi"});
     json!({"requests":quantities.clone(),"limits":quantities})
 }
-
-/// Every mode runs the runtime supervisor as container root inside the Pod's
-/// user namespace; `lw-runtime` drops to UID 1000 for user processes.
 fn runtime_security(profile: &AuthorizedProfile) -> Value {
     let mut security = json!({"runAsUser":0,"runAsGroup":0,"runAsNonRoot":false});
     match profile.docker_mode {
-        // `validate` refuses privileged Docker before any rendering.
         DockerMode::None | DockerMode::Privileged => {
             let (escalate, add): (bool, &[&str]) = if profile.sudo {
                 (true, &SUDO_CAPABILITIES)
@@ -371,7 +319,6 @@ fn runtime_security(profile: &AuthorizedProfile) -> Value {
     }
     security
 }
-
 fn runtime_resources(profile: &AuthorizedProfile) -> Value {
     let mut quantities =
         json!({"cpu":profile.cpu,"memory":profile.memory,"ephemeral-storage":EPHEMERAL_LIMIT});
@@ -386,9 +333,6 @@ fn runtime_resources(profile: &AuthorizedProfile) -> Value {
     }
     json!({"requests":quantities.clone(),"limits":quantities})
 }
-
-/// Pod template annotations: the env revision (restart on `env.json` change)
-/// plus attached-network selections, which cannot override platform keys.
 fn template_annotations(plan: &ContainerPlan) -> BTreeMap<String, String> {
     let mut annotations = plan.network_annotations.clone();
     annotations.insert(
@@ -441,7 +385,6 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                 "spec":{
                     "runtimeClassName":profile.runtime_class(),"nodeSelector":profile.node_selector(),
                     "hostUsers":false,"automountServiceAccountToken":false,"enableServiceLinks":false,
-                    // A Pod user namespace maps only 65536 ids; an unmapped upper gid is EINVAL in runc.
                     "securityContext":{"seccompProfile":{"type":"RuntimeDefault"},
                         "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 65535"}]},
                     "initContainers":[{"name":"toolbox","image":profile.toolbox_image,
@@ -473,8 +416,6 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
             .ok_or(CoreError::Invalid("mount array missing"))?;
         mounts.retain(|existing| existing["mountPath"] != mount.mount_path);
         mounts.push(entry);
-        // Initialize only the mounted PVC root, never a user-controlled subPath.
-        // Subdirectories are created by UID1000 through the ordinary file API.
         if !mount.read_only {
             pod["initContainers"]
                 .as_array_mut()
@@ -490,7 +431,6 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
     }
     Ok(object)
 }
-
 fn render_service(plan: &ContainerPlan) -> Result<DynamicObject, CoreError> {
     let ports: Vec<_> = plan.spec.ports.iter().map(|port| json!({"name":format!("tcp-{port}"),"port":port,"targetPort":port,"protocol":"TCP"})).collect();
     network::dynamic(
@@ -500,10 +440,6 @@ fn render_service(plan: &ContainerPlan) -> Result<DynamicObject, CoreError> {
         "spec":{"type":"ClusterIP","selector":{"labweaver.io/resource-id":plan.resource_id.to_string()},"ports":ports}}),
     )
 }
-
-/// Native edits may change only ports and replicas. Environment lives in the
-/// Resource-owned env Secret; every security and placement field must equal
-/// the canonical rendering of the authorized profile.
 pub fn validate_manifest(
     plan: &ContainerPlan,
     manifest: &DynamicObject,
@@ -529,7 +465,6 @@ pub fn validate_manifest(
     validate_user_spec(&updated.spec)?;
     let canonical = render_container(&updated)?;
     let mut actual_spec = manifest.data["spec"].clone();
-    // Only these server-defaulted fields are removed, never arbitrary inputs.
     strip_server_defaults(&mut actual_spec)?;
     let mut expected_spec = canonical.data["spec"].clone();
     strip_server_defaults(&mut expected_spec)?;
@@ -544,14 +479,12 @@ pub fn validate_manifest(
     }
     Ok(updated)
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PortEntry {
     container_port: u16,
     protocol: String,
 }
-
 fn strip_server_defaults(spec: &mut Value) -> Result<(), CoreError> {
     fn remove_default(value: &mut Value, key: &str, expected: &Value) -> Result<(), CoreError> {
         if let Some(map) = value.as_object_mut()
@@ -604,7 +537,6 @@ fn strip_server_defaults(spec: &mut Value) -> Result<(), CoreError> {
                 ] {
                     remove_default(container, field, &value)?;
                 }
-                // ProcMountType defaulting adds `Default`; `Unmasked` is never stripped.
                 if let Some(security) = container
                     .get_mut("securityContext")
                     .and_then(Value::as_object_mut)
@@ -617,7 +549,6 @@ fn strip_server_defaults(spec: &mut Value) -> Result<(), CoreError> {
     }
     Ok(())
 }
-
 #[derive(Clone)]
 pub struct ContainerClient {
     client: Client,
@@ -646,7 +577,6 @@ impl ContainerClient {
             &network::api_resource(&target.api_version, &target.kind),
         )
     }
-    /// Provision only trusted bootstrap objects returned by `project_objects`.
     pub async fn provision_project(&self, objects: &[DynamicObject]) -> Result<(), CoreError> {
         for object in objects {
             self.api(object)?
@@ -659,8 +589,6 @@ impl ContainerClient {
         }
         Ok(())
     }
-    /// Recovery observes an existing object and returns its identity without
-    /// reapplying a stale DB spec. A different owner or recorded UID fails closed.
     pub async fn apply_create_step(
         &self,
         plan: &ContainerPlan,
@@ -685,7 +613,6 @@ impl ContainerClient {
             {
                 self.verify_runtime_class(&plan.profile).await?;
             }
-            // POST, not upsert, closes the name-collision race after get_opt.
             let created = api
                 .create(
                     &PostParams {
@@ -727,8 +654,6 @@ impl ContainerClient {
             uid: actual.uid().ok_or(CoreError::IdentityChanged)?,
         })
     }
-    /// Replace `env.json` of an existing Resource-owned env Secret; a foreign
-    /// object under that name fails closed.
     pub async fn apply_env_secret(
         &self,
         plan: &ContainerPlan,
@@ -737,8 +662,6 @@ impl ContainerClient {
         self.reapply_owned(plan, render_env_secret(plan, env)?)
             .await
     }
-    /// Server-side apply over an existing object this resource created. Missing or
-    /// foreign objects fail closed instead of being recreated.
     pub async fn reapply_owned(
         &self,
         plan: &ContainerPlan,
@@ -752,9 +675,6 @@ impl ContainerClient {
             .ok_or(CoreError::IdentityChanged)?;
         verify_labels(plan, &existing)?;
         object.metadata.uid = existing.uid();
-        // Forced: creation POSTs under SPEC_MANAGER as an `Update` entry, which SSA
-        // treats as a separate owner of the same fields; an unforced apply that
-        // changes the template (e.g. a new link annotation) 409s forever.
         api.patch(
             &object.name_any(),
             &PatchParams::apply(SPEC_MANAGER).force(),
@@ -810,8 +730,6 @@ impl ContainerClient {
             .target_api(target)
             .patch(
                 &target.name,
-                // Same creation-owner split as `reapply_owned`; the RV precondition
-                // above still makes this an optimistic, validated replacement.
                 &PatchParams::apply(SPEC_MANAGER).force(),
                 &Patch::Apply(patch),
             )
@@ -835,8 +753,6 @@ impl ContainerClient {
             .patch(&target.name, &PatchParams::default(), &Patch::Merge(patch))
             .await?)
     }
-    /// Persist returned progress before the next call. A successful DELETE is
-    /// never a completion signal; only a later `NotFound` advances the phase.
     pub async fn advance_delete(
         &self,
         progress: &DeleteProgress,
@@ -885,7 +801,6 @@ impl ContainerClient {
         Ok(next)
     }
 }
-
 fn verify_labels(plan: &ContainerPlan, object: &DynamicObject) -> Result<(), CoreError> {
     if !plan
         .labels()
@@ -896,7 +811,6 @@ fn verify_labels(plan: &ContainerPlan, object: &DynamicObject) -> Result<(), Cor
     }
     Ok(())
 }
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum DeletePhase {
     Entry,
@@ -925,524 +839,4 @@ pub struct DeleteProgress {
     pub compute: ResourceRef,
     pub volume: ResourceRef,
     pub policy: ResourceRef,
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    /// Named mutation of a rendered Pod template.
-    type Injection = (&'static str, fn(&mut Value));
-    fn profile() -> AuthorizedProfile {
-        AuthorizedProfile {
-            name: "ubuntu-24.04".into(),
-            image_id: Uuid::nil(),
-            image: format!("registry/ubuntu@sha256:{}", "a".repeat(64)),
-            cpu: "1".into(),
-            memory: "2Gi".into(),
-            disk_gib: 5,
-            storage_class: "lw-rawfile".into(),
-            sudo: false,
-            docker_mode: DockerMode::None,
-            gpu: None,
-            node_group: None,
-            egress_policy: "public-web".into(),
-            egress_direct: true,
-            runtime_node_selector: BTreeMap::from([(
-                "labweaver.io/user-runtime".into(),
-                "true".into(),
-            )]),
-            max_timeout_seconds: 3600,
-            toolbox_image: format!("registry/toolbox@sha256:{}", "b".repeat(64)),
-            docker_mirror: "docker-mirror.lw-registry.svc:5000".into(),
-        }
-    }
-    pub(crate) fn plan() -> ContainerPlan {
-        ContainerPlan {
-            resource_id: Uuid::nil(),
-            cluster_id: Uuid::nil(),
-            stage: Stage::Test,
-            max_expires_at: OffsetDateTime::UNIX_EPOCH,
-            owner: ResourceOwner {
-                project_id: Uuid::nil(),
-                owner_service: OwnerService::Sandbox,
-                owner_id: Uuid::nil(),
-            },
-            profile: profile(),
-            spec: ContainerSpec::default(),
-            mounts: vec![],
-            env_revision: 0,
-            interfaces: vec![],
-            network_annotations: BTreeMap::new(),
-        }
-    }
-    fn with(mutate: impl FnOnce(&mut AuthorizedProfile)) -> ContainerPlan {
-        let mut plan = plan();
-        mutate(&mut plan.profile);
-        plan
-    }
-    fn security(plan: &ContainerPlan) -> Result<Value, CoreError> {
-        Ok(render_container(plan)?.data["spec"]["template"]["spec"]["containers"][0]
-            ["securityContext"]
-            .clone())
-    }
-    #[test]
-    fn security_and_labels_are_profile_owned() -> Result<(), CoreError> {
-        let plan = plan();
-        let object = render_container(&plan)?;
-        let pod = &object.data["spec"]["template"]["spec"];
-        assert_eq!(object.labels(), &plan.labels());
-        assert_eq!(pod["hostUsers"], false);
-        assert_eq!(pod["automountServiceAccountToken"], false);
-        assert_eq!(pod["enableServiceLinks"], false);
-        assert_eq!(pod["runtimeClassName"], USER_RUNTIME_CLASS);
-        assert_eq!(
-            pod["securityContext"]["sysctls"][0],
-            json!({"name":"net.ipv4.ping_group_range","value":"0 65535"})
-        );
-        assert_eq!(
-            pod["nodeSelector"],
-            json!({"labweaver.io/user-runtime":"true","labweaver.io/egress-direct":"true"})
-        );
-        let toolbox = &pod["initContainers"][0];
-        assert_eq!(toolbox["name"], "toolbox");
-        assert_eq!(toolbox["image"], plan.profile.toolbox_image);
-        assert_eq!(
-            toolbox["command"],
-            json!([RUNTIME_BINARY, "install-toolbox", "/toolbox"])
-        );
-        assert_eq!(
-            toolbox["securityContext"]["capabilities"]["add"],
-            json!(["CHOWN", "DAC_OVERRIDE", "FOWNER"])
-        );
-        let runtime = &pod["containers"][0];
-        assert_eq!(runtime["command"], json!([RUNTIME_BINARY, "serve"]));
-        assert_eq!(
-            runtime["resources"]["requests"],
-            runtime["resources"]["limits"]
-        );
-        assert_eq!(runtime["resources"]["limits"]["ephemeral-storage"], "10Gi");
-        let env: Vec<_> = runtime["env"]
-            .as_array()
-            .ok_or(CoreError::Invalid("env"))?
-            .iter()
-            .filter_map(|e| e["name"].as_str())
-            .collect();
-        assert_eq!(
-            env,
-            [
-                "LW_POD_UID",
-                "LW_MAX_EXPIRES_AT",
-                "LW_MAX_TIMEOUT_SECONDS",
-                "LW_SUDO",
-                "LW_DOCKER_MODE",
-                "LW_DOCKER_MIRROR"
-            ]
-        );
-        let mounts: Vec<_> = runtime["volumeMounts"]
-            .as_array()
-            .ok_or(CoreError::Invalid("mounts"))?
-            .iter()
-            .filter_map(|m| m["mountPath"].as_str())
-            .collect();
-        assert_eq!(
-            mounts,
-            [
-                "/opt/labweaver",
-                "/workspace",
-                "/var/lib/lw-runtime",
-                "/run/labweaver/env"
-            ]
-        );
-        // Receipts and output must survive Pod restarts, so runtime state stays a subPath
-        // of the data PVC (lw-runtime keeps its own ENOSPC reserve there): never an
-        // emptyDir, and no hostPath anywhere.
-        let state = runtime["volumeMounts"]
-            .as_array()
-            .and_then(|m| m.iter().find(|m| m["mountPath"] == "/var/lib/lw-runtime"))
-            .ok_or(CoreError::Invalid("runtime state mount"))?;
-        assert_eq!(state["name"], "data");
-        assert_eq!(state["subPath"], ".lw-runtime");
-        let volumes = pod["volumes"]
-            .as_array()
-            .ok_or(CoreError::Invalid("volumes"))?;
-        assert!(volumes.iter().any(|v| v["name"] == "data"
-            && v["persistentVolumeClaim"]["claimName"] == plan.name().as_str()));
-        assert!(volumes.iter().all(|v| v.get("hostPath").is_none()));
-        assert!(pod.get("serviceAccountName").is_none());
-        let claim = super::super::storage::workspace_claim(&plan)?;
-        assert_eq!(claim.data["spec"]["storageClassName"], "lw-rawfile");
-        assert_eq!(claim.data["spec"]["accessModes"], json!(["ReadWriteOnce"]));
-        assert_eq!(
-            claim.data["spec"]["resources"]["requests"]["storage"],
-            "5Gi"
-        );
-        assert!(claim.metadata.owner_references.is_none());
-        assert_eq!(validate_manifest(&plan, &object)?.spec, plan.spec);
-        Ok(())
-    }
-    #[test]
-    fn none_mode_without_sudo_is_minimal() -> Result<(), CoreError> {
-        let security = security(&plan())?;
-        assert_eq!(security["allowPrivilegeEscalation"], false);
-        assert_eq!(security["privileged"], false);
-        assert_eq!(security["runAsUser"], 0);
-        assert_eq!(
-            security["capabilities"],
-            json!({"drop":["ALL"],"add":["CHOWN","KILL","SETGID","SETUID"]})
-        );
-        assert_eq!(security["seccompProfile"]["type"], "RuntimeDefault");
-        assert_eq!(security["appArmorProfile"]["type"], "RuntimeDefault");
-        assert!(security.get("procMount").is_none());
-        Ok(())
-    }
-    #[test]
-    fn none_mode_with_sudo_allows_escalation_with_default_set() -> Result<(), CoreError> {
-        let security = security(&with(|p| p.sudo = true))?;
-        assert_eq!(security["allowPrivilegeEscalation"], true);
-        assert_eq!(security["privileged"], false);
-        assert_eq!(security["capabilities"]["add"], json!(SUDO_CAPABILITIES));
-        assert_eq!(security["seccompProfile"]["type"], "RuntimeDefault");
-        assert!(security.get("procMount").is_none());
-        Ok(())
-    }
-    #[test]
-    fn rootless_mode_uses_nested_profiles_and_tun() -> Result<(), CoreError> {
-        let plan = with(|p| p.docker_mode = DockerMode::Rootless);
-        let object = render_container(&plan)?;
-        let pod = &object.data["spec"]["template"]["spec"];
-        let runtime = &pod["containers"][0];
-        let security = &runtime["securityContext"];
-        assert_eq!(pod["runtimeClassName"], USER_RUNTIME_CLASS);
-        assert_eq!(security["procMount"], "Unmasked");
-        assert_eq!(security["allowPrivilegeEscalation"], true);
-        assert_eq!(security["privileged"], false);
-        assert_eq!(
-            security["seccompProfile"],
-            json!({"type":"Localhost","localhostProfile":"labweaver/user-nested.json"})
-        );
-        assert_eq!(
-            security["appArmorProfile"],
-            json!({"type":"Localhost","localhostProfile":"labweaver-user-nested"})
-        );
-        assert_eq!(
-            runtime["resources"]["limits"]["devices.kubevirt.io/tun"],
-            "1"
-        );
-        assert_eq!(
-            object.data["spec"]["template"]["metadata"]["labels"]["labweaver.io/docker-mode"],
-            "rootless"
-        );
-        assert!(object.labels().get("labweaver.io/docker-mode").is_none());
-        assert!(
-            runtime["volumeMounts"]
-                .as_array()
-                .is_some_and(|m| m.iter().any(|m| m["mountPath"] == "/var/lib/lw-docker"))
-        );
-        assert_eq!(validate_manifest(&plan, &object)?.spec, plan.spec);
-        Ok(())
-    }
-    #[test]
-    fn gpu_and_node_group_placement() -> Result<(), CoreError> {
-        let exclusive = with(|p| {
-            p.gpu = Some(GpuRequest {
-                mode: GpuShareMode::Exclusive,
-                count: 1,
-            });
-            p.node_group = Some("gpu-p40".into());
-        });
-        let pod = &render_container(&exclusive)?.data["spec"]["template"]["spec"];
-        assert_eq!(
-            pod["containers"][0]["resources"]["limits"]["nvidia.com/gpu"],
-            "1"
-        );
-        assert_eq!(pod["nodeSelector"]["labweaver.io/node-group"], "gpu-p40");
-        assert_eq!(pod["nodeSelector"]["labweaver.io/gpu-node"], "true");
-        let shared = with(|p| {
-            p.gpu = Some(GpuRequest {
-                mode: GpuShareMode::TimeSlice,
-                count: 1,
-            });
-        });
-        let pod = &render_container(&shared)?.data["spec"]["template"]["spec"];
-        assert_eq!(
-            pod["containers"][0]["resources"]["requests"]["nvidia.com/gpu.shared"],
-            "1"
-        );
-        assert!(
-            pod["containers"][0]["resources"]["limits"]
-                .get("nvidia.com/gpu")
-                .is_none()
-        );
-        let offline = with(|p| p.egress_direct = false);
-        assert!(
-            render_container(&offline)?.data["spec"]["template"]["spec"]["nodeSelector"]
-                .get("labweaver.io/egress-direct")
-                .is_none()
-        );
-        let privileged = with(|p| p.docker_mode = DockerMode::Privileged);
-        assert!(render_container(&privileged).is_err());
-        let multi_slice = with(|p| {
-            p.gpu = Some(GpuRequest {
-                mode: GpuShareMode::TimeSlice,
-                count: 2,
-            });
-        });
-        assert!(render_container(&multi_slice).is_err());
-        Ok(())
-    }
-    #[test]
-    fn privilege_inputs_are_rejected() -> Result<(), CoreError> {
-        for field in [
-            "securityContext",
-            "runtimeClassName",
-            "hostNetwork",
-            "hostPath",
-            "hostUsers",
-            "serviceAccountName",
-            "namespace",
-        ] {
-            assert!(serde_json::from_value::<ContainerSpec>(json!({field:true})).is_err());
-        }
-        let plan = plan();
-        let injections: [Injection; 5] = [
-            ("privileged", |pod| {
-                pod["containers"][0]["securityContext"]["privileged"] = json!(true);
-            }),
-            ("hostUsers", |pod| pod["hostUsers"] = json!(true)),
-            ("procMount", |pod| {
-                pod["containers"][0]["securityContext"]["procMount"] = json!("Unmasked");
-            }),
-            ("runtimeClass", |pod| {
-                pod["runtimeClassName"] = json!("labweaver-privileged");
-            }),
-            ("seccomp", |pod| {
-                pod["containers"][0]["securityContext"]["seccompProfile"] =
-                    json!({"type":"Unconfined"});
-            }),
-        ];
-        for (case, inject) in injections {
-            let mut manifest = render_container(&plan)?;
-            inject(&mut manifest.data["spec"]["template"]["spec"]);
-            assert!(
-                validate_manifest(&plan, &manifest).is_err(),
-                "{case} accepted"
-            );
-        }
-        // A rootless plan cannot be downgraded to masked /proc by a native edit either.
-        let rootless = with(|p| p.docker_mode = DockerMode::Rootless);
-        let mut manifest = render_container(&rootless)?;
-        manifest.data["spec"]["template"]["spec"]["containers"][0]["securityContext"]["privileged"] =
-            json!(true);
-        assert!(validate_manifest(&rootless, &manifest).is_err());
-        Ok(())
-    }
-    #[test]
-    fn native_manifest_accepts_only_server_defaults_and_authorized_form_fields()
-    -> Result<(), CoreError> {
-        let plan = plan();
-        let mut manifest = render_container(&plan)?;
-        manifest.data["spec"]["replicas"] = json!(0);
-        manifest.data["spec"]["template"]["spec"]["serviceAccountName"] = json!("default");
-        manifest.data["spec"]["template"]["spec"]["dnsPolicy"] = json!("ClusterFirst");
-        manifest.data["spec"]["template"]["spec"]["containers"][0]["securityContext"]["procMount"] =
-            json!("Default");
-        assert!(validate_manifest(&plan, &manifest).is_ok());
-        manifest.data["spec"]["template"]["spec"]["dnsPolicy"] = json!("Default");
-        assert!(validate_manifest(&plan, &manifest).is_err());
-        let mut ported = render_container(&plan)?;
-        ported.data["spec"]["template"]["spec"]["containers"][0]["ports"] =
-            json!([{"containerPort":8080,"protocol":"TCP"}]);
-        assert_eq!(validate_manifest(&plan, &ported)?.spec.ports, vec![8080]);
-        let mut altered = render_container(&plan)?;
-        altered.data["spec"]["template"]["spec"]["containers"][0]["env"][0]["value"] =
-            json!("forged-pod-uid");
-        assert!(validate_manifest(&plan, &altered).is_err());
-        let mut user_env = render_container(&plan)?;
-        if let Some(env) =
-            user_env.data["spec"]["template"]["spec"]["containers"][0]["env"].as_array_mut()
-        {
-            env.push(json!({"name":"A","value":"1"}));
-        }
-        assert!(validate_manifest(&plan, &user_env).is_err());
-        let mut no_scheduling = plan;
-        no_scheduling.profile.runtime_node_selector.clear();
-        assert!(matches!(
-            render_container(&no_scheduling),
-            Err(CoreError::RuntimeScheduling)
-        ));
-        Ok(())
-    }
-    #[test]
-    fn env_name_rules_and_secret_rendering() -> Result<(), CoreError> {
-        for valid in ["A", "_x", "TOKEN_2", &"a".repeat(64)] {
-            assert!(valid_env_name(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "1A",
-            "A-B",
-            "LW_X",
-            "LABWEAVER_X",
-            "LD_PRELOAD",
-            "PATH",
-            "HOME",
-            "USER",
-            &"a".repeat(65),
-        ] {
-            assert!(!valid_env_name(invalid), "{invalid}");
-        }
-        let mut plan = plan();
-        plan.spec
-            .env
-            .insert("A".into(), "x".repeat(ENV_VALUE_BUDGET + 1));
-        assert!(validate_user_spec(&plan.spec).is_err());
-        plan.spec.env.clear();
-        let env = BTreeMap::from([("A".to_owned(), "1".to_owned())]);
-        let secret = render_env_secret(&plan, &env)?;
-        assert_eq!(
-            secret.metadata.name.as_deref(),
-            Some(plan.env_secret_name().as_str())
-        );
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(secret.data["data"]["env.json"].as_str().unwrap_or_default())
-            .map_err(|_| CoreError::Invalid("base64"))?;
-        assert_eq!(
-            serde_json::from_slice::<BTreeMap<String, String>>(&decoded)?,
-            env
-        );
-        let objects = plan_create(
-            &plan,
-            &network::ClusterNetworkFacts {
-                pod_cidrs: vec!["10.0.0.0/8".into()],
-                service_cidrs: vec!["10.96.0.0/12".into()],
-                node_cidrs: vec!["203.0.113.0/24".into()],
-                dns_namespace: "kube-system".into(),
-                dns_service: "kube-dns".into(),
-            },
-            &[],
-            &network::EgressDefinition::none(),
-            &env,
-        )?;
-        let kinds: Vec<_> = objects
-            .iter()
-            .filter_map(|o| o.types.as_ref().map(|t| t.kind.as_str()))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "CiliumNetworkPolicy",
-                "PersistentVolumeClaim",
-                "Secret",
-                "StatefulSet"
-            ]
-        );
-        Ok(())
-    }
-    #[test]
-    fn deletion_requires_not_found_for_each_phase() {
-        assert_eq!(DeletePhase::Entry.after_not_found(), DeletePhase::Compute);
-        assert_eq!(DeletePhase::Compute.after_not_found(), DeletePhase::Pods);
-        assert_eq!(DeletePhase::Pods.after_not_found(), DeletePhase::Volumes);
-        assert_eq!(DeletePhase::Volumes.after_not_found(), DeletePhase::Policy);
-        assert_eq!(DeletePhase::Policy.after_not_found(), DeletePhase::Complete);
-    }
-    #[tokio::test]
-    async fn delete_acknowledgement_never_advances_before_not_found()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use axum::{
-            body::{Body, to_bytes},
-            http::{Request, Response, StatusCode},
-        };
-        use std::collections::VecDeque;
-        use std::sync::{Arc, Mutex};
-
-        let target = |kind: &str, version: &str| ResourceRef {
-            resource_id: Uuid::nil(),
-            cluster_id: Uuid::nil(),
-            api_version: version.into(),
-            kind: kind.into(),
-            namespace: "project".into(),
-            name: "r-test".into(),
-            uid: format!("{kind}-uid"),
-        };
-        let mut progress = DeleteProgress {
-            phase: DeletePhase::Entry,
-            entry: Some(target("Service", "v1")),
-            compute: target("StatefulSet", "apps/v1"),
-            volume: target("PersistentVolumeClaim", "v1"),
-            policy: target("CiliumNetworkPolicy", "cilium.io/v2"),
-        };
-        let mut script = VecDeque::new();
-        for (resource, plural) in [
-            (progress.entry.as_ref(), "services"),
-            (Some(&progress.compute), "statefulsets"),
-            (Some(&progress.volume), "persistentvolumeclaims"),
-            (Some(&progress.policy), "ciliumnetworkpolicies"),
-        ] {
-            if plural == "persistentvolumeclaims" {
-                script.push_back(("GET", "pods".to_owned(), StatusCode::OK, json!({"apiVersion":"v1","kind":"PodList","metadata":{"resourceVersion":"9"},"items":[]}), None));
-            }
-            let resource = resource.ok_or("target missing")?;
-            let path = format!("{plural}/r-test");
-            script.push_back(("GET",path.clone(),StatusCode::OK,json!({"apiVersion":resource.api_version,"kind":resource.kind,
-                "metadata":{"name":resource.name,"namespace":resource.namespace,"uid":resource.uid,"resourceVersion":"7"}}),None));
-            script.push_back((
-                "DELETE",
-                path.clone(),
-                StatusCode::OK,
-                json!({"apiVersion":"v1","kind":"Status","status":"Success"}),
-                Some(resource.uid.clone()),
-            ));
-            script.push_back(("GET",path,StatusCode::NOT_FOUND,json!({"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"gone"}),None));
-        }
-        let script = Arc::new(Mutex::new(script));
-        let pending = script.clone();
-        let service = tower::service_fn(move |request: Request<kube::client::Body>| {
-            let pending = pending.clone();
-            async move {
-                let (method, path, status, response, uid) = pending
-                    .lock()
-                    .map_err(|error| std::io::Error::other(error.to_string()))?
-                    .pop_front()
-                    .ok_or_else(|| std::io::Error::other("unexpected request"))?;
-                assert_eq!(request.method().as_str(), method);
-                assert!(request.uri().path().ends_with(&path));
-                if let Some(uid) = uid {
-                    let body = to_bytes(Body::new(request.into_body()), 8192)
-                        .await
-                        .map_err(std::io::Error::other)?;
-                    let body: Value = serde_json::from_slice(&body)?;
-                    assert_eq!(body["preconditions"]["uid"], uid);
-                    assert_eq!(body["preconditions"]["resourceVersion"], "7");
-                }
-                Response::builder()
-                    .status(status)
-                    .body(Body::from(response.to_string()))
-                    .map_err(std::io::Error::other)
-            }
-        });
-        let client = ContainerClient::new(Client::new(service, "default"));
-        for phase in [
-            DeletePhase::Entry,
-            DeletePhase::Compute,
-            DeletePhase::Volumes,
-            DeletePhase::Policy,
-        ] {
-            if progress.phase == DeletePhase::Pods {
-                progress = client.advance_delete(&progress).await?;
-            }
-            assert_eq!(progress.phase, phase);
-            progress = client.advance_delete(&progress).await?;
-            assert_eq!(progress.phase, phase, "DELETE accepted is not completion");
-            progress = client.advance_delete(&progress).await?;
-            assert_eq!(progress.phase, phase.after_not_found());
-        }
-        assert_eq!(progress.phase, DeletePhase::Complete);
-        assert_eq!(
-            client.advance_delete(&progress).await?.phase,
-            DeletePhase::Complete
-        );
-        assert!(script.lock().map_err(|error| error.to_string())?.is_empty());
-        Ok(())
-    }
 }

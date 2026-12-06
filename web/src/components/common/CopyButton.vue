@@ -33,35 +33,29 @@
     </span>
   </span>
 </template>
-
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import SvgIcon from './SvgIcon.vue'
-
 interface Props {
   text: string
   label?: string
   ariaLabel?: string
   disabled?: boolean
 }
-
 const props = withDefaults(defineProps<Props>(), {
   label: '复制',
   ariaLabel: '复制到剪贴板',
   disabled: false,
 })
-
 const copied = ref(false)
 const copyFailed = ref(false)
 const manualCopyInput = ref<HTMLTextAreaElement | null>(null)
-
 function selectManualText() {
   const input = manualCopyInput.value
   if (!input) return
   input.focus({ preventScroll: true })
   input.select()
 }
-
 async function copy() {
   copied.value = false
   copyFailed.value = false
@@ -76,12 +70,10 @@ async function copy() {
   } catch {
     copyFailed.value = true
   }
-
   await nextTick()
   selectManualText()
 }
 </script>
-
 <style scoped>
 .copy-button {
   display: inline-flex;
@@ -96,14 +88,12 @@ async function copy() {
   font: var(--md-sys-label-large);
   cursor: pointer;
 }
-
 .copy-button-wrap {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-2);
 }
-
 .copy-fallback {
   display: inline-flex;
   flex-direction: column;
@@ -112,7 +102,6 @@ async function copy() {
   color: var(--md-sys-color-error);
   font: var(--md-sys-body-small);
 }
-
 .copy-fallback__input {
   width: min(560px, 100%);
   min-height: 44px;
@@ -124,9 +113,5 @@ async function copy() {
   font: var(--md-sys-body-small);
   resize: vertical;
 }
-
-.copy-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+.copy-button:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

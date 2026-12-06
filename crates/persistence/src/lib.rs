@@ -1,5 +1,3 @@
-//! `PostgreSQL` persistence primitives and controlled Migration execution.
-#![allow(clippy::missing_errors_doc)]
 
 mod catalog;
 mod coordinator;
@@ -10,44 +8,32 @@ pub use http::{HttpError, MutationJson, idempotency_key, if_match, revision};
 pub mod mutation;
 mod schema;
 mod sha256;
-
+pub mod wake;
 pub use sha256::{Sha256Digest, Sha256Error, cursor_key_id};
-
 pub use catalog::{CatalogDomain, CatalogMigration, MigrationCatalog};
 pub use coordinator::{
     DomainMigrationReport, MigrationCoordinator, MigrationIdentity, MigrationReport,
     MigrationReportEnvelope, ResolutionReport,
 };
 pub use schema::{Domain, SchemaStatus, SchemaVerifier};
-
-/// Stable persistence and Migration diagnostics.
 #[derive(Debug, thiserror::Error)]
 pub enum PersistenceError {
-    /// A checked-in catalog or Migration file is invalid.
     #[error("migration catalog is invalid: {0}")]
     Catalog(String),
-    /// Required explicit configuration is absent or malformed.
     #[error("migration configuration is invalid: {0}")]
     Configuration(String),
-    /// An immutable identity differs from the expected value.
     #[error("migration identity mismatch: {0}")]
     IdentityMismatch(String),
-    /// An execution attempt identifier already exists and cannot be reused.
     #[error("migration attempt ID was reused")]
     AttemptReused,
-    /// A release cannot continue until a reviewed forward repair resolves an earlier attempt.
     #[error("migration release is blocked: {0}")]
     ReleaseBlocked(String),
-    /// A database operation failed.
     #[error("database operation failed: {0}")]
     Database(#[from] sqlx::Error),
-    /// A report could not be serialized or written.
     #[error("migration report failed: {0}")]
     Report(String),
 }
-
 impl PersistenceError {
-    /// Returns a stable, payload-free diagnostic code.
     #[must_use]
     pub const fn diagnostic_code(&self) -> &'static str {
         match self {

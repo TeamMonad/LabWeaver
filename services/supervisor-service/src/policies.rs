@@ -1,4 +1,3 @@
-//! Terms of use and personal-information notices; consent is per published version.
 use crate::{
     Error, foundation::object_result, identity::Actor, mutations::ChangeResult, store,
     store::timestamp,
@@ -12,7 +11,6 @@ use contracts::{
 };
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
-
 fn kind(kind: PolicyKind) -> &'static str {
     match kind {
         PolicyKind::Terms => "terms",
@@ -29,7 +27,6 @@ fn document(row: &PgRow) -> Result<PolicyDocument, Error> {
         published_by: row.try_get("published_by")?,
     })
 }
-
 pub(crate) async fn publish(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -42,7 +39,6 @@ pub(crate) async fn publish(
             "Policy text must contain 1–200000 characters",
         ));
     }
-    // Serialize publishers of the same kind so versions stay dense.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('platform.policy_documents:'||$1))")
         .bind(kind(body.kind))
         .execute(&mut **tx)
@@ -56,7 +52,6 @@ pub(crate) async fn publish(
         201,
     ))
 }
-
 async fn latest(pool: &PgPool) -> Result<(Option<PolicyDocument>, Option<PolicyDocument>), Error> {
     let rows = sqlx::query(
         "SELECT DISTINCT ON (kind) * FROM platform.policy_documents ORDER BY kind,version DESC",
@@ -74,9 +69,6 @@ async fn latest(pool: &PgPool) -> Result<(Option<PolicyDocument>, Option<PolicyD
     }
     Ok((terms, privacy))
 }
-
-/// Consent of one subject to every currently published kind (true when none is
-/// published) and its account standing (a subject without an account is active).
 pub async fn consent(pool: &PgPool, issuer: &str, subject: &str) -> Result<ConsentState, Error> {
     let row = sqlx::query("WITH current AS (SELECT DISTINCT ON (kind) kind,version FROM platform.policy_documents ORDER BY kind,version DESC) SELECT (SELECT version FROM current WHERE kind='terms') AS terms,(SELECT version FROM current WHERE kind='privacy') AS privacy,NOT EXISTS(SELECT 1 FROM current c WHERE NOT EXISTS(SELECT 1 FROM platform.policy_acceptances a WHERE a.issuer=$1 AND a.subject=$2 AND a.kind=c.kind AND a.version=c.version)) AS accepted,EXISTS(SELECT 1 FROM platform.accounts a WHERE a.issuer=$1 AND a.subject=$2 AND a.status='disabled') AS disabled")
         .bind(issuer).bind(subject).fetch_one(pool).await?;
@@ -96,11 +88,9 @@ pub async fn consent(pool: &PgPool, issuer: &str, subject: &str) -> Result<Conse
         },
     })
 }
-
 pub async fn current(pool: &PgPool, actor: &Actor) -> Result<CurrentPolicies, Error> {
     let (terms, privacy) = latest(pool).await?;
     let consent = if actor.consumer_id.is_some() {
-        // Applications accept the policies on behalf of their end users.
         ConsentState {
             accepted: true,
             terms: terms.as_ref().map(|d| d.version),
@@ -116,8 +106,6 @@ pub async fn current(pool: &PgPool, actor: &Actor) -> Result<CurrentPolicies, Er
         consent,
     })
 }
-
-/// Accepting is naturally idempotent; every given version must be the current one.
 pub async fn accept(
     pool: &PgPool,
     actor: &Actor,
@@ -148,7 +136,6 @@ pub async fn accept(
     tx.commit().await?;
     consent(pool, &actor.issuer, &actor.subject).await
 }
-
 pub async fn list(pool: &PgPool, actor: &Actor) -> Result<Vec<PolicyDocument>, Error> {
     store::require_admin(actor)?;
     sqlx::query("SELECT * FROM platform.policy_documents ORDER BY kind,version DESC")

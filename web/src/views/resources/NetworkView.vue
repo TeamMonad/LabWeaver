@@ -4,7 +4,6 @@
       <h1>网络</h1>
       <p>附属网络让本项目的容器和 VM 在 Pod 网络之外多接一块网卡：子网是一个隔离的二层网段（无 NAT、不出网），在创建 VM 时选择接入；链路是两台机器之间的点对点网段，平台自动分配地址。网卡在机器下一次启动时出现，运行中的机器需要先停止再启动。</p>
     </header>
-
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
       <p class="hint" data-testid="network-readonly">你{{ isOrgAdmin(role) ? '以组织管理员身份访问当前项目' : '在当前项目中是 viewer' }}，只能查看网络和拓扑，不能创建或删除网络。</p>
     </section>
@@ -47,10 +46,8 @@
         <DiagnosticBanner v-if="subnetDiagnostic" :diagnostic="subnetDiagnostic" />
       </form>
     </section>
-
     <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onOperationDone" />
     <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
     <section class="md-card form-card" aria-labelledby="topology-title">
       <div class="list-header">
         <h2 id="topology-title">拓扑</h2>
@@ -71,7 +68,6 @@
         </div>
       </div>
     </section>
-
     <section v-if="inUse" class="md-card form-card in-use" role="alert" aria-labelledby="network-in-use-title" data-testid="network-in-use">
       <h2 id="network-in-use-title">{{ networkKindLabel(inUse.network) }} {{ inUse.network ? shortId(inUse.network.resourceId) : '' }} 仍在使用中，未删除</h2>
       <p>{{ inUse.network && linkOf(inUse.network) ? '链路的两端仍在运行。先停止下列机器，再删除链路；删除后机器下次启动时不再有这块网卡。' : '下列机器的网卡仍接入这个子网。先删除这些机器（或不再接入该子网的方式重建），再删除子网。' }}</p>
@@ -84,7 +80,6 @@
       </ul>
       <div><button type="button" class="text-button small" @click="inUse = null">知道了</button></div>
     </section>
-
     <section aria-labelledby="network-list-title">
       <div class="list-header">
         <h2 id="network-list-title">网络列表</h2>
@@ -105,7 +100,6 @@
         </template>
       </AsyncStateView>
     </section>
-
     <FormDialog :open="linkDraft !== null" title="新建链路" :busy="submitting" @close="closeLink">
       <form v-if="linkDraft" id="link-form" class="dialog-form" novalidate @submit.prevent="submitLink">
         <label v-for="(endpoint, index) in linkDraft.endpoints" :key="endpoint.resourceId" class="field">
@@ -130,7 +124,6 @@
         <button type="submit" form="link-form" class="filled-button" :disabled="submitting" data-testid="link-submit">创建链路</button>
       </template>
     </FormDialog>
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       :title="`删除${pendingDelete ? networkKindLabel(pendingDelete) : ''}？`"
@@ -142,7 +135,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -186,7 +178,6 @@ import {
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-
 const STATUS_LABEL: Record<string, string> = {
   creating: '创建中',
   ready: '运行中',
@@ -195,13 +186,10 @@ const STATUS_LABEL: Record<string, string> = {
   deleted: '已删除',
   failed: '失败',
 }
-
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Creating and deleting networks is Mutate; organization administrators and viewers only read. */
 const canWrite = computed(() => canMutate(role.value))
-
 const networks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const compute = ref<Resource[]>([])
 const clusterId = ref<string | null>(null)
@@ -210,7 +198,6 @@ const subnetForm = ref<SubnetForm>(emptySubnetForm())
 const subnetErrors = ref<SubnetErrors>({})
 const subnetDiagnostic = ref<DiagnosticViewModel | null>(null)
 const submitting = ref(false)
-/** The followed create or delete; `deleteOf` marks a delete so the network it deletes is not offered a retry meanwhile. */
 const operation = ref<{ statusUrl: string; label: string; deleteOf?: string } | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const linkDraft = ref<LinkDraft | null>(null)
@@ -220,7 +207,6 @@ const connectHint = ref('')
 const selectedId = ref<string | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const inUse = shallowRef<{ network: Resource | null; ids: string[] } | null>(null)
-
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: '网络' },
   { key: 'kind', title: '类型' },
@@ -229,31 +215,25 @@ const columns: DataTableColumn[] = [
   { key: 'createdAt', title: '创建时间' },
   { key: 'actions', title: '操作' },
 ]
-
 const networkList = computed(() => (networks.value.kind === 'success' ? networks.value.data : []))
 const computeById = computed(() => new Map(compute.value.map((resource) => [resource.resourceId, resource])))
 const topology = computed(() => buildTopology(compute.value, networkList.value, (id) => shortId(id, 8)))
 const links = computed(() => networkList.value.filter((network) => linkOf(network) !== null))
 const selected = computed(() => networkList.value.find((network) => network.resourceId === selectedId.value) ?? null)
 const diff = computed(() => (linkDraft.value ? linkDiff(linkDraft.value, compute.value) : []))
-
 const transitional = computed(() => [...networkList.value, ...compute.value].some((resource) => resource.status === 'creating' || resource.status === 'deleting'))
 useVisiblePolling(() => load(true), transitional)
-
 function statusLabel(status: string | undefined): string {
   return status ? STATUS_LABEL[status] ?? status : '未知'
 }
-
 function networkKindLabel(network: Resource | null): string {
   if (!network) return '网络'
   return linkOf(network) ? '链路' : '子网'
 }
-
 function endpointLabel(id: string): string {
   const resource = computeById.value.get(id)
   return `${resource?.kind === 'vm' ? 'VM' : '容器'} ${shortId(id, 8)}`
 }
-
 function networkDetail(network: Resource): string {
   const subnet = subnetOf(network)
   if (subnet) {
@@ -264,11 +244,9 @@ function networkDetail(network: Resource): string {
   if (link) return link.endpoints.map((endpoint) => `${endpointLabel(endpoint.resourceId)}:${endpoint.interfaceName}`).join(' ↔ ')
   return '—'
 }
-
 function listKind(project: string, kind: ResourceKind) {
   return collectCursorPages((cursor) => listResources({ query: { projectId: project, kind, limit: 200, ...(cursor ? { cursor } : {}) } }))
 }
-
 async function load(quiet = false) {
   const project = projectId.value
   if (!project) return
@@ -282,7 +260,6 @@ async function load(quiet = false) {
     if (!quiet) networks.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'NETWORK_LIST_FAILED', '加载网络失败。') }
   }
 }
-
 async function loadCluster() {
   optionsDiagnostic.value = null
   const result = await listClusters({ query: { limit: 50 } })
@@ -293,11 +270,9 @@ async function loadCluster() {
   clusterId.value = result.data.items[0]?.id ?? null
   if (!clusterId.value) optionsDiagnostic.value = diagnosticFromError(null, 'NETWORK_CLUSTER_MISSING', '平台没有登记集群，暂时不能创建子网。', false)
 }
-
 function removeRoute(key: number) {
   subnetForm.value.routes = subnetForm.value.routes.filter((row) => row.key !== key)
 }
-
 async function submitSubnet() {
   subnetDiagnostic.value = null
   const project = projectId.value
@@ -328,8 +303,6 @@ async function submitSubnet() {
     submitting.value = false
   }
 }
-
-/** A connection drawn in the topology: two different machines open the link form, anything else explains why not. */
 function onConnect(source: string, target: string) {
   connectHint.value = ''
   if (!canWrite.value) return
@@ -347,12 +320,10 @@ function onConnect(source: string, target: string) {
   linkDiagnostic.value = null
   linkDraft.value = { endpoints: [endpoint(source), endpoint(target)] }
 }
-
 function closeLink() {
   if (submitting.value) return
   linkDraft.value = null
 }
-
 async function submitLink() {
   const draft = linkDraft.value
   const project = projectId.value
@@ -377,18 +348,14 @@ async function submitLink() {
     submitting.value = false
   }
 }
-
 function onSelect(networkId: string) {
   selectedId.value = networkId
 }
-
 function confirmDelete() {
   const network = pendingDelete.value
   pendingDelete.value = null
   if (network) void runDelete(network)
 }
-
-/** Also the retry of a delete that did not finish (the network stays `deleting`). */
 async function runDelete(network: Resource) {
   actionDiagnostic.value = null
   inUse.value = null
@@ -406,7 +373,6 @@ async function runDelete(network: Resource) {
   operation.value = { statusUrl: result.data.statusUrl, label: `删除${networkKindLabel(network)}`, deleteOf: network.resourceId }
   void load(true)
 }
-
 function onOperationDone(snapshot: StatusSnapshot) {
   const done = operation.value
   operation.value = null
@@ -417,7 +383,6 @@ function onOperationDone(snapshot: StatusSnapshot) {
   }
   void load(true)
 }
-
 watch(projectId, () => {
   operation.value = null
   selectedId.value = null
@@ -427,7 +392,6 @@ watch(projectId, () => {
 }, { immediate: true })
 watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadCluster() })
 </script>
-
 <style scoped>
 .network-view {
   display: grid;
@@ -435,106 +399,33 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadClust
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.subnet-form,
-.dialog-form,
-.diff {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.subnet-form {
-  max-width: 880px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error,
-.warning-text {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.subnet-form, .dialog-form, .diff { display: grid; gap: var(--space-3); }
+.subnet-form { max-width: 880px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error, .warning-text { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .row-editor {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
   gap: var(--space-2);
   align-items: center;
 }
-
-.row-error {
-  grid-column: 1 / -1;
-}
-
-.actions,
-.list-header {
+.row-error { grid-column: 1 / -1; }
+.actions, .list-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.list-header {
-  justify-content: space-between;
-}
-
-.selected {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-}
-
-.selected h3 {
-  font: var(--md-sys-title-small);
-}
-
-.in-use {
-  border: 1px solid var(--md-sys-color-error);
-}
-
-.in-use-list,
-.diff ul {
-  display: grid;
-  gap: var(--space-1);
-  padding-left: var(--space-4);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.list-header { justify-content: space-between; }
+.selected { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+.selected h3 { font: var(--md-sys-title-small); }
+.in-use { border: 1px solid var(--md-sys-color-error); }
+.in-use-list, .diff ul { display: grid; gap: var(--space-1); padding-left: var(--space-4); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

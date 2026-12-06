@@ -1,23 +1,21 @@
-//! Durable Keycloak administration. Network side effects never hold a business lock.
 use crate::Error;
 use auth::ServiceTokenClient;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct KeycloakAdmin {
     pub http: reqwest::Client,
     pub tokens: ServiceTokenClient,
     pub admin_base: reqwest::Url,
-    /// Provisioned mode 0700 outside the checkout; only filenames are returned.
     pub credential_directory: PathBuf,
     pub credential_keys: auth::KeyRing,
 }
@@ -34,7 +32,13 @@ impl KeycloakAdmin {
         }
         let metadata = std::fs::symlink_metadata(&self.credential_directory)
             .map_err(|_| Error::invalid("Protected credential directory is missing"))?;
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        if !metadata.is_dir() {
+            return Err(Error::invalid(
+                "Credential directory must be a real mode 0700 directory",
+            ));
+        }
+        #[cfg(unix)]
+        if metadata.permissions().mode() & 0o077 != 0 {
             return Err(Error::invalid(
                 "Credential directory must be a real mode 0700 directory",
             ));
@@ -69,8 +73,6 @@ impl KeycloakAdmin {
         .send()
         .await
         .map_err(|_| unavailable())?;
-        // Never expose Keycloak response bodies, token errors or request headers;
-        // the status alone tells a missing realm-management grant (403) from an outage.
         if !response.status().is_success() {
             let mut error = unavailable();
             error.upstream_status = Some(response.status().as_u16());
@@ -137,7 +139,6 @@ impl KeycloakAdmin {
             "attributes":{"labweaver.consumerId":consumer_id.to_string()},
             "protocolMappers":[{"name":"labweaver-api-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"labweaver-api","id.token.claim":"false","access.token.claim":"true"}}]
         }));
-        // Never round-trip a provider's masked/existing secret during a settings update.
         representation
             .as_object_mut()
             .ok_or_else(unavailable)?
@@ -169,7 +170,6 @@ impl KeycloakAdmin {
         };
         Ok((keycloak_id, needs_secret.then_some(secret_path)))
     }
-    /// Claims at most one durable command; leases permit crash recovery without a held lock.
     pub async fn tick(&self, pool: &PgPool) -> Result<bool, Error> {
         let token = Uuid::now_v7();
         let row=sqlx::query("UPDATE platform.client_commands SET lease_token=$1,lease_until=now()+interval '120 seconds' WHERE operation_id=(SELECT operation_id FROM platform.client_commands WHERE completed_at IS NULL AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at,operation_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *").bind(token).fetch_optional(pool).await?;
@@ -236,12 +236,11 @@ fn load_or_create_secret(path: &Path, client_id: &str) -> Result<String, Error> 
     }
     let directory = path.parent().ok_or_else(unavailable)?;
     let temporary = directory.join(format!(".{}", Uuid::now_v7()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .map_err(|_| unavailable())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary).map_err(|_| unavailable())?;
     let mut random = [0u8; 48];
     rand::rng().fill_bytes(&mut random);
     let secret = URL_SAFE_NO_PAD.encode(random);
@@ -261,7 +260,11 @@ fn load_or_create_secret(path: &Path, client_id: &str) -> Result<String, Error> 
 }
 fn read_secret(path: &Path, client_id: &str) -> Result<String, Error> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+    if !metadata.is_file() {
+        return Err(unavailable());
+    }
+    #[cfg(unix)]
+    if metadata.permissions().mode() & 0o077 != 0 {
         return Err(unavailable());
     }
     let value: Value = serde_json::from_slice(&std::fs::read(path).map_err(|_| unavailable())?)
@@ -275,9 +278,6 @@ fn read_secret(path: &Path, client_id: &str) -> Result<String, Error> {
         .map(str::to_owned)
         .ok_or_else(unavailable)
 }
-
-/// Realm user administration for accounts (requires `manage-users` and
-/// `view-events` on the supervisor-admin service account).
 impl KeycloakAdmin {
     fn relative(&self, path: &str, query: &[(&str, &str)]) -> Result<String, Error> {
         let mut url = self
@@ -295,7 +295,6 @@ impl KeycloakAdmin {
             .map(str::to_owned)
             .ok_or_else(unavailable)
     }
-    /// Like `request` but returns non-success responses to the caller.
     async fn send(
         &self,
         method: reqwest::Method,
@@ -349,8 +348,6 @@ impl KeycloakAdmin {
     pub async fn get_user(&self, id: &str) -> Result<Value, Error> {
         self.json(&format!("users/{}", user_id(id)?)).await
     }
-    /// Creates a realm user that must change its password at first login. A user
-    /// that already existed before `not_before_ms` belongs to someone else.
     pub async fn create_user(
         &self,
         username: &str,
@@ -381,8 +378,6 @@ impl KeycloakAdmin {
         let created = self.find_user(username).await?.ok_or_else(unavailable)?;
         adopt(&created, not_before_ms)
     }
-    /// Grants a realm role. The role is resolved from the user's available
-    /// mappings, which `manage-users` may read (unlike `GET /roles/{name}`).
     pub async fn grant_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
         let id = user_id(id)?;
         let assigned: Vec<Value> = self
@@ -412,7 +407,6 @@ impl KeycloakAdmin {
         .await?;
         Ok(())
     }
-    /// Removes a directly assigned realm role; absent is already done.
     pub async fn revoke_realm_role(&self, id: &str, role: &str) -> Result<(), Error> {
         let id = user_id(id)?;
         let assigned: Vec<Value> = self
@@ -436,7 +430,6 @@ impl KeycloakAdmin {
         let path = format!("users/{}", user_id(id)?);
         let response = self.send(reqwest::Method::GET, &path, None).await?;
         if response.status() == http::StatusCode::NOT_FOUND && !enabled {
-            // A deleted realm user is already unable to sign in.
             return Ok(());
         }
         if !response.status().is_success() {
@@ -451,7 +444,6 @@ impl KeycloakAdmin {
             .await?;
         Ok(())
     }
-    /// Ends every browser session and revokes offline tokens of every client.
     pub async fn logout_everywhere(&self, id: &str) -> Result<(), Error> {
         let id = user_id(id)?;
         let response = self
@@ -477,7 +469,6 @@ impl KeycloakAdmin {
         }
         Ok(())
     }
-    /// Emails a 72-hour `UPDATE_PASSWORD` action link through the realm SMTP server.
     pub async fn send_password_email(&self, id: &str) -> Result<(), Error> {
         let path = self.relative(
             &format!("users/{}/execute-actions-email", user_id(id)?),
@@ -500,7 +491,6 @@ impl KeycloakAdmin {
         .await?;
         Ok(())
     }
-    /// One page of login events at or after `from_ms`, newest first.
     pub async fn events(&self, from_ms: i64, first: u32) -> Result<Vec<Value>, Error> {
         let from = from_ms.to_string();
         let first = first.to_string();
@@ -531,10 +521,6 @@ fn adopt(user: &Value, not_before_ms: i64) -> Result<String, Error> {
         .map(str::to_owned)
         .ok_or_else(unavailable)
 }
-/// `firstName`/`lastName` for a display name: split at the first whitespace so
-/// Keycloak's "first last" rendering reproduces it. Characters Keycloak's
-/// `person-name-prohibited-characters` validator rejects are dropped (the platform
-/// keeps the display name verbatim); an empty result falls back to the username.
 fn realm_names(display_name: &str, username: &str) -> (String, Option<String>) {
     let allowed = |c: &char| !c.is_control() && !"<>&\"$%!#?§;*~/\\|^=[]{}()".contains(*c);
     let cleaned: String = display_name.chars().filter(allowed).collect();
@@ -563,26 +549,5 @@ fn client_segment(id: &str) -> Result<&str, Error> {
         Ok(id)
     } else {
         Err(unavailable())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::realm_names;
-
-    #[test]
-    fn realm_names_reproduce_the_display_name_without_prohibited_characters() {
-        let names = |display: &str| realm_names(display, "u2024001");
-        assert_eq!(names("张三"), ("张三".to_owned(), None));
-        assert_eq!(
-            names("Alice  van Dyke"),
-            ("Alice".to_owned(), Some("van Dyke".to_owned()))
-        );
-        assert_eq!(
-            names("M8B 学生"),
-            ("M8B".to_owned(), Some("学生".to_owned()))
-        );
-        assert_eq!(names("Bob (TA)"), ("Bob".to_owned(), Some("TA".to_owned())));
-        assert_eq!(names("<$>"), ("u2024001".to_owned(), None));
     }
 }

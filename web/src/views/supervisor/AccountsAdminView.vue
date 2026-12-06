@@ -4,7 +4,6 @@
       <h1>账号</h1>
       <p>开通、导入、重置密码和停用平台账号。没有配置邮件或账号没有邮箱时，平台生成一次性临时密码，只在操作完成后向发起的管理员显示一次。</p>
     </header>
-
     <section v-if="result" class="md-card lw-card account-result" role="alert" aria-labelledby="account-result-title" data-testid="account-result">
       <h2 id="account-result-title">{{ result.title }}</h2>
       <OperationTracker v-if="result.statusUrl" :status-url="result.statusUrl" label="后台处理" @done="onResultDone" />
@@ -15,7 +14,6 @@
         </button>
       </div>
     </section>
-
     <div class="account-forms">
       <section class="md-card lw-card" aria-labelledby="account-create-title">
         <h2 id="account-create-title">新建账号</h2>
@@ -58,7 +56,6 @@
           <DiagnosticBanner v-if="createFailure && !usernameTaken" :diagnostic="createFailure" data-testid="account-create-failure" />
         </form>
       </section>
-
       <section class="md-card lw-card" aria-labelledby="account-csv-title">
         <h2 id="account-csv-title">CSV 批量操作</h2>
         <div class="lw-tabs" role="tablist" aria-label="CSV 批量操作">
@@ -88,7 +85,6 @@
         <DiagnosticBanner v-if="csvFailure" :diagnostic="csvFailure" data-testid="account-csv-failure" />
       </section>
     </div>
-
     <section class="md-card lw-card" aria-labelledby="account-list-title">
       <h2 id="account-list-title">账号列表</h2>
       <form class="lw-form-row" role="search" aria-label="筛选账号" @submit.prevent="load">
@@ -152,7 +148,6 @@
       <p v-if="actionNotice" class="lw-hint" role="status" data-testid="account-action-notice">{{ actionNotice }}</p>
       <DiagnosticBanner v-if="actionFailure" :diagnostic="actionFailure" data-testid="account-action-failure" @retry="retryAction" />
     </section>
-
     <ConfirmDialog
       :open="Boolean(pending)"
       :title="pendingTitle"
@@ -173,7 +168,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import {
@@ -201,11 +195,9 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, ifMatch } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-
 const STATUS_LABEL: Record<AccountStatus, string> = { active: '正常', disabled: '已停用', provisioning: '开通中' }
 const DISABLE_IMPACT = '停用后账号立即不能登录，全部会话和个人访问令牌失效；该用户为唯一 owner 的项目中运行的资源会被停止，这些项目和账号保留 90 天后删除；该用户在其他项目中的成员资格会被移除。保留期内可以重新启用，但被移除的成员资格不会恢复。'
 const TEACHER_EFFECT = '角色变化在该用户下一次登录时生效；已登录的页面在退出并重新登录之前保持原角色。'
-
 const columns: DataTableColumn[] = [
   { key: 'username', title: '用户名' },
   { key: 'displayName', title: '姓名' },
@@ -216,15 +208,12 @@ const columns: DataTableColumn[] = [
   { key: 'retention', title: '停用 / 保留' },
   { key: 'actions', title: '操作' },
 ]
-
 type PendingAction = { kind: 'disable' | 'enable' | 'reset' | 'teacher'; account: Account }
 interface ResultCard {
   title: string
   rows: AccountResultRow[]
-  /** Background operation still completing the accepted rows. */
   statusUrl: string | null
 }
-
 const accounts = ref<AsyncState<Account[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const loadingMore = ref(false)
@@ -243,13 +232,10 @@ const result = ref<ResultCard | null>(null)
 const operations = reactive<Record<string, { label: string; statusUrl: string }>>({})
 const pending = shallowRef<PendingAction | null>(null)
 const actionFailure = ref<DiagnosticViewModel | null>(null)
-/** The action its failure banner offers to run again (an enable refused while the disable is still ending sessions). */
 const retryable = shallowRef<PendingAction | null>(null)
 const actionNotice = ref('')
 let seen = new Set<string>()
 let generation = 0
-
-/** Button and progress label of an account action; the teacher toggle names its direction. */
 function actionLabel(action: PendingAction): string {
   switch (action.kind) {
     case 'disable':
@@ -262,9 +248,7 @@ function actionLabel(action: PendingAction): string {
       return action.account.teacher ? '取消教师' : '设为教师'
   }
 }
-
 const pendingConfirmText = computed(() => (pending.value ? actionLabel(pending.value) : ''))
-
 const pendingTitle = computed(() => {
   const action = pending.value
   if (!action) return ''
@@ -280,7 +264,6 @@ const pendingTitle = computed(() => {
       return action.account.teacher ? `取消 ${who} 的教师角色？` : `把 ${who} 设为教师？`
   }
 })
-
 const pendingDescription = computed(() => {
   switch (pending.value?.kind) {
     case 'disable':
@@ -297,7 +280,6 @@ const pendingDescription = computed(() => {
       return ''
   }
 })
-
 function readPage(cursor: string | undefined) {
   const query = {
     limit: 50,
@@ -306,7 +288,6 @@ function readPage(cursor: string | undefined) {
   }
   return readCursorPage((next) => listAccounts({ query: next ? { ...query, cursor: next } : query }), cursor, seen)
 }
-
 async function load() {
   const current = ++generation
   seen = new Set<string>()
@@ -320,7 +301,6 @@ async function load() {
     if (current === generation) accounts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ACCOUNTS_LOAD_FAILED', '加载账号失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = accounts.value
@@ -338,8 +318,6 @@ async function loadMore() {
     loadingMore.value = false
   }
 }
-
-/** Every action replaces the outcome of the previous one, so no earlier error stays on the page. */
 function clearOutcome() {
   formError.value = ''
   createFailure.value = null
@@ -348,7 +326,6 @@ function clearOutcome() {
   retryable.value = null
   actionNotice.value = ''
 }
-
 async function create() {
   clearOutcome()
   if (!form.username || !form.displayName) {
@@ -375,7 +352,6 @@ async function create() {
     creating.value = false
   }
 }
-
 async function submitCsv() {
   confirmBatchDisable.value = false
   clearOutcome()
@@ -397,7 +373,6 @@ async function submitCsv() {
     csvSending.value = false
   }
 }
-
 function onResultDone(snapshot: StatusSnapshot) {
   const card = result.value
   if (!card) return
@@ -406,7 +381,6 @@ function onResultDone(snapshot: StatusSnapshot) {
   if (!snapshot.succeeded) actionFailure.value = diagnosticFromError(snapshot.result, 'ACCOUNT_OPERATION_FAILED', '后台处理没有完成。', false)
   void load()
 }
-
 async function runPending() {
   const action = pending.value
   pending.value = null
@@ -425,7 +399,6 @@ async function runPending() {
       : await resetAccountPassword(request)
   if (response.error) {
     const failure = adminFailure(response.error, 'ACCOUNT_ACTION_FAILED', `${label}失败。`).diagnostic
-    // The disable is still ending the account's sessions: the same enable succeeds shortly.
     if (action.kind === 'enable' && failure.code === 'account_disabling') {
       failure.retryable = true
       retryable.value = action
@@ -435,15 +408,12 @@ async function runPending() {
   }
   operations[action.account.id] = { label, statusUrl: response.data.statusUrl }
 }
-
 async function retryAction() {
   const action = retryable.value
   if (!action) return
   pending.value = action
   await runPending()
 }
-
-/** The answer is the updated account; Keycloak receives the realm role change in the background. */
 async function setTeacher(account: Account, label: string) {
   const teacher = !account.teacher
   const response = await updateAccount({
@@ -460,8 +430,6 @@ async function setTeacher(account: Account, label: string) {
   if (loaded.kind === 'success') accounts.value = { kind: 'success', data: loaded.data.map((row) => (row.id === updated.id ? updated : row)) }
   actionNotice.value = `${updated.displayName}（${updated.username}）${updated.teacher ? '已设为教师' : '已取消教师角色'}。${TEACHER_EFFECT}`
 }
-
-/** A finished reset shows its one-time password; any rejected command shows why. */
 function onAccountDone(account: Account, snapshot: StatusSnapshot) {
   const label = operations[account.id]?.label ?? ''
   delete operations[account.id]
@@ -472,10 +440,8 @@ function onAccountDone(account: Account, snapshot: StatusSnapshot) {
   if (!snapshot.succeeded) actionFailure.value = diagnosticFromError(snapshot.result, 'ACCOUNT_OPERATION_FAILED', `${label}没有完成。`, false)
   void load()
 }
-
 onMounted(load)
 </script>
-
 <style scoped>
 .account-forms {
   display: grid;
@@ -483,19 +449,7 @@ onMounted(load)
   gap: var(--space-4);
   align-items: start;
 }
-
-.account-result {
-  border: 1px solid var(--md-sys-color-primary);
-}
-
-.account-retention {
-  display: grid;
-  gap: 2px;
-}
-
-.account-teacher {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
+.account-result { border: 1px solid var(--md-sys-color-primary); }
+.account-retention { display: grid; gap: 2px; }
+.account-teacher { display: inline-flex; align-items: center; gap: var(--space-2); }
 </style>

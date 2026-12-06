@@ -1,7 +1,5 @@
 import type { DockerMode, GpuShareMode, Image, NodeGroup, SandboxProfile } from '@labweaver/client-sdk'
 import { parseQuantity, validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
-
-/** Editable profile fields as typed in the form; numbers stay strings until validated. */
 export interface ProfileForm {
   name: string
   imageId: string
@@ -12,7 +10,6 @@ export interface ProfileForm {
   dockerMode: DockerMode
   gpuMode: 'none' | GpuShareMode
   gpuCount: string
-  /** '' places the profile on any node group. */
   nodeGroup: string
   egressPolicy: string
   maxTimeoutSeconds: string
@@ -23,20 +20,16 @@ export interface ProfileForm {
   maxActivePerSubject: string
   enabled: boolean
 }
-
 export const MAX_EXECUTION_TIMEOUT_SECONDS = 3600
-/** Lower and upper bounds Resource (`check_profile`) and sandbox-service (`SandboxProfile::validate`) enforce. */
 export const MIN_PROFILE_CPU_CORES = 0.1
 export const MIN_PROFILE_MEMORY_BYTES = 256 * 2 ** 20
 export const MAX_LIFETIME_SECONDS = 86400
 export const MAX_ACTIVE_PER_SUBJECT = 100
-
 export const DOCKER_MODE_LABEL: Record<DockerMode, string> = {
   none: '不提供 Docker',
   rootless: 'rootless Docker',
   privileged: '特权 Docker（当前平台不可用）',
 }
-
 export function profileToForm(profile: SandboxProfile): ProfileForm {
   return {
     name: profile.name,
@@ -59,7 +52,6 @@ export function profileToForm(profile: SandboxProfile): ProfileForm {
     enabled: profile.enabled,
   }
 }
-
 export function emptyProfileForm(): ProfileForm {
   return {
     name: '',
@@ -82,25 +74,15 @@ export function emptyProfileForm(): ProfileForm {
     enabled: true,
   }
 }
-
 export type ProfileErrors = Partial<Record<keyof ProfileForm, string>>
-
 function positiveInteger(value: string): number | null {
   return /^\d+$/.test(value.trim()) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : null
 }
-
-/** Node groups offering `mode` with free capacity, restricted to `nodeGroup` when one is chosen. */
 export function gpuGroups(groups: readonly NodeGroup[], mode: GpuShareMode, nodeGroup: string): string[] {
   return groups
     .filter((group) => (!nodeGroup || group.name === nodeGroup) && group.gpu.some((gpu) => gpu.mode === mode && gpu.allocatable > 0))
     .map((group) => group.name)
 }
-
-/**
- * The checks sandbox-service (`SandboxProfile::validate`) and Resource
- * (`profile::check_profile`) apply, so the form can point at the field. The
- * server still decides placement, policy existence and capability.
- */
 export function validateProfileForm(form: ProfileForm, revision: number, image: Image | null): { profile: SandboxProfile } | { errors: ProfileErrors } {
   const errors: ProfileErrors = {}
   const name = form.name.trim()
@@ -158,17 +140,8 @@ export function validateProfileForm(form: ProfileForm, revision: number, image: 
     },
   }
 }
-
 const NODE_FIT_DETAIL = /^No ready node in the node group can fit/i
 const MINIMUM_DETAIL = /^cpu must be at least/i
-
-/**
- * Field errors for a Resource profile rejection (relayed unchanged by Sandbox),
- * from its diagnostic code and the server's fixed detail texts, or null when
- * the rejection is not about one field. `message` is the page's general
- * reading of the failure; the cpu/memory rejections get their own Chinese text
- * with the server detail in parentheses, on the field(s) that actually fail.
- */
 export function profileProblemErrors(code: string, detail: string, form: ProfileForm, message: string): ProfileErrors | null {
   const on = (field: keyof ProfileForm): ProfileErrors => ({ [field]: message })
   switch (code) {

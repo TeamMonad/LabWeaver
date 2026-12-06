@@ -4,7 +4,6 @@
       <h1>Sandbox 会话</h1>
       <p>在当前项目中创建一个隔离的容器会话，上传文件、运行命令、使用终端并发布产物。会话能用的软件、sudo、Docker、GPU 和出网范围由所选规格决定。</p>
     </header>
-
     <section v-if="!canWrite" class="md-card create-card" aria-label="只读">
       <p v-if="isOrgAdmin(role)" class="form-note" data-testid="sandbox-readonly">你以组织管理员身份访问当前项目：可以查看会话，并在会话详情中运行命令、读写文件和使用终端，不能创建、续期或删除会话，也不能发布或删除产物。</p>
       <p v-else class="form-note" data-testid="sandbox-readonly">你在当前项目中是 viewer，只能查看会话和下载有权访问的文件，不能创建会话或运行命令。</p>
@@ -78,7 +77,6 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="createDiagnostic" :diagnostic="createDiagnostic" />
     </section>
-
     <section class="list-section" aria-labelledby="sandbox-list-title">
       <div class="list-header">
         <h2 id="sandbox-list-title">会话列表</h2>
@@ -107,7 +105,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -129,23 +126,19 @@ import { SANDBOX_STATUS_LABEL, formatSeconds } from '@/utils/sandbox'
 import { prepareSandboxCreate, readPendingCreate, settleSandboxCreate } from '@/utils/sandboxCommands'
 import { envRow, validateEnvRows, type EnvErrors, type EnvRow } from '@/utils/sandboxEnv'
 import { DOCKER_MODE_LABEL } from '@/utils/sandboxProfile'
-
 const router = useRouter()
 const auth = useAuth()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const actorId = computed(() => actorIdFromProfile(auth.user.value?.profile))
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Creating sessions is Mutate; organization administrators and viewers get the read-only notice. */
 const canWrite = computed(() => canMutate(role.value))
-
 const profiles = ref<AsyncState<SandboxProfile[]>>({ kind: 'idle' })
 const sandboxes = ref<AsyncState<Sandbox[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const loadingMore = ref(false)
 const loadMoreDiagnostic = ref<DiagnosticViewModel | null>(null)
 const seenCursors = new Set<string>()
-
 const form = reactive({ profile: '', idle: '', lifetime: '' })
 const formError = ref('')
 const creating = ref(false)
@@ -153,11 +146,9 @@ const createDiagnostic = ref<DiagnosticViewModel | null>(null)
 const retrying = ref(false)
 const envRows = ref<EnvRow[]>([])
 const envErrors = ref<EnvErrors>({ rows: {} })
-
 const selectedProfile = computed(() => profiles.value.kind === 'success'
   ? profiles.value.data.find((profile) => profile.name === form.profile) ?? null
   : null)
-
 const columns: DataTableColumn[] = [
   { key: 'sandboxId', title: '会话' },
   { key: 'status', title: '状态' },
@@ -167,7 +158,6 @@ const columns: DataTableColumn[] = [
   { key: 'maxExpiresAt', title: '最长到期' },
   { key: 'createdAt', title: '创建时间' },
 ]
-
 async function loadProfiles() {
   profiles.value = { kind: 'loading', message: '加载规格…' }
   try {
@@ -179,11 +169,9 @@ async function loadProfiles() {
     profiles.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败。') }
   }
 }
-
 function pageOf(project: string, cursor: string | undefined) {
   return listSandboxes({ query: { projectId: project, limit: 50, ...(cursor ? { cursor } : {}) } })
 }
-
 let listGeneration = 0
 async function loadSandboxes() {
   const generation = ++listGeneration
@@ -203,7 +191,6 @@ async function loadSandboxes() {
     sandboxes.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_LIST_FAILED', '加载会话失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = sandboxes.value
@@ -223,7 +210,6 @@ async function loadMore() {
     loadingMore.value = false
   }
 }
-
 function parseSeconds(value: string, label: string, max: number | undefined): number | undefined | null {
   if (!value) return undefined
   if (!/^\d+$/.test(value) || Number(value) <= 0) {
@@ -237,7 +223,6 @@ function parseSeconds(value: string, label: string, max: number | undefined): nu
   }
   return seconds
 }
-
 async function submitCreate() {
   const project = projectId.value
   const actor = actorId.value
@@ -271,29 +256,24 @@ async function submitCreate() {
       createDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_CREATE_FAILED', '创建会话失败。')
       return
     }
-    // Secret values leave the page with the request; nothing keeps them after a definite answer.
     if (!readPendingCreate(actor, project)) envRows.value = []
     await router.push(detailLink(result.data))
   } finally {
     creating.value = false
   }
 }
-
 function detailLink(sandbox: Pick<Sandbox, 'sandboxId' | 'projectId'>) {
   return { path: `/sandboxes/${sandbox.sandboxId}`, query: { projectId: sandbox.projectId } }
 }
-
 function openSandbox(row: Sandbox) {
   void router.push(detailLink(row))
 }
-
 watch([projectId, actorId], ([project, actor]) => {
   retrying.value = Boolean(project && actor && readPendingCreate(actor, project))
   if (project) void loadSandboxes()
 }, { immediate: true })
 watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') void loadProfiles() }, { immediate: true })
 </script>
-
 <style scoped>
 .sandbox-list-view {
   display: grid;
@@ -301,104 +281,33 @@ watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') 
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.form-note {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-medium);
-}
-
-.create-card {
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-5);
-}
-
-.create-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.create-form {
-  display: grid;
-  gap: var(--space-4);
-  max-width: 640px;
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-large);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .form-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-medium); }
+.create-card { display: grid; gap: var(--space-4); padding: var(--space-5); }
+.create-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.create-form { display: grid; gap: var(--space-4); max-width: 640px; }
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-large); }
 .profile-facts {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: var(--space-2) var(--space-4);
   font: var(--md-sys-body-small);
 }
-
-.profile-facts dt {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.form-error {
-  color: var(--md-sys-color-error);
-}
-
-.form-actions,
-.list-header,
-.load-more {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.list-header {
-  justify-content: space-between;
-  margin-bottom: var(--space-3);
-}
-
-.load-more {
-  justify-content: center;
-  margin-top: var(--space-3);
-}
-
-.env-editor {
-  display: grid;
-  gap: var(--space-2);
-  border: none;
-}
-
+.profile-facts dt { color: var(--md-sys-color-on-surface-variant); }
+.form-error { color: var(--md-sys-color-error); }
+.form-actions, .list-header, .load-more { display: flex; align-items: center; gap: var(--space-3); }
+.list-header { justify-content: space-between; margin-bottom: var(--space-3); }
+.load-more { justify-content: center; margin-top: var(--space-3); }
+.env-editor { display: grid; gap: var(--space-2); border: none; }
 .env-row {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr) auto auto;
   align-items: center;
   gap: var(--space-2);
 }
-
-.env-error {
-  grid-column: 1 / -1;
-}
-
-.add-env {
-  justify-self: start;
-}
-
-.checkbox {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.env-error { grid-column: 1 / -1; }
+.add-env { justify-self: start; }
+.checkbox { display: flex; align-items: center; gap: var(--space-1); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

@@ -1,21 +1,5 @@
 import type { DeployedFeatures } from '@/config/runtime'
-
-/**
- * Scenario navigation.
- *
- * The portal is organized by scenario, not by a switchable global role:
- * project roles (owner/editor/viewer) are checked by the services on every
- * request, teaching roles exist only inside Experiment, and `platform_admin`
- * is the only platform-wide role. A scenario is shown only when the
- * deployment runs it (`features`) and it has at least one routed page.
- */
 export type ScenarioId = 'sandbox' | 'resources' | 'workspace' | 'experiment' | 'supervisor' | 'account'
-
-/**
- * Menu entries, each bound to an existing view in the router. An entry is
- * added together with its view, so no menu entry or route can point at a page
- * that does not exist.
- */
 export type NavigationItemId =
   | 'sandbox-sessions'
   | 'resources-vms'
@@ -43,7 +27,6 @@ export type NavigationItemId =
   | 'account-ssh-keys'
   | 'account-tokens'
   | 'account-notifications'
-
 export interface NavigationItem {
   id: NavigationItemId
   label: string
@@ -51,35 +34,25 @@ export interface NavigationItem {
   path: string
   icon: string
   keywords: string[]
-  /** The page reads or writes one project; links carry `?projectId=`. */
   projectScoped?: boolean
 }
-
 export interface NavigationScenario {
   id: ScenarioId
   label: string
-  /** Route prefix that owns every item of this scenario. */
   basePath: string
-  /** Deployments that run this scenario's services. */
   deployedIn: readonly DeployedFeatures[]
-  /** Supervisor pages are platform administration. */
   requiresPlatformAdmin: boolean
   items: readonly NavigationItem[]
 }
-
 export interface AuthorizedNavigationItem extends NavigationItem {
   scenarioId: ScenarioId
   scenarioLabel: string
 }
-
-/** The signed-in reader, as far as navigation needs to know. */
 export interface NavigationReader {
   features: DeployedFeatures | null
   platformAdmin: boolean
 }
-
 export const PLATFORM_ADMIN_ROLE = 'platform_admin'
-
 export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
   {
     id: 'sandbox',
@@ -146,29 +119,22 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
     ],
   },
 ]
-
 export function scenarioDeployed(scenario: NavigationScenario, features: DeployedFeatures | null): boolean {
   return features !== null && scenario.deployedIn.includes(features)
 }
-
-/** Scenarios the deployment runs, before any page or permission filter. */
 export function deployedScenarios(features: DeployedFeatures | null): NavigationScenario[] {
   return NAVIGATION_SCENARIOS.filter((scenario) => scenarioDeployed(scenario, features))
 }
-
 export function scenarioById(id: ScenarioId): NavigationScenario {
   const scenario = NAVIGATION_SCENARIOS.find((candidate) => candidate.id === id)
   if (!scenario) throw new Error(`unknown scenario ${id}`)
   return scenario
 }
-
-/** Deployed scenarios this reader may open that have at least one page. */
 export function navigationScenariosFor(reader: NavigationReader): NavigationScenario[] {
   return deployedScenarios(reader.features)
     .filter((scenario) => !scenario.requiresPlatformAdmin || reader.platformAdmin)
     .filter((scenario) => scenario.items.length > 0)
 }
-
 export function navigationItemsFor(reader: NavigationReader): AuthorizedNavigationItem[] {
   return navigationScenariosFor(reader).flatMap((scenario) => scenario.items.map((item) => ({
     ...item,
@@ -176,8 +142,6 @@ export function navigationItemsFor(reader: NavigationReader): AuthorizedNavigati
     scenarioLabel: scenario.label,
   })))
 }
-
-/** The navigation item whose path owns `path` (exact match or a nested detail path). */
 export function navigationItemForPath(path: string): AuthorizedNavigationItem | null {
   for (const scenario of NAVIGATION_SCENARIOS) {
     const item = scenario.items.find((candidate) => path === candidate.path || path.startsWith(`${candidate.path}/`))
@@ -185,26 +149,19 @@ export function navigationItemForPath(path: string): AuthorizedNavigationItem | 
   }
   return null
 }
-
-/** The list path to return to when the project changes under a project-scoped detail route. */
 export function projectScopedBasePath(path: string): string | null {
   const item = navigationItemForPath(path)
   return item?.projectScoped ? item.path : null
 }
-
-/** Role claim values from a BFF or direct OIDC session profile, unchanged. */
 export function rolesFromProfile(profile: unknown): string[] {
   if (!profile || typeof profile !== 'object') return []
   const claim = (profile as Record<string, unknown>).roles
   const values = Array.isArray(claim) ? claim : typeof claim === 'string' ? claim.split(',') : []
   return [...new Set(values.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean))]
 }
-
 export function isPlatformAdmin(profile: unknown): boolean {
   return rolesFromProfile(profile).includes(PLATFORM_ADMIN_ROLE)
 }
-
-/** The signed-in actor's identifier from an OIDC or BFF session profile. */
 export function actorIdFromProfile(profile: unknown): string | null {
   if (!profile || typeof profile !== 'object') return null
   const claims = profile as Record<string, unknown>
@@ -214,15 +171,9 @@ export function actorIdFromProfile(profile: unknown): string | null {
   }
   return null
 }
-
-/**
- * Leave the SPA for a server-owned page (BFF login, provider logout). Kept as
- * the one place that does so, so tests can observe where the browser goes.
- */
 export function navigateTopLevel(url: string): void {
   window.location.assign(url)
 }
-
 export function appendNavigationQuery(
   path: string,
   params: Record<string, string | null | undefined>,
@@ -237,7 +188,6 @@ export function appendNavigationQuery(
   if (!query) return path
   return `${path}${path.includes('?') ? '&' : '?'}${query}`
 }
-
 export function navigationTarget(item: NavigationItem, projectId?: string | null): string {
   const normalizedProjectId = projectId?.trim()
   return item.projectScoped && normalizedProjectId

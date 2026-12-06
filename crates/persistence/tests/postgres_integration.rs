@@ -1,4 +1,3 @@
-//! Consumer-level persistence behavior against stage `PostgreSQL`, never Docker.
 use contracts::{OperationId, UtcTimestamp, platform::PagePosition};
 use persistence::{
     Domain, MigrationCatalog, SchemaStatus, SchemaVerifier, Sha256Digest,
@@ -11,7 +10,6 @@ use serde_json::json;
 use sqlx::PgPool;
 use test_support::{TestResult, postgres};
 use uuid::Uuid;
-
 fn scope(subject: &str) -> MutationScope {
     MutationScope::User {
         issuer: "https://issuer.example/realms/lw-test".into(),

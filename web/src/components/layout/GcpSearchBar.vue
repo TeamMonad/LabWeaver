@@ -7,7 +7,7 @@
         v-model="query"
         type="text"
         class="search-input"
-        placeholder="搜索平台功能或页面（按 / 聚焦）…"
+        placeholder="搜索页面或命令（Ctrl+K / /）…"
         aria-label="搜索平台功能或页面"
         @focus="onFocus"
         @keydown.down.prevent="navigateDown"
@@ -15,7 +15,7 @@
         @keydown.enter.prevent="selectCurrent"
         @keydown.esc="closeDropdown"
       />
-      <span v-if="!isFocused && !query" class="search-shortcut" aria-hidden="true">/</span>
+      <span v-if="!isFocused && !query" class="search-shortcut" aria-hidden="true">⌘K</span>
       <button
         v-if="query"
         type="button"
@@ -26,7 +26,6 @@
         <SvgIcon name="close" size="sm" aria-hidden="true" />
       </button>
     </div>
-
     <!-- Quick Navigation Dropdown -->
     <div
       v-if="isFocused && (filteredItems.length > 0 || query.trim())"
@@ -41,6 +40,7 @@
           type="button"
           class="dropdown-item"
           :class="{ 'dropdown-item--active': idx === selectedIndex }"
+          @pointerenter="item.path && prefetchRoute(item.path)"
           @click="selectItem(item)"
         >
           <SvgIcon :name="item.icon" size="sm" class="item-icon" aria-hidden="true" />
@@ -60,15 +60,15 @@
     </div>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, onMounted, onScopeDispose } from 'vue'
 import { useRouter } from 'vue-router'
+import { prefetchRoute } from '@/router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
+import { useThemeStore } from '@/stores/theme'
 import { navigationTarget } from '@/utils/navigation'
-
 interface SearchItem {
   title: string
   category: string
@@ -76,27 +76,47 @@ interface SearchItem {
   path: string
   icon: string
   keywords: string[]
+  action?: () => void
 }
-
 const router = useRouter()
-
+const themeStore = useThemeStore()
 const query = ref('')
 const isFocused = ref(false)
 const selectedIndex = ref(0)
 const inputRef = ref<HTMLInputElement | null>(null)
 const containerRef = ref<HTMLElement | null>(null)
-
 const navigation = useNavigation()
 const projects = useProjects()
-const items = computed<SearchItem[]>(() => navigation.items.value.map((item) => ({
-  title: item.label,
-  category: item.scenarioLabel,
-  description: item.description,
-  path: navigationTarget(item, projects.selectedProjectId),
-  icon: item.icon,
-  keywords: item.keywords,
-})))
-
+const items = computed<SearchItem[]>(() => [
+  ...navigation.items.value.map((item) => ({
+    title: item.label,
+    category: item.scenarioLabel,
+    description: item.description,
+    path: navigationTarget(item, projects.selectedProjectId),
+    icon: item.icon,
+    keywords: item.keywords,
+  })),
+  {
+    title: '切换浅色 / 深色主题',
+    category: '快捷命令',
+    description: `当前主题：${themeStore.preference}`,
+    path: '#action:theme',
+    icon: 'contrast',
+    keywords: ['theme', 'dark', 'light', '主题', '深色', '浅色'],
+    action: () => {
+      const order = ['system', 'light', 'dark'] as const
+      themeStore.setTheme(order[(order.indexOf(themeStore.preference) + 1) % order.length])
+    },
+  },
+  {
+    title: '打开使用手册',
+    category: '帮助',
+    description: '查看账号、SSH、令牌与常见错误说明',
+    path: '/help/student',
+    icon: 'help',
+    keywords: ['help', 'docs', 'manual', '帮助', '手册'],
+  },
+])
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return items.value.slice(0, 5)
@@ -107,48 +127,46 @@ const filteredItems = computed(() => {
       item.keywords.some((k) => k.toLowerCase().includes(q)),
   )
 })
-
 function onFocus() {
   isFocused.value = true
   selectedIndex.value = 0
 }
-
 function clearQuery() {
   query.value = ''
   selectedIndex.value = 0
   inputRef.value?.focus()
 }
-
 function closeDropdown() {
   isFocused.value = false
 }
-
 function navigateDown() {
   if (filteredItems.value.length === 0) return
   selectedIndex.value = (selectedIndex.value + 1) % filteredItems.value.length
 }
-
 function navigateUp() {
   if (filteredItems.value.length === 0) return
   selectedIndex.value =
     (selectedIndex.value - 1 + filteredItems.value.length) % filteredItems.value.length
 }
-
 function selectItem(item: SearchItem) {
-  void router.push(item.path)
+  if (item.action) item.action()
+  else void router.push(item.path)
   closeDropdown()
   query.value = ''
 }
-
 function selectCurrent() {
   if (filteredItems.value.length > 0) {
     const item = filteredItems.value[selectedIndex.value] || filteredItems.value[0]
     selectItem(item)
   }
 }
-
 function handleGlobalKeydown(e: KeyboardEvent) {
-  // Pressing "/" focuses the search bar if not typing in an input/textarea
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    inputRef.value?.focus()
+    inputRef.value?.select()
+    return
+  }
   if (e.key === '/' && !isFocused.value) {
     const target = e.target as HTMLElement
     const isEditing =
@@ -161,24 +179,20 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
   }
 }
-
 function handleClickOutside(e: MouseEvent) {
   if (containerRef.value && !containerRef.value.contains(e.target as Node)) {
     isFocused.value = false
   }
 }
-
 onMounted(() => {
   document.addEventListener('keydown', handleGlobalKeydown)
   document.addEventListener('click', handleClickOutside)
 })
-
 onScopeDispose(() => {
   document.removeEventListener('keydown', handleGlobalKeydown)
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
-
 <style scoped>
 .gcp-search-bar {
   position: relative;
@@ -186,7 +200,6 @@ onScopeDispose(() => {
   max-width: 480px;
   min-width: 180px;
 }
-
 .search-input-box {
   display: flex;
   align-items: center;
@@ -198,22 +211,13 @@ onScopeDispose(() => {
   border: 1px solid transparent;
   transition: background-color var(--motion-duration-fast) var(--motion-ease-out), border-color var(--motion-duration-fast) var(--motion-ease-out), box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.search-input-box:hover {
-  background: var(--md-sys-color-surface-container-highest);
-}
-
+.search-input-box:hover { background: var(--md-sys-color-surface-container-highest); }
 .search-input-box--focused {
   background: var(--md-sys-color-surface);
   border-color: var(--md-sys-color-primary);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
 }
-
-.search-icon {
-  color: var(--md-sys-color-on-surface-variant);
-  flex-shrink: 0;
-}
-
+.search-icon { color: var(--md-sys-color-on-surface-variant); flex-shrink: 0; }
 .search-input {
   flex: 1;
   min-width: 0;
@@ -223,7 +227,6 @@ onScopeDispose(() => {
   font: var(--md-sys-body-medium);
   color: var(--md-sys-color-on-surface);
 }
-
 .search-shortcut {
   display: inline-flex;
   align-items: center;
@@ -236,7 +239,6 @@ onScopeDispose(() => {
   font: var(--md-sys-label-small);
   color: var(--md-sys-color-on-surface-variant);
 }
-
 .clear-btn {
   display: inline-flex;
   align-items: center;
@@ -250,8 +252,6 @@ onScopeDispose(() => {
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
 }
-
-/* Dropdown */
 .search-dropdown {
   position: absolute;
   top: calc(100% + 4px);
@@ -266,15 +266,8 @@ onScopeDispose(() => {
   overflow-y: auto;
   padding: var(--space-2) 0;
 }
-
-.dropdown-section {
-  padding: var(--space-1) 0;
-}
-
-.dropdown-section + .dropdown-section {
-  border-top: 1px solid var(--md-sys-color-outline-variant);
-}
-
+.dropdown-section { padding: var(--space-1) 0; }
+.dropdown-section + .dropdown-section { border-top: 1px solid var(--md-sys-color-outline-variant); }
 .section-title {
   padding: var(--space-1) var(--space-4);
   font: var(--md-sys-label-small);
@@ -284,14 +277,12 @@ onScopeDispose(() => {
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
-
 .search-empty {
   padding: var(--space-4);
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
   text-align: center;
 }
-
 .dropdown-item {
   display: flex;
   align-items: center;
@@ -304,38 +295,12 @@ onScopeDispose(() => {
   cursor: pointer;
   transition: background-color var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.dropdown-item:hover,
-.dropdown-item--active {
-  background: var(--md-sys-color-surface-container-high);
-}
-
-.item-icon {
-  color: var(--md-sys-color-primary);
-  flex-shrink: 0;
-}
-
-.item-content {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.item-title {
-  font: var(--md-sys-body-medium);
-  font-weight: 500;
-  color: var(--md-sys-color-on-surface);
-}
-
-.item-desc {
-  font: var(--md-sys-body-small);
-  font-size: 11px;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
+.dropdown-item:hover, .dropdown-item--active { background: var(--md-sys-color-surface-container-high); }
+.item-icon { color: var(--md-sys-color-primary); flex-shrink: 0; }
+.item-content { display: flex; flex-direction: column; overflow: hidden; }
+.item-title { font: var(--md-sys-body-medium); font-weight: 500; color: var(--md-sys-color-on-surface); }
+.item-desc { font: var(--md-sys-body-small); font-size: 11px; color: var(--md-sys-color-on-surface-variant); }
 @media (max-width: 600px) {
-  .gcp-search-bar {
-    display: none;
-  }
+.gcp-search-bar { display: none; }
 }
 </style>

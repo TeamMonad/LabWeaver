@@ -1,5 +1,3 @@
-//! TLS-only HTTP/BFF/WS gateway process.
-#![allow(clippy::missing_errors_doc)]
 use access_gateway::{State, config::Config, router};
 use auth::{
     KeyRing, OidcProvider, ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig,
@@ -32,7 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &read_secret(&config.session_keyring_secret_ref)?,
     )?;
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(32)
+        .min_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .idle_timeout(std::time::Duration::from_secs(300))
         .connect(&read_secret(&config.database_url_secret_ref)?)
         .await?;
     let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
@@ -110,7 +111,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     Ok(())
 }
-
 async fn discover_identity(
     config: &Config,
     http: &reqwest::Client,

@@ -1,6 +1,3 @@
-//! Supervisor behavior with real Keycloak identities and an isolated `PostgreSQL` database.
-//! The account, retention and event-pull workers call the loopback realm and Resource
-//! stand-in in `fake_keycloak` instead of the stage realm's administration API.
 use auth::{ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode};
 use axum::{
     Router,
@@ -19,11 +16,6 @@ use supervisor_service::{
 use test_support::{TestResult, postgres};
 use tower::ServiceExt;
 use uuid::Uuid;
-
-mod account_worker;
-mod audit_access;
-mod fake_keycloak;
-
 struct Fixture {
     app: Router,
     keys: auth::KeyRing,
@@ -150,7 +142,6 @@ async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
     sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(pool).await?;
     Ok(cluster)
 }
-
 #[tokio::test]
 async fn project_create_replay_scope_and_reference_protected_delete() -> TestResult {
     postgres::run(|pool|async move{
@@ -171,19 +162,12 @@ async fn project_create_replay_scope_and_reference_protected_delete() -> TestRes
         Ok(())
     }).await
 }
-/// V0 stored the Project of a receipt without `access`, `organizationId`, `hidden`
-/// and `dnsLabel`. Upgraded databases keep those receipts, and Resource replays its
-/// stable resolve key on every consumer request, so replays must answer in the
-/// current shape.
 #[tokio::test]
 async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let billing = f.create("v0-billing", "v0-billing").await?;
-        // The consumer is the verification consumer client, a client-credentials identity
-        // of its own. The user tokens all come from one password client, so registering
-        // their `azp` would turn the project-creating user A into a consumer as well.
         let consumer = test_support::secret("LABWEAVER_TEST_CONSUMER_A_TOKEN_FILE")?;
         let azp = |token: &str| -> TestResult<String> {
             let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).ok_or("payload")?)?)?;
@@ -209,7 +193,6 @@ async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult 
         let (status, first) = resolve().await?;
         assert_eq!(status, StatusCode::OK, "{first}");
         let project: contracts::platform::Project = serde_json::from_value(first.clone())?;
-        // Rewrite both receipts to the exact V0 body shape found on upgraded stages.
         let created = f.create("v0-created", "v0-create").await?;
         let v0 = |p: &Value| json!({"status": 0, "body": {"id": p["id"], "name": p["name"], "revision": p["revision"], "createdAt": p["createdAt"], "updatedAt": p["updatedAt"], "description": p["description"], "effectiveRole": p["effectiveRole"], "billingProjectId": p["billingProjectId"]}});
         for (operation, key, body, status) in [("resolveExternalSubject", "resource-resolve-v0", &first, 200), ("createProject", "v0-create", &created, 201)] {
@@ -229,8 +212,6 @@ async fn v0_shaped_project_receipts_replay_in_the_current_shape() -> TestResult 
     })
     .await
 }
-/// Resource state is written at its persistence boundary (resource-service is
-/// not part of this binary); Supervisor reads it only through the shared view.
 #[tokio::test]
 async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> TestResult {
     postgres::run(|pool| async move {
@@ -251,7 +232,6 @@ async fn deleted_resources_release_project_and_soft_delete_keeps_history() -> Te
             .request(&f.a, "DELETE", &path, Some("soft-delete-live"), Some(revision), Value::Null)
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
-        // `violations[].message` is "<service> <kind> <objectId>" under field projectReference.
         let kinds: BTreeSet<&str> = problem["violations"]
             .as_array()
             .ok_or("violations missing")?
@@ -331,7 +311,6 @@ async fn only_owner_cannot_be_demoted_or_removed() -> TestResult {
         assert_eq!(problem["diagnosticCode"], "last_owner_required");
         let owners: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.memberships WHERE project_id=$1 AND role='owner'").bind(id).fetch_one(&pool).await?;
         assert_eq!(owners, 1);
-        // A second owner lifts the guard for the first one.
         let (status, _) = f
             .request(&f.a, "POST", &members, Some("last-owner-second"), None,
                 json!({"issuer":f.issuer,"subjectId":f.subject_b,"role":"owner"}))
@@ -369,7 +348,6 @@ async fn consumer_default_cluster_must_be_registered() -> TestResult {
             .request(&f.admin, "POST", "/api/v1/admin/clients", Some("cluster-known-create"), None, create(cluster))
             .await?;
         assert_eq!(status, StatusCode::ACCEPTED, "{problem}");
-        // Provisioning needs Keycloak; mark the stored client settled so an update is admissible.
         let consumer: Uuid = sqlx::query_scalar("UPDATE platform.service_clients SET provisioning_state='ready' WHERE client_id=$1 RETURNING consumer_id")
             .bind(&client_id)
             .fetch_one(&pool)
@@ -470,7 +448,6 @@ async fn ordinary_user_cannot_override_tenant_or_subject() -> TestResult {
     })
     .await
 }
-
 fn test_keys() -> TestResult<auth::KeyRing> {
     use base64::Engine as _;
     let mut bytes = [0u8; 32];
@@ -483,7 +460,6 @@ fn test_keys() -> TestResult<auth::KeyRing> {
         ),
     )?)
 }
-
 #[tokio::test]
 async fn directory_requires_current_project_owner_or_platform_admin() -> TestResult {
     postgres::run(|pool| async move {
@@ -508,15 +484,20 @@ async fn directory_requires_current_project_owner_or_platform_admin() -> TestRes
         Ok(())
     }).await
 }
-
 #[tokio::test]
 async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
-    use std::os::unix::fs::DirBuilderExt;
     postgres::run(|pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let http = test_support::http()?;
         let directory = std::env::temp_dir().join(format!("lw-credentials-{}", Uuid::now_v7()));
-        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        dir.create(&directory)?;
         let admin = supervisor_service::keycloak::KeycloakAdmin {
             tokens: test_support::realm_management_tokens(&http, &f.issuer, "LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID", "LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE").await?,
             http, admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
@@ -539,7 +520,6 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         let (_, second) = f.request(&f.admin,"GET",path,None,None,Value::Null).await?;
         assert!(second["result"].get("clientSecret").is_none());
         let file: Value = serde_json::from_slice(&std::fs::read(first["result"]["credentialFile"].as_str().ok_or("credentialFile")?)?)?;
-        // Do not let assertion diagnostics print real client secrets.
         let credential_file_matches = file["clientSecret"].as_str() == Some(first_secret);
         assert!(credential_file_matches);
         let (status, rotate) = f.request(&f.admin,"POST",&format!("/api/v1/admin/clients/{consumer}/rotate"),Some("secret-rotate"),None,Value::Null).await?;
@@ -560,11 +540,6 @@ async fn consumer_create_and_rotate_reveal_secret_once() -> TestResult {
         Ok(())
     }).await
 }
-
-// ---------------------------------------------------------------------------
-// M8 platform foundation
-// ---------------------------------------------------------------------------
-
 fn service_token() -> TestResult<String> {
     test_support::secret("LABWEAVER_TEST_SUPERVISOR_SERVICE_TOKEN_FILE")
 }
@@ -575,7 +550,6 @@ async fn subject_of(f: &Fixture, token: &str) -> TestResult<String> {
     assert_eq!(status, StatusCode::OK, "{me}");
     Ok(me["subject"].as_str().ok_or("subject")?.to_owned())
 }
-
 #[tokio::test]
 async fn account_csv_import_reports_duplicate_rows() -> TestResult {
     postgres::run(|pool| async move {
@@ -598,7 +572,6 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
         assert_eq!(commands, vec![("create".into(), "provisioning".into(), 1), ("create".into(), "provisioning".into(), 4)]);
         let teacher: bool = sqlx::query_scalar("SELECT teacher FROM platform.accounts WHERE username=$1").bind(format!("m8c{tag}")).fetch_one(&pool).await?;
         assert!(teacher);
-        // A second import sees the provisioning accounts as taken.
         let (status, body) = f.request(&f.admin, "POST", "/api/v1/admin/accounts/import", Some("m8-import-again"), None, json!({"csv":format!("m8a{tag},Alice,,")})).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["rows"][0]["diagnosticCode"], "username_taken");
@@ -613,7 +586,6 @@ async fn account_csv_import_reports_duplicate_rows() -> TestResult {
     })
     .await
 }
-
 #[tokio::test]
 async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult {
     postgres::run(|pool| async move {
@@ -632,14 +604,11 @@ async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult 
         let (status, accepted) = f.request(&f.admin, "POST", &format!("/api/v1/admin/accounts/{account}/disable"), Some("m8-disable"), None, Value::Null).await?;
         assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
         let operation = Uuid::parse_str(accepted["operationId"].as_str().ok_or("operationId")?)?;
-        // The worker advances Keycloak disable/logout, then Resource offboarding (step 2),
-        // then membership removal and retention; nothing has run yet.
         let command: (String, i16, bool, Option<Uuid>) = sqlx::query_as("SELECT kind,step,completed_at IS NULL,account_id FROM platform.account_commands WHERE operation_id=$1")
             .bind(operation).fetch_one(&pool).await?;
         assert_eq!(command, ("disable".into(), 0, true, Some(account)));
         let status_now: String = sqlx::query_scalar("SELECT status FROM platform.accounts WHERE id=$1").bind(account).fetch_one(&pool).await?;
         assert_eq!(status_now, "disabled");
-        // The gateway refuses the account from this commit on, through the view it reads.
         let seen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.disabled_accounts WHERE issuer=$1 AND subject=$2)").bind(&f.issuer).bind(&subject_b).fetch_one(&pool).await?;
         assert!(seen, "disable is visible to the gateway when the command is accepted");
         let (status, problem) = f.request(&f.b, "GET", "/api/v1/projects", None, None, Value::Null).await?;
@@ -655,7 +624,6 @@ async fn account_disable_queues_offboarding_and_blocks_requests() -> TestResult 
     })
     .await
 }
-
 #[tokio::test]
 async fn consent_query_tracks_current_policy_versions() -> TestResult {
     postgres::run(|pool| async move {
@@ -739,7 +707,6 @@ async fn consent_query_tracks_current_policy_versions() -> TestResult {
     })
     .await
 }
-
 #[tokio::test]
 async fn internal_notifications_are_idempotent_by_dedupe_key() -> TestResult {
     postgres::run(|pool| async move {
@@ -759,7 +726,6 @@ async fn internal_notifications_are_idempotent_by_dedupe_key() -> TestResult {
         assert_eq!(status, StatusCode::CONFLICT);
         let (status, _) = f.request(&f.a, "POST", "/internal/v1/notifications", None, None, body).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        // No SMTP in this fixture: email requests never enter the outbox.
         let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.email_outbox").fetch_one(&pool).await?;
         assert_eq!(outbox, 0);
         let (status, page) = f.request(&f.b, "GET", "/api/v1/notifications?unread=true", None, None, Value::Null).await?;
@@ -773,8 +739,6 @@ async fn internal_notifications_are_idempotent_by_dedupe_key() -> TestResult {
     })
     .await
 }
-
-// Generated with ssh-keygen for these tests only (private halves discarded).
 const ED25519: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKSd6iw/WmUN+dltG9KFk60v0TgL9jJhBRtUc6phkUuq ed25519@example";
 const RSA_1024: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDe9om8iXlqKoNnWw+AVI+UK9cMKKnvQPkCVlq+5yftYA6Ybamqzm8KIkhp0rO/YUK9uGyEnxzTH/cBm+b+LpiVoZsPZDU3AmpbS7ARLeYeHHpGWvulTFlXfSDjuthJEUuK9STd4bHtqzSBXZxWbqgPAq5vKvAKHLPA0JEp9EAYvQ== rsab1024@example";
 #[tokio::test]
@@ -864,9 +828,7 @@ async fn ssh_keys_admit_only_strong_algorithms() -> TestResult {
     })
     .await
 }
-
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one revision sequence")]
 async fn access_snapshot_revision_is_monotonic() -> TestResult {
     postgres::run(|pool| async move {
         let f = Fixture::new(pool).await?;
@@ -895,7 +857,6 @@ async fn access_snapshot_revision_is_monotonic() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{full}");
         assert_eq!(full["full"], true);
         let r0 = full["revision"].as_u64().ok_or("revision")?;
-        // Revisions start at 1: `since=0` is reserved for "nothing applied yet".
         assert!(r0 >= 1, "{full}");
         let project = f.create("m8-snapshot", "m8-snapshot-project").await?;
         let id = project["id"].as_str().ok_or("id")?.to_owned();

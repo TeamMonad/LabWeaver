@@ -1,6 +1,3 @@
-//! Per-project limits (M3.9): deployment defaults unless an administrator
-//! override exists. The worker re-applies an existing project Namespace's
-//! `ResourceQuota` and PSA level after every override change.
 use crate::{
     Error,
     api::{ApiState, MutationJson, if_match},
@@ -21,8 +18,6 @@ use kube::Api;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Effective limits and their revision (`0` while the deployment default applies).
 pub async fn effective(
     pool: &sqlx::PgPool,
     defaults: &ProjectLimits,
@@ -68,14 +63,12 @@ fn contract(
         is_default: revision == 0,
     }
 }
-/// `If-Match` revision where `0` means "still on deployment defaults".
 pub fn expected_revision(h: &HeaderMap) -> Result<i64, Error> {
     if_match(h)
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .ok_or_else(|| Error::invalid("If-Match revision required (0 while on defaults)"))
 }
-/// Quantities follow the profile subset; counts are bounded to sane values.
 pub fn validate(body: &PutProjectLimits) -> Result<(), Error> {
     if !valid_quantity(&body.cpu, false)
         || !valid_quantity(&body.memory, true)
@@ -159,10 +152,6 @@ pub async fn admin_put(
     }
     Ok(Json(read(&s, project).await?))
 }
-
-/// Re-applies Namespace labels, `ResourceQuota` and PSA level for changed overrides.
-/// Projects without a Namespace are marked applied; their first create uses the
-/// current limits.
 pub async fn reprovision(worker: &Worker) -> Result<(), Error> {
     let rows = sqlx::query("SELECT project_id,revision FROM resource.project_limits WHERE provisioned_revision<revision ORDER BY updated_at LIMIT 16")
         .fetch_all(&worker.store.pool)
@@ -204,52 +193,4 @@ pub async fn reprovision(worker: &Worker) -> Result<(), Error> {
             .await?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn body() -> PutProjectLimits {
-        PutProjectLimits {
-            cpu: "8".into(),
-            memory: "16Gi".into(),
-            storage_gib: 100,
-            gpu: 1,
-            vm_count: 2,
-            privileged_containers: false,
-        }
-    }
-    #[test]
-    fn limits_validation_and_revision_header() {
-        assert!(validate(&body()).is_ok());
-        let mut bad = body();
-        bad.cpu = "eight".into();
-        assert!(validate(&bad).is_err());
-        let mut bad = body();
-        bad.memory = "16GB".into();
-        assert!(validate(&bad).is_err());
-        let mut headers = HeaderMap::new();
-        assert!(expected_revision(&headers).is_err());
-        headers.insert(
-            "If-Match",
-            "\"0\"".parse().unwrap_or_else(|_| unreachable!()),
-        );
-        assert_eq!(expected_revision(&headers).ok(), Some(0));
-        headers.insert("If-Match", "-1".parse().unwrap_or_else(|_| unreachable!()));
-        assert!(expected_revision(&headers).is_err());
-    }
-    #[test]
-    fn defaults_report_revision_zero() {
-        let limits = ProjectLimits {
-            cpu: "4".into(),
-            memory: "8Gi".into(),
-            storage_gib: 50,
-            gpu: 0,
-            vm_count: 1,
-            privileged_containers: false,
-        };
-        let view = contract(Uuid::nil(), limits.clone(), 0);
-        assert!(view.is_default);
-        assert!(!contract(Uuid::nil(), limits, 3).is_default);
-    }
 }

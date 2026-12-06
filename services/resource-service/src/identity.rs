@@ -1,4 +1,3 @@
-//! Dual-JWT caller resolution and REST-only Supervisor authorization.
 use crate::Error;
 use auth::{
     ServiceTokenClient, ServiceTokenVerifier,
@@ -12,8 +11,31 @@ use http::{HeaderMap, StatusCode};
 use persistence::mutation::MutationScope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use uuid::Uuid;
+#[derive(Clone)]
+pub struct AuthCache(moka::sync::Cache<(String, String, String, Uuid), (Uuid, EffectiveProjectRole)>);
+impl Default for AuthCache {
+    fn default() -> Self {
+        Self(
+            moka::sync::Cache::builder()
+                .max_capacity(8_192)
+                .time_to_live(Duration::from_secs(2))
+                .build(),
+        )
+    }
+}
+impl AuthCache {
+    fn get(&self, key: &(String, String, String, Uuid)) -> Option<(Uuid, EffectiveProjectRole)> {
+        self.0.get(key)
+    }
+    fn put(&self, key: (String, String, String, Uuid), billing: Uuid, role: EffectiveProjectRole) {
+        self.0.insert(key, (billing, role));
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Actor {
@@ -48,6 +70,7 @@ pub struct Identity {
     pub supervisor: url::Url,
     pub interactive: BTreeSet<String>,
     pub scenarios: BTreeMap<String, ScenarioEndpoint>,
+    pub auth_cache: AuthCache,
 }
 impl Identity {
     pub async fn authenticate(&self, headers: &HeaderMap) -> Result<Actor, Error> {
@@ -192,8 +215,6 @@ impl Identity {
             continuation: Some(facts),
         })
     }
-    /// Service-JWT-only actor for internal endpoints called without an end user
-    /// (sandbox readiness and profile validation). Never an administrator.
     pub async fn authenticate_service(&self, headers: &HeaderMap) -> Result<Actor, Error> {
         let service = self
             .services
@@ -231,7 +252,6 @@ impl Identity {
         let consumer: Consumer = match self.supervisor_get(actor, "/internal/v1/consumer").await {
             Ok(consumer) => consumer,
             Err(error) if error.status == StatusCode::NOT_FOUND => {
-                // Supervisor will recheck restricted Workspace identities at the project boundary.
                 auth::caller::delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
                 return Ok(());
             }
@@ -314,9 +334,6 @@ impl Identity {
         .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
         decode(self.http.get(target).headers(h).send().await?).await
     }
-    /// The project's billing identity once the caller's effective role (the
-    /// Supervisor project read's `access.role`) permits `access`. `role` is absent
-    /// for scenario continuations, which act on an accepted operation's facts.
     pub async fn authorize(
         &self,
         actor: &Actor,
@@ -338,15 +355,35 @@ impl Identity {
                 role: None,
             });
         }
-        let visible: Project = self
-            .supervisor_get(actor, &format!("/api/v1/projects/{project}"))
-            .await?;
+        // Cache only non-delegated read checks so mutations, billing checks, and delegated subjects
+        // always observe authoritative Supervisor state immediately.
+        let cacheable = access == Access::View && actor.delegation.is_empty();
+        let cache_key = (
+            actor.issuer.clone(),
+            actor.subject.clone(),
+            actor.client_id.clone(),
+            project,
+        );
+        let (billing, role) = if cacheable
+            && let Some(hit) = self.auth_cache.get(&cache_key)
+        {
+            hit
+        } else {
+            let visible: Project = self
+                .supervisor_get(actor, &format!("/api/v1/projects/{project}"))
+                .await?;
+            let pair = (visible.billing_project_id.as_uuid(), visible.access.role);
+            if cacheable {
+                self.auth_cache.put(cache_key, pair.0, pair.1);
+            }
+            pair
+        };
         if !(actor.admin || actor.mapped_project == Some(project)) {
-            permits(visible.access.role, access)?;
+            permits(role, access)?;
         }
         Ok(Authorized {
-            billing: visible.billing_project_id.as_uuid(),
-            role: Some(visible.access.role),
+            billing,
+            role: Some(role),
         })
     }
     pub async fn projects(&self, actor: &Actor) -> Result<Vec<Uuid>, Error> {
@@ -430,26 +467,17 @@ impl Identity {
         Ok(())
     }
 }
-/// A permitted project access: the project's billing identity and the caller's
-/// effective role (absent for scenario continuations).
 #[derive(Clone, Copy, Debug)]
 pub struct Authorized {
     pub billing: Uuid,
     pub role: Option<EffectiveProjectRole>,
 }
-/// What a request does to a project's resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Access {
-    /// Read state, files, logs, metrics, operations; download artifacts.
     View,
-    /// Stop, terminals, consoles/VNC/tunnels, file writes and executions:
-    /// operating what exists without creating, starting, changing or deleting it.
     Operate,
-    /// Create, start, update, delete, manifests, artifact publish/delete, retries.
     Mutate,
 }
-/// Effective-role gate shared by every authorization: viewers only read;
-/// organization administrators also operate but never mutate.
 pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> {
     let allowed = match role {
         EffectiveProjectRole::Owner
@@ -464,8 +492,6 @@ pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> 
         Err(Error::forbidden())
     }
 }
-/// Scenario intents never hold clear secrets (they store their own HMACs), so
-/// continuation matching pins `spec.secretEnv` names and ignores the values.
 fn secret_values_blanked(mut request: Value) -> Value {
     if let Some(secrets) = request
         .pointer_mut("/body/spec/secretEnv")

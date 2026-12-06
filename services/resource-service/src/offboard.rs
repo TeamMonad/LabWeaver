@@ -1,9 +1,3 @@
-//! Account offboarding. When the Supervisor disables an account, every project
-//! the subject solely owns stops consuming compute: running or queued
-//! containers, VMs and tasks (including scenario-owned ones such as sandboxes)
-//! receive ordinary `stop` operations. Nothing is deleted; retention is the
-//! Supervisor's decision (it purges the project before deleting it). Tailnet
-//! devices are not handled here.
 use crate::{
     Error,
     access_sync::{self, Feed},
@@ -18,11 +12,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// The Supervisor's service client: the only caller that disables accounts.
 pub const SUPERVISOR_CLIENT_ID: &str = "labweaver-supervisor";
-
-/// `POST /internal/v1/subjects/offboard`.
 pub async fn offboard(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -38,7 +28,6 @@ pub async fn offboard(
             ));
         }
     }
-    // The feed copy is brought up to date first: sole ownership must be current.
     access_sync::sync(
         &s.store.pool,
         &Feed {
@@ -51,10 +40,6 @@ pub async fn offboard(
     let projects = access_sync::sole_owned(&s.store.pool, &typed.issuer, &typed.subject).await?;
     Ok(Json(stop_projects(&s.store, &a, &projects).await?))
 }
-
-/// Accepts one `stop` per live container, VM or task of `projects` that is
-/// not already stopping or being deleted. The idempotency key pins the
-/// resource revision, so concurrent or repeated calls replay one operation.
 pub async fn stop_projects(
     store: &Store,
     actor: &Actor,
@@ -68,7 +53,6 @@ pub async fn stop_projects(
     if projects.is_empty() {
         return Ok(receipt);
     }
-    // Public status as `store::resource_row` derives it; stopped lifecycles stay stopped.
     let rows = sqlx::query("SELECT resource_id,project_id,kind,revision FROM (SELECT l.resource_id,l.project_id,l.kind,l.revision,CASE WHEN l.lifecycle IN ('deleting','deleted','failed','creating','stopped') THEN l.lifecycle ELSE COALESCE(p.status,'unknown') END AS status FROM resource.resource_locations l LEFT JOIN resource.resource_projection p USING(resource_id) WHERE l.project_id=ANY($1) AND l.kind IN ('container','vm','task')) r WHERE status IN ('creating','ready','unknown') AND NOT EXISTS (SELECT 1 FROM resource.operations o WHERE o.object_id=r.resource_id AND o.action IN ('stop','delete') AND o.status IN ('accepted','running')) ORDER BY resource_id")
         .bind(projects)
         .fetch_all(&store.pool)
@@ -97,7 +81,6 @@ pub async fn stop_projects(
         match accepted {
             Ok(_) if kind == ResourceKind::Task => receipt.cancelled_tasks += 1,
             Ok(_) => receipt.stopped_resources += 1,
-            // Deleted between the scan and acceptance: nothing left to stop.
             Err(error) if error.status == StatusCode::CONFLICT && error.code == "conflict" => {}
             Err(error) => return Err(error),
         }

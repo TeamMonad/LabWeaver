@@ -1,4 +1,3 @@
-//! Session mutations share the same replay transaction as durable work.
 use crate::{
     Error,
     store::{Store, insert_operation, session},
@@ -12,7 +11,6 @@ use persistence::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
-
 impl Store {
     pub async fn mutate(
         &self,
@@ -119,7 +117,6 @@ impl Store {
         Ok(response)
     }
 }
-
 impl Store {
     pub async fn cancel_queued(
         &self,
@@ -208,8 +205,6 @@ impl Store {
     }
 }
 impl Store {
-    /// Final checkpoint of a `deleting` session once nothing remains in Resource.
-    /// Idempotent: a session that is no longer `deleting` is left as is.
     pub async fn complete_deletion(&self, id: Uuid, operation: Uuid) -> Result<(), Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) WHERE id=$1 AND status='deleting'").bind(id).execute(&mut *tx).await?;
@@ -225,9 +220,6 @@ impl Store {
         tx.commit().await?;
         Ok(())
     }
-    /// Completes deleting a session whose creation Resource refused: its create operation
-    /// failed and no Resource ID was ever recorded, so there is nothing to release (and
-    /// Resource rejects continuations of the failed create). `Ok(false)` otherwise.
     pub async fn complete_unprovisioned_deletion(&self, id: Uuid) -> Result<bool, Error> {
         let operation: Option<Uuid> = sqlx::query_scalar("SELECT s.operation_id FROM sandbox.sessions s WHERE s.id=$1 AND s.status='deleting' AND s.resource_id IS NULL AND (SELECT o.status FROM sandbox.operations o WHERE o.object_id=s.id AND o.action='createSandbox' ORDER BY o.created_at LIMIT 1)='failed'")
             .bind(id)
@@ -240,7 +232,6 @@ impl Store {
         Ok(true)
     }
 }
-
 async fn reuse_delete(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     actor: &Actor,

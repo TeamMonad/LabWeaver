@@ -1,20 +1,87 @@
 <template>
-  <span
-    :class="[
-      'material-symbols-rounded',
-      'svg-icon',
-      `svg-icon--${size}`,
-      { 'material-symbols-rounded--filled': filled },
-    ]"
+  <component
+    :is="iconComponent"
+    :size="pixelSize"
+    :stroke-width="1.8"
+    :class="['svg-icon', `svg-icon--${size}`]"
     :aria-hidden="ariaLabel ? undefined : 'true'"
     :aria-label="ariaLabel"
     role="img"
-  >
-    {{ name }}
-  </span>
+  />
 </template>
-
 <script setup lang="ts">
+import { computed, type Component } from 'vue'
+import {
+  Activity, ArrowLeft, ArrowLeftRight, BadgeCheck, Bell, Calendar, Check,
+  ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp,
+  CirclePlay, Clock, Coins, Construction, Contrast, Copy, Cpu, FileText,
+  Folder, FolderKanban, FolderOpen, Gavel, GitBranch, Globe, Inbox, Info,
+  Key, KeyRound, Layers, LayoutGrid, LogIn, LogOut, Megaphone, Menu,
+  MessageSquare, Monitor, Moon, Network, RefreshCw, Search, Server, Settings,
+  ShieldCheck, SlidersHorizontal, Sun, SunMoon, Terminal, TriangleAlert,
+  Unlink, Upload, User, UserCog, X,
+} from '@lucide/vue'
+
+const ICONS: Record<string, Component> = {
+  account_tree: GitBranch,
+  apps: LayoutGrid,
+  arrow_back: ArrowLeft,
+  badge: BadgeCheck,
+  brightness_auto: SunMoon,
+  calendar_month: Calendar,
+  campaign: Megaphone,
+  check: Check,
+  chevron_left: ChevronLeft,
+  chevron_right: ChevronRight,
+  close: X,
+  computer: Monitor,
+  construction: Construction,
+  content_copy: Copy,
+  contrast: Contrast,
+  dark_mode: Moon,
+  description: FileText,
+  dns: Server,
+  error: CircleAlert,
+  expand_more: ChevronDown,
+  feedback: MessageSquare,
+  folder: Folder,
+  folder_open: FolderOpen,
+  folder_shared: FolderKanban,
+  gavel: Gavel,
+  help: CircleHelp,
+  hub: Network,
+  inbox: Inbox,
+  info: Info,
+  key: Key,
+  lan: Globe,
+  layers: Layers,
+  light_mode: Sun,
+  link_off: Unlink,
+  login: LogIn,
+  logout: LogOut,
+  manage_accounts: UserCog,
+  memory: Cpu,
+  menu: Menu,
+  monitoring: Activity,
+  notifications: Bell,
+  pending_actions: Clock,
+  person: User,
+  play_circle: CirclePlay,
+  policy: ShieldCheck,
+  refresh: RefreshCw,
+  search: Search,
+  settings: Settings,
+  swap_horiz: ArrowLeftRight,
+  terminal: Terminal,
+  token: Coins,
+  tune: SlidersHorizontal,
+  upload: Upload,
+  vpn_key: KeyRound,
+  warning: TriangleAlert,
+}
+
+const SIZES = { sm: 16, md: 20, lg: 24, xl: 32 } as const
+
 interface Props {
   name: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
@@ -22,42 +89,14 @@ interface Props {
   ariaLabel?: string
 }
 
-withDefaults(defineProps<Props>(), {
+const props = withDefaults(defineProps<Props>(), {
   size: 'md',
   filled: false,
 })
+
+const iconComponent = computed(() => ICONS[props.name] ?? Circle)
+const pixelSize = computed(() => SIZES[props.size])
 </script>
-
 <style scoped>
-.svg-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: var(--svg-icon-size, 24px);
-  height: var(--svg-icon-size, 24px);
-  font-size: var(--svg-icon-size, 24px);
-  line-height: 1;
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-}
-
-.svg-icon--filled {
-  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-}
-
-.svg-icon--sm {
-  --svg-icon-size: 16px;
-}
-
-.svg-icon--md {
-  --svg-icon-size: 20px;
-}
-
-.svg-icon--lg {
-  --svg-icon-size: 24px;
-}
-
-.svg-icon--xl {
-  --svg-icon-size: 32px;
-}
+.svg-icon { display: inline-flex; flex-shrink: 0; vertical-align: middle; }
 </style>

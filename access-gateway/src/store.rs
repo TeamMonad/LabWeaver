@@ -1,4 +1,3 @@
-//! Access-owned encrypted session, personal token and one-use handoff persistence.
 use crate::Error;
 use auth::{EncryptedValue, KeyRing, OidcTransaction, provider::BrowserTokens};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -6,7 +5,6 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
-
 #[must_use]
 pub fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -63,7 +61,6 @@ fn decrypt<T: serde::de::DeserializeOwned>(
         .map_err(|_| crate::unavailable())?;
     serde_json::from_slice(&bytes).map_err(|_| crate::unavailable())
 }
-/// Field-bound associated data: a ciphertext cannot be moved to another row or column.
 fn field(id: Uuid, name: &str) -> Vec<u8> {
     [id.as_bytes(), name.as_bytes()].concat()
 }
@@ -84,8 +81,6 @@ fn open(
     )
     .map_err(|_| crate::unavailable())
 }
-/// Payload of one persisted OIDC authorization-code transaction. `PURPOSE` keeps a
-/// browser login and a personal-token grant from completing each other.
 pub trait Transaction: Serialize + DeserializeOwned {
     const PURPOSE: &'static str;
     fn oidc(&self) -> &OidcTransaction;
@@ -177,8 +172,6 @@ pub async fn load_session(
         ciphertext: row.get("encrypted_tokens"),
     })
 }
-/// Subject of an ended browser session, for the `account_disabled` answer a still
-/// disabled account keeps receiving; `None` for a secret that never had a row.
 pub async fn ended_session(pool: &PgPool, secret: &str) -> Result<Option<(String, String)>, Error> {
     Ok(
         sqlx::query(
@@ -206,7 +199,6 @@ pub async fn save_tokens(pool: &PgPool, keys: &KeyRing, session: &Session) -> Re
 pub async fn claim_refresh(pool: &PgPool, session: &Session) -> Result<bool, Error> {
     Ok(sqlx::query("UPDATE access.browser_sessions SET refresh_until=now()+interval '20 seconds' WHERE id=$1 AND encrypted_tokens=$2 AND revoked_at IS NULL AND (refresh_until IS NULL OR refresh_until<now())").bind(session.id).bind(&session.ciphertext).execute(pool).await?.rows_affected()==1)
 }
-/// Drops a refresh claim after a transient provider failure so the next request may retry.
 pub async fn release_refresh(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE access.browser_sessions SET refresh_until=NULL WHERE id=$1")
         .bind(id)
@@ -214,9 +206,6 @@ pub async fn release_refresh(pool: &PgPool, id: Uuid) -> Result<(), Error> {
         .await?;
     Ok(())
 }
-/// Whether Supervisor has disabled the account, read from its `platform.disabled_accounts`
-/// view on every check: the disable commits there before the command is accepted, so
-/// every replica refuses the account at once. Fails closed: a database error is 503.
 pub async fn account_disabled(pool: &PgPool, issuer: &str, subject: &str) -> Result<bool, Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM platform.disabled_accounts WHERE issuer=$1 AND subject=$2)",
@@ -230,14 +219,12 @@ pub async fn account_disabled(pool: &PgPool, issuer: &str, subject: &str) -> Res
         crate::unavailable()
     })
 }
-/// A personal access token row found by the SHA-256 of a presented `lwpat_` secret.
 pub struct PersonalTokenUse {
     pub id: Uuid,
     pub issuer: String,
     pub subject: String,
     pub revoked: bool,
     pub expired: bool,
-    /// Offline refresh credential; `None` once revoked at the provider.
     pub refresh: Option<String>,
 }
 pub struct NewPersonalToken<'a> {
@@ -246,7 +233,6 @@ pub struct NewPersonalToken<'a> {
     pub name: &'a str,
     pub days: u32,
     pub refresh: &'a str,
-    /// The `lwpat_` secret: stored as SHA-256 plus a 10 minute one-time reveal ciphertext.
     pub secret: &'a str,
 }
 pub async fn create_personal_token(
@@ -273,7 +259,6 @@ pub async fn active_personal_tokens(
     Ok(sqlx::query_scalar("SELECT count(*) FROM access.personal_tokens WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND expires_at>now()")
         .bind(issuer).bind(subject).fetch_one(pool).await?)
 }
-/// Returns the secret once, within 10 minutes of creation, to its owner only.
 pub async fn reveal_personal_token(
     pool: &PgPool,
     keys: &KeyRing,
@@ -292,7 +277,6 @@ pub async fn reveal_personal_token(
         row.get("key_id"),
     )
 }
-/// Looks a presented secret up by digest; a usable token's `last_used_at` advances at most once a minute.
 pub async fn personal_token(
     pool: &PgPool,
     keys: &KeyRing,
@@ -319,7 +303,6 @@ pub async fn personal_token(
         refresh,
     }))
 }
-/// Stores a rotated refresh credential of a live token.
 pub async fn save_personal_refresh(
     pool: &PgPool,
     keys: &KeyRing,
@@ -331,13 +314,11 @@ pub async fn save_personal_refresh(
         .bind(id).bind(sealed.payload).bind(sealed.key_id).execute(pool).await?;
     Ok(())
 }
-/// Refuses the token from now on; the provider credential stays until it is revoked there.
 pub async fn revoke_personal_token(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE access.personal_tokens SET revoked_at=COALESCE(revoked_at,now()),encrypted_reveal=NULL WHERE id=$1")
         .bind(id).execute(pool).await?;
     Ok(())
 }
-/// Owner revocation: `None` if the caller owns no such token, else its pending refresh credential.
 pub async fn revoke_owned_personal_token(
     pool: &PgPool,
     keys: &KeyRing,
@@ -359,13 +340,11 @@ pub async fn revoke_owned_personal_token(
         },
     ))
 }
-/// The provider revoked the credential: drop every remaining ciphertext of the token.
 pub async fn forget_personal_refresh(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     sqlx::query("UPDATE access.personal_tokens SET revoked_at=COALESCE(revoked_at,now()),encrypted_refresh=NULL,key_id=NULL,encrypted_reveal=NULL WHERE id=$1")
         .bind(id).execute(pool).await?;
     Ok(())
 }
-/// Revoked or expired tokens whose provider credential still has to be revoked.
 pub async fn pending_provider_revocations(
     pool: &PgPool,
     keys: &KeyRing,
@@ -449,10 +428,6 @@ impl TicketCredentials {
         Ok(headers)
     }
 }
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one persisted endpoint fact with verified caller binding"
-)]
 pub async fn issue_ticket(
     pool: &PgPool,
     keys: &KeyRing,
@@ -498,7 +473,6 @@ pub async fn consume_ticket(
         client: row.get("client_id"),
     })
 }
-
 pub async fn cleanup(pool: &PgPool) -> Result<(), Error> {
     sqlx::query("DELETE FROM access.oidc_transactions WHERE expires_at<now()")
         .execute(pool)
@@ -509,8 +483,6 @@ pub async fn cleanup(pool: &PgPool) -> Result<(), Error> {
     sqlx::query("DELETE FROM access.connection_sessions WHERE closed_at<now()-interval '7 days'")
         .execute(pool)
         .await?;
-    // An ended session is kept while its account is disabled: it is what still resolves
-    // the subject behind the browser's cookie, so the disable stays answerable.
     sqlx::query("DELETE FROM access.browser_sessions b WHERE COALESCE(b.revoked_at,b.expires_at)<now()-interval '7 days' AND NOT EXISTS(SELECT 1 FROM access.endpoint_handoffs h WHERE h.session_id=b.id) AND NOT EXISTS(SELECT 1 FROM access.connection_sessions c WHERE c.session_id=b.id) AND NOT EXISTS(SELECT 1 FROM platform.disabled_accounts d WHERE d.issuer=b.issuer AND d.subject=b.subject_id)").execute(pool).await?;
     sqlx::query("UPDATE access.personal_tokens SET encrypted_reveal=NULL WHERE encrypted_reveal IS NOT NULL AND created_at<now()-interval '10 minutes'")
         .execute(pool)

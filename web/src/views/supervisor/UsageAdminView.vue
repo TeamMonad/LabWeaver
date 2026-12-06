@@ -4,7 +4,6 @@
       <h1>用量</h1>
       <p>Sandbox 会话数、命令执行数和会话时长。会话时长只计入与所选时间范围重叠的部分；尚未删除的会话计到当前时刻。资源小时与 GPU 小时在 Credits 计量上线后提供。</p>
     </header>
-
     <section class="md-card form-card" aria-labelledby="usage-query-title">
       <h2 id="usage-query-title">Sandbox 用量</h2>
       <form class="query" novalidate @submit.prevent="load">
@@ -30,7 +29,6 @@
       <p v-if="formError" class="field-error" role="alert" data-testid="usage-form-error">{{ formError }}</p>
       <DiagnosticBanner v-if="csvDiagnostic" :diagnostic="csvDiagnostic" />
     </section>
-
     <section aria-labelledby="usage-result-title">
       <h2 id="usage-result-title" class="list-title">结果</h2>
       <AsyncStateView :state="report" empty-text="所选时间范围内没有 Sandbox 会话。" @retry="load">
@@ -45,7 +43,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { ref } from 'vue'
 import { getAdminSandboxUsage } from '@labweaver/client-sdk'
@@ -57,9 +54,7 @@ import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp } from '@/utils/format'
 import { GROUP_LABEL, formatDuration, localDate, usageWindow } from '@/utils/usage'
-
 const GROUPS: SandboxUsageGroup[] = ['consumer', 'project', 'subject', 'profile']
-
 const today = new Date()
 const groupBy = ref<SandboxUsageGroup>('consumer')
 const fromDay = ref(localDate(today))
@@ -68,20 +63,17 @@ const report = ref<AsyncState<SandboxUsageReport>>({ kind: 'idle' })
 const formError = ref('')
 const busy = ref(false)
 const csvDiagnostic = ref<DiagnosticViewModel | null>(null)
-
 const columns: DataTableColumn[] = [
   { key: 'key', title: '分组键' },
   { key: 'sessions', title: '会话数', align: 'end' },
   { key: 'executions', title: '执行数', align: 'end' },
   { key: 'sessionSeconds', title: '会话时长', align: 'end' },
 ]
-
 function window(): { from: string; to: string } | null {
   const range = usageWindow(fromDay.value, toDay.value)
   formError.value = 'error' in range ? range.error : ''
   return 'error' in range ? null : range
 }
-
 async function load() {
   const range = window()
   if (!range) return
@@ -98,8 +90,6 @@ async function load() {
     busy.value = false
   }
 }
-
-/** The server renders the CSV (formula-safe quoting); the page only saves it. */
 async function downloadCsv() {
   const range = window()
   if (!range) return
@@ -126,10 +116,8 @@ async function downloadCsv() {
     busy.value = false
   }
 }
-
 void load()
 </script>
-
 <style scoped>
 .usage-admin-view {
   display: grid;
@@ -137,53 +125,18 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-title {
-  font: var(--md-sys-title-medium);
-  margin-bottom: var(--space-2);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-title { font: var(--md-sys-title-medium); margin-bottom: var(--space-2); }
 .query {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: var(--space-3);
 }
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 180px;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.actions {
-  display: flex;
-  gap: var(--space-2);
-}
+.field { display: grid; gap: var(--space-1); min-width: 180px; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.actions { display: flex; gap: var(--space-2); }
 </style>

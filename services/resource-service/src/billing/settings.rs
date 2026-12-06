@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RateVersion {
@@ -27,15 +26,12 @@ pub struct BillingSettings {
     #[serde(with = "time::serde::rfc3339")]
     pub effective_from: OffsetDateTime,
 }
-
 impl BillingStore {
-    /// First-install only. A later profile apply cannot replace administrator settings.
     pub async fn seed_settings(
         &self,
         enabled: bool,
         at: OffsetDateTime,
     ) -> Result<(), BillingError> {
-        // Enabling always goes through the authenticated readiness-checked mutation.
         if enabled {
             return Err(BillingError::Invalid);
         }
@@ -47,8 +43,6 @@ impl BillingStore {
         tx.commit().await?;
         Ok(())
     }
-
-    /// A later version supersedes earlier open-ended rates without mutating them.
     pub async fn publish_rate(
         &self,
         actor: &BillingActor,
@@ -89,8 +83,6 @@ impl BillingStore {
         tx.commit().await?;
         Ok(body)
     }
-
-    /// Requires an expected version and never rewrites historical enable/disable facts.
     pub async fn configure(
         &self,
         actor: &BillingActor,

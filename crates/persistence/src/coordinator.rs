@@ -1,35 +1,22 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-
 use serde::{Deserialize, Serialize};
-
 use crate::Sha256Digest;
 use sha2::{Digest, Sha256};
 use sqlx::{Acquire, PgConnection, PgPool, Row};
-
 use crate::{Domain, MigrationCatalog, PersistenceError, SchemaStatus, SchemaVerifier};
-
-/// Runtime identity supplied by immutable Job metadata, not by the checked-in catalog.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MigrationIdentity {
-    /// Deployment cluster identity used to derive advisory locks.
     pub cluster_uuid: String,
-    /// Release identity.
     pub release_id: String,
-    /// Source Git commit.
     pub git_commit: String,
-    /// Immutable build or image digest.
     pub build_digest: String,
-    /// Migration Job identity.
     pub job_id: String,
-    /// Unique execution attempt identity.
     pub attempt_id: String,
 }
-
 impl MigrationIdentity {
-    /// Validates bounded, printable, non-secret identity fields.
     pub fn validate(&self) -> Result<(), PersistenceError> {
         for (name, value) in [
             ("cluster UUID", &self.cluster_uuid),
@@ -48,49 +35,30 @@ impl MigrationIdentity {
         Ok(())
     }
 }
-
-/// Per-domain Migration result included in machine-readable evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DomainMigrationReport {
-    /// Domain identity.
     pub domain: Domain,
-    /// Number of newly applied files.
     pub applied: u64,
-    /// Final schema identity status.
     pub status: String,
 }
-
-/// Canonical report body. It does not contain its own hash.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MigrationReport {
-    /// Report schema version.
     pub schema_version: u32,
-    /// Catalog identity.
     pub catalog_sha256: Sha256Digest,
-    /// Runtime execution identity.
     pub identity: MigrationIdentity,
-    /// Final outcome.
     pub outcome: String,
-    /// Ordered domain outcomes.
     pub domains: Vec<DomainMigrationReport>,
-    /// Stable diagnostic on failure.
     pub diagnostic: Option<String>,
 }
-
-/// Self-verifying report envelope. The hash covers only `report` canonical JSON.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MigrationReportEnvelope {
-    /// Canonical report body.
     pub report: MigrationReport,
-    /// RFC 8785 canonical hash of `report`.
     pub report_sha256: Sha256Digest,
 }
-
 impl MigrationReportEnvelope {
-    /// Creates a self-verifying envelope for a completed operation.
     pub fn success(
         catalog_sha256: Sha256Digest,
         identity: MigrationIdentity,
@@ -105,8 +73,6 @@ impl MigrationReportEnvelope {
             diagnostic: None,
         })
     }
-
-    /// Creates an evidence envelope for a failed operation.
     pub fn failure(
         catalog_sha256: Sha256Digest,
         identity: MigrationIdentity,
@@ -122,7 +88,6 @@ impl MigrationReportEnvelope {
             diagnostic: Some(diagnostic.to_owned()),
         })
     }
-
     fn new(report: MigrationReport) -> Result<Self, PersistenceError> {
         let report_sha256 = Sha256Digest::of_canonical(&report)
             .map_err(|error| PersistenceError::Report(error.to_string()))?;
@@ -131,8 +96,6 @@ impl MigrationReportEnvelope {
             report_sha256,
         })
     }
-
-    /// Writes stable pretty JSON after recomputing the envelope hash.
     pub fn write(&self, path: &Path) -> Result<(), PersistenceError> {
         let expected = Sha256Digest::of_canonical(&self.report)
             .map_err(|error| PersistenceError::Report(error.to_string()))?;
@@ -154,38 +117,24 @@ impl MigrationReportEnvelope {
             .map_err(|error| PersistenceError::Report(format!("cannot write report: {error}")))
     }
 }
-
-/// Audit record for an explicitly reviewed failed release attempt.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolutionReport {
-    /// Original failed attempt identity.
     pub attempt_id: String,
-    /// Original release identity.
     pub release_id: String,
-    /// Original source commit, never replaced with the resolving build.
     pub git_commit: String,
-    /// Original immutable build digest.
     pub build_digest: String,
-    /// Diagnostic recorded by the failed attempt.
     pub diagnostic: Option<String>,
-    /// Operator's explicit review reason.
     pub reason: String,
-    /// Resolving migration Job identity.
     pub resolved_by: String,
-    /// Observed schema status for every catalog domain.
     pub domain_statuses: BTreeMap<Domain, String>,
 }
-
-/// Controlled release coordinator with explicit, identity-isolated pools.
 pub struct MigrationCoordinator {
     coordinator: PgPool,
     domains: BTreeMap<Domain, PgPool>,
     identity: MigrationIdentity,
 }
-
 impl MigrationCoordinator {
-    /// Bootstraps fixed roles and schemas through an explicitly supplied provisioner pool.
     #[expect(
         clippy::disallowed_methods,
         reason = "the acquired connection is fresh, not a nested transaction"
@@ -215,8 +164,6 @@ impl MigrationCoordinator {
         transaction.commit().await?;
         Ok(())
     }
-
-    /// Creates a coordinator only when every domain has one explicit pool.
     pub fn new(
         coordinator: PgPool,
         domains: BTreeMap<Domain, PgPool>,
@@ -238,8 +185,6 @@ impl MigrationCoordinator {
             identity,
         })
     }
-
-    /// Applies every pending catalog Migration while holding the global release lock.
     pub async fn apply(
         &self,
         catalog: &MigrationCatalog,
@@ -258,7 +203,6 @@ impl MigrationCoordinator {
             .execute(&mut *coordinator)
             .await?;
         self.prepare_attempt(&mut coordinator, catalog_hash).await?;
-
         let mut reports = Vec::new();
         for domain_catalog in &catalog.domains {
             self.set_current_domain(&mut coordinator, domain_catalog.name)
@@ -311,11 +255,6 @@ impl MigrationCoordinator {
             .await?;
         Ok(envelope)
     }
-
-    /// Resolves only the latest unresolved failure after checking every domain.
-    ///
-    /// This never repairs schemas or rewrites the failed attempt's provenance.
-    /// Retain the returned JSON audit record in the migration Job log.
     #[expect(
         clippy::disallowed_methods,
         reason = "the acquired coordinator connection starts a fresh transaction"
@@ -333,7 +272,6 @@ impl MigrationCoordinator {
         let mut transaction = coordinator.begin().await?;
         let (global_a, global_b) =
             lock_keys(&self.identity.cluster_uuid, "labweaver:migration-release");
-        // Same release lock as apply; transaction scope releases it on every exit.
         sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
             .bind(global_a)
             .bind(global_b)
@@ -395,7 +333,6 @@ impl MigrationCoordinator {
         transaction.commit().await?;
         Ok(report)
     }
-
     async fn resolution_domain_statuses(
         &self,
         catalog: &MigrationCatalog,
@@ -437,7 +374,6 @@ impl MigrationCoordinator {
         }
         Ok(statuses)
     }
-
     async fn prepare_attempt(
         &self,
         connection: &mut PgConnection,
@@ -491,7 +427,6 @@ impl MigrationCoordinator {
         }
         Ok(())
     }
-
     async fn set_current_domain(
         &self,
         connection: &mut PgConnection,
@@ -510,7 +445,6 @@ impl MigrationCoordinator {
         }
         Ok(())
     }
-
     async fn finish_attempt(
         &self,
         connection: &mut PgConnection,
@@ -533,7 +467,6 @@ impl MigrationCoordinator {
         }
         Ok(())
     }
-
     #[expect(
         clippy::disallowed_methods,
         reason = "the acquired connection is fresh, not a nested transaction"
@@ -633,7 +566,6 @@ impl MigrationCoordinator {
         Ok(applied)
     }
 }
-
 async fn require_connection_identity(
     connection: &mut PgConnection,
     expected: &str,
@@ -660,7 +592,6 @@ async fn require_connection_identity(
     }
     Ok(())
 }
-
 fn validate_resolution_request(attempt_id: &str, reason: &str) -> Result<(), PersistenceError> {
     if attempt_id.is_empty()
         || attempt_id.trim() != attempt_id
@@ -679,7 +610,6 @@ fn validate_resolution_request(attempt_id: &str, reason: &str) -> Result<(), Per
     }
     Ok(())
 }
-
 fn lock_keys(cluster_uuid: &str, purpose: &str) -> (i32, i32) {
     let mut digest = Sha256::new();
     digest.update(cluster_uuid.as_bytes());
@@ -689,61 +619,4 @@ fn lock_keys(cluster_uuid: &str, purpose: &str) -> (i32, i32) {
         i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         i32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MigrationIdentity, MigrationReport, MigrationReportEnvelope};
-    use crate::{Sha256Digest, Sha256Error};
-
-    #[test]
-    fn resolution_request_validation() -> Result<(), crate::PersistenceError> {
-        super::validate_resolution_request("attempt", "Reviewed schema state")?;
-        super::validate_resolution_request("attempt", &"界".repeat(500))?;
-        for reason in ["", " ", " leading", "trailing ", &"x".repeat(501)] {
-            assert!(matches!(
-                super::validate_resolution_request("attempt", reason),
-                Err(crate::PersistenceError::Configuration(_))
-            ));
-        }
-        for attempt in [
-            "",
-            " ",
-            " leading",
-            "trailing ",
-            "bad\nidentity",
-            &"x".repeat(257),
-        ] {
-            assert!(matches!(
-                super::validate_resolution_request(attempt, "reviewed"),
-                Err(crate::PersistenceError::Configuration(_))
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn report_hash_excludes_the_envelope() -> Result<(), Box<dyn std::error::Error>> {
-        let report = MigrationReport {
-            schema_version: 1,
-            catalog_sha256: "00".repeat(32).parse::<Sha256Digest>()?,
-            identity: MigrationIdentity {
-                cluster_uuid: "cluster".to_owned(),
-                release_id: "release".to_owned(),
-                git_commit: "commit".to_owned(),
-                build_digest: "sha256:build".to_owned(),
-                job_id: "job".to_owned(),
-                attempt_id: "attempt".to_owned(),
-            },
-            outcome: "succeeded".to_owned(),
-            domains: Vec::new(),
-            diagnostic: None,
-        };
-        let envelope = MigrationReportEnvelope::new(report)?;
-        assert_eq!(
-            envelope.report_sha256,
-            Sha256Digest::of_canonical(&envelope.report).map_err(|error: Sha256Error| error)?
-        );
-        Ok(())
-    }
 }

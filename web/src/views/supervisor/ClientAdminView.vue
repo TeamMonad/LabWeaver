@@ -4,7 +4,6 @@
       <h1>应用接入</h1>
       <p>外部应用以自己的 OAuth 客户端调用 Sandbox。创建、修改、轮换和停用都在身份系统中异步完成，页面跟踪每个操作直到结束。停用后该应用的下一次请求即被拒绝；已创建的会话按原时限回收。</p>
     </header>
-
     <section class="md-card form-card" aria-labelledby="client-form-title">
       <h2 id="client-form-title">{{ editing ? `修改 ${editing.clientId}` : '新建接入' }}</h2>
       <form class="client-form" novalidate @submit.prevent="submit">
@@ -67,7 +66,6 @@
         <DiagnosticBanner v-if="submitDiagnostic" :diagnostic="submitDiagnostic" />
       </form>
     </section>
-
     <section
       v-if="credential"
       class="md-card credential-card"
@@ -90,12 +88,10 @@
       <p class="hint">密钥不会再次显示。请现在复制并安全地交给应用；关闭或刷新页面后无法再查看。轮换后旧密钥立即失效。</p>
       <button type="button" class="tonal-button small" @click="credential = null">我已保存，关闭</button>
     </section>
-
     <section v-if="creating" class="md-card form-card" aria-label="创建进度">
       <p>正在创建 <code>{{ creating.clientId }}</code>：</p>
       <OperationTracker :status-url="creating.statusUrl" label="创建" @done="onCreateDone" />
     </section>
-
     <section class="list-section" aria-labelledby="clients-title">
       <div class="list-header">
         <h2 id="clients-title">已接入应用</h2>
@@ -132,7 +128,6 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
     </section>
-
     <ConfirmDialog
       :open="pending !== null"
       :title="pending?.action === 'rotate' ? '轮换客户端密钥？' : '停用该应用？'"
@@ -146,7 +141,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { createConsumer, disableConsumer, getConsumer, listClusters, listConsumers, listSandboxProfiles, rotateConsumer, updateConsumer } from '@labweaver/client-sdk'
@@ -166,7 +160,6 @@ import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { consumerCredentialOf } from '@/utils/consumerCredential'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-
 interface ClientForm {
   clientId: string
   billingProjectId: string
@@ -177,21 +170,15 @@ interface ClientForm {
   canDelegateSubject: boolean
   enabled: boolean
 }
-
 function emptyForm(): ClientForm {
   return { clientId: '', billingProjectId: '', defaultClusterId: '', maxActiveSandboxes: '20', allowedTenants: '', allowedProfiles: [], canDelegateSubject: false, enabled: true }
 }
-
 const projects = useProjects()
 const clients = ref<AsyncState<Consumer[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
-/** Names of the profiles in the catalog; null until the catalog was read, so nothing is marked deleted by a failed read. */
 const profileNames = ref<string[] | null>(null)
-/** Registered clusters; null until the list was read, so nothing is marked unregistered by a failed read. */
 const clusters = ref<Cluster[] | null>(null)
-/** Failure reading the profile or cluster catalog; kept across form resets until a retry succeeds. */
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
-
 const CLUSTER_STATUS_LABEL: Record<ClusterStatus, string> = { ready: '就绪', unknown: '状态未知' }
 const form = ref<ClientForm>(emptyForm())
 const editing = shallowRef<Consumer | null>(null)
@@ -200,13 +187,10 @@ const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const operations = reactive<Record<string, { statusUrl: string; label: string; clientId: string }>>({})
-/** Shown once after a create or rotate succeeded; the server returns the secret on the first read only. */
 const credential = ref<{ clientId: string; secret: string | null; file: string | null } | null>(null)
 const pending = shallowRef<{ action: 'rotate' | 'disable'; consumer: Consumer } | null>(null)
-/** A create in progress; its consumer ID arrives with the finished operation. */
 const creating = ref<{ clientId: string; statusUrl: string } | null>(null)
 let seen = new Set<string>()
-
 const columns: DataTableColumn[] = [
   { key: 'clientId', title: '客户端 ID' },
   { key: 'enabled', title: '状态' },
@@ -215,26 +199,18 @@ const columns: DataTableColumn[] = [
   { key: 'maxActiveSandboxes', title: '最大会话数', align: 'end' },
   { key: 'actions', title: '操作' },
 ]
-
 const projectOptions = computed(() => (projects.projects.kind === 'success' ? projects.projects.data : []))
-
 function projectName(id: string) {
   return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
 }
-
-/** Catalog profiles plus any the form still allows that were deleted since, so they can be unticked. */
 const profileChoices = computed(() => {
   const names = profileNames.value ?? []
   return [...names, ...form.value.allowedProfiles.filter((name) => !names.includes(name))]
 })
-
 function profileLabel(name: string): string {
   return profileNames.value && !profileNames.value.includes(name) ? `${name}（已删除）` : name
 }
-
-/** A consumer may point at a cluster that is no longer registered; keep it visible (not selectable) instead of blanking the select. */
 const unregisteredCluster = computed(() => clusters.value !== null && Boolean(form.value.defaultClusterId) && !clusters.value.some((cluster) => cluster.id === form.value.defaultClusterId))
-
 async function load() {
   seen = new Set<string>()
   clients.value = { kind: 'loading', message: '加载应用…' }
@@ -246,7 +222,6 @@ async function load() {
     clients.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'CLIENTS_LIST_FAILED', '加载应用失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = clients.value
@@ -259,7 +234,6 @@ async function loadMore() {
     actionDiagnostic.value = diagnosticFromError(error, 'CLIENTS_LIST_MORE_FAILED', '加载更多应用失败。')
   }
 }
-
 async function loadProfiles(): Promise<unknown> {
   try {
     const page = await collectCursorPages((cursor) => listSandboxProfiles({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
@@ -269,7 +243,6 @@ async function loadProfiles(): Promise<unknown> {
     return error
   }
 }
-
 async function loadClusters(): Promise<unknown> {
   try {
     const page = await collectCursorPages((cursor) => listClusters({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }))
@@ -279,8 +252,6 @@ async function loadClusters(): Promise<unknown> {
     return error
   }
 }
-
-/** The profile and cluster catalogs the form chooses from. */
 async function loadOptions() {
   const [profileError, clusterError] = await Promise.all([loadProfiles(), loadClusters()])
   optionsDiagnostic.value = clusterError
@@ -289,14 +260,12 @@ async function loadOptions() {
       ? diagnosticFromError(profileError, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败，无法选择允许的规格。')
       : null
 }
-
 function startCreate() {
   editing.value = null
   form.value = emptyForm()
   formError.value = ''
   submitDiagnostic.value = null
 }
-
 function startEdit(consumer: Consumer) {
   editing.value = consumer
   formError.value = ''
@@ -312,9 +281,7 @@ function startEdit(consumer: Consumer) {
     enabled: consumer.enabled,
   }
 }
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
 function settingsFromForm(): ConsumerSettings | null {
   const value = form.value
   const tenants = value.allowedTenants.split('\n').map((line) => line.trim()).filter(Boolean)
@@ -337,11 +304,9 @@ function settingsFromForm(): ConsumerSettings | null {
     enabled: value.enabled,
   }
 }
-
 function track(consumerId: string, clientId: string, statusUrl: string, label: string) {
   operations[consumerId] = { statusUrl, label, clientId }
 }
-
 async function submit() {
   submitDiagnostic.value = null
   const settings = settingsFromForm()
@@ -363,7 +328,6 @@ async function submit() {
     submitting.value = false
   }
 }
-
 async function runPending() {
   const action = pending.value
   pending.value = null
@@ -377,14 +341,11 @@ async function runPending() {
   }
   track(action.consumer.consumerId, action.consumer.clientId, result.data.statusUrl, action.action === 'rotate' ? '轮换' : '停用')
 }
-
-/** Keep what a finished create/rotate returned; the secret is not readable again. */
 function showCredential(clientId: string, snapshot: StatusSnapshot) {
   if (!snapshot.succeeded) return
   const { clientSecret, credentialFile } = consumerCredentialOf(snapshot.result)
   if (clientSecret || credentialFile) credential.value = { clientId, secret: clientSecret, file: credentialFile }
 }
-
 function onCreateDone(snapshot: StatusSnapshot) {
   const created = creating.value
   creating.value = null
@@ -392,7 +353,6 @@ function onCreateDone(snapshot: StatusSnapshot) {
   if (!snapshot.succeeded) actionDiagnostic.value = diagnosticFromError(snapshot.result, 'CLIENT_OPERATION_FAILED', '创建未完成。', false)
   void load()
 }
-
 async function onOperationDone(consumer: Consumer, snapshot: StatusSnapshot) {
   const operation = operations[consumer.consumerId]
   delete operations[consumer.consumerId]
@@ -405,11 +365,9 @@ async function onOperationDone(consumer: Consumer, snapshot: StatusSnapshot) {
     clients.value = { kind: 'success', data: clients.value.data.map((item) => (item.consumerId === consumer.consumerId ? refreshed.data : item)) }
   }
 }
-
 void load()
 void loadOptions()
 </script>
-
 <style scoped>
 .client-admin-view {
   display: grid;
@@ -417,97 +375,35 @@ void loadOptions()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.form-card,
-.credential-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.credential-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.credential-card {
-  border-color: var(--md-sys-color-tertiary);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.form-card, .credential-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .credential-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.credential-card { border-color: var(--md-sys-color-tertiary); }
 .credential-value {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container-low);
   word-break: break-all;
 }
-
 .secret-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.client-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 880px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.checks,
-.checkbox,
-.actions,
-.row-actions,
-.list-header {
+.client-form { display: grid; gap: var(--space-3); max-width: 880px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.checks, .checkbox, .actions, .row-actions, .list-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.list-header {
-  justify-content: space-between;
-  margin-bottom: var(--space-3);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
-
-.form-error {
-  color: var(--md-sys-color-error);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-3);
-}
+.list-header { justify-content: space-between; margin-bottom: var(--space-3); }
+.mono { font-family: var(--md-sys-font-family-mono); }
+.form-error { color: var(--md-sys-color-error); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

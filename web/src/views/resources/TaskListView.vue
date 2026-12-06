@@ -4,7 +4,6 @@
       <h1>任务</h1>
       <p>任务是一次性运行的工作：批任务在所选容器镜像中运行命令，把指定的输出文件发布为产物；镜像构建从输入中的 Containerfile 构建项目镜像。任务在 gVisor 中运行，由平台队列按节点分组排队，配额不足时保持排队并显示原因。</p>
     </header>
-
     <section v-if="!canWrite" class="md-card form-card" aria-label="只读">
       <p v-if="isOrgAdmin(role)" class="hint" data-testid="task-readonly">你以组织管理员身份访问当前项目：可以查看任务、日志和产物，也可以取消运行中的任务，不能提交或删除任务，也不能删除产物。</p>
       <p v-else class="hint" data-testid="task-readonly">你在当前项目中是 viewer，只能查看任务、日志和产物，不能提交、取消或删除任务。</p>
@@ -27,7 +26,6 @@
           </div>
           <span v-if="errors.taskClass" class="field-error" data-testid="task-error-taskClass">{{ errors.taskClass }}</span>
         </fieldset>
-
         <template v-if="form.taskClass === 'batch'">
           <label class="field">
             <span class="field-label">镜像（容器镜像）</span>
@@ -51,7 +49,6 @@
           <span class="hint">构建成功后登记为本项目的容器镜像，经自检后可在规格和任务中选用。输入产物中必须有一个放置为 <code>Containerfile</code> 的文件。</span>
           <span v-if="errors.imageName" class="field-error" data-testid="task-error-imageName">{{ errors.imageName }}</span>
         </label>
-
         <div class="grid">
           <label class="field">
             <span class="field-label">CPU</span>
@@ -85,13 +82,11 @@
             <span v-if="errors.egressPolicy" class="field-error" data-testid="task-error-egressPolicy">{{ errors.egressPolicy }}</span>
           </label>
         </div>
-
         <label class="checkbox disabled" data-testid="task-gpu-row">
           <input type="checkbox" disabled data-testid="task-gpu" />
           <span>使用 GPU（本部署不可用）</span>
         </label>
         <p class="hint" data-testid="task-gpu-hint">任务运行在 gVisor 中，本部署的 GPU 在 gVisor 下不可用，带 GPU 的任务会被拒绝（<code>capability_unavailable</code>）。需要 GPU 时请使用 GPU 规格的 Sandbox 会话或直通 GPU 的 VM。</p>
-
         <fieldset class="field">
           <legend class="field-label">环境变量（可选）</legend>
           <div v-for="row in form.env" :key="row.key" class="row-editor">
@@ -104,7 +99,6 @@
           <span class="hint">变量值会保存在任务规格中，项目成员都能看到；不要填写密钥。</span>
           <span v-if="errors.envTotal" class="field-error">{{ errors.envTotal }}</span>
         </fieldset>
-
         <fieldset class="field">
           <legend class="field-label">输入产物（可选）</legend>
           <div v-for="row in form.inputs" :key="row.key" class="row-editor">
@@ -117,14 +111,12 @@
           <span class="hint">本项目中未到期的产物，按放置路径复制到 <code>/workspace</code>。产物 ID 可在 Sandbox 会话或任务详情的产物列表中复制。</span>
           <span v-if="errors.inputsTotal" class="field-error" data-testid="task-error-inputsTotal">{{ errors.inputsTotal }}</span>
         </fieldset>
-
         <label v-if="form.taskClass === 'batch'" class="field">
           <span class="field-label">输出路径（每行一个，可选）</span>
           <textarea v-model="form.outputPaths" class="text-input mono" rows="2" placeholder="result.csv&#10;plots/loss.png" data-testid="task-outputs" />
           <span class="hint">任务成功结束后，这些 <code>/workspace</code> 下的文件发布为产物。</span>
           <span v-if="errors.outputPaths" class="field-error" data-testid="task-error-outputPaths">{{ errors.outputPaths }}</span>
         </label>
-
         <div class="actions">
           <button type="submit" class="filled-button" :disabled="submitting || !clusterId" data-testid="task-submit">提交任务</button>
         </div>
@@ -132,7 +124,6 @@
       </form>
       <OperationTracker v-if="creating" :status-url="creating" label="提交任务" @done="onCreated" />
     </section>
-
     <section aria-labelledby="task-list-title">
       <div class="list-header">
         <h2 id="task-list-title">任务列表</h2>
@@ -164,7 +155,6 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="listDiagnostic" :diagnostic="listDiagnostic" />
     </section>
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       :title="`删除任务 ${pendingDelete ? shortId(pendingDelete.resourceId) : ''}？`"
@@ -177,7 +167,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -203,14 +192,11 @@ import { deleteIncomplete, deleteRetryable } from '@/utils/resourceDelete'
 import { envRow } from '@/utils/sandboxEnv'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { TASK_DELETE_DESCRIPTION, emptyTaskForm, inputRow, taskClassLabel, taskCreateBody, taskDeletable, taskDeleteFailure, taskProblemField, taskStateLabel, validateTaskForm, type TaskErrors, type TaskForm } from '@/utils/tasks'
-
 const router = useRouter()
 const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-/** Submitting and deleting are Mutate; organization administrators and viewers get the read-only notice. */
 const canWrite = computed(() => canMutate(role.value))
-
 const tasks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const listDiagnostic = ref<DiagnosticViewModel | null>(null)
@@ -224,12 +210,10 @@ const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
-/** The delete followed in the tracker above the list, and the task it deletes. */
 const deleting = ref<{ statusUrl: string; resourceId: string } | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
-
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: '任务' },
   { key: 'class', title: '类型' },
@@ -238,15 +222,11 @@ const columns: DataTableColumn[] = [
   { key: 'createdAt', title: '提交时间' },
   { key: 'actions', title: '操作' },
 ]
-
-/** Queued or running tasks keep the list fresh. */
 const transitional = computed(() => tasks.value.kind === 'success' && tasks.value.data.some((task) => ['creating', 'ready', 'deleting'].includes(task.status)))
 useVisiblePolling(() => load(true), transitional)
-
 function page(project: string, cursor: string | undefined) {
   return listResources({ query: { projectId: project, kind: 'task', limit: 50, ...(cursor ? { cursor } : {}) } })
 }
-
 async function load(quiet = false) {
   const project = projectId.value
   if (!project) return
@@ -261,7 +241,6 @@ async function load(quiet = false) {
     if (!quiet) tasks.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'TASK_LIST_FAILED', '加载任务失败。') }
   }
 }
-
 async function loadMore() {
   const project = projectId.value
   const cursor = nextCursor.value
@@ -275,8 +254,6 @@ async function loadMore() {
     listDiagnostic.value = diagnosticFromError(error, 'TASK_LIST_MORE_FAILED', '加载更多任务失败。')
   }
 }
-
-/** Ready container images, node groups, policies and the cluster to create in. */
 async function loadOptions() {
   const project = projectId.value
   if (!project) return
@@ -295,16 +272,13 @@ async function loadOptions() {
   if (failed) optionsDiagnostic.value = diagnosticFromError(failed, 'TASK_OPTIONS_FAILED', '加载镜像、节点分组或出网策略失败，选项可能不完整。')
   else if (!clusterId.value) optionsDiagnostic.value = diagnosticFromError(null, 'TASK_CLUSTER_MISSING', '平台没有登记集群，暂时不能提交任务。', false)
 }
-
 function removeEnv(key: number) {
   form.value.env = form.value.env.filter((row) => row.key !== key)
   if (form.value.env.length === 0) form.value.env.push(envRow())
 }
-
 function removeInput(key: number) {
   form.value.inputs = form.value.inputs.filter((row) => row.key !== key)
 }
-
 async function submit() {
   submitDiagnostic.value = null
   const project = projectId.value
@@ -334,20 +308,16 @@ async function submit() {
     submitting.value = false
   }
 }
-
 function onCreated(snapshot: StatusSnapshot) {
   creating.value = null
   if (!snapshot.succeeded) submitDiagnostic.value = diagnosticFromError(snapshot.result, 'TASK_CREATE_INCOMPLETE', '提交任务未完成。', false)
   void load()
 }
-
 function confirmDelete() {
   const task = pendingDelete.value
   pendingDelete.value = null
   if (task) void runDelete(task)
 }
-
-/** Also the retry of a delete that did not finish (the task stays `deleting`). */
 async function runDelete(task: Resource) {
   actionDiagnostic.value = null
   const result = await deleteResource({ path: { id: task.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
@@ -358,21 +328,17 @@ async function runDelete(task: Resource) {
   deleting.value = { statusUrl: result.data.statusUrl, resourceId: task.resourceId }
   void load(true)
 }
-
 function onDeleted(snapshot: StatusSnapshot) {
   deleting.value = null
   if (!snapshot.succeeded) actionDiagnostic.value = deleteIncomplete(snapshot.result, 'TASK_DELETE_INCOMPLETE', '删除任务未完成。')
   void load(true)
 }
-
 function detailLink(task: Pick<Resource, 'resourceId' | 'projectId'>) {
   return { path: `/resources/tasks/${task.resourceId}`, query: { projectId: task.projectId } }
 }
-
 function open(task: Resource) {
   void router.push(detailLink(task))
 }
-
 watch(projectId, () => {
   creating.value = null
   deleting.value = null
@@ -382,7 +348,6 @@ watch(projectId, () => {
 }, { immediate: true })
 watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptions() })
 </script>
-
 <style scoped>
 .task-list-view {
   display: grid;
@@ -390,92 +355,30 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.task-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 880px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.row,
-.checkbox,
-.actions,
-.list-header {
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.task-form { display: grid; gap: var(--space-3); max-width: 880px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.row, .checkbox, .actions, .list-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.checkbox.disabled {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
+.checkbox.disabled { color: var(--md-sys-color-on-surface-variant); }
 .row-editor {
   display: grid;
   grid-template-columns: 1fr 2fr auto;
   gap: var(--space-2);
   align-items: center;
 }
-
-.row-error {
-  grid-column: 1 / -1;
-}
-
-.list-header {
-  justify-content: space-between;
-  margin-bottom: var(--space-3);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-3);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.row-error { grid-column: 1 / -1; }
+.list-header { justify-content: space-between; margin-bottom: var(--space-3); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

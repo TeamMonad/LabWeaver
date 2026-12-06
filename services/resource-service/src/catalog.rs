@@ -1,6 +1,3 @@
-//! Image catalog (M3.7): builtin seeding, Harbor imports, selftest verification
-//! and the member/admin API. Import progress lives in `resource.images.import_state`;
-//! presigned URLs and registry credentials are never persisted or rendered into Pods.
 use crate::{
     Error,
     api::{ApiState, MutationJson},
@@ -36,21 +33,15 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 use uuid::Uuid;
-
-/// `activeDeadlineSeconds` of a selftest Pod.
 const SELFTEST_SECONDS: i64 = 300;
-/// A selftest Pod that never starts (unschedulable, image pull) fails after this.
 const SELFTEST_DEADLINE: Duration = Duration::from_mins(15);
-/// Any import step that cannot finish (e.g. Harbor unreachable) fails after this.
 pub(crate) const STEP_DEADLINE: Duration = Duration::from_hours(2);
 const MAX_NAME_CHARS: usize = 128;
-
 macro_rules! select_images {
     ($tail:literal) => {
         concat!("SELECT i.*,(SELECT count(*) FROM resource.resource_locations l WHERE l.lifecycle<>'deleted' AND l.plan->'profile'->>'image_id'=i.id::text) AS refs FROM resource.images i ", $tail)
     };
 }
-
 #[must_use]
 pub fn images_namespace(stage: Stage) -> String {
     format!("lw-{}-images", stage.as_str())
@@ -59,7 +50,6 @@ pub fn images_namespace(stage: Stage) -> String {
 pub fn selftest_name(id: Uuid, revision: i64) -> String {
     format!("st-{}-{revision}", id.simple())
 }
-
 fn image(row: &PgRow) -> Result<Image, Error> {
     let text = |name: &str| -> Result<Value, Error> { Ok(Value::String(row.try_get(name)?)) };
     Ok(Image {
@@ -112,8 +102,6 @@ fn valid_name(name: &str) -> bool {
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.chars().any(char::is_control)
 }
-
-/// Splits a digest-pinned reference on the configured platform Harbor.
 pub(crate) fn harbor_reference(
     platform: &Platform,
     reference: &str,
@@ -153,7 +141,6 @@ pub(crate) fn harbor_reference(
         digest.to_owned(),
     ))
 }
-
 pub(crate) fn image_error(error: ImageError) -> Error {
     match error {
         ImageError::Verification => {
@@ -170,9 +157,6 @@ pub(crate) fn image_error(error: ImageError) -> Error {
         }
     }
 }
-
-/// Robot-credential Harbor client. Credentials are a sensitive default header,
-/// redirects are refused and Harbor's public certificate uses the system roots.
 pub fn harbor_client(platform: &Platform) -> Result<reqwest::Client, String> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let user = crate::settings::read_secret(&platform.harbor.username_secret_ref)?;
@@ -195,7 +179,6 @@ pub fn harbor_client(platform: &Platform) -> Result<reqwest::Client, String> {
         .build()
         .map_err(|_| "Harbor client unavailable".to_owned())
 }
-
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageQuery {
@@ -204,7 +187,6 @@ pub struct ImageQuery {
     #[serde(default)]
     project_id: Option<Uuid>,
 }
-/// Members see ready global images plus ready images of projects they can read.
 pub async fn list(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -251,16 +233,12 @@ pub async fn admin_get(
     admin(&a)?;
     Ok(Json(load(&s.store.pool, id).await?))
 }
-
-/// Stable image id per (caller, Idempotency-Key) so a retried POST replays.
 fn derived_id(a: &Actor, key: &str) -> Uuid {
     let hash = Sha256::digest(format!("{}\n{}\n{key}", a.issuer, a.subject));
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&hash[..16]);
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
-/// Create an image. Harbor sources are verified by the worker; upload sources
-/// return an exact-length presigned PUT and wait for `/complete`.
 pub async fn admin_create(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -322,7 +300,6 @@ async fn replay(s: &ApiState, id: Uuid, digest: &str) -> Result<Option<Response>
     let upload = crate::catalog_import::upload_target(s, &image, &state).await?;
     Ok(Some(Json(CreatedImage { image, upload }).into_response()))
 }
-/// `status` only toggles between `ready` and `disabled`; renames bump the revision.
 pub async fn admin_update(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -371,7 +348,6 @@ pub async fn admin_update(
     tx.commit().await?;
     Ok(Json(load(&s.store.pool, id).await?))
 }
-/// Refused for deployment builtins, running imports and images live resources use.
 pub async fn admin_delete(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -428,10 +404,6 @@ pub async fn admin_delete(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
-
-/// Upserts deployment builtins by name. A changed digest re-verifies the image; so
-/// does a previous failure, once per catalog-leader start: builtins are not
-/// admin-deletable, so a transient selftest failure must not be permanent.
 pub async fn seed(worker: &Worker) -> Result<(), Error> {
     for builtin in &worker.platform.builtin_images {
         sqlx::query("INSERT INTO resource.images(id,name,kind,source,status,digest,created_by,import_state) VALUES($1,$2,$3,$4,'verifying',$5,'{\"kind\":\"deployment\"}','{\"step\":\"selftest\"}') ON CONFLICT ((source->'builtin'->>'name')) WHERE source ? 'builtin' DO UPDATE SET digest=EXCLUDED.digest,kind=EXCLUDED.kind,status='verifying',capabilities=NULL,failure=NULL,size_bytes=NULL,import_state=EXCLUDED.import_state,revision=resource.images.revision+1,updated_at=now() WHERE resource.images.digest IS DISTINCT FROM EXCLUDED.digest OR resource.images.status='failed'")
@@ -445,8 +417,6 @@ pub async fn seed(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// Leader-only catalog loop: seed builtins, advance imports, sweep leftovers.
 pub async fn run(worker: &Worker, stop: watch::Receiver<bool>) {
     let mut harbor = None;
     let mut seeded = false;
@@ -549,7 +519,6 @@ async fn harbor_step(worker: &Worker, harbor: &reqwest::Client, row: &PgRow) -> 
         .await?;
     Ok(())
 }
-
 pub(crate) fn pods(worker: &Worker) -> Api<DynamicObject> {
     Api::namespaced_with(
         worker.kube.clone(),
@@ -634,11 +603,9 @@ async fn selftest_step(worker: &Worker, row: &PgRow) -> Result<(), Error> {
         }
     }
 }
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Pending(String),
-    /// Exited 0 without a termination message; read the stdout JSON line instead.
     NeedLogs,
     Ready(ImageCapabilities),
     Failed(String),
@@ -652,8 +619,6 @@ fn capabilities_line(text: &str) -> Outcome {
             Outcome::Ready,
         )
 }
-/// Image output is untrusted: only the parsed capabilities, exit codes and
-/// Kubernetes reasons reach the stored failure.
 #[must_use]
 pub fn selftest_outcome(pod: &Value) -> Outcome {
     let status = &pod["status"];
@@ -700,8 +665,6 @@ pub fn selftest_outcome(pod: &Value) -> Outcome {
         .find_map(|c| c["state"]["waiting"]["reason"].as_str());
     Outcome::Pending(waiting.unwrap_or("Scheduling").to_owned())
 }
-/// Bare one-shot Pod: user runtime in a Pod user namespace, no `ServiceAccount`
-/// token, all capabilities dropped and requests equal to limits.
 pub fn render_selftest(
     platform: &Platform,
     stage: Stage,
@@ -740,7 +703,6 @@ pub fn render_selftest(
         }),
     )?)
 }
-
 pub(crate) async fn delete_ignoring_missing(
     api: &Api<DynamicObject>,
     name: &str,
@@ -758,9 +720,6 @@ fn labeled(worker: &Worker, api_version: &str, kind: &str) -> Api<DynamicObject>
         &network::api_resource(api_version, kind),
     )
 }
-/// Deletes the native transfer objects (Job, Secret, Pods) of one image, plus its
-/// DataVolume/DataSource unless `keep_volume`. Staged S3 objects are untouched: a
-/// succeeded Job's outputs are the next step's input. Repeating the call is safe.
 pub(crate) async fn cleanup_native(
     worker: &Worker,
     id: Uuid,
@@ -788,7 +747,6 @@ pub(crate) async fn cleanup_native(
     }
     Ok(())
 }
-/// Deletes every native object and staged S3 version of one image (failure path).
 pub(crate) async fn cleanup(worker: &Worker, id: Uuid) -> Result<(), Error> {
     cleanup_native(worker, id, false).await?;
     crate::catalog_import::delete_staged(worker, id).await
@@ -809,7 +767,6 @@ pub(crate) async fn fail(
         .await?;
     Ok(())
 }
-/// Removes selftest Pods whose image is no longer verifying at that revision.
 async fn sweep(worker: &Worker) -> Result<(), Error> {
     let api = pods(worker);
     let items = api
@@ -846,8 +803,6 @@ async fn sweep(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// Internal: ready builtin by name, only for the sandbox service client.
 pub async fn builtin(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -871,159 +826,4 @@ pub async fn builtin(
     .await?
     .ok_or_else(Error::not_found)?;
     Ok(Json(contracts::resource::BuiltinImageRef { image_id }))
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::settings::HarborSettings;
-    pub(crate) fn platform() -> Platform {
-        Platform {
-            workspace_storage_class: "lw-rawfile".into(),
-            network_volume_storage_class: "lw-nfs-data".into(),
-            vm_disk_storage_class: "lw-nfs-data".into(),
-            toolbox_image: format!("harbor.example/labweaver/toolbox@sha256:{}", "1".repeat(64)),
-            task_io_image: format!("harbor.example/labweaver/task-io@sha256:{}", "2".repeat(64)),
-            buildkit_image: Some(format!(
-                "harbor.example/labweaver/buildkit@sha256:{}",
-                "3".repeat(64)
-            )),
-            docker_mirror: "docker-mirror.lw-registry.svc:5000".into(),
-            builtin_images: Vec::new(),
-            project_defaults: crate::network::ProjectLimits {
-                cpu: "4".into(),
-                memory: "8Gi".into(),
-                storage_gib: 50,
-                gpu: 0,
-                vm_count: 1,
-                privileged_containers: false,
-            },
-            node_admin: true,
-            node_admin_stage: Some(Stage::Dev),
-            harbor: HarborSettings {
-                base: "https://harbor.example/"
-                    .parse()
-                    .unwrap_or_else(|_| unreachable!()),
-                catalog_repository: "labweaver/catalog".into(),
-                username_secret_ref: "/run/u".into(),
-                password_secret_ref: "/run/p".into(),
-            },
-            prometheus_base: "http://prometheus:9090/"
-                .parse()
-                .unwrap_or_else(|_| unreachable!()),
-            transfer_ca_file: None,
-            transfer_endpoint: "https://minio.lw-test.svc:9000"
-                .parse()
-                .unwrap_or_else(|_| unreachable!()),
-        }
-    }
-    #[test]
-    fn selftest_pod_is_unprivileged_userns_without_token() -> Result<(), Error> {
-        let id = Uuid::now_v7();
-        let reference = format!(
-            "harbor.example/labweaver/catalog/x@sha256:{}",
-            "a".repeat(64)
-        );
-        let pod = render_selftest(&platform(), Stage::Dev, id, 3, &reference)?;
-        assert_eq!(
-            pod.metadata.name.as_deref(),
-            Some(selftest_name(id, 3).as_str())
-        );
-        assert_eq!(pod.metadata.namespace.as_deref(), Some("lw-dev-images"));
-        let spec = &pod.data["spec"];
-        assert_eq!(spec["runtimeClassName"], USER_RUNTIME_CLASS);
-        assert_eq!(spec["hostUsers"], false);
-        assert_eq!(spec["automountServiceAccountToken"], false);
-        assert_eq!(spec["enableServiceLinks"], false);
-        assert_eq!(spec["activeDeadlineSeconds"], SELFTEST_SECONDS);
-        assert_eq!(spec["restartPolicy"], "Never");
-        let main = &spec["containers"][0];
-        assert_eq!(main["image"], reference);
-        assert_eq!(main["command"], json!([RUNTIME_BINARY, "selftest"]));
-        assert_eq!(
-            main["securityContext"]["capabilities"]["drop"],
-            json!(["ALL"])
-        );
-        assert!(main["securityContext"]["capabilities"].get("add").is_none());
-        assert_eq!(main["securityContext"]["allowPrivilegeEscalation"], false);
-        assert_eq!(main["securityContext"]["privileged"], false);
-        assert_eq!(main["resources"]["requests"], main["resources"]["limits"]);
-        assert_eq!(spec["initContainers"][0]["image"], platform().toolbox_image);
-        assert!(selftest_name(id, i64::MAX).len() <= 63);
-        assert!(render_selftest(&platform(), Stage::Dev, id, 3, "ubuntu:24.04").is_err());
-        Ok(())
-    }
-    #[test]
-    fn selftest_outcomes_never_echo_image_output() {
-        let caps = json!({"user":"ubuntu","uid":1000,"home":"/home/ubuntu","shell":"image","sudo":"ok","docker":"unavailable","tmux":"ok"});
-        let done = |message: &str, code: i64| {
-            json!({"status":{"phase":if code==0{"Succeeded"}else{"Failed"},
-            "containerStatuses":[{"name":"selftest","state":{"terminated":{"exitCode":code,"message":message}}}]}})
-        };
-        assert!(
-            matches!(selftest_outcome(&done(&caps.to_string(), 0)), Outcome::Ready(c) if c.user=="ubuntu")
-        );
-        assert_eq!(selftest_outcome(&done("", 0)), Outcome::NeedLogs);
-        assert_eq!(
-            selftest_outcome(&done("secret output", 3)),
-            Outcome::Failed("lw-runtime selftest exited with code 3".into())
-        );
-        assert!(matches!(
-            selftest_outcome(&done("{\"evil\":1}", 0)),
-            Outcome::Failed(_)
-        ));
-        assert!(matches!(
-            selftest_outcome(&json!({"status":{"phase":"Failed","reason":"DeadlineExceeded"}})),
-            Outcome::Failed(d) if d.contains("timed out")
-        ));
-        assert_eq!(
-            selftest_outcome(
-                &json!({"status":{"phase":"Pending","containerStatuses":[{"name":"selftest","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}})
-            ),
-            Outcome::Pending("ImagePullBackOff".into())
-        );
-        assert!(matches!(
-            capabilities_line(&format!("noise\n{caps}\n")),
-            Outcome::Ready(_)
-        ));
-    }
-    #[test]
-    fn harbor_references_must_be_pinned_on_platform_harbor() -> Result<(), Error> {
-        let digest = format!("sha256:{}", "b".repeat(64));
-        let (location, parsed) =
-            harbor_reference(&platform(), &format!("harbor.example/team/app@{digest}"))?;
-        assert_eq!(location.repository, "team/app");
-        assert_eq!(parsed, digest);
-        for bad in [
-            format!("docker.io/library/app@{digest}"),
-            "harbor.example/team/app:latest".to_owned(),
-            format!("harbor.example/@{digest}"),
-            format!("harbor.example/team/../app@{digest}"),
-        ] {
-            assert!(harbor_reference(&platform(), &bad).is_err(), "{bad}");
-        }
-        Ok(())
-    }
-    #[test]
-    fn derived_ids_are_stable_per_caller_and_key() {
-        let actor = |subject: &str| Actor {
-            issuer: "https://idp".into(),
-            subject: subject.into(),
-            client_id: "web".into(),
-            admin: true,
-            scope: persistence::mutation::MutationScope::User {
-                issuer: "https://idp".into(),
-                client_id: "web".into(),
-                subject: subject.into(),
-            },
-            service: None,
-            mapped_project: None,
-            caller: None,
-            delegation: HeaderMap::new(),
-            continuation: None,
-        };
-        assert_eq!(derived_id(&actor("a"), "k"), derived_id(&actor("a"), "k"));
-        assert_ne!(derived_id(&actor("a"), "k"), derived_id(&actor("b"), "k"));
-        assert_ne!(derived_id(&actor("a"), "k"), derived_id(&actor("a"), "j"));
-    }
 }

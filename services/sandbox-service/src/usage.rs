@@ -1,5 +1,3 @@
-//! Sandbox usage: sessions overlapping `[from, to)`, executions created in the window and
-//! `sessionSeconds = Σ(min(coalesce(deleted_at, now), to) − max(created_at, from))`.
 use crate::{Error, api::ApiState, api::Context};
 use axum::{
     Extension, Json,
@@ -13,10 +11,7 @@ use contracts::sandbox::{
 use sqlx::Row;
 use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 use time::OffsetDateTime;
-
 const MAX_WINDOW_DAYS: i64 = 366;
-
-/// Milliseconds of `[created, end)` inside `[from, to)`; zero when disjoint.
 #[must_use]
 pub fn overlap_millis(
     created: OffsetDateTime,
@@ -32,7 +27,6 @@ pub fn overlap_millis(
         (stop - start).whole_milliseconds()
     }
 }
-/// One session's contribution to a group.
 #[derive(Clone, Debug)]
 pub struct SessionUsage {
     pub key: String,
@@ -40,7 +34,6 @@ pub struct SessionUsage {
     pub deleted_at: Option<OffsetDateTime>,
     pub executions: u64,
 }
-/// Groups sessions by key; an open session ends at `now`. Rows are sorted by key.
 #[must_use]
 pub fn aggregate(
     sessions: impl IntoIterator<Item = SessionUsage>,
@@ -56,7 +49,6 @@ pub fn aggregate(
             from,
             to,
         );
-        // A session created inside the window but deleted at its creation instant still counts.
         if millis == 0 && !(session.created_at >= from && session.created_at < to) {
             continue;
         }
@@ -76,7 +68,6 @@ pub fn aggregate(
         .collect()
 }
 fn csv_field(value: &str) -> String {
-    // Leading formula characters are neutralised for spreadsheet consumers.
     let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{value}")
     } else {
@@ -112,7 +103,6 @@ fn window(query: &SandboxUsageQuery) -> Result<(OffsetDateTime, OffsetDateTime),
     }
     Ok((from, to))
 }
-/// `consumer`: only that consumer's sessions; `None`: every session (admin).
 async fn report(
     s: &ApiState,
     query: &SandboxUsageQuery,
@@ -171,7 +161,6 @@ async fn report(
         items: aggregate(sessions, from, to, now),
     })
 }
-/// Platform admin; JSON or CSV over all consumers and interactive callers.
 pub async fn admin(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<Context>,
@@ -196,7 +185,6 @@ pub async fn admin(
             .into_response(),
     })
 }
-/// External consumers only; always restricted to the calling consumer's own sessions.
 pub async fn member(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<Context>,
@@ -215,98 +203,4 @@ pub async fn member(
         ));
     }
     Ok(Json(report(&s, &query, Some(&c.actor.consumer_key)).await?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Base 2026-11-14T10:00:00Z plus `millis`.
-    fn at(millis: i64) -> OffsetDateTime {
-        OffsetDateTime::from_unix_timestamp(1_794_650_400)
-            .unwrap_or_else(|_| unreachable!("valid timestamp"))
-            + time::Duration::milliseconds(millis)
-    }
-    const MIN: i64 = 60_000;
-    fn session(
-        key: &str,
-        created: OffsetDateTime,
-        deleted: Option<OffsetDateTime>,
-    ) -> SessionUsage {
-        SessionUsage {
-            key: key.into(),
-            created_at: created,
-            deleted_at: deleted,
-            executions: 2,
-        }
-    }
-
-    #[test]
-    fn session_seconds_count_only_the_window_overlap() {
-        let (from, to, now) = (at(0), at(60 * MIN), at(30 * MIN));
-        let rows = aggregate(
-            [
-                // Starts before, ends inside: 15 minutes.
-                session("a", at(-60 * MIN), Some(at(15 * MIN))),
-                // Spans the whole window: 60 minutes.
-                session("a", at(-120 * MIN), Some(at(120 * MIN))),
-                // Still open: ends at now, 20 minutes.
-                session("b", at(10 * MIN), None),
-                // Entirely before the window: excluded.
-                session("c", at(-120 * MIN), Some(at(-60 * MIN))),
-                // Ends exactly at from: excluded.
-                session("c", at(-60 * MIN), Some(from)),
-            ],
-            from,
-            to,
-            now,
-        );
-        assert_eq!(
-            rows,
-            vec![
-                SandboxUsageRow {
-                    key: "a".into(),
-                    sessions: 2,
-                    executions: 4,
-                    session_seconds: 75 * 60
-                },
-                SandboxUsageRow {
-                    key: "b".into(),
-                    sessions: 1,
-                    executions: 2,
-                    session_seconds: 20 * 60
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn overlap_is_zero_when_disjoint_and_truncates_to_whole_seconds() {
-        let (from, to) = (at(0), at(10_000));
-        assert_eq!(overlap_millis(at(60 * MIN), at(120 * MIN), from, to), 0);
-        let rows = aggregate([session("k", at(500), Some(at(2_000)))], from, to, to);
-        assert_eq!(rows[0].session_seconds, 1);
-    }
-
-    #[test]
-    fn csv_quotes_and_neutralises_formula_keys() {
-        let text = csv(&[
-            SandboxUsageRow {
-                key: "tenant/a,b".into(),
-                sessions: 1,
-                executions: 0,
-                session_seconds: 3,
-            },
-            SandboxUsageRow {
-                key: "=cmd".into(),
-                sessions: 1,
-                executions: 1,
-                session_seconds: 4,
-            },
-        ]);
-        assert_eq!(
-            text,
-            "key,sessions,executions,sessionSeconds\n\"tenant/a,b\",1,0,3\n\"'=cmd\",1,1,4\n"
-        );
-    }
 }

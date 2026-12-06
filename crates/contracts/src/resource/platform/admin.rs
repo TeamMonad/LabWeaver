@@ -1,11 +1,8 @@
-//! Platform governance DTOs: runtime options, egress policies, the image
-//! catalog, node/GPU administration and per-project limits.
 use crate::UtcTimestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockerMode {
@@ -30,14 +27,12 @@ pub enum GpuShareMode {
     Exclusive,
     TimeSlice,
 }
-/// Time-slice requests require `count == 1`.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GpuRequest {
     pub mode: GpuShareMode,
     pub count: u16,
 }
-/// `local` uses node-local Rawfile RWO storage; `network` uses NFS and only VMs may mount it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VolumeBacking {
@@ -45,7 +40,6 @@ pub enum VolumeBacking {
     Local,
     Network,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EgressMode {
@@ -63,7 +57,6 @@ impl EgressMode {
         }
     }
 }
-/// Exactly one of `fqdn` or `cidr` is set.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EgressRule {
@@ -83,7 +76,6 @@ pub struct EgressPolicy {
     pub rules: Vec<EgressRule>,
     pub description: String,
     pub updated_at: UtcTimestamp,
-    /// Live resources compiled from this policy.
     pub affected_resources: u64,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -91,7 +83,6 @@ pub struct EgressPolicy {
 pub struct EgressPolicyList {
     pub items: Vec<EgressPolicy>,
 }
-/// Member-visible policy facts only.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EgressPolicySummary {
@@ -127,7 +118,6 @@ pub struct UpdateEgressPolicy {
     pub rules: Option<Vec<EgressRule>>,
     pub description: Option<String>,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageKind {
@@ -175,23 +165,19 @@ pub enum UploadFormat {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarborImageSource {
-    /// Digest-pinned reference on the platform Harbor.
     pub reference: String,
 }
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UploadImageSource {
     pub format: UploadFormat,
-    /// Lowercase hex SHA256 of the uploaded file; the import verifies it.
     pub sha256: String,
     pub size_bytes: u64,
 }
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LxcImageSource {
-    /// Simplestreams product key, e.g. `ubuntu:noble:amd64:cloud`.
     pub product: String,
-    /// Absent selects the latest version at creation time.
     #[serde(default)]
     pub version: Option<String>,
 }
@@ -206,7 +192,6 @@ pub enum ImageSource {
     Harbor(HarborImageSource),
     Upload(UploadImageSource),
     Lxc(LxcImageSource),
-    /// Seeded by the worker from deployment settings; never accepted from the API.
     Builtin(BuiltinImageSource),
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -221,7 +206,6 @@ pub enum ShellSource {
     Image,
     Toolbox,
 }
-/// `lw-runtime selftest` output for container images.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageCapabilities {
@@ -246,14 +230,12 @@ pub struct Image {
     pub name: String,
     pub kind: ImageKind,
     pub source: ImageSource,
-    /// Absent for global images.
     pub project_id: Option<Uuid>,
     pub digest: Option<String>,
     pub status: ImageStatus,
     pub capabilities: Option<ImageCapabilities>,
     pub size_bytes: Option<u64>,
     pub failure: Option<ImageFailure>,
-    /// Live resources pinned to this image.
     pub references: u64,
     pub created_at: UtcTimestamp,
     pub revision: u64,
@@ -272,7 +254,6 @@ pub struct CreateImage {
     pub project_id: Option<Uuid>,
     pub source: ImageSource,
 }
-/// Exact-length presigned PUT; the URL is a credential and is never persisted.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UploadTarget {
@@ -286,7 +267,6 @@ pub struct CreatedImage {
     pub image: Image,
     pub upload: Option<UploadTarget>,
 }
-/// `status` may only toggle between `ready` and `disabled`.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateImage {
@@ -309,13 +289,11 @@ pub struct LxcCatalogEntry {
 pub struct LxcCatalog {
     pub items: Vec<LxcCatalogEntry>,
 }
-/// Internal lookup result for a ready builtin catalog image.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinImageRef {
     pub image_id: Uuid,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeGpuMode {
@@ -323,7 +301,6 @@ pub enum NodeGpuMode {
     TimeSlice,
     VmPassthrough,
 }
-/// `requested` is absent when this stage cannot list Pods cluster-wide.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityUsage {
@@ -333,7 +310,6 @@ pub struct QuantityUsage {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RawfileUsage {
-    /// Absent when Prometheus has no sample.
     pub remaining_bytes: Option<u64>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -349,11 +325,9 @@ pub struct GpuHolder {
 pub struct NodeGpu {
     pub model: String,
     pub mode: NodeGpuMode,
-    /// `nvidia.com/device-plugin.config` label; absent for VM passthrough.
     pub config: Option<String>,
     pub resource_name: String,
     pub allocatable: u64,
-    /// Absent when this stage cannot list Pods cluster-wide.
     pub allocated: Option<u64>,
     pub holders: Option<Vec<GpuHolder>>,
 }
@@ -368,23 +342,19 @@ pub struct AdminNode {
     pub rawfile: RawfileUsage,
     pub egress_direct: bool,
     pub gpu: Vec<NodeGpu>,
-    /// Stage holding node/GPU administration.
     pub admin_stage: Option<String>,
-    /// Node `resourceVersion`, the `If-Match` value for PATCH.
     pub resource_version: String,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminNodeList {
     pub items: Vec<AdminNode>,
-    /// True when this stage holds node/GPU administration (PATCH allowed).
     pub node_admin: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateNode {
     pub node_group: Option<String>,
-    /// `exclusive` or `time-slice-{2,4,8,10,16}`.
     pub gpu_config: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -406,7 +376,6 @@ pub struct NodeGroup {
 pub struct NodeGroupList {
     pub items: Vec<NodeGroup>,
 }
-
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectLimits {
@@ -418,7 +387,6 @@ pub struct ProjectLimits {
     pub gpu: u32,
     pub vm_count: u32,
     pub privileged_containers: bool,
-    /// Zero while the project uses deployment defaults.
     pub revision: u64,
     pub is_default: bool,
 }
@@ -433,9 +401,6 @@ pub struct PutProjectLimits {
     pub vm_count: u32,
     pub privileged_containers: bool,
 }
-/// Nominal quota of one node group's flavor in the stage `ClusterQueue`.
-/// `ephemeralStorage` is covered because project `LimitRange` defaults give
-/// every container an ephemeral-storage request.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueueQuota {
@@ -446,10 +411,8 @@ pub struct QueueQuota {
     pub gpu: u32,
     pub gpu_shared: u32,
     pub revision: u64,
-    /// `true` once the worker applied this revision to the `ClusterQueue`.
     pub applied: bool,
 }
-/// `If-Match: 0` adds a new node group; otherwise the current revision.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PutQueueQuota {
@@ -459,7 +422,6 @@ pub struct PutQueueQuota {
     pub gpu: u32,
     pub gpu_shared: u32,
 }
-/// Admitted usage of one flavor (`resource name -> quantity`), from Kueue status.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueueFlavorUsage {
@@ -479,42 +441,28 @@ pub struct QueueWorkload {
 pub struct QueueOverview {
     pub cluster_queue: String,
     pub quotas: Vec<QueueQuota>,
-    /// `None` when the `ClusterQueue` status could not be read.
     pub usage: Option<Vec<QueueFlavorUsage>>,
     pub workloads: Vec<QueueWorkload>,
 }
-/// `POST /internal/v1/subjects/offboard` (Supervisor service identity only):
-/// a disabled account's solely owned projects stop consuming resources.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OffboardSubject {
     pub issuer: String,
     pub subject: String,
 }
-/// Idempotent: stops already requested are replayed, finished ones are not counted again.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OffboardReceipt {
-    /// Live projects where the subject is the only owner.
     pub projects: u32,
-    /// Stop operations accepted (or replayed) for containers and VMs.
     pub stopped_resources: u32,
-    /// Stop operations accepted (or replayed) for queued or running tasks.
     pub cancelled_tasks: u32,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectPurgeStatus {
-    /// Deletes are being requested or are still running.
     Running,
-    /// No resource of the project is left and every artifact is deleted.
     Succeeded,
 }
-/// `POST /internal/v1/projects/{id}/purge` (Supervisor service identity only):
-/// deletes every resource and published artifact of a project the Supervisor is
-/// about to delete. Idempotent: repeated calls return the same purge, and the
-/// Resource worker keeps requesting deletes until nothing is left. `statusUrl`
-/// (`GET`) reports progress.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectPurge {
@@ -522,9 +470,7 @@ pub struct ProjectPurge {
     pub operation_id: Uuid,
     pub status: ProjectPurgeStatus,
     pub status_url: String,
-    /// Resources of the project that are not yet deleted.
     pub remaining_resources: u32,
-    /// Staging or published artifacts of the project not yet deleted.
     pub remaining_artifacts: u32,
     pub requested_at: UtcTimestamp,
     pub completed_at: Option<UtcTimestamp>,

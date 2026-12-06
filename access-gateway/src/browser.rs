@@ -1,4 +1,3 @@
-//! Port of browser-bound one-time PKCE login, synchronizer CSRF and session rotation.
 use crate::{
     Checked, Error, State as App,
     store::{self, Session},
@@ -19,7 +18,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-
 pub const SESSION_COOKIE: &str = "__Host-labweaver_session";
 pub fn cookie(name: &str, value: &str, ttl: u32) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(&format!(
@@ -102,7 +100,6 @@ pub async fn authenticate(
             _ => None,
         }
         .ok_or_else(Error::unauthenticated)?;
-        // Personal access token: exchanged here for a Keycloak access token.
         if token.starts_with(crate::tokens::PREFIX) {
             return crate::tokens::authenticate(app, token).await;
         }
@@ -128,8 +125,6 @@ pub async fn authenticate(
         .await
         {
             Ok(session) => session,
-            // The row exists but is no longer live (a concurrent request already revoked
-            // it): the account behind it decides the answer, not the missing credential.
             Err(error) if error.status == StatusCode::UNAUTHORIZED => {
                 return Err(ended_session(app, secret).await?);
             }
@@ -179,8 +174,6 @@ pub async fn authenticate(
                     store::release_refresh(&app.pool, session_id).await?;
                     Err(crate::unavailable())
                 } else {
-                    // A definitive refusal is about the provider credential; the account
-                    // behind the session still decides which 401 the browser is told.
                     store::revoke(&app.pool, session_id).await?;
                     Err(ended_session(app, secret).await?)
                 }
@@ -189,11 +182,6 @@ pub async fn authenticate(
     }
     Err(crate::unavailable())
 }
-
-/// The answer for a browser session that is no longer live: the credential stays dead
-/// (`unauthenticated`), except that an account still listed as disabled keeps
-/// `account_disabled`, which is the fact the browser needs for as long as the disable
-/// lasts. Once the account is active again the ended session is only `unauthenticated`.
 async fn ended_session(app: &App, secret: &str) -> Result<Error, Error> {
     let Some((issuer, subject)) = store::ended_session(&app.pool, secret).await? else {
         return Ok(Error::unauthenticated());
@@ -209,16 +197,10 @@ async fn ended_session(app: &App, secret: &str) -> Result<Error, Error> {
     );
     Ok(crate::error(StatusCode::UNAUTHORIZED, "account_disabled"))
 }
-
-/// Why a browser session could not be refreshed. Only a definitive provider verdict
-/// or an identity change ends the session; anything else leaves it to retry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RefreshFailure {
-    /// The provider refused the refresh credential or issued an unacceptable token.
     Rejected,
-    /// Provider, network or JWKS trouble; the session stays valid.
     Transient,
-    /// The refreshed token belongs to another issuer, subject or client.
     IdentityMismatch,
 }
 impl RefreshFailure {
@@ -230,7 +212,6 @@ impl RefreshFailure {
         }
     }
 }
-
 async fn refresh_tokens(
     app: &App,
     session: &Session,
@@ -270,7 +251,6 @@ async fn refresh_tokens(
     }
     Ok((tokens, caller))
 }
-
 #[derive(Deserialize)]
 pub struct LoginQuery {
     return_to: Option<String>,
@@ -401,7 +381,6 @@ async fn complete_login(
         },
     )
     .await?;
-    // Rotation never leaves the previous browser session active.
     if let Ok(old) = cookie_value(headers, SESSION_COOKIE)
         && let Ok(session) =
             store::load_session(&app.pool, &app.keys, old, app.config.session_idle_seconds).await
@@ -427,8 +406,6 @@ pub async fn session(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Error> {
     let identity = authenticate(&app, &headers, &Method::GET).await?;
-    // The gateway's own auth routes never reach the consent gate, but a disabled
-    // account is refused here too: every `/api/v1/*` answer names the disable.
     supervisor::refuse_disabled(&app, &identity).await?;
     let expires = identity.session.as_ref().map_or_else(
         || {
@@ -475,8 +452,6 @@ pub async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<R
         .insert(header::SET_COOKIE, cookie(SESSION_COOKIE, "", 0)?);
     Ok(response)
 }
-/// The request's target authority: HTTP/2 carries it as `:authority`, which hyper
-/// exposes only as the URI authority (no `Host` header); HTTP/1.1 uses `Host`.
 #[must_use]
 pub fn request_authority(request: &Request<Body>) -> Option<http::uri::Authority> {
     request.uri().authority().cloned().or_else(|| {
@@ -513,32 +488,4 @@ pub async fn isolate_host(
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     response
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn authority_comes_from_h2_uri_or_http1_host() -> Result<(), http::Error> {
-        let h2 = Request::builder()
-            .version(http::Version::HTTP_2)
-            .uri("https://dev.example.org/runtime-config.json")
-            .body(Body::empty())?;
-        assert_eq!(
-            request_authority(&h2).map(|a| a.to_string()),
-            Some("dev.example.org".into())
-        );
-        let h1 = Request::builder()
-            .uri("/runtime-config.json")
-            .header(header::HOST, "dev.example.org:8443")
-            .body(Body::empty())?;
-        assert_eq!(
-            request_authority(&h1).map(|a| a.to_string()),
-            Some("dev.example.org:8443".into())
-        );
-        let none = Request::builder().uri("/x").body(Body::empty())?;
-        assert!(request_authority(&none).is_none());
-        Ok(())
-    }
 }

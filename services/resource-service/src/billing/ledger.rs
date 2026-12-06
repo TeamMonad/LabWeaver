@@ -5,9 +5,7 @@ use super::{
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
-
 impl BillingStore {
-    /// Caller must authorize this exact project; never replace it with its payer.
     pub async fn account(&self, project: Uuid) -> Result<Account, BillingError> {
         let row=sqlx::query("SELECT COALESCE(balance,0)::text AS balance,COALESCE(spent,0)::text AS spent,COALESCE(revision,1) AS revision FROM (SELECT $1::uuid AS project_id) p LEFT JOIN resource.credit_accounts a USING(project_id)").bind(project).fetch_one(&self.pool).await?;
         Ok(Account {
@@ -17,7 +15,6 @@ impl BillingStore {
             revision: row.try_get("revision")?,
         })
     }
-
     pub async fn admin_operation(
         &self,
         actor: &BillingActor,
@@ -113,7 +110,6 @@ impl BillingStore {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(BillingError::NotFound)?;
-                // Lock the mutable operation rather than asking UPDATE privileges on immutable entries.
                 sqlx::query(
                     "SELECT operation_id FROM resource.operations WHERE operation_id=$1 FOR UPDATE",
                 )
@@ -162,7 +158,6 @@ impl BillingStore {
                 return Err(BillingError::InsufficientCredits);
             }
         }
-        // FK is immediate, so the operation is recorded before its entries, in this transaction.
         let response = serde_json::json!({"operationId":op,"entryIds":changes.iter().map(|_|Uuid::now_v7()).collect::<Vec<_>>()});
         complete(&mut tx, actor, key, route, op, &response).await?;
         let ids: Vec<Uuid> = serde_json::from_value(response["entryIds"].clone())?;
@@ -174,7 +169,6 @@ impl BillingStore {
         Ok(response)
     }
 }
-
 struct Change {
     project: Uuid,
     source: Uuid,

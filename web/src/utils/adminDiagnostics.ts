@@ -1,11 +1,5 @@
 import type { Violation } from '@labweaver/client-sdk'
 import { diagnosticFromError, extractProblemDetails, type DiagnosticViewModel } from '@/types/async'
-
-/**
- * Chinese reasons for the Resource diagnostics the Supervisor pages act on. The
- * server detail (English, safe) is kept after the reason because it often names
- * the exact object, such as the stage holding node administration.
- */
 const REASONS: Record<string, string> = {
   gpu_in_use: '该节点仍有 Pod 在使用 GPU，必须先删除它们才能切换模式。',
   gpu_mode_fixed: 'VM 直通 GPU 的模式固定，不能切换。',
@@ -31,22 +25,16 @@ const REASONS: Record<string, string> = {
   csv_invalid: 'CSV 内容无法处理：格式、列数或行数不符合要求。',
   ssh_key_invalid: 'SSH 公钥无效或类型不受支持。',
 }
-
 export interface AdminFailure {
   diagnostic: DiagnosticViewModel
-  /** Objects the server named as the reason (for example the resources still using an image). */
   references: Violation[]
 }
-
 export function adminFailure(error: unknown, fallbackCode: string, fallbackMessage: string): AdminFailure {
   const diagnostic = diagnosticFromError(error, fallbackCode, fallbackMessage)
   const reason = REASONS[diagnostic.code]
-  // `makeDiagnostic` may already lead with the same reason (keeping the server detail after it).
   if (reason && !diagnostic.message.startsWith(reason)) diagnostic.message = diagnostic.message && diagnostic.message !== fallbackMessage ? `${reason}（${diagnostic.message}）` : reason
   return { diagnostic, references: extractProblemDetails(error)?.violations ?? [] }
 }
-
-/** Readable label of a server reference: `resourceId` and `pod` entries carry the object in `message`. */
 export function referenceLabel(reference: Violation): string {
   switch (reference.field) {
     case 'resourceId':

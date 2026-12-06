@@ -1,4 +1,3 @@
-//! Real Axum routes for Supervisor-owned public and internal contracts.
 use crate::{
     Error,
     identity::{self, Actor},
@@ -19,7 +18,6 @@ use contracts::platform::{
 use http::{HeaderMap, StatusCode};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
@@ -28,11 +26,9 @@ pub struct ApiState {
     pub callers: CallerTokenVerifier,
     pub services: ServiceTokenVerifier,
     pub interactive_clients: std::collections::BTreeSet<String>,
-    /// Service client ID to the source service it may project.
     pub operation_sources: BTreeMap<String, String>,
     pub resource_service_client_id: String,
 }
-
 pub fn router(state: Arc<ApiState>) -> Router {
     let public = Router::new()
         .route("/api/v1/projects", get(list_projects).post(create_project))
@@ -42,31 +38,16 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .patch(update_project)
                 .delete(delete_project),
         )
-        .route(
-            "/api/v1/projects/{id}/members",
-            get(list_members).post(set_member),
-        )
-        .route(
-            "/api/v1/projects/{id}/members/{subjectId}",
-            get(get_member).patch(update_member).delete(remove_member),
-        )
+        .route("/api/v1/projects/{id}/members", get(list_members).post(set_member))
+        .route("/api/v1/projects/{id}/members/{subjectId}", get(get_member).patch(update_member).delete(remove_member))
         .route("/api/v1/projects/{id}/billing", put(set_billing))
         .route("/api/v1/projects/operations/{id}", get(get_operation))
         .route("/api/v1/directory/users", get(directory_users))
         .route("/api/v1/user-operations", get(list_user_operations))
-        .route(
-            "/api/v1/admin/clients",
-            get(list_clients).post(create_client),
-        )
-        .route(
-            "/api/v1/admin/clients/{id}",
-            get(get_client).patch(update_client).delete(disable_client),
-        )
+        .route("/api/v1/admin/clients", get(list_clients).post(create_client))
+        .route("/api/v1/admin/clients/{id}", get(get_client).patch(update_client).delete(disable_client))
         .route("/api/v1/admin/clients/{id}/rotate", post(rotate_client))
-        .route(
-            "/internal/v1/external-subjects/resolve",
-            post(resolve_external),
-        )
+        .route("/internal/v1/external-subjects/resolve", post(resolve_external))
         .route("/internal/v1/consumer", get(current_consumer))
         .merge(crate::foundation_api::authenticated())
         .route_layer(middleware::from_fn_with_state(
@@ -76,10 +57,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
     public
         .merge(Router::new().route("/internal/v1/user-operations", post(project_operation)))
         .merge(crate::foundation_api::unauthenticated())
-        .route(
-            "/internal/v1/billing-bindings/readiness",
-            get(billing_bindings),
-        )
+        .route("/internal/v1/billing-bindings/readiness", get(billing_bindings))
         .route(
             "/healthz",
             get(|| async {
@@ -101,7 +79,6 @@ async fn authenticate(
         request.headers(),
     )
     .await?;
-    // Foreground internal actions require the independently verified original caller.
     if request.uri().path().starts_with("/internal/")
         && !request.headers().contains_key(auth::caller::CALLER_TOKEN)
     {
@@ -140,7 +117,6 @@ pub(crate) fn response(value: persistence::mutation::MutationResponse) -> Result
     )
         .into_response())
 }
-
 pub(crate) struct EmptyMutation;
 impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
     type Rejection = Error;
@@ -524,7 +500,6 @@ async fn project_operation(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
-
 async fn list_user_operations(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -532,7 +507,6 @@ async fn list_user_operations(
 ) -> Result<Json<Page<UserOperationEvent>>, Error> {
     Ok(Json(s.store.list_user_operations(&a, &q).await?))
 }
-
 async fn current_consumer(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -541,7 +515,6 @@ async fn current_consumer(
     let row=sqlx::query("SELECT * FROM platform.service_clients WHERE consumer_id=$1 AND enabled AND provisioning_state='ready'").bind(id).fetch_optional(&s.store.pool).await?.ok_or_else(Error::forbidden)?;
     Ok(Json(crate::store::consumer(&row)?))
 }
-
 async fn billing_bindings(
     State(s): State<Arc<ApiState>>,
     h: HeaderMap,
@@ -580,7 +553,6 @@ async fn billing_bindings(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     Ok(Json(BillingBindings { bindings }))
 }
-
 async fn directory_users(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,

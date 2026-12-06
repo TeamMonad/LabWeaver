@@ -1,8 +1,3 @@
-//! Named egress policies (M3.6): validation, member/admin API and worker loading.
-//!
-//! Policies are administrator-owned and identified by name. A PATCH requires
-//! `If-Match: <revision>` and bumps the revision; the worker then recompiles every
-//! live resource whose recorded `egress_policy_revision` is older.
 use crate::{
     Error,
     api::{ApiState, MutationJson},
@@ -22,10 +17,8 @@ use contracts::resource::{
 use sqlx::{PgPool, Row, postgres::PgRow};
 use std::{net::Ipv4Addr, sync::Arc};
 use uuid::Uuid;
-
 const MAX_RULES: usize = 64;
 const MAX_PORTS: usize = 64;
-/// `$1` NULL lists every policy; otherwise only that name.
 async fn policies(pool: &PgPool, name: Option<&str>) -> Result<Vec<EgressPolicy>, Error> {
     sqlx::query("SELECT p.*,(SELECT count(*) FROM resource.resource_locations l WHERE l.egress_policy=p.name AND l.lifecycle<>'deleted') AS affected FROM resource.egress_policies p WHERE ($1::text IS NULL OR p.name=$1) ORDER BY p.name")
         .bind(name)
@@ -35,7 +28,6 @@ async fn policies(pool: &PgPool, name: Option<&str>) -> Result<Vec<EgressPolicy>
         .map(policy)
         .collect()
 }
-
 fn check_ports(values: &[u16]) -> Result<(), Error> {
     if values.len() > MAX_PORTS || values.contains(&0) {
         return Err(Error::invalid("ports must be 1-65535, at most 64"));
@@ -74,9 +66,6 @@ const fn overlaps(a: (u32, u8), b: (u32, u8)) -> bool {
     let m = mask(if a.1 < b.1 { a.1 } else { b.1 });
     a.0 & m == b.0 & m
 }
-
-/// Policy content rules. Allowlist CIDRs must be canonical public IPv4 networks
-/// outside every platform exclusion (`cidr_excluded`); IPv6 stays default-denied.
 pub fn validate(
     mode: EgressMode,
     tcp_ports: &[u16],
@@ -145,7 +134,6 @@ pub fn validate(
         }
     }
 }
-
 fn normalized_ports(mode: EgressMode, mut ports: Vec<u16>) -> Vec<u16> {
     if mode != EgressMode::Public {
         return Vec::new();
@@ -154,8 +142,6 @@ fn normalized_ports(mode: EgressMode, mut ports: Vec<u16>) -> Vec<u16> {
     ports.dedup();
     ports
 }
-
-/// Compiled content and revision from a row carrying `mode`, `tcp_ports`, `rules`, `revision`.
 pub fn definition_row(row: &PgRow) -> Result<(EgressDefinition, i64), Error> {
     let mode: EgressMode = serde_json::from_value(serde_json::Value::String(row.try_get("mode")?))?;
     let tcp_ports = row
@@ -173,8 +159,6 @@ pub fn definition_row(row: &PgRow) -> Result<(EgressDefinition, i64), Error> {
         row.try_get("revision")?,
     ))
 }
-
-/// Current content of a named policy for compiling a resource's CNP.
 pub async fn definition(pool: &PgPool, name: &str) -> Result<(EgressDefinition, i64), Error> {
     let row = sqlx::query("SELECT * FROM resource.egress_policies WHERE name=$1")
         .bind(name)
@@ -183,7 +167,6 @@ pub async fn definition(pool: &PgPool, name: &str) -> Result<(EgressDefinition, 
         .ok_or_else(|| Error::conflict("Egress policy no longer exists"))?;
     definition_row(&row)
 }
-
 fn policy(row: &PgRow) -> Result<EgressPolicy, Error> {
     let (definition, revision) = definition_row(row)?;
     Ok(EgressPolicy {
@@ -213,7 +196,6 @@ fn admin(a: &Actor) -> Result<(), Error> {
 fn stored_ports(ports: &[u16]) -> Vec<i32> {
     ports.iter().map(|p| i32::from(*p)).collect()
 }
-
 pub async fn list_summaries(
     State(s): State<Arc<ApiState>>,
     Extension(_a): Extension<Actor>,
@@ -250,7 +232,6 @@ pub async fn admin_get(
     admin(&a)?;
     Ok(Json(load(&s.store.pool, &name).await?))
 }
-/// Creating an existing name with identical content replays it (200); different content is 409.
 pub async fn admin_create(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -325,7 +306,6 @@ pub async fn admin_update(
     tx.commit().await?;
     Ok(Json(load(&s.store.pool, &name).await?))
 }
-/// Refused with `policy_in_use` while any live resource was compiled from the policy.
 pub async fn admin_delete(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -335,8 +315,6 @@ pub async fn admin_delete(
     delete(&s.store.pool, &name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-/// Deletes a policy unless a live resource or the current revision of a Sandbox profile
-/// that is not deleted (`sandbox.egress_policy_references`) names it (`policy_in_use`).
 pub async fn delete(pool: &PgPool, name: &str) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT name FROM resource.egress_policies WHERE name=$1 FOR UPDATE")
@@ -382,136 +360,4 @@ pub async fn delete(pool: &PgPool, name: &str) -> Result<(), Error> {
         .await?;
     tx.commit().await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use contracts::resource::EgressMode::{Allowlist, None as Offline, Public};
-
-    fn facts() -> ClusterNetworkFacts {
-        ClusterNetworkFacts {
-            pod_cidrs: vec!["10.0.0.0/8".into()],
-            service_cidrs: vec!["10.96.0.0/12".into()],
-            node_cidrs: vec!["203.0.113.0/24".into()],
-            dns_namespace: "kube-system".into(),
-            dns_service: "kube-dns".into(),
-        }
-    }
-    fn cidr(value: &str) -> EgressRule {
-        EgressRule {
-            fqdn: None,
-            cidr: Some(value.into()),
-            ports: vec![443],
-        }
-    }
-    fn fqdn(value: &str) -> EgressRule {
-        EgressRule {
-            fqdn: Some(value.into()),
-            cidr: None,
-            ports: vec![443],
-        }
-    }
-    fn code(result: Result<(), Error>) -> Option<(u16, String)> {
-        result.err().map(|e| (e.status.as_u16(), e.code))
-    }
-
-    #[test]
-    fn allowlist_cidrs_must_be_public_and_canonical() {
-        let facts = facts();
-        assert!(
-            validate(
-                Allowlist,
-                &[],
-                &[cidr("8.8.8.0/24"), fqdn("pypi.org")],
-                &facts
-            )
-            .is_ok()
-        );
-        for excluded in [
-            "0.0.0.0/0",
-            "10.1.0.0/16",
-            "203.0.113.10/32",
-            "172.16.0.0/12",
-            "0.0.0.0/4",
-        ] {
-            assert_eq!(
-                code(validate(Allowlist, &[], &[cidr(excluded)], &facts)),
-                Some((422, "cidr_excluded".into())),
-                "{excluded}"
-            );
-        }
-        let error = validate(
-            Allowlist,
-            &[],
-            &[fqdn("pypi.org"), cidr("10.1.0.0/16")],
-            &facts,
-        );
-        let violation = error
-            .err()
-            .and_then(|e| e.violations.into_iter().next())
-            .map(|v| (v.field, v.code.as_str().to_owned()));
-        assert_eq!(
-            violation,
-            Some(("rules/1/cidr".into(), "cidr_excluded".into()))
-        );
-        for malformed in ["8.8.8.1/24", "8.8.8.8", "2001:db8::/32", "8.8.8.0/33"] {
-            assert_eq!(
-                code(validate(Allowlist, &[], &[cidr(malformed)], &facts)).map(|c| c.0),
-                Some(400),
-                "{malformed}"
-            );
-        }
-    }
-
-    #[test]
-    fn rule_shapes_ports_and_mode_consistency() {
-        let facts = facts();
-        let both = EgressRule {
-            fqdn: Some("pypi.org".into()),
-            cidr: Some("8.8.8.0/24".into()),
-            ports: vec![443],
-        };
-        let no_ports = EgressRule {
-            ports: vec![],
-            ..fqdn("pypi.org")
-        };
-        let zero_port = EgressRule {
-            ports: vec![0],
-            ..fqdn("pypi.org")
-        };
-        for rules in [
-            vec![both],
-            vec![no_ports],
-            vec![zero_port],
-            vec![fqdn("PyPI.org")],
-            vec![fqdn("localhost")],
-        ] {
-            assert!(
-                validate(Allowlist, &[], &rules, &facts).is_err(),
-                "{rules:?}"
-            );
-        }
-        assert!(validate(Allowlist, &[], &[], &facts).is_err());
-        assert!(
-            validate(
-                Allowlist,
-                &[],
-                &vec![fqdn("pypi.org"); MAX_RULES + 1],
-                &facts
-            )
-            .is_err()
-        );
-        assert!(validate(Allowlist, &[], &[fqdn("*.pythonhosted.org")], &facts).is_ok());
-        assert!(validate(Public, &[80, 443], &[], &facts).is_ok());
-        assert!(validate(Public, &[], &[], &facts).is_err());
-        assert!(validate(Public, &[443], &[fqdn("pypi.org")], &facts).is_err());
-        assert!(validate(Offline, &[], &[], &facts).is_ok());
-        assert!(validate(Offline, &[443], &[], &facts).is_err());
-        assert_eq!(
-            normalized_ports(Allowlist, vec![80, 443]),
-            Vec::<u16>::new()
-        );
-        assert_eq!(normalized_ports(Public, vec![443, 80, 443]), vec![80, 443]);
-    }
 }

@@ -1,4 +1,3 @@
-//! Credential replacement and backpressured byte-stream proxying.
 use crate::{Error, State as App, browser, supervisor};
 use axum::{
     body::Body,
@@ -7,7 +6,6 @@ use axum::{
     response::Response,
 };
 use std::{collections::BTreeSet, sync::Arc};
-
 pub fn strip_hop_headers(headers: &mut HeaderMap) {
     let nominated: Vec<_> = headers
         .get_all(header::CONNECTION)
@@ -82,7 +80,6 @@ pub async fn forward(
             return forward_web(&app.web_http, &app.config.web.upstream, request).await;
         }
     };
-    // Anonymous, read-only public facts: protected-resource metadata and site settings.
     let public_metadata = (path.starts_with("/.well-known/oauth-protected-resource")
         || matches!(path, "/api/v1/site" | "/api/v1/site/logo"))
         && request.method() == http::Method::GET;
@@ -130,7 +127,6 @@ pub async fn forward(
                 supervisor::ConnectionEvent::new(kind, &identity.caller, client, id.to_string())
         {
             event.resource_id = resource.then_some(id);
-            // Proxied file access has no role answer; only service clients are known.
             event.actor_kind = supervisor::actor_kind(&app, &identity.caller, None);
             event.detail = serde_json::json!({"path": parts.uri.query().and_then(|query| {
                 url::form_urlencoded::parse(query.as_bytes())
@@ -154,7 +150,6 @@ pub async fn forward(
     }
     Ok(result)
 }
-
 fn reserved_path(path: &str) -> bool {
     ["/api", "/mcp", "/connect", "/auth", "/.well-known"]
         .iter()
@@ -165,8 +160,6 @@ fn reserved_path(path: &str) -> bool {
                     .is_some_and(|s| s.starts_with('/'))
         })
 }
-
-/// Unauthenticated, read-only static proxy, isolated from the service token client.
 pub async fn forward_web(
     http: &reqwest::Client,
     origin: &url::Url,

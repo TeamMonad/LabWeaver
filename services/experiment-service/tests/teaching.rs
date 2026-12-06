@@ -1,4 +1,3 @@
-//! Real `PostgreSQL` selection/isolation behavior; no testcontainers or fake JWTs.
 use contracts::{
     experiment::{EvaluationResult, PiModelSettings, PublishRelease},
     platform::ListQuery,
@@ -12,7 +11,6 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use test_support::{TestResult, postgres};
 use uuid::Uuid;
-
 #[test]
 fn rejects_pi_secret_fields_and_non_deterministic_scores() -> TestResult {
     for key in ["apiKey", "token", "oauth", "refreshToken", "credentials"] {
@@ -199,7 +197,6 @@ async fn latest_valid_grade_survives_infra_failure_and_old_submission_regrade() 
     })
     .await
 }
-
 #[tokio::test]
 async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestResult {
     postgres::run(|pool| async move {

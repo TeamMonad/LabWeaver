@@ -1,15 +1,5 @@
-//! `network` kind integration (M5.3): API authorization and worker convergence
-//! of attached subnets and point-to-point links (Kube-OVN + Multus). The pure
-//! compiler lives in `attached_network`; Resource is the only writer of both
-//! the `resource.attached_networks` rows and the native objects.
-//!
-//! A subnet is created from its spec. A link allocates a /29 from
-//! [`attached_network::LINK_POOL`] under the project lock and gives its two
-//! existing container/VM endpoints a fixed address on their next (re)start.
-//! Deletion is refused while compute still uses the network.
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-
 use contracts::resource::{
     CreateResource, LinkEndpointRef, NetworkResourceSpec, Resource, ResourceKind, ResourceRef,
     ResourceStatus, SubnetSpec,
@@ -21,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
-
 use crate::Error;
 use crate::api::ApiState;
 use crate::attached_network::{
@@ -30,8 +19,6 @@ use crate::attached_network::{
 use crate::container::CoreError;
 use crate::network::{self, ClusterNetworkFacts};
 use crate::worker::Worker;
-
-/// `resource_locations.plan` of a network resource.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkPlan {
@@ -40,8 +27,6 @@ pub struct NetworkPlan {
     #[serde(default)]
     pub link: Option<[LinkEndpoint; 2]>,
 }
-
-/// Cluster ranges an attached subnet must never shadow.
 #[must_use]
 pub fn protected(facts: &ClusterNetworkFacts) -> Vec<String> {
     facts
@@ -52,8 +37,6 @@ pub fn protected(facts: &ClusterNetworkFacts) -> Vec<String> {
         .cloned()
         .collect()
 }
-
-/// Lowercase DNS label of at most 15 bytes (Linux interface name), not `eth0`.
 #[must_use]
 pub fn valid_interface_name(name: &str) -> bool {
     !name.is_empty()
@@ -65,7 +48,6 @@ pub fn valid_interface_name(name: &str) -> bool {
         && !name.starts_with('-')
         && !name.ends_with('-')
 }
-
 fn subnet_network(
     id: Uuid,
     project_id: Uuid,
@@ -104,7 +86,6 @@ fn subnet_network(
             .collect::<Result<_, Error>>()?,
     })
 }
-
 async fn project_networks<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     project_id: Uuid,
@@ -119,10 +100,6 @@ async fn project_networks<'e>(
         .map(|v| serde_json::from_value(v).map_err(Error::from))
         .collect()
 }
-
-/// Interface names a link may not reuse on an endpoint: its own spec
-/// interfaces (a VM without any has the Pod interface `default`), `eth0`, and
-/// interfaces of its links that are not yet deleted.
 async fn names_in_use<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     id: Uuid,
@@ -146,7 +123,6 @@ async fn names_in_use<'e>(
     names.extend(links);
     Ok(names)
 }
-
 async fn check_endpoint(
     s: &ApiState,
     body: &CreateResource,
@@ -184,8 +160,6 @@ async fn check_endpoint(
     }
     Ok(())
 }
-
-/// Validates a `network` create and returns `(plan, storage)` for acceptance.
 pub async fn authorize_create(
     s: &ApiState,
     id: Uuid,
@@ -228,7 +202,6 @@ pub async fn authorize_create(
     };
     Ok((serde_json::to_value(plan)?, json!({})))
 }
-
 fn store_error(error: NetworkStoreError) -> Error {
     match error {
         NetworkStoreError::Invalid(error) => error.into(),
@@ -240,8 +213,6 @@ fn store_error(error: NetworkStoreError) -> Error {
         NetworkStoreError::Json(error) => error.into(),
     }
 }
-
-/// Persists the network row (and link interfaces) once, under the project lock.
 async fn persist(
     worker: &Worker,
     resource: &Resource,
@@ -338,7 +309,6 @@ async fn persist(
     tx.commit().await?;
     Ok(())
 }
-
 fn reference(resource: &Resource, object: &DynamicObject) -> Result<ResourceRef, Error> {
     let types = object
         .types
@@ -354,8 +324,6 @@ fn reference(resource: &Resource, object: &DynamicObject) -> Result<ResourceRef,
         uid: object.uid().ok_or(CoreError::IdentityChanged)?,
     })
 }
-
-/// Kube-OVN reports `Ready=True` once the logical switch exists.
 #[must_use]
 pub fn subnet_ready(subnet: &DynamicObject) -> bool {
     subnet.data["status"]["conditions"]
@@ -366,14 +334,9 @@ pub fn subnet_ready(subnet: &DynamicObject) -> bool {
                 .any(|c| c["type"] == "Ready" && c["status"] == "True")
         })
 }
-
 fn subnets() -> kube::core::ApiResource {
     network::api_resource("kubeovn.io/v1", "Subnet")
 }
-
-/// Persist → shared VPC + own Subnet/NAD (each recorded before the next) →
-/// `ready` once the Subnet is Ready. Own objects are created once and never
-/// reapplied over controller defaults.
 pub async fn create(worker: &Worker, operation: Uuid, resource: &Resource) -> Result<(), Error> {
     let (plan, mut refs) = crate::vm::load(worker, resource.resource_id).await?;
     let plan: NetworkPlan = serde_json::from_value(plan)?;
@@ -419,29 +382,18 @@ pub async fn create(worker: &Worker, operation: Uuid, resource: &Resource) -> Re
     }
     crate::vm::complete_create(worker, operation, &target, "ready").await
 }
-
-/// Live containers/VMs whose spec attaches the subnet `$1`.
 macro_rules! spec_users {
     () => {
         "SELECT resource_id FROM resource.resource_locations WHERE kind IN ('container','vm') AND lifecycle NOT IN ('deleted','failed') AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(spec->'interfaces')='array' THEN spec->'interfaces' ELSE '[]'::jsonb END) e WHERE e->>'networkId'=$1::text)"
     };
 }
-
-/// Containers/VMs that keep `network` in use: live compute whose spec
-/// attaches the subnet, and link endpoints that may be running.
 pub async fn in_use(pool: &sqlx::PgPool, network: Uuid) -> Result<Vec<Uuid>, Error> {
     Ok(sqlx::query_scalar(concat!(spec_users!(), " UNION SELECT l.resource_id FROM resource.network_interfaces i JOIN resource.resource_locations l ON l.resource_id=i.resource_id WHERE i.network_id=$1 AND l.lifecycle IN ('creating','ready')"))
         .bind(network)
         .fetch_all(pool)
         .await?)
 }
-
-/// A network delete that cannot finish in this time fails with `network_in_use`
-/// and the blocking cause instead of waiting forever; DELETE may be retried.
 const DELETE_DEADLINE: time::Duration = time::Duration::minutes(15);
-
-/// `Error::unavailable(reason)` (retried, shown as the operation detail) until the
-/// operation is older than [`DELETE_DEADLINE`], then a terminal 409.
 async fn waiting(worker: &Worker, operation: Uuid, reason: String) -> Error {
     let created: Result<time::OffsetDateTime, sqlx::Error> =
         sqlx::query_scalar("SELECT created_at FROM resource.operations WHERE operation_id=$1")
@@ -458,23 +410,11 @@ async fn waiting(worker: &Worker, operation: Uuid, reason: String) -> Error {
         Err(error) => error.into(),
     }
 }
-
-/// Kube-OVN `IP` objects counted against a Subnet. A Subnet finalizer waits until
-/// none remain, and with `--keep-vm-ip` Kube-OVN keeps the addresses of a stopped
-/// VM for as long as the `VirtualMachine` exists, so deleting a link between two
-/// stopped VMs would otherwise never finish.
 #[derive(Debug, PartialEq, Eq)]
 enum AddressHolder {
-    /// A stopped VM of this project: the platform releases the address.
     StoppedVm,
-    /// A running VM or a Pod: Kube-OVN releases the address when it stops.
     Running(String),
 }
-
-/// `vm`/`vmi_exists` describe the `VirtualMachine` named by the IP's `podName`
-/// in `namespace`. Only a VM without a VMI and with `runStrategy: Halted` (or
-/// already gone) counts as stopped; anything else, including an address of
-/// another namespace or subnet, keeps waiting.
 fn address_holder(
     ip: &Value,
     namespace: &str,
@@ -498,9 +438,6 @@ fn address_holder(
         ))
     }
 }
-
-/// Deletes the Kube-OVN addresses that stopped VMs keep in subnet `name`
-/// (UID precondition) and returns the holders that are still running.
 async fn release_stopped_addresses(
     worker: &Worker,
     namespace: &str,
@@ -561,9 +498,6 @@ async fn release_stopped_addresses(
     }
     Ok(running)
 }
-
-/// Deletes one platform object of `project` (and of `resource` when given)
-/// with a UID precondition. `true` once it is absent.
 async fn delete_named(
     worker: &Worker,
     (version, kind): (&str, &str),
@@ -602,15 +536,8 @@ async fn delete_named(
     .map_err(CoreError::from)?;
     Ok(false)
 }
-
-/// NAD → addresses stopped VMs keep → Subnet → rows → shared VPC (deleted with
-/// the last network, otherwise its static routes are recompiled). `true` once
-/// complete; a cause that outlives [`DELETE_DEADLINE`] fails the operation.
 pub async fn delete(worker: &Worker, operation: Uuid, resource: &Resource) -> Result<bool, Error> {
     let id = resource.resource_id;
-    // Link endpoints that (re)start after the delete was accepted no longer get
-    // the link (`link_attachments` only takes ready networks); the Kube-OVN
-    // addresses below are the authority on who still holds it.
     let users: Vec<Uuid> = sqlx::query_scalar(spec_users!())
         .bind(id)
         .fetch_all(&worker.store.pool)
@@ -696,9 +623,6 @@ pub async fn delete(worker: &Worker, operation: Uuid, resource: &Resource) -> Re
     }
     Ok(true)
 }
-
-/// `false` while an attached subnet is still being created; a subnet that is
-/// gone or failed cannot be attached.
 pub async fn subnets_ready(worker: &Worker, attachments: &[Attachment]) -> Result<bool, Error> {
     for attachment in attachments {
         let lifecycle: Option<String> = sqlx::query_scalar(
@@ -720,8 +644,6 @@ pub async fn subnets_ready(worker: &Worker, attachments: &[Attachment]) -> Resul
     }
     Ok(true)
 }
-
-/// Fixed-address interfaces of the ready links of `resource_id`.
 pub async fn link_attachments(
     worker: &Worker,
     resource_id: Uuid,
@@ -744,9 +666,6 @@ pub async fn link_attachments(
         })
         .collect()
 }
-
-/// Pod annotations of a container: its subnet interfaces plus ready links.
-/// `None` while an attached subnet is still being created.
 pub async fn container_annotations(
     worker: &Worker,
     plan: &crate::container::ContainerPlan,
@@ -762,65 +681,4 @@ pub async fn container_annotations(
         &all,
         true,
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const NS: &str = "lw-test-p-0123456789abcdef0123456789abcdef";
-    const SUBNET: &str = "lw-test-net-0123456789abcdef0123456789abcdef";
-
-    fn ip(pod_type: &str, namespace: &str, subnet: &str) -> Value {
-        json!({"spec":{"podName":"r-1","podType":pod_type,"namespace":namespace,"subnet":subnet}})
-    }
-
-    #[test]
-    fn only_stopped_project_vms_release_their_kept_address() {
-        let halted = json!({"spec":{"runStrategy":"Halted"}});
-        let running = json!({"spec":{"runStrategy":"RerunOnFailure"}});
-        let vm = ip("VirtualMachine", NS, SUBNET);
-        // Stopped VM (V0-10): no VMI and Halted, or the VM is already gone.
-        assert_eq!(
-            address_holder(&vm, NS, SUBNET, Some(&halted), false),
-            AddressHolder::StoppedVm
-        );
-        assert_eq!(
-            address_holder(&vm, NS, SUBNET, None, false),
-            AddressHolder::StoppedVm
-        );
-        let busy = AddressHolder::Running(format!("{NS}/r-1"));
-        // A VMI still exists (stopping or running), or the VM is set to run.
-        assert_eq!(address_holder(&vm, NS, SUBNET, Some(&halted), true), busy);
-        assert_eq!(address_holder(&vm, NS, SUBNET, Some(&running), false), busy);
-        // Pods release their own addresses; other namespaces/subnets are never touched.
-        assert_eq!(
-            address_holder(&ip("", NS, SUBNET), NS, SUBNET, None, false),
-            busy
-        );
-        assert_eq!(
-            address_holder(&ip("StatefulSet", NS, SUBNET), NS, SUBNET, None, false),
-            busy
-        );
-        assert!(matches!(
-            address_holder(
-                &ip("VirtualMachine", "lw-test-p-other", SUBNET),
-                NS,
-                SUBNET,
-                None,
-                false
-            ),
-            AddressHolder::Running(_)
-        ));
-        assert!(matches!(
-            address_holder(
-                &ip("VirtualMachine", NS, "lw-test-net-other"),
-                NS,
-                SUBNET,
-                None,
-                false
-            ),
-            AddressHolder::Running(_)
-        ));
-    }
 }

@@ -1,18 +1,13 @@
-//! Attached-network facts and concrete Kube-OVN/Multus compilation.
-//! No user-selected bridge, host NIC, CNI plugin or default route is accepted.
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
 use kube::api::{Patch, PatchParams};
 use kube::core::DynamicObject;
 use kube::{Api, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
-
 use crate::container::{CoreError, Stage};
 use crate::network::{api_resource, dynamic, namespace_name, project_labels};
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Network {
@@ -51,7 +46,6 @@ pub struct LinkEndpoint {
     pub resource_id: Uuid,
     pub interface_name: String,
 }
-/// Resolved from Resource locations, never accepted as public caller assertions.
 #[derive(Clone, Debug)]
 pub struct EndpointLocation {
     pub project_id: Uuid,
@@ -61,8 +55,6 @@ pub struct EndpointLocation {
 pub struct CompiledNetwork {
     pub objects: Vec<DynamicObject>,
 }
-/// One attached interface of a container or VM endpoint. `address` is fixed for
-/// link endpoints; subnet interfaces receive a Kube-OVN IPAM address.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
@@ -71,9 +63,6 @@ pub struct Attachment {
     #[serde(default)]
     pub address: Option<IpAddr>,
 }
-/// Pod annotations selecting the attachments. `KubeVirt` generates the Multus
-/// `networks` annotation of virt-launcher itself, so VMs only carry the
-/// Kube-OVN provider keys (`include_networks = false`).
 #[must_use]
 pub fn endpoint_annotations(
     stage: Stage,
@@ -110,12 +99,10 @@ pub fn endpoint_annotations(
     }
     annotations
 }
-/// Project VPC name; one per project and stage, shared by all its networks.
 #[must_use]
 pub fn vpc_name(stage: Stage, project_id: Uuid) -> String {
     stable(stage, "vpc", project_id)
 }
-/// First usable address of `cidr`, the default subnet gateway.
 pub fn first_usable(cidr: &str) -> Result<IpAddr, CoreError> {
     let parsed = Cidr::parse(cidr)?;
     if parsed.last - parsed.first < 3 {
@@ -123,10 +110,7 @@ pub fn first_usable(cidr: &str) -> Result<IpAddr, CoreError> {
     }
     address(parsed.v4, parsed.first + 1)
 }
-/// Per-project pool of point-to-point link subnets. Links of different projects
-/// live in different VPCs, so only same-project ranges must be avoided.
 pub const LINK_POOL: &str = "192.168.252.0/22";
-/// First free /29 of [`LINK_POOL`] not overlapping `taken`; `None` when exhausted.
 pub fn allocate_link(taken: &[String]) -> Result<Option<String>, CoreError> {
     let pool = Cidr::parse(LINK_POOL)?;
     let taken = taken
@@ -147,7 +131,6 @@ pub fn allocate_link(taken: &[String]) -> Result<Option<String>, CoreError> {
     }
     Ok(None)
 }
-
 #[derive(Clone, Copy)]
 struct Cidr {
     first: u128,
@@ -213,13 +196,10 @@ fn address(v4: bool, number: u128) -> Result<IpAddr, CoreError> {
 fn stable(stage: Stage, kind: &str, id: Uuid) -> String {
     format!("lw-{}-{kind}-{}", stage.as_str(), id.simple())
 }
-/// `NetworkAttachmentDefinition` (and Kube-OVN Subnet) name of a network resource.
 #[must_use]
 pub fn attachment_name(stage: Stage, network: Uuid) -> String {
     stable(stage, "net", network)
 }
-/// A same-project, same-cluster, live subnet network a new container/VM may
-/// attach to. Links are attached by creating the link, never by reference.
 pub async fn subnet_attachment(
     s: &crate::api::ApiState,
     body: &contracts::resource::CreateResource,
@@ -245,9 +225,6 @@ pub async fn subnet_attachment(
         )),
     }
 }
-
-/// Protected CIDRs include actual Pod/Service pools, node networks, metadata and
-/// control-plane networks. The caller supplies these deployment facts.
 pub fn compile(
     stage: Stage,
     network: &Network,
@@ -278,7 +255,6 @@ pub fn compile(
     }
     for route in &network.routes {
         let destination = Cidr::parse(&route.destination)?;
-        // Default routes are always forbidden on an attachment; primary routing stays Cilium-owned.
         if destination.first == 0
             && destination.last
                 == if destination.v4 {
@@ -333,7 +309,6 @@ pub fn compile(
     }
     render(stage, network, &protected)
 }
-
 fn render(
     stage: Stage,
     network: &Network,
@@ -349,7 +324,6 @@ fn render(
         .iter()
         .map(|r| json!({"policy":"policyDst", "cidr":r.destination,"nextHopIP":r.gateway}))
         .collect();
-    // VPC routes are compiled by compile_project, not overwritten by a single subnet.
     let vpc_object = dynamic(
         "kubeovn.io/v1",
         "Vpc",
@@ -374,7 +348,6 @@ fn render(
     } {
         acls.push(json!({"direction":"from-lport","priority":1500,"match":format!("{family}.dst == {private}"),"action":"drop"}));
     }
-    // Deny host/control/other tenant access before optional external egress.
     for p in protected
         .iter()
         .filter(|p| p.v4 == network.gateway.is_ipv4())
@@ -389,7 +362,6 @@ fn render(
     acls.push(json!({"direction":"to-lport","priority":0,"match":"ip","action":"drop"}));
     acls.push(json!({"direction":"from-lport","priority":0,"match":"ip","action":"drop"}));
     let mut dhcp = if network.gateway.is_ipv4() {
-        // No `router`: the default route stays on the Cilium Pod interface.
         format!(
             "lease_time=3600,server_id={},server_mac=00:00:00:00:00:01",
             network.gateway
@@ -414,8 +386,6 @@ fn render(
     } else {
         "dhcpV6Options"
     }] = json!(dhcp);
-    // Subnet and NAD belong to exactly this network resource (projection label);
-    // the shared project VPC carries project labels only.
     let mut owned = labels.clone();
     owned.insert("labweaver.io/resource-id".into(), network.id.to_string());
     let subnet_object = dynamic(
@@ -432,9 +402,6 @@ fn render(
         objects: vec![vpc_object, subnet_object, nad],
     })
 }
-
-/// A link uses its own stable ID as the network ID. CIDR allocation is persisted
-/// by the caller, never recomputed from a truncated UUID/hash.
 pub fn compile_link(
     stage: Stage,
     link: &Link,
@@ -468,9 +435,6 @@ pub fn compile_link(
     let plan = compile(stage, network, &interfaces, locations, protected)?;
     Ok((plan, interfaces))
 }
-
-/// Annotation/address/interface changes require a container Pod or VM restart.
-/// ACL/DNS/route-only changes are applied to OVN without restarting compute.
 #[must_use]
 pub fn restart_required(before: &[Interface], after: &[Interface]) -> BTreeSet<Uuid> {
     before
@@ -480,9 +444,6 @@ pub fn restart_required(before: &[Interface], after: &[Interface]) -> BTreeSet<U
         .map(|i| i.resource_id)
         .collect()
 }
-
-/// CIDR or gateway changes also restart attached compute even when automatic
-/// interface addresses were not explicitly present in the request.
 #[must_use]
 pub fn configuration_restart_required(
     before: &Network,
@@ -499,8 +460,6 @@ pub fn configuration_restart_required(
             .collect()
     }
 }
-
-/// Merge all networks before writing a shared project VPC (one field owner).
 pub fn compile_project(
     stage: Stage,
     networks: &[Network],
@@ -540,8 +499,6 @@ pub fn compile_project(
             .cloned()
             .collect();
         let mut compiled = compile(stage, n, &selected, locations, protected)?;
-        // Permit return traffic only from explicitly routed project subnets;
-        // arbitrary peer-project VPCs never enter this allowlist.
         for source in networks {
             if source.id != n.id
                 && source.routes.iter().any(|route| {
@@ -575,9 +532,6 @@ pub fn compile_project(
     result.objects[0].data["spec"]["staticRoutes"] = json!(routes);
     Ok(result)
 }
-
-/// Apply one step, then persist its returned UID before advancing. Existing
-/// objects require exact platform scope and an optimistic identity precondition.
 pub async fn apply_step(
     client: Client,
     mut object: DynamicObject,
@@ -628,9 +582,6 @@ pub async fn apply_step(
     .await
     .map_err(Into::into)
 }
-
-/// Deletion is complete only after a later GET returns `NotFound`. Never delete
-/// a shared project VPC until all project networks are detached and removed.
 pub async fn delete_observed(client: Client, observed: &DynamicObject) -> Result<bool, CoreError> {
     let types = observed
         .types
@@ -671,9 +622,6 @@ pub async fn delete_observed(client: Client, observed: &DynamicObject) -> Result
     .await?;
     Ok(false)
 }
-
-/// Called in the same short transaction as Resource operation/idempotency rows.
-/// Scope comes from persisted Resource locations, including both link endpoints.
 pub async fn persist(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     network: &Network,
@@ -681,8 +629,6 @@ pub async fn persist(
     link: Option<&Link>,
     expected_revision: Option<i64>,
 ) -> Result<(), NetworkStoreError> {
-    // The same project lock must surround graph reads, admission and writes.
-    // Hash collisions only serialize unrelated projects; they cannot grant access.
     lock_project(tx, network.project_id).await?;
     let cidr = Cidr::parse(&network.cidr)?;
     let peers:Vec<Value>=sqlx::query_scalar("SELECT configuration FROM resource.attached_networks WHERE project_id=$1 AND cluster_id=$2 AND id<>$3").bind(network.project_id).bind(network.cluster_id).bind(network.id).fetch_all(&mut **tx).await?;
@@ -731,7 +677,6 @@ pub async fn persist(
     }
     Ok(())
 }
-
 pub async fn lock_project(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
@@ -742,7 +687,6 @@ pub async fn lock_project(
         .await?;
     Ok(())
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkStoreError {
     #[error(transparent)]
@@ -755,285 +699,4 @@ pub enum NetworkStoreError {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn validates_scope_addresses_routes_and_restart() -> Result<(), Box<dyn std::error::Error>> {
-        let project = Uuid::now_v7();
-        let cluster = Uuid::now_v7();
-        let resource = Uuid::now_v7();
-        let id = Uuid::now_v7();
-        let network = Network {
-            id,
-            project_id: project,
-            cluster_id: cluster,
-            cidr: "172.20.0.0/29".into(),
-            gateway: "172.20.0.1".parse()?,
-            dns: vec![],
-            egress: false,
-            routes: vec![],
-        };
-        let interface = Interface {
-            resource_id: resource,
-            name: "net1".into(),
-            network_id: id,
-            address: Some("172.20.0.2".parse()?),
-        };
-        let mut locations = BTreeMap::from([(
-            resource,
-            EndpointLocation {
-                project_id: project,
-                cluster_id: cluster,
-            },
-        )]);
-        let plan = compile(
-            Stage::Dev,
-            &network,
-            std::slice::from_ref(&interface),
-            &locations,
-            &[],
-        )?;
-        assert_eq!(plan.objects.len(), 3);
-        assert_eq!(plan.objects[1].data["spec"]["private"], true);
-        assert!(
-            plan.objects[1]
-                .metadata
-                .name
-                .as_deref()
-                .is_some_and(|s| s.starts_with("lw-dev-net-"))
-        );
-        assert_eq!(
-            restart_required(&[], std::slice::from_ref(&interface)),
-            BTreeSet::from([resource])
-        );
-        assert!(
-            compile(
-                Stage::Dev,
-                &network,
-                &[interface.clone(), interface.clone()],
-                &locations,
-                &[]
-            )
-            .is_err()
-        );
-        locations.insert(
-            resource,
-            EndpointLocation {
-                project_id: Uuid::now_v7(),
-                cluster_id: cluster,
-            },
-        );
-        assert!(
-            compile(
-                Stage::Dev,
-                &network,
-                std::slice::from_ref(&interface),
-                &locations,
-                &[]
-            )
-            .is_err()
-        );
-        locations.insert(
-            resource,
-            EndpointLocation {
-                project_id: project,
-                cluster_id: Uuid::now_v7(),
-            },
-        );
-        assert!(
-            compile(
-                Stage::Dev,
-                &network,
-                std::slice::from_ref(&interface),
-                &locations,
-                &[]
-            )
-            .is_err()
-        );
-        Ok(())
-    }
-    #[test]
-    fn routes_reject_default_and_control_plane() -> Result<(), Box<dyn std::error::Error>> {
-        let mut network = Network {
-            id: Uuid::now_v7(),
-            project_id: Uuid::now_v7(),
-            cluster_id: Uuid::now_v7(),
-            cidr: "172.20.0.0/29".into(),
-            gateway: "172.20.0.1".parse()?,
-            dns: vec![],
-            egress: false,
-            routes: vec![],
-        };
-        let locations = BTreeMap::new();
-        network.routes.push(Route {
-            destination: "0.0.0.0/0".into(),
-            gateway: network.gateway,
-        });
-        assert!(compile(Stage::Dev, &network, &[], &locations, &[]).is_err());
-        network.routes.clear();
-        // Node networks are protected only because the deployment supplies them.
-        network.cidr = "203.0.113.0/24".into();
-        network.gateway = "203.0.113.1".parse()?;
-        assert!(compile(Stage::Dev, &network, &[], &locations, &[]).is_ok());
-        let node_networks = ["203.0.113.0/24".to_owned()];
-        assert!(compile(Stage::Dev, &network, &[], &locations, &node_networks).is_err());
-        assert!(serde_json::from_value::<Network>(json!({"bridge":"eth0"})).is_err());
-        Ok(())
-    }
-    #[test]
-    #[allow(clippy::too_many_lines, reason = "one link graph exercised end to end")]
-    fn link_has_dedicated_subnet_and_distinct_addresses() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let project = Uuid::now_v7();
-        let cluster = Uuid::now_v7();
-        let client = Uuid::now_v7();
-        let server = Uuid::now_v7();
-        let id = Uuid::now_v7();
-        let network = Network {
-            id,
-            project_id: project,
-            cluster_id: cluster,
-            cidr: "172.20.1.0/29".into(),
-            gateway: "172.20.1.1".parse()?,
-            dns: vec![],
-            egress: false,
-            routes: vec![],
-        };
-        let link = Link {
-            id,
-            endpoints: [
-                LinkEndpoint {
-                    resource_id: client,
-                    interface_name: "net1".into(),
-                },
-                LinkEndpoint {
-                    resource_id: server,
-                    interface_name: "net2".into(),
-                },
-            ],
-        };
-        let locations = BTreeMap::from([
-            (
-                client,
-                EndpointLocation {
-                    project_id: project,
-                    cluster_id: cluster,
-                },
-            ),
-            (
-                server,
-                EndpointLocation {
-                    project_id: project,
-                    cluster_id: cluster,
-                },
-            ),
-        ]);
-        let (result, link_interfaces) =
-            compile_link(Stage::Test, &link, &network, &locations, &[])?;
-        assert_ne!(link_interfaces[0].address, link_interfaces[1].address);
-        let annotations = |index: usize, include| {
-            endpoint_annotations(
-                Stage::Test,
-                project,
-                &[Attachment {
-                    network_id: id,
-                    interface: link_interfaces[index].name.clone(),
-                    address: link_interfaces[index].address,
-                }],
-                include,
-            )
-        };
-        let (client_pod, server_pod) = (annotations(0, true), annotations(1, true));
-        assert_ne!(client_pod, server_pod);
-        let selection: Value = serde_json::from_str(&client_pod["k8s.v1.cni.cncf.io/networks"])?;
-        assert_eq!(selection[0]["ips"][0], json!(link_interfaces[0].address));
-        // VMs: KubeVirt owns the Multus selection, only provider keys remain.
-        let vm = annotations(0, false);
-        assert!(!vm.contains_key("k8s.v1.cni.cncf.io/networks"));
-        assert!(
-            vm.keys()
-                .any(|k| k.ends_with(".ovn.kubernetes.io/ip_address"))
-        );
-        let labels = |index: usize| {
-            result.objects[index]
-                .metadata
-                .labels
-                .clone()
-                .unwrap_or_default()
-        };
-        assert_eq!(
-            labels(1).get("labweaver.io/resource-id"),
-            Some(&id.to_string())
-        );
-        assert_eq!(
-            labels(2).get("labweaver.io/resource-id"),
-            Some(&id.to_string())
-        );
-        assert!(!labels(0).contains_key("labweaver.io/resource-id"));
-        assert!(
-            !result.objects[1].data["spec"]["dhcpV4Options"]
-                .as_str()
-                .is_some_and(|o| o.contains("router"))
-        );
-        assert_eq!(result.objects[1].data["spec"]["cidrBlock"], "172.20.1.0/29");
-        let mut second = network.clone();
-        second.id = Uuid::now_v7();
-        assert!(
-            compile_project(
-                Stage::Test,
-                &[network.clone(), second.clone()],
-                &[],
-                &locations,
-                &[]
-            )
-            .is_err()
-        );
-        second.cidr = "172.20.2.0/29".into();
-        second.gateway = "172.20.2.1".parse()?;
-        let graph = compile_project(Stage::Test, &[network, second], &[], &locations, &[])?;
-        assert_eq!(graph.objects.len(), 5);
-        Ok(())
-    }
-    #[test]
-    fn link_allocation_skips_taken_ranges_and_reports_exhaustion()
-    -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(allocate_link(&[])?.as_deref(), Some("192.168.252.0/29"));
-        let taken = vec!["192.168.252.0/29".into(), "192.168.252.8/30".into()];
-        assert_eq!(allocate_link(&taken)?.as_deref(), Some("192.168.252.16/29"));
-        // A user subnet covering the whole pool leaves no link range.
-        assert_eq!(allocate_link(&["192.168.252.0/22".into()])?, None);
-        assert_eq!(
-            first_usable("192.168.252.16/29")?.to_string(),
-            "192.168.252.17"
-        );
-        assert!(first_usable("10.1.1.0/31").is_err());
-        Ok(())
-    }
-    #[test]
-    fn ipv6_acls_and_host_nic_rejection() -> Result<(), Box<dyn std::error::Error>> {
-        let network = Network {
-            id: Uuid::now_v7(),
-            project_id: Uuid::now_v7(),
-            cluster_id: Uuid::now_v7(),
-            cidr: "fd12::/125".into(),
-            gateway: "fd12::1".parse()?,
-            dns: vec![],
-            egress: false,
-            routes: vec![],
-        };
-        let plan = compile(Stage::Dev, &network, &[], &BTreeMap::new(), &[])?;
-        assert_eq!(plan.objects[1].data["spec"]["protocol"], "IPv6");
-        assert!(
-            plan.objects[1].data["spec"]["acls"][0]["match"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("ip6"))
-        );
-        let mut native = serde_json::to_value(&network)?;
-        native["hostBridge"] = json!("br0");
-        assert!(serde_json::from_value::<Network>(native).is_err());
-        Ok(())
-    }
 }

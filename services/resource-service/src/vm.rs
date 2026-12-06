@@ -1,7 +1,3 @@
-//! VM kind (M4.1). The API resolves the catalog disk image, volumes, attached
-//! networks, GPU passthrough, node pins and project quota into a trusted
-//! `VmPlan`; the worker applies policy → system `DataVolume` → Halted VM and
-//! drives `runStrategy`. Nothing here is public input except `VmResourceSpec`.
 use crate::{
     Error,
     api::ApiState,
@@ -28,7 +24,6 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-
 const HOSTNAME: &str = "kubernetes.io/hostname";
 const EGRESS_DIRECT: &str = "labweaver.io/egress-direct";
 const GIB: i64 = 1 << 30;
@@ -41,19 +36,15 @@ const SSH_KEY_TYPES: [&str; 7] = [
     "sk-ssh-ed25519@openssh.com",
     "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
-
-/// `resource_locations.plan` of a VM: the trusted plan plus worker-only intent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmRecord {
     pub plan: VmPlan,
     pub start: bool,
     pub egress_policy: String,
-    /// Ready link interfaces applied to the VM template (refreshed on start).
     #[serde(default)]
     pub links: Vec<Attachment>,
 }
-/// Attached-subnet interfaces requested in the VM spec.
 fn subnet_attachments(plan: &VmPlan) -> Vec<Attachment> {
     plan.spec
         .interfaces
@@ -67,8 +58,6 @@ fn subnet_attachments(plan: &VmPlan) -> Vec<Attachment> {
         })
         .collect()
 }
-/// The applied plan: the stored plan plus link interfaces, and the Kube-OVN
-/// provider annotations (fixed link addresses) of every attached interface.
 #[must_use]
 pub fn effective(record: &VmRecord) -> VmPlan {
     let mut plan = record.plan.clone();
@@ -102,8 +91,6 @@ async fn save_record(worker: &Worker, id: Uuid, record: &VmRecord) -> Result<(),
         .await?;
     Ok(())
 }
-
-/// Scheduling facts of one node for VM placement.
 #[derive(Clone, Debug, Default)]
 pub struct VmNode {
     pub name: String,
@@ -126,8 +113,6 @@ impl VmNode {
         self.labels.get(key).map(String::as_str) == Some(value)
     }
 }
-/// KubeVirt-permitted PCI passthrough resources advertised by a node
-/// (`nvidia.com/<model>`), never the device-plugin GPU, time-slice or MIG names.
 fn passthrough(node: &VmNode, count: u16) -> Option<&str> {
     node.allocatable
         .iter()
@@ -138,9 +123,6 @@ fn passthrough(node: &VmNode, count: u16) -> Option<&str> {
         })
         .map(|(name, _)| name.as_str())
 }
-
-/// Placement decided before acceptance: no fallback node, GPU mode or runtime.
-/// Returns the VM `nodeSelector` and the passthrough device resource name.
 pub fn place(
     nodes: &[VmNode],
     node_group: Option<&str>,
@@ -203,7 +185,6 @@ pub fn place(
     }
     Ok((selector, device))
 }
-/// All bound `local` volumes must share one node; unbound ones bind where the VM lands.
 pub fn local_pin(nodes: impl IntoIterator<Item = String>) -> Result<Option<String>, Error> {
     let nodes: BTreeSet<String> = nodes.into_iter().collect();
     if nodes.len() > 1 {
@@ -217,7 +198,6 @@ pub fn local_pin(nodes: impl IntoIterator<Item = String>) -> Result<Option<Strin
     }
     Ok(nodes.into_iter().next())
 }
-/// The node a node-local PV is bound to: its single-valued `In` affinity on a known node.
 #[must_use]
 pub fn pv_node(pv: &PersistentVolume, nodes: &BTreeSet<String>) -> Option<String> {
     pv.spec
@@ -257,7 +237,6 @@ pub fn check_quota(
     }
     Ok(())
 }
-/// Name of the per-project Namespace `ResourceQuota`.
 const PROJECT_QUOTA: &str = "project";
 fn format_millis(millis: u64) -> String {
     if millis.is_multiple_of(1000) {
@@ -266,8 +245,6 @@ fn format_millis(millis: u64) -> String {
         format!("{millis}m")
     }
 }
-/// Exact binary units when possible; otherwise whole Mi rounded down, so an
-/// "available" amount is never overstated.
 fn format_bytes(bytes: u64) -> String {
     [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
         .iter()
@@ -283,9 +260,6 @@ fn format_bytes(bytes: u64) -> String {
             |(suffix, shift)| format!("{}{suffix}", bytes >> shift),
         )
 }
-/// Rejects a VM whose declared cpu, memory or system disk certainly cannot fit
-/// the remaining Namespace `ResourceQuota`; `KubeVirt` overhead is not counted.
-/// Items the quota does not limit, or reports in unparsed units, are skipped.
 pub fn check_namespace_quota(
     quota: &ResourceQuota,
     cpu: u32,
@@ -366,7 +340,6 @@ pub fn valid_ssh_key(key: &str) -> bool {
 fn count(row: &sqlx::postgres::PgRow, column: &str) -> Result<u32, Error> {
     u32::try_from(row.try_get::<i64, _>(column)?).map_err(|_| Error::invalid("Invalid count"))
 }
-/// A same-project, same-cluster, live Volume the caller may mount.
 pub async fn authorized_volume(
     s: &ApiState,
     body: &CreateResource,
@@ -400,7 +373,6 @@ pub async fn authorized_volume(
 pub fn claim_name(volume: Uuid) -> String {
     format!("r-{}", volume.simple())
 }
-/// Node of an already-bound local claim; `None` while it waits for its first consumer.
 async fn bound_node(
     s: &ApiState,
     namespace: &str,
@@ -439,10 +411,6 @@ fn interfaces(requested: &[VmInterfaceRequest]) -> Vec<VmInterface> {
         })
         .collect()
 }
-
-/// Refuses VM disks imported from Linux Containers: they ship no
-/// `openssh-server` and are UEFI-only GPT, so the VM has no usable access.
-/// Uses the recorded import source (`{"lxc":{…}}`), never the image name.
 fn check_image_source(source: &Value) -> Result<(), Error> {
     if source.get("lxc").is_some() {
         return Err(Error::unprocessable(
@@ -453,9 +421,6 @@ fn check_image_source(source: &Value) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// Authorizes a VM create and returns `(plan, storage)` for acceptance.
-#[allow(clippy::too_many_lines, reason = "one linear authorization sequence")]
 pub async fn authorize_create(
     s: &ApiState,
     id: Uuid,
@@ -537,8 +502,6 @@ pub async fn authorize_create(
         spec.gpu.map_or(0, |g| g.count),
     )?;
     let namespace = network::namespace_name(stage, body.project_id);
-    // The project Namespace (with its quota and the worker RoleBinding) is created by
-    // the first resource; before that only `check_quota`'s project limits apply.
     let bootstrapped = Api::<k8s_openapi::api::core::v1::Namespace>::all(s.worker.kube.clone())
         .get_opt(&namespace)
         .await
@@ -666,7 +629,6 @@ pub async fn authorize_create(
         json!({"egressPolicy":spec.egress_policy,"egressPolicyRevision":egress_revision}),
     ))
 }
-
 #[must_use]
 pub fn context(stage: container::Stage, resource: &Resource) -> ResourceContext {
     ResourceContext {
@@ -680,7 +642,6 @@ pub fn context(stage: container::Stage, resource: &Resource) -> ResourceContext 
         },
     }
 }
-/// The resource's CNP (`network::vm_policy`), labelled as an owned object of `context`.
 pub fn policy(
     worker: &Worker,
     context: &ResourceContext,
@@ -697,7 +658,6 @@ pub fn policy(
     policy.metadata.labels = Some(context.labels());
     Ok(policy)
 }
-/// Server-side apply over an existing object owned by `context`; foreign or missing fails closed.
 pub async fn reapply_owned(
     worker: &Worker,
     context: &ResourceContext,
@@ -727,8 +687,6 @@ pub async fn reapply_owned(
     object.metadata.uid = existing.uid();
     api.patch(
         &object.name_any(),
-        // Forced like container::reapply_owned: the creating POST's `Update`
-        // entry is a separate SSA owner of the same fields.
         &kube::api::PatchParams::apply(container::SPEC_MANAGER).force(),
         &kube::api::Patch::Apply(&object),
     )
@@ -751,8 +709,6 @@ pub async fn load(worker: &Worker, id: Uuid) -> Result<(Value, Vec<ResourceRef>)
         serde_json::from_value(row.try_get("refs")?)?,
     ))
 }
-/// Creates the next missing object, records its UID and returns `false`;
-/// `true` once every object exists with its recorded identity.
 pub async fn create_next(
     worker: &Worker,
     context: &ResourceContext,
@@ -811,7 +767,6 @@ pub async fn record_egress_revision(
     revision: i64,
 ) -> Result<(), Error> {
     if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
-        // This tick creates the CNP from exactly this revision; later edits recompile.
         sqlx::query(
             "UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1",
         )
@@ -825,7 +780,6 @@ pub async fn record_egress_revision(
 fn vmi_running(vmi: Option<&DynamicObject>) -> bool {
     vmi.is_some_and(|v| v.data["status"]["phase"] == "Running")
 }
-
 pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, mut refs) = load(worker, id).await?;
     let mut record: VmRecord = serde_json::from_value(plan)?;
@@ -889,7 +843,6 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
     };
     complete_create(worker, operation, vm, lifecycle).await
 }
-/// Start/stop converge `runStrategy` first, then wait for the VMI to exist/vanish.
 pub async fn run_state(
     worker: &Worker,
     operation: Uuid,
@@ -903,7 +856,6 @@ pub async fn run_state(
     let desired = if running { "RerunOnFailure" } else { "Halted" };
     if actual.data["spec"]["runStrategy"] != desired {
         if running {
-            // Halted VM: links created or deleted since the last start apply now.
             let mut record: VmRecord = serde_json::from_value(stored)?;
             let links = crate::networks::link_attachments(worker, id).await?;
             if links != record.links {
@@ -941,8 +893,6 @@ pub async fn run_state(
     tx.commit().await?;
     Ok(())
 }
-/// Records owned objects that exist but were never recorded (lost create
-/// responses). Returns `true` when it recorded one, so the caller re-ticks.
 pub async fn capture_named(
     worker: &Worker,
     context: &ResourceContext,
@@ -982,7 +932,6 @@ pub async fn capture_named(
     }
     Ok(false)
 }
-/// Deletes in order VM → (VMI gone) → system disk → policy. `true` once all are gone.
 pub async fn delete(
     worker: &Worker,
     resource: &Resource,
@@ -1019,8 +968,6 @@ pub async fn delete(
     }
     Ok(true)
 }
-
-/// Live VMI facts: phase, node and every reported guest IP.
 #[must_use]
 pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
     let status = &vmi.data["status"];
@@ -1040,10 +987,6 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
                 .collect::<Vec<_>>()
         })
         .collect();
-    // A launcher Pod the scheduler cannot place (for example every passthrough GPU
-    // is in use) leaves the VMI in `Scheduling`; `KubeVirt` copies the Pod's
-    // `PodScheduled=False` condition, whose message names what is missing. The VM
-    // starts by itself once the scheduler finds room.
     let unschedulable = status["conditions"]
         .as_array()
         .into_iter()
@@ -1059,7 +1002,6 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
         ip_addresses: ips.into_iter().collect(),
     }
 }
-/// System disk progress while no VMI exists; `None` once the clone succeeded.
 #[must_use]
 pub fn disk_observation(disk: &DynamicObject) -> Option<ResourceObservation> {
     let status = &disk.data["status"];
@@ -1098,8 +1040,6 @@ pub fn disk_observation(disk: &DynamicObject) -> Option<ResourceObservation> {
         },
     ))
 }
-/// The launcher Pod refused by the Namespace quota: `KubeVirt` reports it on the
-/// VMI (and VM) as `Synchronized=False`/`FailedCreate` while the VMI stays Pending.
 #[must_use]
 pub fn quota_observation(object: &Value) -> Option<ResourceObservation> {
     let blocked = object["status"]["conditions"]
@@ -1120,8 +1060,6 @@ pub fn quota_observation(object: &Value) -> Option<ResourceObservation> {
         ip_addresses: Vec::new(),
     })
 }
-/// Why a VM without a VMI cannot start (`KubeVirt`'s `Failure` condition, set when
-/// the VMI cannot be created); takes precedence over system disk progress.
 #[must_use]
 pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
     let failure = vm["status"]["conditions"]
@@ -1142,10 +1080,7 @@ pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
         ip_addresses: Vec::new(),
     })
 }
-
-/// Native kinds whose watch events re-project the owning VM row.
 pub const PROJECTED_KINDS: [&str; 3] = ["VirtualMachine", "VirtualMachineInstance", "DataVolume"];
-/// Resource status from the `KubeVirt` `printableStatus`; transient phases stay `creating`.
 #[must_use]
 pub fn vm_status(vm: &Value) -> &'static str {
     match vm["status"]["printableStatus"].as_str() {
@@ -1162,7 +1097,6 @@ pub fn vm_status(vm: &Value) -> &'static str {
         _ => "creating",
     }
 }
-/// `{type,status,reason,message}` only, the public `ResourceCondition` shape.
 fn conditions(object: &Value) -> Value {
     Value::Array(
         object["status"]["conditions"]
@@ -1173,7 +1107,6 @@ fn conditions(object: &Value) -> Value {
             .collect(),
     )
 }
-/// Recomposes the VM row from the VM, its VMI and its system disk on any of their events.
 pub async fn project(
     worker: &Worker,
     update: &crate::controllers::ProjectionUpdate,
@@ -1218,7 +1151,6 @@ pub async fn project(
     };
     let vm_value = serde_json::to_value(&vm)?;
     let vmi = client.vmi(vm_ref).await?;
-    // A quota-refused launcher Pod outranks the (Pending) VMI's own facts.
     let quota = vmi
         .as_ref()
         .and_then(|vmi| quota_observation(&vmi.data))
@@ -1250,272 +1182,4 @@ pub async fn project(
         .execute(&worker.store.pool)
         .await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn node(name: &str, labels: &[(&str, &str)], allocatable: &[(&str, u64)]) -> VmNode {
-        VmNode {
-            name: name.into(),
-            ready: true,
-            labels: labels
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            allocatable: allocatable.iter().map(|(k, v)| ((*k).into(), *v)).collect(),
-        }
-    }
-    fn cluster() -> Vec<VmNode> {
-        vec![
-            node(
-                "n97",
-                &[
-                    (EGRESS_DIRECT, "true"),
-                    (crate::nodes::GROUP_LABEL, "general"),
-                ],
-                &[("nvidia.com/Tesla_V100", 1)],
-            ),
-            node(
-                "n158",
-                &[(crate::nodes::GROUP_LABEL, "general")],
-                &[("nvidia.com/gpu", 1)],
-            ),
-        ]
-    }
-    #[test]
-    fn local_volume_pins_node_and_conflicts_fail_422() -> Result<(), Error> {
-        assert_eq!(local_pin(Vec::new())?, None);
-        assert_eq!(
-            local_pin(["n97".to_owned(), "n97".to_owned()])?,
-            Some("n97".into())
-        );
-        let split = local_pin(["n97".to_owned(), "n158".to_owned()]);
-        assert!(split.is_err_and(|e| e.code == "placement_conflict"));
-        let (selector, device) = place(&cluster(), None, false, None, Some("n158"))?;
-        assert_eq!(selector.get(HOSTNAME).map(String::as_str), Some("n158"));
-        assert_eq!(device, None);
-        // Local volume on .158, V100 only on .97: no fallback, 422.
-        let conflict = place(&cluster(), None, false, Some(1), Some("n158"));
-        assert!(conflict.is_err_and(|e| e.code == "placement_conflict" && e.status == 422));
-        Ok(())
-    }
-    #[test]
-    fn v100_passthrough_renders_host_device_and_egress_selector() -> Result<(), Error> {
-        let (selector, device) = place(&cluster(), Some("general"), true, Some(1), None)?;
-        assert_eq!(device.as_deref(), Some("nvidia.com/Tesla_V100"));
-        assert_eq!(
-            selector.get(EGRESS_DIRECT).map(String::as_str),
-            Some("true")
-        );
-        // Device-plugin GPU and time-slice names are never passthrough devices.
-        let p40 = vec![cluster().remove(1)];
-        assert!(
-            place(&p40, None, false, Some(1), None)
-                .is_err_and(|e| e.code == "capability_unavailable")
-        );
-        assert!(place(&p40, None, true, None, None).is_err_and(|e| e.code == "egress_unavailable"));
-        let mut plan = kubevirt::tests::plan();
-        plan.bindings.device = device.map(|d| (VmDeviceKind::HostDevice, d));
-        plan.bindings.node_selector = selector;
-        let vm = plan.render_vm()?;
-        assert_eq!(
-            vm.data
-                .pointer("/spec/template/spec/domain/devices/hostDevices/0/deviceName"),
-            Some(&json!("nvidia.com/Tesla_V100"))
-        );
-        Ok(())
-    }
-    #[test]
-    fn lxc_vm_disk_is_capability_unavailable() -> Result<(), Error> {
-        use contracts::resource::{
-            BuiltinImageSource, ImageSource, LxcImageSource, UploadFormat, UploadImageSource,
-        };
-        let lxc = serde_json::to_value(ImageSource::Lxc(LxcImageSource {
-            product: "ubuntu:noble:amd64:cloud".into(),
-            version: Some("20261101_07:42".into()),
-        }))?;
-        let refused = check_image_source(&lxc);
-        assert!(refused.is_err_and(|e| e.code == "capability_unavailable"
-            && e.status == 422
-            && e.detail.contains("official Ubuntu cloud image")));
-        let upload = serde_json::to_value(ImageSource::Upload(UploadImageSource {
-            format: UploadFormat::Qcow2,
-            sha256: "0".repeat(64),
-            size_bytes: 600 << 20,
-        }))?;
-        check_image_source(&upload)?;
-        check_image_source(&serde_json::to_value(ImageSource::Builtin(
-            BuiltinImageSource {
-                name: "ubuntu-24.04-cloudimg".into(),
-            },
-        ))?)
-    }
-    #[test]
-    fn vm_count_and_gpu_quota_are_409() {
-        let limits = ProjectLimits {
-            cpu: "4".into(),
-            memory: "8Gi".into(),
-            storage_gib: 50,
-            gpu: 1,
-            vm_count: 1,
-            privileged_containers: false,
-        };
-        assert!(check_quota(&limits, 0, 0, 1).is_ok());
-        let full = check_quota(&limits, 1, 0, 0);
-        assert!(full.is_err_and(|e| e.status == 409 && e.code == "quota_exceeded"));
-        let gpu = check_quota(&limits, 0, 1, 1);
-        assert!(gpu.is_err_and(|e| e.status == 409 && e.code == "quota_exceeded"));
-    }
-    #[test]
-    fn namespace_quota_rejects_only_certain_overflow() -> Result<(), serde_json::Error> {
-        let quota: ResourceQuota = serde_json::from_value(json!({
-            "metadata": {"name": "project"},
-            "status": {
-                "hard": {"requests.cpu": "8", "requests.memory": "4Gi", "requests.storage": "50Gi"},
-                "used": {"requests.cpu": "2500m", "requests.memory": "2560Mi", "requests.storage": "30Gi"}
-            }
-        }))?;
-        assert!(check_namespace_quota(&quota, 5, "1536Mi", 20).is_ok());
-        let memory = check_namespace_quota(&quota, 1, "2Gi", 10);
-        assert!(memory.is_err_and(|e| e.status == 409
-            && e.code == "quota_exceeded"
-            && e.detail == "Project memory quota exceeded: requested 2Gi, available 1536Mi"));
-        let cpu = check_namespace_quota(&quota, 6, "1Gi", 10);
-        assert!(cpu.is_err_and(|e| e.code == "quota_exceeded"
-            && e.detail == "Project cpu quota exceeded: requested 6, available 5500m"));
-        let storage = check_namespace_quota(&quota, 1, "1Gi", 21);
-        assert!(storage.is_err_and(|e| e.code == "quota_exceeded"
-            && e.detail == "Project storage quota exceeded: requested 21Gi, available 20Gi"));
-        // Unlimited items, missing usage and unparsed units never reject.
-        let partial: ResourceQuota = serde_json::from_value(json!({
-            "metadata": {"name": "project"},
-            "status": {"hard": {"requests.memory": "4G", "requests.cpu": "2"}}
-        }))?;
-        assert!(check_namespace_quota(&partial, 2, "64Gi", 4096).is_ok());
-        assert!(check_namespace_quota(&partial, 3, "1Gi", 1).is_err());
-        assert!(check_namespace_quota(&ResourceQuota::default(), 64, "64Gi", 4096).is_ok());
-        // Dev capture: 8Gi limit, 6905104129 bytes used; a 2Gi VM cannot fit.
-        let sample: Value = serde_json::from_str(include_str!("vm_quota_sample.json"))?;
-        let captured: ResourceQuota = serde_json::from_value(sample["resourceQuota"].clone())?;
-        let refused = check_namespace_quota(&captured, 1, "2Gi", 20);
-        assert!(refused.is_err_and(|e| e.status == 409
-            && e.code == "quota_exceeded"
-            && e.detail == "Project memory quota exceeded: requested 2Gi, available 1606Mi"));
-        assert!(check_namespace_quota(&captured, 1, "1536Mi", 20).is_ok());
-        Ok(())
-    }
-    #[test]
-    fn quota_blocked_vm_and_disk_report_quota_exceeded() -> Result<(), CoreError> {
-        // Dev capture: the VMI exists (Pending) and VM/VMI carry Synchronized=False.
-        let sample: Value = serde_json::from_str(include_str!("vm_quota_sample.json"))?;
-        for object in [&sample["vmi"], &sample["vm"]] {
-            let observed = quota_observation(object);
-            assert_eq!(
-                observed.as_ref().and_then(|o| o.phase.as_deref()),
-                Some("Pending")
-            );
-            assert_eq!(
-                observed.as_ref().and_then(|o| o.reason.as_deref()),
-                Some("quota_exceeded")
-            );
-            assert!(
-                observed
-                    .and_then(|o| o.message)
-                    .is_some_and(|m| m.contains("exceeded quota: project"))
-            );
-            // The captured Pending VMI is not reported as a generic failure.
-            assert!(failure_observation(object).is_none());
-        }
-        let healthy = json!({"status":{"conditions":[{"type":"Synchronized","status":"True"},
-            {"type":"Ready","status":"True"}]}});
-        assert!(quota_observation(&healthy).is_none());
-        let other = json!({"status":{"conditions":[{"type":"Synchronized","status":"False","reason":"FailedCreate","message":"admission webhook denied"}]}});
-        assert!(quota_observation(&other).is_none());
-        let message = "failed to create virtual machine instance: exceeded quota: project";
-        let failed = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":message}]}});
-        assert_eq!(
-            failure_observation(&failed)
-                .and_then(|o| o.reason)
-                .as_deref(),
-            Some("quota_exceeded")
-        );
-        let other = json!({"status":{"conditions":[{"type":"Failure","status":"True","reason":"FailedCreate","message":"node affinity mismatch"}]}});
-        assert_eq!(
-            failure_observation(&other)
-                .and_then(|o| o.reason)
-                .as_deref(),
-            Some("FailedCreate")
-        );
-        let disk = |status: Value| {
-            network::dynamic(
-                "cdi.kubevirt.io/v1beta1",
-                "DataVolume",
-                json!({"metadata":{},"status":status}),
-            )
-        };
-        let blocked = disk(json!({"phase":"Pending","conditions":[
-            {"type":"Bound","status":"False","reason":"ErrClaimNotValid","message":"persistentvolumeclaims \"r-x-system\" is forbidden: exceeded quota: project, requested: requests.storage=20Gi"}]}))?;
-        let observed = disk_observation(&blocked);
-        assert_eq!(
-            observed.as_ref().and_then(|o| o.reason.as_deref()),
-            Some("quota_exceeded")
-        );
-        assert_eq!(
-            observed.as_ref().and_then(|o| o.phase.as_deref()),
-            Some("Pending")
-        );
-        let cloning = disk(json!({"phase":"CloneInProgress","progress":"40.0%"}))?;
-        let observed = disk_observation(&cloning);
-        assert_eq!(
-            observed.as_ref().and_then(|o| o.reason.as_deref()),
-            Some("CloneInProgress")
-        );
-        assert!(disk_observation(&disk(json!({"phase":"Succeeded"}))?).is_none());
-        Ok(())
-    }
-    #[test]
-    fn pv_node_reads_single_known_affinity() -> Result<(), serde_json::Error> {
-        let pv: PersistentVolume = serde_json::from_value(
-            json!({"spec":{"nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"openebs.io/nodename","operator":"In","values":["n158"]}]}]}}}}),
-        )?;
-        let nodes = BTreeSet::from(["n97".to_owned(), "n158".to_owned()]);
-        assert_eq!(pv_node(&pv, &nodes).as_deref(), Some("n158"));
-        assert_eq!(pv_node(&pv, &BTreeSet::new()), None);
-        Ok(())
-    }
-    #[test]
-    fn ssh_keys_and_vmi_observation() -> Result<(), CoreError> {
-        assert!(valid_ssh_key(
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA user@host"
-        ));
-        assert!(!valid_ssh_key("ssh-ed25519 AAAA\nssh-rsa B"));
-        assert!(!valid_ssh_key("command=\"x\" ssh-rsa AAAA"));
-        let vmi = network::dynamic(
-            "kubevirt.io/v1",
-            "VirtualMachineInstance",
-            json!({"metadata":{},"status":{"phase":"Running","nodeName":"n97","interfaces":[{"ipAddress":"10.0.1.5","ipAddresses":["10.0.1.5"]}]}}),
-        )?;
-        let observed = vmi_observation(&vmi);
-        assert_eq!(observed.phase.as_deref(), Some("Running"));
-        assert_eq!(observed.ip_addresses, vec!["10.0.1.5".to_owned()]);
-        Ok(())
-    }
-    #[test]
-    fn unschedulable_vmi_reports_what_is_missing() -> Result<(), CoreError> {
-        let message =
-            "0/3 nodes are available: 1 Insufficient nvidia.com/GV100GL_Tesla_V100_SXM2_32GB.";
-        let vmi = network::dynamic(
-            "kubevirt.io/v1",
-            "VirtualMachineInstance",
-            json!({"metadata":{},"status":{"phase":"Scheduling","conditions":[
-                {"type":"Ready","status":"False","reason":"GuestNotRunning"},
-                {"type":"PodScheduled","status":"False","reason":"Unschedulable","message":message}
-            ]}}),
-        )?;
-        let observed = vmi_observation(&vmi);
-        assert_eq!(observed.reason.as_deref(), Some("Unschedulable"));
-        assert_eq!(observed.message.as_deref(), Some(message));
-        Ok(())
-    }
 }

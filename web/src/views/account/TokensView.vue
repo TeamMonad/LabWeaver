@@ -4,7 +4,6 @@
       <h1>访问令牌</h1>
       <p>个人访问令牌让脚本和命令行以你的身份调用平台接口（请求头 <code>Authorization: Bearer lwpat_…</code>）。令牌只在创建后显示一次，最长有效 90 天。</p>
     </header>
-
     <section
       v-if="secret"
       class="md-card lw-card token-secret"
@@ -23,7 +22,6 @@
       </div>
     </section>
     <DiagnosticBanner v-if="completionFailure" :diagnostic="completionFailure" data-testid="token-completion-failure" />
-
     <section class="md-card lw-card" aria-labelledby="token-create-title">
       <h2 id="token-create-title">创建令牌</h2>
       <form class="lw-form-row" @submit.prevent="create">
@@ -41,7 +39,6 @@
       <p class="lw-hint">点击后浏览器跳转到登录系统确认授权，完成后回到本页显示令牌。</p>
       <DiagnosticBanner v-if="createFailure" :diagnostic="createFailure" />
     </section>
-
     <section class="md-card lw-card" aria-labelledby="token-list-title">
       <h2 id="token-list-title">我的令牌</h2>
       <AsyncStateView :state="tokens" empty-text="还没有访问令牌。" @retry="load">
@@ -68,7 +65,6 @@
       </AsyncStateView>
       <DiagnosticBanner v-if="revokeFailure" :diagnostic="revokeFailure" />
     </section>
-
     <ConfirmDialog
       :open="Boolean(pendingRevoke)"
       title="撤销令牌？"
@@ -80,7 +76,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -94,11 +89,8 @@ import type { PersonalToken, PersonalTokenSecret, PersonalTokenStatus } from '@l
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp } from '@/utils/format'
 import { navigateTopLevel } from '@/utils/navigation'
-
 const STATUS_LABEL: Record<PersonalTokenStatus, string> = { active: '有效', expired: '已过期', revoked: '已撤销' }
-/** The gateway's upper bound for `expiresInDays`. */
 const PERSONAL_TOKEN_MAX_DAYS = 90
-
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'status', title: '状态' },
@@ -107,7 +99,6 @@ const columns: DataTableColumn[] = [
   { key: 'lastUsedAt', title: '最近使用' },
   { key: 'actions', title: '操作' },
 ]
-
 const route = useRoute()
 const router = useRouter()
 const tokens = ref<AsyncState<PersonalToken[]>>({ kind: 'idle' })
@@ -120,8 +111,6 @@ const secret = ref<PersonalTokenSecret | null>(null)
 const completionFailure = ref<DiagnosticViewModel | null>(null)
 const pendingRevoke = shallowRef<PersonalToken | null>(null)
 const revokeFailure = ref<DiagnosticViewModel | null>(null)
-
-/** Gateway diagnostics answer with the bare code as detail; give the token-specific reason instead. */
 function tokenFailure(error: unknown, fallbackCode: string, fallbackMessage: string): DiagnosticViewModel {
   const diagnostic = diagnosticFromError(error, fallbackCode, fallbackMessage)
   switch (diagnostic.code) {
@@ -135,7 +124,6 @@ function tokenFailure(error: unknown, fallbackCode: string, fallbackMessage: str
       return diagnostic
   }
 }
-
 async function load() {
   tokens.value = { kind: 'loading', message: '加载令牌…' }
   const result = await listPersonalTokens()
@@ -145,7 +133,6 @@ async function load() {
   }
   tokens.value = result.data.items.length ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
-
 async function create() {
   formError.value = ''
   createFailure.value = null
@@ -164,13 +151,10 @@ async function create() {
     creating.value = false
   }
 }
-
-/** The gateway returns here after the grant; the secret is fetched exactly once. */
 async function completeCreation() {
   const created = typeof route.query.created === 'string' ? route.query.created : null
   const failed = typeof route.query.error === 'string' ? route.query.error : null
   if (!created && !failed) return
-  // Leave the address first, so a reload or remount never asks for the secret again.
   await router.replace({ path: route.path, query: {} })
   if (failed) {
     completionFailure.value = failed === 'forbidden'
@@ -186,7 +170,6 @@ async function completeCreation() {
   }
   secret.value = result.data
 }
-
 async function revoke() {
   const token = pendingRevoke.value
   pendingRevoke.value = null
@@ -199,15 +182,11 @@ async function revoke() {
   }
   await load()
 }
-
 onMounted(async () => {
   await completeCreation()
   await load()
 })
 </script>
-
 <style scoped>
-.token-secret {
-  border: 1px solid var(--md-sys-color-primary);
-}
+.token-secret { border: 1px solid var(--md-sys-color-primary); }
 </style>

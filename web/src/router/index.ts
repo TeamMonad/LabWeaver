@@ -13,29 +13,17 @@ import {
   type ScenarioId,
 } from '@/utils/navigation'
 import { trackPendingNavigation } from '@/utils/pendingNavigation'
-
 export interface AppRouteMeta {
   title?: string
-  /** The scenario that owns the page; it is reachable only while the deployment runs that scenario. */
   scenario?: ScenarioId
-  /** Signed-in actors only. Project roles are checked by the services on every request. */
   requiresAuth?: boolean
   requiresPlatformAdmin?: boolean
-  /** The page reads or writes one project; the shell keeps `?projectId=` authoritative. */
   projectScoped?: boolean
 }
-
 declare module 'vue-router' {
   interface RouteMeta extends AppRouteMeta {}
 }
-
 type ViewLoader = () => Promise<unknown>
-
-/**
- * Path, title and project scope live in `utils/navigation.ts`; the router only
- * binds each navigation item to its view. The `Record` keeps the binding
- * exhaustive, so a menu entry cannot exist without a view.
- */
 const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'sandbox-sessions': () => import('@/views/sandbox/SandboxListView.vue'),
   'resources-vms': () => import('@/views/resources/VmListView.vue'),
@@ -64,17 +52,11 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'account-tokens': () => import('@/views/account/TokensView.vue'),
   'account-notifications': () => import('@/views/account/NotificationsView.vue'),
 }
-
-/**
- * Detail pages under a navigation item. They share the item's scenario,
- * permission and project scope, and the menu highlights the owning item.
- */
 const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title: string; view: ViewLoader }>> = {
   'sandbox-sessions': { path: ':sandboxId', title: 'Sandbox 会话详情', view: () => import('@/views/sandbox/SandboxDetailView.vue') },
   'resources-vms': { path: ':resourceId', title: 'VM 详情', view: () => import('@/views/resources/VmDetailView.vue') },
   'resources-tasks': { path: ':resourceId', title: '任务详情', view: () => import('@/views/resources/TaskDetailView.vue') },
 }
-
 function scenarioRoutes(): RouteRecordRaw[] {
   return NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.flatMap((item): RouteRecordRaw[] => {
     const meta = {
@@ -90,7 +72,6 @@ function scenarioRoutes(): RouteRecordRaw[] {
     ]
   }))
 }
-
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -113,9 +94,7 @@ const routes: RouteRecordRaw[] = [
   },
   ...scenarioRoutes(),
   { path: '/account', redirect: '/account/profile' },
-  // Announcement notifications link here.
   { path: '/announcements', redirect: '/account/notifications' },
-  // The manual is public: it explains signing in and the errors seen before it.
   { path: '/help', redirect: '/help/student' },
   {
     path: '/help/:chapter',
@@ -130,7 +109,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '页面不存在' },
   },
 ]
-
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
@@ -139,12 +117,8 @@ const router = createRouter({
     return window.innerWidth <= 760 ? { left: 0, top: 0 } : false
   },
 })
-
-// First, so a navigation is known as pending while the session guard below waits.
 trackPendingNavigation(router)
-
 router.beforeEach(async (to) => {
-  // A scenario the deployment does not run has no page, whatever the address says.
   const scenario = to.meta.scenario
   if (scenario) {
     const config = runtimeConfig.value
@@ -152,32 +126,33 @@ router.beforeEach(async (to) => {
       return { name: 'not-found', params: { pathMatch: to.path.split('/').filter(Boolean) } }
     }
   }
-
-  // Fail closed: a protected route requires OIDC and a confirmed actor. A disabled
-  // account cannot sign in: the shell shows the refusal on protected pages instead.
   if ((to.meta.requiresAuth || to.meta.requiresPlatformAdmin) && !accountDisabled.value) {
     if (!OIDC_ENABLED) {
       return { name: 'auth-error', query: { reason: 'oidc_not_configured' } }
     }
-
     const auth = useAuth()
     await auth.loadUser()
-
     if (!auth.isAuthenticated.value) {
-      // Remember the originally requested path so the callback view can
-      // redirect back after a successful OIDC login.
       window.sessionStorage.setItem('auth-return-to', to.fullPath)
       await auth.login()
       return false
     }
-
     if (to.meta.requiresPlatformAdmin && !isPlatformAdmin(auth.user.value?.profile)) {
       return { name: 'auth-error', query: { reason: 'role_denied' } }
     }
   }
-
-  // Project-scoped titles are finalized by the AppShell once the project resolves.
   if (to.meta.title) document.title = to.meta.title === 'LabWeaver' ? 'LabWeaver' : `${to.meta.title} · LabWeaver`
 })
-
+const prefetchedPaths = new Set<string>()
+export function prefetchRoute(path: string): void {
+  const clean = path.split('?')[0]
+  if (prefetchedPaths.has(clean)) return
+  prefetchedPaths.add(clean)
+  for (const record of router.resolve(clean).matched) {
+    const loader = record.components?.default
+    if (typeof loader === 'function') {
+      void (loader as () => Promise<unknown>)().catch(() => prefetchedPaths.delete(clean))
+    }
+  }
+}
 export default router

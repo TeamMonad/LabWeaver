@@ -1,35 +1,21 @@
 import type { CancelReason, ExecutionEvent, ExecutionState } from '@labweaver/client-sdk'
-
-/** Text kept per stream in the page; the full log stays on the sandbox volume. */
 export const DISPLAY_LIMIT_BYTES = 4 * 1024 * 1024
-
 function decodeBase64(data: string): Uint8Array {
   const binary = atob(data)
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
   return bytes
 }
-
-/** Event ids are monotonic decimal strings; compare them as integers, not as text. */
 function eventIdAfter(candidate: string, last: string | null): boolean {
   if (last === null) return true
   if (/^\d+$/.test(candidate) && /^\d+$/.test(last)) return BigInt(candidate) > BigInt(last)
   return candidate > last
 }
-
 class StreamText {
-  /** Bytes of this stream received so far, counted from offset 0 of the persisted log. */
   length = 0
   text = ''
-  /** Bytes received but not shown because the page limit was reached. */
   hiddenBytes = 0
   private decoder = new TextDecoder('utf-8')
-
-  /**
-   * Append the bytes at `offset`. Bytes this stream already holds (a replay
-   * after reconnecting) are skipped; a chunk that starts beyond the held
-   * length means bytes were lost and is reported instead of being appended.
-   */
   append(offset: number, bytes: Uint8Array): 'appended' | 'duplicate' | 'gap' {
     if (offset > this.length) return 'gap'
     const end = offset + bytes.length
@@ -40,16 +26,10 @@ class StreamText {
     const room = this.hiddenBytes > 0 ? 0 : Math.max(0, DISPLAY_LIMIT_BYTES - shownBytes)
     const shown = fresh.subarray(0, Math.min(room, fresh.length))
     this.hiddenBytes += fresh.length - shown.length
-    // A cut chunk flushes the decoder: the page shows no further bytes of this stream.
     if (shown.length > 0) this.text += this.decoder.decode(shown, { stream: shown.length === fresh.length })
     return 'appended'
   }
 }
-
-/**
- * Output of one execution, assembled from SSE events that may be replayed or
- * resumed. `lastEventId` is what a reconnect sends as `Last-Event-ID`.
- */
 export class ExecutionOutput {
   readonly stdout = new StreamText()
   readonly stderr = new StreamText()
@@ -58,11 +38,8 @@ export class ExecutionOutput {
   exitCode: number | null = null
   diagnosticCode: string | null = null
   cancelReason: CancelReason | null = null
-  /** The terminal `result` event arrived; the stream is complete. */
   finished = false
-  /** Bytes were missing between two chunks; the shown output is incomplete. */
   gap = false
-
   apply(event: ExecutionEvent): boolean {
     if (!eventIdAfter(event.id, this.lastEventId)) return false
     switch (event.type) {
@@ -88,8 +65,6 @@ export class ExecutionOutput {
     }
   }
 }
-
-/** SSE payloads arrive as parsed JSON; accept only well-formed events of the contract. */
 export function isExecutionEvent(value: unknown): value is ExecutionEvent {
   if (!value || typeof value !== 'object') return false
   const event = value as Record<string, unknown>

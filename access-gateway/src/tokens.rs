@@ -1,7 +1,3 @@
-//! Personal access tokens: an offline `labweaver-pat` Keycloak grant held encrypted by
-//! the gateway behind an opaque `lwpat_` secret that is shown exactly once. Requests
-//! carrying the secret are forwarded with a fresh Keycloak access token, so owning
-//! services keep verifying only Keycloak JWTs.
 use crate::{
     Checked, Error, State as App,
     browser::{self, Identity},
@@ -27,20 +23,16 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-
 pub const PREFIX: &str = "lwpat_";
 const MAX_DAYS: u32 = 90;
 const MAX_ACTIVE: i64 = 50;
-/// An access token is reused until this many seconds before its expiry.
 const REFRESH_MARGIN: i64 = 30;
 const PATH: &str = "/api/v1/me/tokens";
-
 struct Cached {
     token: String,
     caller: VerifiedCaller,
     refresh_at: i64,
 }
-/// The `labweaver-pat` client and per-replica access tokens of presented secrets.
 pub struct Pat {
     pub provider: OidcProvider,
     cache: Mutex<HashMap<Uuid, Cached>>,
@@ -91,7 +83,6 @@ impl Pat {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
     }
-    /// Drops every cached access token of a subject (its account was disabled).
     pub fn forget_subject(&self, issuer: &str, subject: &str) {
         self.cache
             .lock()
@@ -99,12 +90,6 @@ impl Pat {
             .retain(|_, c| c.caller.issuer != issuer || c.caller.claims.sub != subject);
     }
 }
-
-/// `Authorization: Bearer lwpat_...`: unknown or revoked → 401, expired → 401
-/// `token_expired`; a refused refresh → 401 `account_disabled` while the owner's
-/// account is disabled (the token is kept for that answer), otherwise it revokes the
-/// token → 401 `unauthenticated`. Disabling an account ends its offline sessions, so a
-/// token of a re-enabled account is revoked on first use. Provider/JWKS trouble → 503.
 pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
     let found = store::personal_token(&app.pool, &app.keys, secret)
         .await?
@@ -179,8 +164,6 @@ pub async fn authenticate(app: &App, secret: &str) -> Result<Identity, Error> {
     app.pat.remember(found.id, &identity, now);
     Ok(identity)
 }
-
-/// Persisted grant in progress: bound to the initiating browser session's subject.
 #[derive(Serialize, Deserialize)]
 pub struct PatTransaction {
     oidc: OidcTransaction,
@@ -198,8 +181,6 @@ impl Transaction for PatTransaction {
 fn transaction_cookie(state: &str) -> Result<String, Error> {
     browser::transaction_cookie(state).map(|name| name.replacen("_oidc_", "_pat_", 1))
 }
-
-/// Interactive user identities only; service clients have no personal tokens.
 async fn user(app: &App, headers: &HeaderMap, method: &Method) -> Result<Identity, Error> {
     let identity = browser::authenticate(app, headers, method).await?;
     if !app.config.interactive(identity.caller.client_id()) {
@@ -208,8 +189,6 @@ async fn user(app: &App, headers: &HeaderMap, method: &Method) -> Result<Identit
     supervisor::require_consent(app, PATH, &identity).await?;
     Ok(identity)
 }
-
-/// `GET /api/v1/me/tokens`.
 pub async fn list(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -224,8 +203,6 @@ pub async fn list(
         .await?,
     }))
 }
-
-/// `POST /api/v1/me/tokens`: browser sessions only (CSRF); starts the offline grant.
 pub async fn create(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -279,15 +256,12 @@ pub async fn create(
     );
     Ok(response)
 }
-
 #[derive(Deserialize)]
 pub struct CallbackQuery {
     state: String,
     code: Option<String>,
     error: Option<String>,
 }
-/// `GET /auth/tokens/callback`: completes the grant for the same browser session and
-/// subject, then redirects to `/account/tokens?created=<id>` (or `?error=<code>`).
 pub async fn callback(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -377,8 +351,6 @@ async fn complete(
     )
     .await
 }
-
-/// `POST /api/v1/me/tokens/{id}/reveal`: the secret, once, to the creating browser user.
 pub async fn reveal(
     State(app): State<Arc<App>>,
     Checked(Path(id)): Checked<Path<Uuid>>,
@@ -398,9 +370,6 @@ pub async fn reveal(
     .await?;
     Ok(Json(PersonalTokenSecret { id, token }))
 }
-
-/// `DELETE /api/v1/me/tokens/{id}`: refused at once; the Keycloak offline credential is
-/// revoked now or, if Keycloak is unreachable, by the worker.
 pub async fn delete(
     State(app): State<Arc<App>>,
     Checked(Path(id)): Checked<Path<Uuid>>,
@@ -434,8 +403,6 @@ async fn revoke_at_provider(app: &App, id: Uuid, refresh: &str) -> Result<(), Er
     tracing::warn!(event = "gateway.pat.provider_revocation_failed", token_id = %id);
     Ok(())
 }
-
-/// Worker: revokes the Keycloak credential of revoked and expired tokens.
 pub async fn revoke_due(app: &App) -> Result<(), Error> {
     for (id, refresh) in store::pending_provider_revocations(&app.pool, &app.keys).await? {
         store::revoke_personal_token(&app.pool, id).await?;

@@ -1,7 +1,6 @@
 <template>
   <div class="home-view">
     <template v-if="auth.isLoading.value" />
-
     <section v-else-if="!auth.isAuthenticated.value" class="empty-state" aria-labelledby="login-heading">
       <SvgIcon name="login" size="lg" aria-hidden="true" />
       <h1 id="login-heading">欢迎进入 LabWeaver</h1>
@@ -12,7 +11,6 @@
       </button>
       <p v-else class="hint">当前部署未配置 OIDC 登录服务。</p>
     </section>
-
     <template v-else>
       <DiagnosticBanner
         v-if="navigation.runtimeConfig.value.kind === 'unavailable'"
@@ -22,7 +20,6 @@
         severity="warning"
         data-testid="runtime-config-unavailable"
       />
-
       <section v-else-if="navigation.items.value.length > 0" class="home-entries" aria-labelledby="home-heading">
         <h1 id="home-heading">可用功能</h1>
         <ul class="entry-list">
@@ -37,7 +34,6 @@
           </li>
         </ul>
       </section>
-
       <section
         v-else-if="navigation.runtimeConfig.value.kind === 'ready'"
         class="empty-state"
@@ -51,7 +47,6 @@
     </template>
   </div>
 </template>
-
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
@@ -61,13 +56,11 @@ import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
 import { OIDC_ENABLED } from '@/config'
 import { navigationTarget } from '@/utils/navigation'
-
 const auth = useAuth()
 const navigation = useNavigation()
 const projects = useProjects()
 const oidcEnabled = OIDC_ENABLED
 </script>
-
 <style scoped>
 .home-view {
   display: flex;
@@ -76,13 +69,7 @@ const oidcEnabled = OIDC_ENABLED
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.home-entries h1 {
-  margin-bottom: var(--space-4);
-  color: var(--md-sys-color-on-surface);
-  font: var(--md-sys-headline-small);
-}
-
+.home-entries h1 { margin-bottom: var(--space-4); color: var(--md-sys-color-on-surface); font: var(--md-sys-headline-small); }
 .entry-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -91,7 +78,6 @@ const oidcEnabled = OIDC_ENABLED
   margin: 0;
   list-style: none;
 }
-
 .entry {
   display: flex;
   align-items: flex-start;
@@ -100,17 +86,8 @@ const oidcEnabled = OIDC_ENABLED
   color: var(--md-sys-color-on-surface);
   text-decoration: none;
 }
-
-.entry-text {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.entry-text span {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
+.entry-text { display: grid; gap: var(--space-1); }
+.entry-text span { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -119,15 +96,6 @@ const oidcEnabled = OIDC_ENABLED
   padding: var(--space-12) var(--space-6);
   text-align: center;
 }
-
-.empty-state h1 {
-  color: var(--md-sys-color-on-surface);
-  font: var(--md-sys-headline-small);
-}
-
-.empty-state p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-medium);
-}
+.empty-state h1 { color: var(--md-sys-color-on-surface); font: var(--md-sys-headline-small); }
+.empty-state p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-medium); }
 </style>

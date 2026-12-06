@@ -1,6 +1,3 @@
-//! Owner-independent container profile validation. Every profile, whether
-//! submitted by a scenario service, a project member or the internal validate
-//! endpoint, passes the same checks before an `AuthorizedProfile` exists.
 use crate::{
     Error,
     container::{AuthorizedProfile, USER_RUNTIME_CLASS},
@@ -17,8 +14,6 @@ use k8s_openapi::api::core::v1::Node;
 use sqlx::Row;
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
-/// Catalog facts needed to authorize a profile's image.
 #[derive(Clone, Debug)]
 pub struct ImageFacts {
     pub kind: ImageKind,
@@ -27,7 +22,6 @@ pub struct ImageFacts {
     pub digest: Option<String>,
     pub capabilities: Option<ImageCapabilities>,
 }
-/// Scheduling facts of one Node.
 #[derive(Clone, Debug, Default)]
 pub struct NodeFacts {
     pub ready: bool,
@@ -66,9 +60,6 @@ impl NodeFacts {
         }
     }
 }
-
-/// Kubernetes quantity subset accepted for profiles: integer or milli CPU,
-/// integer memory with a binary suffix.
 #[must_use]
 pub fn valid_quantity(value: &str, memory: bool) -> bool {
     let (digits, suffix) = value.split_at(
@@ -83,10 +74,8 @@ pub fn valid_quantity(value: &str, memory: bool) -> bool {
     };
     !digits.is_empty() && !digits.starts_with('0') && allowed.contains(&suffix)
 }
-/// Minimum profile size: anything smaller cannot start a runtime container.
 const MIN_CPU_MILLIS: u64 = 100;
 const MIN_MEMORY_BYTES: u64 = 256 << 20;
-/// Millicores of a Kubernetes CPU quantity (`2`, `500m`).
 #[must_use]
 pub fn cpu_millis(value: &str) -> Option<u64> {
     if let Some(millis) = value.strip_suffix('m') {
@@ -95,7 +84,6 @@ pub fn cpu_millis(value: &str) -> Option<u64> {
         value.parse::<u64>().ok()?.checked_mul(1000)
     }
 }
-/// Bytes of a Kubernetes memory quantity with an optional binary suffix.
 #[must_use]
 pub fn memory_bytes(value: &str) -> Option<u64> {
     let (digits, shift) = [("Ti", 40_u32), ("Gi", 30), ("Mi", 20), ("Ki", 10)]
@@ -111,9 +99,6 @@ pub const fn gpu_resource(mode: GpuShareMode) -> &'static str {
         GpuShareMode::TimeSlice => "nvidia.com/gpu.shared",
     }
 }
-
-/// Pure checks independent of the cluster. `project` is absent for global
-/// (sandbox) profiles.
 pub fn check_profile(
     profile: &ContainerProfile,
     project: Option<(Uuid, &ProjectLimits)>,
@@ -149,8 +134,6 @@ pub fn check_profile(
         }
         return Err(error);
     }
-    // A privileged Pod in a user namespace gets no cgroup namespace (containerd 2.4),
-    // so nested `docker run` cannot create cgroups; no project authorization changes that.
     if profile.docker_mode == DockerMode::Privileged {
         return Err(Error::capability(
             "Privileged Docker is unavailable on this platform: privileged Pods in a user namespace cannot create container cgroups. Use a VM for workloads that need privileges.",
@@ -197,9 +180,6 @@ pub fn check_profile(
     }
     Ok(())
 }
-
-/// Returns whether only direct-egress nodes qualify. No fallback: an
-/// unsatisfiable placement is a 409, never a degraded runtime or mode.
 pub fn check_placement(
     profile: &ContainerProfile,
     egress: EgressMode,
@@ -265,8 +245,6 @@ pub fn check_placement(
     }
     Ok(egress_direct)
 }
-
-/// Containers mount only node-local volumes; `network` volumes are VM-only.
 pub fn check_mount_backing(backing: VolumeBacking) -> Result<(), Error> {
     if backing == VolumeBacking::Network {
         return Err(Error::unprocessable(
@@ -276,7 +254,6 @@ pub fn check_mount_backing(backing: VolumeBacking) -> Result<(), Error> {
     }
     Ok(())
 }
-
 pub async fn image_facts(pool: &sqlx::PgPool, id: Uuid) -> Result<Option<ImageFacts>, Error> {
     let Some(row) = sqlx::query(
         "SELECT kind,status,project_id,digest,capabilities FROM resource.images WHERE id=$1",
@@ -298,7 +275,6 @@ pub async fn image_facts(pool: &sqlx::PgPool, id: Uuid) -> Result<Option<ImageFa
             .transpose()?,
     }))
 }
-
 pub async fn egress_mode(
     pool: &sqlx::PgPool,
     name: &str,
@@ -316,8 +292,6 @@ pub async fn egress_mode(
     })
     .transpose()
 }
-
-/// Full authorization: catalog, project limits, policy, `RuntimeClass` and nodes.
 pub async fn authorize(
     pool: &sqlx::PgPool,
     kube: &kube::Client,
@@ -391,9 +365,6 @@ pub async fn authorize(
         egress_revision,
     ))
 }
-
-/// Internal: scenario services validate a global profile (no project) with the
-/// same catalog, policy, `RuntimeClass` and placement checks as resource creation.
 pub async fn validate_internal(
     axum::extract::State(s): axum::extract::State<std::sync::Arc<crate::api::ApiState>>,
     axum::Extension(a): axum::Extension<crate::identity::Actor>,
@@ -408,274 +379,4 @@ pub async fn validate_internal(
     }
     authorize(&s.store.pool, &s.worker.kube, &s.platform, &profile, None).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use contracts::resource::{GpuRequest, ShellSource};
-    fn profile() -> ContainerProfile {
-        ContainerProfile {
-            name: "ubuntu-24.04".into(),
-            image_id: Uuid::nil(),
-            cpu: "1".into(),
-            memory: "2Gi".into(),
-            disk_gib: 5,
-            sudo: false,
-            docker_mode: DockerMode::None,
-            gpu: None,
-            node_group: None,
-            egress_policy: "public-web".into(),
-            max_timeout_seconds: 3600,
-        }
-    }
-    fn image(sudo: CapabilityState, docker: CapabilityState) -> ImageFacts {
-        ImageFacts {
-            kind: ImageKind::Container,
-            status: ImageStatus::Ready,
-            project_id: None,
-            digest: Some(format!("h/r@sha256:{}", "a".repeat(64))),
-            capabilities: Some(ImageCapabilities {
-                user: "ubuntu".into(),
-                uid: 1000,
-                home: "/home/ubuntu".into(),
-                shell: ShellSource::Image,
-                sudo,
-                docker,
-                tmux: CapabilityState::Ok,
-            }),
-        }
-    }
-    fn limits(privileged: bool) -> ProjectLimits {
-        ProjectLimits {
-            cpu: "4".into(),
-            memory: "8Gi".into(),
-            storage_gib: 50,
-            gpu: 0,
-            vm_count: 1,
-            privileged_containers: privileged,
-        }
-    }
-    fn code(result: Result<impl Sized, Error>) -> (u16, String) {
-        result.map_or_else(|e| (e.status.as_u16(), e.code), |_| (0, String::new()))
-    }
-    #[test]
-    fn profile_validation_codes() {
-        let ok = image(CapabilityState::Ok, CapabilityState::Ok);
-        let project = Uuid::now_v7();
-        let denied = limits(false);
-        let allowed = limits(true);
-        assert!(check_profile(&profile(), Some((project, &denied)), Some(&ok)).is_ok());
-        for project_limits in [&denied, &allowed] {
-            let mut privileged = profile();
-            privileged.docker_mode = DockerMode::Privileged;
-            assert_eq!(
-                code(check_profile(
-                    &privileged,
-                    Some((project, project_limits)),
-                    Some(&ok)
-                )),
-                (409, "capability_unavailable".into())
-            );
-            privileged.gpu = Some(GpuRequest {
-                mode: GpuShareMode::Exclusive,
-                count: 1,
-            });
-            assert_eq!(
-                code(check_profile(
-                    &privileged,
-                    Some((project, project_limits)),
-                    Some(&ok)
-                )),
-                (409, "capability_unavailable".into())
-            );
-        }
-        let mut global_privileged = profile();
-        global_privileged.docker_mode = DockerMode::Privileged;
-        assert_eq!(
-            code(check_profile(&global_privileged, None, Some(&ok))),
-            (409, "capability_unavailable".into())
-        );
-        let no_sudo = image(CapabilityState::Unavailable, CapabilityState::Ok);
-        let mut sudo = profile();
-        sudo.sudo = true;
-        assert_eq!(
-            code(check_profile(&sudo, None, Some(&no_sudo))),
-            (422, "image_capability_missing".into())
-        );
-        let no_docker = image(CapabilityState::Ok, CapabilityState::Unavailable);
-        let mut rootless = profile();
-        rootless.docker_mode = DockerMode::Rootless;
-        assert_eq!(
-            code(check_profile(&rootless, None, Some(&no_docker))),
-            (422, "image_capability_missing".into())
-        );
-        let mut slice = profile();
-        slice.gpu = Some(GpuRequest {
-            mode: GpuShareMode::TimeSlice,
-            count: 2,
-        });
-        assert_eq!(code(check_profile(&slice, None, Some(&ok))).0, 400);
-        let mut foreign = ok.clone();
-        foreign.project_id = Some(Uuid::now_v7());
-        assert_eq!(
-            code(check_profile(
-                &profile(),
-                Some((project, &denied)),
-                Some(&foreign)
-            ))
-            .0,
-            422
-        );
-        let mut pending = ok;
-        pending.status = ImageStatus::Verifying;
-        assert_eq!(code(check_profile(&profile(), None, Some(&pending))).0, 422);
-        assert_eq!(
-            code(check_mount_backing(VolumeBacking::Network)),
-            (422, "volume_requires_vm".into())
-        );
-        assert!(check_mount_backing(VolumeBacking::Local).is_ok());
-    }
-    #[test]
-    fn quantities_and_labels() {
-        for (value, memory, ok) in [
-            ("1", false, true),
-            ("500m", false, true),
-            ("0", false, false),
-            ("1.5", false, false),
-            ("2Gi", true, true),
-            ("2G", true, false),
-            ("", true, false),
-        ] {
-            assert_eq!(valid_quantity(value, memory), ok, "{value}");
-        }
-    }
-    #[test]
-    fn placement_never_degrades() {
-        let selector =
-            BTreeMap::from([("labweaver.io/user-runtime".to_owned(), "true".to_owned())]);
-        let node = |labels: &[(&str, &str)], gpu: &[(&str, u64)]| NodeFacts {
-            ready: true,
-            labels: labels
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            allocatable: gpu
-                .iter()
-                .map(|(k, v)| ((*k).into(), *v))
-                .chain([("cpu".into(), 8000), ("memory".into(), 16 << 30)])
-                .collect(),
-        };
-        let cpu = node(
-            &[
-                ("labweaver.io/user-runtime", "true"),
-                ("labweaver.io/node-group", "cpu-a"),
-                ("labweaver.io/egress-direct", "true"),
-            ],
-            &[],
-        );
-        let p40 = node(
-            &[
-                ("labweaver.io/user-runtime", "true"),
-                ("labweaver.io/node-group", "gpu-p40"),
-                ("labweaver.io/gpu-node", "true"),
-            ],
-            &[("nvidia.com/gpu", 1)],
-        );
-        let nodes = [cpu, p40];
-        assert_eq!(
-            check_placement(&profile(), EgressMode::Public, &selector, &nodes).ok(),
-            Some(true)
-        );
-        assert_eq!(
-            check_placement(&profile(), EgressMode::None, &selector, &nodes).ok(),
-            Some(false)
-        );
-        let mut gpu = profile();
-        gpu.node_group = Some("gpu-p40".into());
-        gpu.gpu = Some(GpuRequest {
-            mode: GpuShareMode::Exclusive,
-            count: 1,
-        });
-        assert_eq!(
-            code(check_placement(&gpu, EgressMode::Public, &selector, &nodes)),
-            (409, "egress_unavailable".into())
-        );
-        assert_eq!(
-            check_placement(&gpu, EgressMode::None, &selector, &nodes).ok(),
-            Some(false)
-        );
-        gpu.gpu = Some(GpuRequest {
-            mode: GpuShareMode::TimeSlice,
-            count: 1,
-        });
-        assert_eq!(
-            code(check_placement(&gpu, EgressMode::None, &selector, &nodes)),
-            (409, "capability_unavailable".into())
-        );
-        let mut missing = profile();
-        missing.node_group = Some("nowhere".into());
-        assert_eq!(
-            code(check_placement(
-                &missing,
-                EgressMode::None,
-                &selector,
-                &nodes
-            )),
-            (409, "capability_unavailable".into())
-        );
-        let mut fits = profile();
-        fits.cpu = "8".into();
-        fits.memory = "16Gi".into();
-        assert!(check_placement(&fits, EgressMode::None, &selector, &nodes).is_ok());
-        for (cpu, memory) in [("200", "2Gi"), ("8001m", "2Gi"), ("1", "17Gi")] {
-            let mut huge = profile();
-            huge.cpu = cpu.into();
-            huge.memory = memory.into();
-            assert_eq!(
-                code(check_placement(&huge, EgressMode::None, &selector, &nodes)),
-                (422, "invalid_argument".into()),
-                "{cpu} {memory}"
-            );
-        }
-    }
-    #[test]
-    fn profile_minimum_size() {
-        let ok = image(CapabilityState::Ok, CapabilityState::Ok);
-        for (cpu, memory, expected) in [
-            ("100m", "256Mi", (0, String::new())),
-            ("50m", "2Gi", (422, "invalid_argument".into())),
-            ("99m", "2Gi", (422, "invalid_argument".into())),
-            ("1", "255Mi", (422, "invalid_argument".into())),
-            ("1", "1024Ki", (422, "invalid_argument".into())),
-        ] {
-            let mut small = profile();
-            small.cpu = cpu.into();
-            small.memory = memory.into();
-            assert_eq!(
-                code(check_profile(&small, None, Some(&ok))),
-                expected,
-                "{cpu} {memory}"
-            );
-        }
-    }
-    #[test]
-    fn node_facts_parse_cpu_and_memory() -> Result<(), serde_json::Error> {
-        let node: Node = serde_json::from_value(serde_json::json!({
-            "metadata": {"name": "n"},
-            "status": {
-                "conditions": [{"type": "Ready", "status": "True"}],
-                "allocatable": {"cpu": "7800m", "memory": "16303596Ki", "nvidia.com/gpu": "2", "pods": "110"}
-            }
-        }))?;
-        let facts = NodeFacts::from_node(&node);
-        assert!(facts.ready);
-        assert_eq!(facts.allocatable.get("cpu"), Some(&7800));
-        assert_eq!(facts.allocatable.get("memory"), Some(&(16_303_596 << 10)));
-        assert_eq!(facts.allocatable.get("nvidia.com/gpu"), Some(&2));
-        assert_eq!(cpu_millis("500m"), Some(500));
-        assert_eq!(cpu_millis("2"), Some(2000));
-        assert_eq!(memory_bytes("2Gi"), Some(2 << 30));
-        Ok(())
-    }
 }

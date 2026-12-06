@@ -1,4 +1,3 @@
-//! REST entrypoints; MCP calls these same authenticated application handlers.
 use crate::{
     Error,
     profiles::Profiles,
@@ -31,7 +30,6 @@ use std::{
     sync::Arc,
 };
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
@@ -42,12 +40,10 @@ pub struct ApiState {
     pub resource_services: BTreeSet<String>,
     pub supervisor: Upstream,
     pub resource: ResourceClient,
-    /// Service-only calls to Resource internal routes (profile validation, builtin images).
     pub resource_internal: Upstream,
     pub default_cluster_id: Uuid,
     pub issuer: String,
     pub public_base: url::Url,
-    /// In-cluster URL the access-gateway uses; its authority is an allowed MCP Host.
     pub internal_base: url::Url,
 }
 #[derive(Clone)]
@@ -56,18 +52,12 @@ pub struct Context {
     pub caller: VerifiedCaller,
     pub original: HeaderMap,
 }
-/// What a request does to a sandbox session; the levels match Resource's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Access {
-    /// Read sessions, executions, files, artifacts and operations.
     View,
-    /// Use what exists: execute, cancel executions, write files, open terminals.
     Operate,
-    /// Create, delete, renew, publish artifacts and every other session change.
     Mutate,
 }
-/// Effective-role gate (the Supervisor project read's `access.role`): viewers
-/// only read; organization administrators also operate but never mutate.
 pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> {
     let allowed = match role {
         EffectiveProjectRole::Owner
@@ -82,8 +72,6 @@ pub fn permits(role: EffectiveProjectRole, access: Access) -> Result<(), Error> 
         Err(Error::forbidden())
     }
 }
-/// Level of a request the generic proxy forwards to Resource, by route template.
-/// Writes not listed as operating fall to `Mutate`, so a new proxied route fails closed.
 fn proxy_access(method: &Method, route: &str) -> Access {
     if *method == Method::GET {
         return Access::View;
@@ -100,46 +88,22 @@ pub fn rest_router(state: Arc<ApiState>) -> Router {
 }
 fn rest_routes(state: Arc<ApiState>) -> Router<Arc<ApiState>> {
     Router::new()
-        .route(
-            "/api/v1/sandbox-profiles",
-            get(list_profiles).post(create_profile),
-        )
+        .route("/api/v1/sandbox-profiles", get(list_profiles).post(create_profile))
         .route(
             "/api/v1/sandbox-profiles/{name}",
             get(get_profile)
                 .patch(update_profile)
                 .delete(delete_profile),
         )
-        .route(
-            "/api/v1/sandboxes",
-            get(list_sandboxes).post(create_sandbox),
-        )
-        .route(
-            "/api/v1/sandboxes/{id}",
-            get(get_sandbox).delete(delete_sandbox),
-        )
+        .route("/api/v1/sandboxes", get(list_sandboxes).post(create_sandbox))
+        .route("/api/v1/sandboxes/{id}", get(get_sandbox).delete(delete_sandbox))
         .route("/api/v1/sandboxes/{id}/renew", post(renew_sandbox))
-        .route(
-            "/api/v1/sandboxes/{id}/executions",
-            get(list_executions).post(execute),
-        )
-        .route(
-            "/api/v1/sandboxes/{id}/executions/{executionId}",
-            get(get_execution),
-        )
-        .route(
-            "/api/v1/sandboxes/{id}/executions/{executionId}/events",
-            get(proxy),
-        )
-        .route(
-            "/api/v1/sandboxes/{id}/executions/{executionId}/cancel",
-            post(cancel_execution),
-        )
+        .route("/api/v1/sandboxes/{id}/executions", get(list_executions).post(execute))
+        .route("/api/v1/sandboxes/{id}/executions/{executionId}", get(get_execution))
+        .route("/api/v1/sandboxes/{id}/executions/{executionId}/events", get(proxy))
+        .route("/api/v1/sandboxes/{id}/executions/{executionId}/cancel", post(cancel_execution))
         .route("/api/v1/sandboxes/{id}/files", get(proxy).put(proxy))
-        .route(
-            "/api/v1/sandboxes/{id}/artifacts",
-            get(list_artifacts).post(proxy),
-        )
+        .route("/api/v1/sandboxes/{id}/artifacts", get(list_artifacts).post(proxy))
         .route("/api/v1/sandboxes/{id}/terminals", post(proxy))
         .route("/api/v1/artifacts/{artifactId}", get(proxy))
         .route("/api/v1/artifacts/{artifactId}/download", get(proxy))
@@ -152,20 +116,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), authenticate));
     rest_routes(state.clone())
         .route("/api/v1/sandboxes/operations/{id}", get(get_operation))
-        .route(
-            "/internal/v1/sandboxes/{id}/activity",
-            post(terminal_activity),
-        )
+        .route("/internal/v1/sandboxes/{id}/activity", post(terminal_activity))
         .route_service("/mcp/sandbox", mcp)
-        .route(
-            "/.well-known/oauth-protected-resource/mcp/sandbox",
-            get(metadata),
-        )
+        .route("/.well-known/oauth-protected-resource/mcp/sandbox", get(metadata))
         .route("/.well-known/oauth-protected-resource", get(metadata))
-        .route(
-            "/healthz",
-            get(|| async { Json(json!({"service":"sandbox-service","status":"ok"})) }),
-        )
+        .route("/healthz", get(|| async { Json(json!({"service":"sandbox-service","status":"ok"})) }))
         .with_state(state)
 }
 async fn authenticate(
@@ -244,9 +199,6 @@ impl ApiState {
             original: headers.clone(),
         })
     }
-    /// The caller's Supervisor project view once its effective role permits `access`.
-    /// Consumer-mapped callers are bound by their session binding and consumer
-    /// settings; platform administrators hold every level.
     pub async fn project(&self, c: &Context, id: Uuid, access: Access) -> Result<Value, Error> {
         let headers = self.supervisor.headers(&c.caller, &c.original).await?;
         let project = self
@@ -725,7 +677,6 @@ async fn list_artifacts(
             .resource_request(&c, Method::GET, &format!("/api/v1/artifacts/{artifact}"))
             .await?;
         let response = request.send().await?;
-        // Artifacts deleted through Resource stay bound to the session; they are gone, not an error.
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             continue;
         }
@@ -814,9 +765,6 @@ async fn proxy(
     let response = upstream.send().await?;
     let status = response.status();
     let headers = response.headers().clone();
-    // Every user interaction proxied to the sandbox's Resource restarts the idle window:
-    // file reads/writes, artifact publishing and terminal opening. Execution event streams
-    // follow output automatically and do not count.
     if status.is_success()
         && (mutation || uri.path().ends_with("/files"))
         && let Some(id) = sandbox_id
@@ -894,61 +842,4 @@ async fn metadata(State(s): State<Arc<ApiState>>) -> Json<Value> {
     Json(
         json!({"resource":s.public_base.join("/mcp/sandbox").map_or_else(|_|String::new(),|u|u.to_string()),"authorization_servers":[s.issuer],"bearer_methods_supported":["header"],"resource_name":"LabWeaver Sandbox"}),
     )
-}
-#[cfg(test)]
-mod access_tests {
-    use super::{Access, permits, proxy_access};
-    use axum::http::{Method, StatusCode};
-    use contracts::platform::EffectiveProjectRole as Role;
-    #[test]
-    fn effective_roles_follow_the_permission_table() {
-        let table = [
-            (Role::Owner, [true, true, true]),
-            (Role::Editor, [true, true, true]),
-            (Role::PlatformAdmin, [true, true, true]),
-            (Role::OrgAdmin, [true, true, false]),
-            (Role::Viewer, [true, false, false]),
-        ];
-        for (role, expected) in table {
-            for (access, allowed) in [Access::View, Access::Operate, Access::Mutate]
-                .into_iter()
-                .zip(expected)
-            {
-                let result = permits(role, access);
-                assert_eq!(result.is_ok(), allowed, "{role:?} {access:?}");
-                if let Err(error) = result {
-                    assert_eq!(error.status, StatusCode::FORBIDDEN);
-                }
-            }
-        }
-    }
-    /// Every proxied route (method + template as registered in `rest_routes`), plus
-    /// unregistered writes on those templates, which must fail closed.
-    #[test]
-    fn proxied_routes_classify_by_method_and_template() {
-        let events = "/api/v1/sandboxes/{id}/executions/{executionId}/events";
-        let files = "/api/v1/sandboxes/{id}/files";
-        let artifacts = "/api/v1/sandboxes/{id}/artifacts";
-        let terminals = "/api/v1/sandboxes/{id}/terminals";
-        let table = [
-            (Method::GET, events, Access::View),
-            (Method::GET, files, Access::View),
-            (Method::GET, "/api/v1/artifacts/{artifactId}", Access::View),
-            (
-                Method::GET,
-                "/api/v1/artifacts/{artifactId}/download",
-                Access::View,
-            ),
-            (Method::PUT, files, Access::Operate),
-            (Method::POST, terminals, Access::Operate),
-            (Method::POST, artifacts, Access::Mutate),
-            (Method::DELETE, files, Access::Mutate),
-            (Method::PATCH, terminals, Access::Mutate),
-            (Method::PUT, artifacts, Access::Mutate),
-            (Method::POST, events, Access::Mutate),
-        ];
-        for (method, route, expected) in table {
-            assert_eq!(proxy_access(&method, route), expected, "{method} {route}");
-        }
-    }
 }

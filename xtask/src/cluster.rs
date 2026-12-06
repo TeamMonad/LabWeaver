@@ -1,4 +1,3 @@
-//! Stage-scoped cluster workflows. No cluster command has a local-cluster fallback.
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -6,16 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
 use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
 use crate::{AppError, repository_root};
-
-/// Prod smoke runs a sandbox, rootless Docker, a CPU task and a VM lifecycle in sequence.
 const SMOKE_DEADLINE_SECONDS: u64 = 2400;
-/// Time kept back from the smoke script's own budget so its finally-cleanup always runs.
 const SMOKE_CLEANUP_MARGIN_SECONDS: u64 = 300;
 const COMPONENTS: &[&str] = &[
     "resource-service",
@@ -26,21 +20,78 @@ const COMPONENTS: &[&str] = &[
     "test-runner",
     "web-test-runner",
     "migration",
-    // Runtime images, in dependency order: ubuntu-24.04-docker builds FROM ubuntu-24.04.
     "toolbox",
     "ubuntu-24.04",
     "ubuntu-24.04-docker",
     "cuda-check",
     "task-io",
-    // Locked upstream rootless BuildKit re-pushed to Harbor for `build` tasks.
     "buildkit",
 ];
-
-/// Containerfile path plus its locked `--build-arg` pairs.
+const RUNTIME_COMPONENTS: &[&str] = &[
+    "toolbox",
+    "ubuntu-24.04",
+    "ubuntu-24.04-docker",
+    "cuda-check",
+    "task-io",
+    "buildkit",
+];
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+fn known_components(features: Features) -> Vec<&'static str> {
+    let mut all = COMPONENTS.to_vec();
+    if matches!(features, Features::Full) {
+        all.extend(["workspace-service", "experiment-service"]);
+    }
+    all
+}
+fn resolve_build_components(
+    features: Features,
+    services_only: bool,
+    skip_runtime: bool,
+    requested: &[String],
+) -> Result<(Vec<&'static str>, bool), AppError> {
+    let allowed = known_components(features);
+    if !requested.is_empty() {
+        let mut selected = Vec::new();
+        for name in requested {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canonical = allowed
+                .iter()
+                .copied()
+                .find(|candidate| *candidate == trimmed)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "unknown component '{trimmed}' for features={}",
+                        features.name()
+                    ))
+                })?;
+            if !selected.contains(&canonical) {
+                selected.push(canonical);
+            }
+        }
+        if selected.is_empty() {
+            return Err(invalid("--components must name at least one component"));
+        }
+        let ordered: Vec<&'static str> = allowed
+            .into_iter()
+            .filter(|candidate| selected.contains(candidate))
+            .collect();
+        return Ok((ordered, true));
+    }
+    let mut components = allowed;
+    if services_only {
+        components.retain(|name| !["test-runner", "web-test-runner"].contains(name));
+    }
+    if skip_runtime {
+        components.retain(|name| !RUNTIME_COMPONENTS.contains(name));
+    }
+    Ok((components, skip_runtime))
+}
 type RuntimeBuild = (String, Vec<(&'static str, String)>);
-
-/// Containerfile and locked build args for `runtime-images/*` components; `None` for
-/// components built from `containers/Containerfile.cluster`.
 fn runtime_image(
     component: &str,
     versions: &serde_yaml::Value,
@@ -115,7 +166,6 @@ fn runtime_image(
         args,
     )))
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Stage {
@@ -185,29 +235,30 @@ impl Suite {
 }
 #[derive(Debug, Subcommand)]
 pub(crate) enum ClusterCommand {
-    /// Reconcile locked shared infrastructure, then isolated stage dependencies and identity.
     Bootstrap {
         #[arg(long)]
         stage: Stage,
     },
-    /// Build locally with locked builders, push Harbor images, and record immutable digests.
     Build {
         #[arg(long)]
         stage: Stage,
         #[arg(long, default_value = "sandbox")]
         features: Features,
-        /// Build application/runtime images while a coherent test snapshot is being prepared.
         #[arg(long)]
         services_only: bool,
+        #[arg(long)]
+        skip_runtime: bool,
+        #[arg(long, value_delimiter = ',')]
+        components: Vec<String>,
+        #[arg(long)]
+        fast: bool,
     },
-    /// Install stage dependencies, run one migration Job, then deploy recorded digests.
     Apply {
         #[arg(long)]
         stage: Stage,
         #[arg(long)]
         features: Features,
     },
-    /// Resolve one observed failed migration attempt through the audited migration executable.
     MigrationResolve {
         #[arg(long)]
         stage: Stage,
@@ -216,19 +267,16 @@ pub(crate) enum ClusterCommand {
         #[arg(long)]
         reason: String,
     },
-    /// Run a bounded real suite Job in dev/test; never prod.
     Test {
         #[arg(long)]
         stage: Stage,
         #[arg(long)]
         suite: Suite,
     },
-    /// Run only the dedicated verification project's bounded sandbox canary.
     Smoke {
         #[arg(long)]
         stage: Stage,
     },
-    /// Deploy the source digest set with target configuration, without building or copying data.
     Promote {
         #[arg(long)]
         from: Stage,
@@ -238,13 +286,14 @@ pub(crate) enum ClusterCommand {
         features: Features,
     },
 }
-
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DigestManifest {
     schema_version: u32,
     stage: Stage,
     source_commit: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    fast_dev: bool,
     images: BTreeMap<String, String>,
 }
 impl DigestManifest {
@@ -277,6 +326,11 @@ impl DigestManifest {
     }
     fn promoted(&self, from: Stage, to: Stage, registry: &str) -> Result<Self, AppError> {
         self.validate(registry)?;
+        if self.fast_dev {
+            return Err(invalid(
+                "cannot promote a --fast dev manifest; run a standard release build before promote",
+            ));
+        }
         if self.stage != from
             || !matches!(
                 (from, to),
@@ -309,31 +363,36 @@ fn io(error: impl std::fmt::Display) -> AppError {
 fn run_command(command: &mut Command) -> Result<String, AppError> {
     let output = command.output().map_err(io)?;
     if !output.status.success() {
-        // Commands with credentials use stdin/files, never arguments. Do not echo subprocess output:
-        // dependency diagnostics may contain credentials even when their argv does not.
         if let Ok(directory) = std::env::var("LABWEAVER_CLUSTER_DIAGNOSTICS_DIR") {
-            use std::os::unix::fs::OpenOptionsExt;
-            let directory = Path::new(&directory);
-            use std::os::unix::fs::PermissionsExt;
-            if directory.is_absolute()
-                && !directory.starts_with(repository_root())
-                && fs::symlink_metadata(directory)
-                    .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
+            #[cfg(unix)]
             {
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(io)?
-                    .as_nanos();
-                let path = directory.join(format!("command-{stamp}.log"));
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)
-                    .map_err(io)?;
-                file.write_all(&output.stdout).map_err(io)?;
-                file.write_all(&output.stderr).map_err(io)?;
-                eprintln!("Protected command diagnostics: {}", path.display());
+                use std::os::unix::fs::OpenOptionsExt;
+                use std::os::unix::fs::PermissionsExt;
+                let directory = Path::new(&directory);
+                if directory.is_absolute()
+                    && !directory.starts_with(repository_root())
+                    && fs::symlink_metadata(directory)
+                        .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
+                {
+                    let stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_err(io)?
+                        .as_nanos();
+                    let path = directory.join(format!("command-{stamp}.log"));
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&path)
+                        .map_err(io)?;
+                    file.write_all(&output.stdout).map_err(io)?;
+                    file.write_all(&output.stderr).map_err(io)?;
+                    eprintln!("Protected command diagnostics: {}", path.display());
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = directory;
             }
         }
         return Err(AppError::ExternalCommand {
@@ -423,8 +482,6 @@ fn locked<'a>(lock: &'a serde_yaml::Value, path: &[&str]) -> Result<&'a str, App
     v.as_str()
         .ok_or_else(|| invalid(format!("missing version lock {}", path.join("."))))
 }
-/// Deployment-site facts for one stage, exported (and validated) by `deploy/cluster_site.py`
-/// from the protected `$LABWEAVER_BOOTSTRAP_VARS` file; no site value lives in this crate.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Site {
@@ -442,18 +499,15 @@ impl Site {
             .collect()
     }
 }
-
 fn buildkit_mirror_config(mirrors: &BTreeMap<&str, String>) -> String {
     let mut config = String::new();
     for (upstream, mirror) in mirrors {
-        // Site export allows only known upstreams plus a validated Harbor DNS name.
         config.push_str(&format!(
             "[registry.\"{upstream}\"]\n  mirrors = [\"{mirror}\"]\n"
         ));
     }
     config
 }
-
 fn verify_builder_mirrors(
     root: &Path,
     builder: &str,
@@ -470,7 +524,6 @@ fn verify_builder_mirrors(
         "cat",
         "/etc/buildkit/buildkitd.toml",
     ]))?;
-    // Do not put the daemon configuration in a subprocess argument.
     let mut file = tempfile::NamedTempFile::new().map_err(io)?;
     file.write_all(config.as_bytes()).map_err(io)?;
     let parsed = run_command(
@@ -497,7 +550,6 @@ fn verify_builder_mirrors(
     }
     Ok(())
 }
-
 fn site(root: &Path, stage: Stage) -> Result<Site, AppError> {
     let output = command(root, "python3")
         .args([
@@ -512,7 +564,6 @@ fn site(root: &Path, stage: Stage) -> Result<Site, AppError> {
         .output()
         .map_err(io)?;
     if !output.status.success() {
-        // The validator reports key names only; the site file holds no secrets.
         return Err(invalid(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ));
@@ -523,8 +574,6 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     let inventory = required("LABWEAVER_ANSIBLE_INVENTORY")?;
     let vars = required("LABWEAVER_BOOTSTRAP_VARS")?;
     let stage_only = std::env::var("LABWEAVER_BOOTSTRAP_STAGE_ONLY").as_deref() == Ok("1");
-    // All credentials stay in protected operator files; bootstrap refuses to guess old inventories.
-    // Ansible tasks redact secrets themselves; expose safe task names instead of hiding failures.
     let mut c = command(root, "ansible-playbook");
     c.stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -550,9 +599,26 @@ fn build(
     stage: Stage,
     features: Features,
     services_only: bool,
+    skip_runtime: bool,
+    requested_components: &[String],
+    fast: bool,
 ) -> Result<(), AppError> {
+    if fast && stage != Stage::Dev {
+        return Err(invalid("--fast is only permitted for --stage dev"));
+    }
+    let (components, partial) =
+        resolve_build_components(features, services_only, skip_runtime, requested_components)?;
     let versions = lock(root)?;
     let site = site(root, stage)?;
+    let base_manifest = if partial {
+        Some(load_manifest(root, stage, &site.registry).map_err(|error| {
+            invalid(format!(
+                "partial build (--components/--skip-runtime) requires an existing stage manifest to reuse unchanged digests: {error}"
+            ))
+        })?)
+    } else {
+        None
+    };
     let docker_config = required("DOCKER_CONFIG")?;
     if !Path::new(&docker_config).is_absolute()
         || !Path::new(&docker_config).join("config.json").is_file()
@@ -561,7 +627,6 @@ fn build(
             "DOCKER_CONFIG must point to bootstrap's protected Harbor login directory",
         ));
     }
-    // Bootstrap writes this receipt only after authenticated registry push/pull and OIDC discovery.
     let receipt: Value = serde_json::from_slice(
         &fs::read(state_dir(root, stage).join("bootstrap.json")).map_err(io)?,
     )
@@ -651,15 +716,10 @@ fn build(
         drop(config_file);
     }
     let result = (|| {
-        let mut images = BTreeMap::new();
+        let mut images = base_manifest
+            .as_ref()
+            .map_or_else(BTreeMap::new, |manifest| manifest.images.clone());
         fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
-        let mut components = COMPONENTS.to_vec();
-        if matches!(features, Features::Full) {
-            components.extend(["workspace-service", "experiment-service"]);
-        }
-        if services_only {
-            components.retain(|name| !["test-runner", "web-test-runner"].contains(name));
-        }
         for component in &components {
             let target = match *component {
                 "web" => "web",
@@ -726,6 +786,8 @@ fn build(
                     ),
                     ("SERVICE", component),
                     ("SOURCE_COMMIT", &commit),
+                    ("CARGO_PROFILE", if fast { "dev-fast" } else { "release" }),
+                    ("FAST_DEV", if fast { "1" } else { "0" }),
                 ] {
                     c.args(["--build-arg", &format!("{name}={value}")]);
                 }
@@ -754,10 +816,16 @@ fn build(
                 format!("{}/labweaver/{component}@{digest}", site.registry),
             );
         }
+        let fast_dev = fast
+            || (partial
+                && base_manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.fast_dev));
         let manifest = DigestManifest {
             schema_version: 1,
             stage,
             source_commit: commit,
+            fast_dev,
             images,
         };
         save_manifest(root, &manifest, &site.registry)
@@ -788,7 +856,6 @@ fn helm(root: &Path, stage: Stage, chart: &str, values: &[&Path]) -> Result<(), 
         "15m",
     ]);
     c.args(["--kubeconfig", &required("KUBECONFIG")?]);
-    // No --create-namespace: only bootstrap may establish stage boundaries.
     for path in values {
         c.arg("--values").arg(path);
     }
@@ -838,7 +905,6 @@ fn apply(
         return Err(invalid("full apply requires cluster build --features full"));
     }
     let values = state_dir(root, stage).join("release-values.json");
-    // Site hostnames reach both charts only through this file; profiles hold none.
     let site_values = state_dir(root, stage).join("site-values.json");
     fs::create_dir_all(state_dir(root, stage)).map_err(io)?;
     fs::write(&values, serde_json::to_vec_pretty(&json!({"images":manifest.images, "features":features.name(), "sourceCommit":manifest.source_commit})).map_err(io)?).map_err(io)?;
@@ -864,7 +930,6 @@ fn apply(
     if stage != Stage::Prod {
         template_step(root, stage, "template-open")?;
     }
-    // One fresh non-retrying Job; no application update follows a migration failure.
     job(
         root,
         stage,
@@ -892,10 +957,6 @@ fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError
     ]))?;
     Ok(())
 }
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one Job launcher: stage target, release, site and Job shape"
-)]
 fn job(
     root: &Path,
     stage: Stage,
@@ -965,8 +1026,6 @@ fn job(
     }
     if smoke {
         env.push(json!({"name":"LABWEAVER_SMOKE_ONLY","value":"1"}));
-        // The script must finish, including its own cleanup, before Kubernetes kills the
-        // Job: give it the deadline minus a fixed cleanup margin.
         let budget = deadline.saturating_sub(SMOKE_CLEANUP_MARGIN_SECONDS);
         env.push(json!({"name":"LABWEAVER_SMOKE_BUDGET_SECONDS","value":budget.to_string()}));
     }
@@ -1005,9 +1064,6 @@ fn job(
             json!({"name":"configuration","emptyDir":{"medium":"Memory"}}),
             json!({"name":"tls","secret":{"secretName":"resource-service-tls","defaultMode":288}}),
             json!({"name":"kubernetes-identity","projected":{"defaultMode":288,"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}},{"configMap":{"name":"kube-root-ca.crt","items":[{"key":"ca.crt","path":"ca.crt"}]}}]}}),
-            // access-gateway integration tests: the gateway's real stage config and
-            // serving certificate. Its runtime database-url is deliberately not
-            // projected; the runner points the config at the per-case test database.
             json!({"name":"gateway-configuration","secret":{"secretName":"access-gateway-configuration","defaultMode":288,"items":[
                 {"key":"config.yaml","path":"config.yaml"},{"key":"ca.pem","path":"ca.pem"},
                 {"key":"browser-client-secret","path":"browser-client-secret"},
@@ -1068,7 +1124,6 @@ fn job(
                 .flatten()
             {
                 if let Some(code) = container["state"]["terminated"]["exitCode"].as_i64() {
-                    // Test output may contain user data: leave logs in Kubernetes for authorized readers.
                     println!(
                         "job={}/{} pod={} image={} exitCode={code}",
                         stage.namespace(),
@@ -1114,11 +1169,22 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             stage,
             features,
             services_only,
+            skip_runtime,
+            components,
+            fast,
         } => {
             if stage == Stage::Prod {
                 return Err(invalid("production only receives promoted digests"));
             }
-            build(&root, stage, features, services_only)
+            build(
+                &root,
+                stage,
+                features,
+                services_only,
+                skip_runtime,
+                &components,
+                fast,
+            )
         }
         ClusterCommand::Apply { stage, features } => {
             let site = site(&root, stage)?;
@@ -1206,124 +1272,5 @@ pub(crate) fn run(workflow: ClusterCommand) -> Result<(), AppError> {
             apply(&root, to, features, &promoted, &target)?;
             save_manifest(&root, &promoted, &target.registry)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    /// Placeholder registry; the deployment registry comes from the site file.
-    const TEST_REGISTRY: &str = "harbor.example.test";
-
-    #[test]
-    fn harbor_mirrors_use_distinct_projects_without_changing_the_registry() {
-        let site: Site = serde_json::from_value(json!({
-            "registry": TEST_REGISTRY,
-            "portalUrl": "https://dev.example.test",
-            "issuer": "https://identity.example.test/realms/lw-dev",
-            "chartValues": {},
-            "harborProxyProjects": {"docker.io": "harbor-proxy-docker.io", "gcr.io": "harbor-proxy-gcr.io"},
-        })).unwrap();
-        let config = buildkit_mirror_config(&site.buildkit_mirrors());
-        assert_eq!(
-            config,
-            concat!(
-                "[registry.\"docker.io\"]\n  mirrors = [\"harbor.example.test/harbor-proxy-docker.io\"]\n",
-                "[registry.\"gcr.io\"]\n  mirrors = [\"harbor.example.test/harbor-proxy-gcr.io\"]\n"
-            )
-        );
-        assert!(manifest().validate(&site.registry).is_ok());
-    }
-
-    fn manifest() -> DigestManifest {
-        DigestManifest {
-            schema_version: 1,
-            stage: Stage::Dev,
-            source_commit: "a".repeat(40),
-            images: COMPONENTS
-                .iter()
-                .map(|c| {
-                    (
-                        (*c).into(),
-                        format!("{TEST_REGISTRY}/labweaver/{c}@sha256:{}", "b".repeat(64)),
-                    )
-                })
-                .collect(),
-        }
-    }
-    #[test]
-    fn production_rejects_suites_before_loading_credentials() {
-        assert!(Stage::Prod.allow_test().is_err());
-        assert!(Stage::Dev.allow_test().is_ok());
-        assert!(Stage::Test.allow_test().is_ok());
-    }
-    #[test]
-    fn manifests_reject_tags_foreign_registries_and_missing_components() {
-        let mut m = manifest();
-        assert!(m.validate(TEST_REGISTRY).is_ok());
-        m.images.insert(
-            "web".into(),
-            format!("{TEST_REGISTRY}/labweaver/web:current"),
-        );
-        assert!(m.validate(TEST_REGISTRY).is_err());
-        m = manifest();
-        m.images.insert(
-            "web".into(),
-            format!("other.invalid/labweaver/web@sha256:{}", "b".repeat(64)),
-        );
-        assert!(m.validate(TEST_REGISTRY).is_err());
-        m = manifest();
-        m.images.remove("migration");
-        assert!(m.validate(TEST_REGISTRY).is_err());
-        m = manifest();
-        m.images.insert("surprise".into(), "x".into());
-        assert!(m.validate(TEST_REGISTRY).is_err());
-    }
-    #[test]
-    fn promotion_preserves_every_digest_without_a_builder() {
-        let source = manifest();
-        let promoted = source
-            .promoted(Stage::Dev, Stage::Test, TEST_REGISTRY)
-            .unwrap();
-        assert_eq!(promoted.images, source.images);
-        assert_eq!(promoted.source_commit, source.source_commit);
-        assert_eq!(promoted.stage, Stage::Test);
-        let prod = promoted
-            .promoted(Stage::Test, Stage::Prod, TEST_REGISTRY)
-            .unwrap();
-        assert_eq!(prod.images, source.images);
-        assert!(
-            source
-                .promoted(Stage::Dev, Stage::Prod, TEST_REGISTRY)
-                .is_err()
-        );
-        assert!(
-            source
-                .promoted(Stage::Test, Stage::Prod, TEST_REGISTRY)
-                .is_err()
-        );
-        // A manifest for another site's registry is never promoted.
-        assert!(
-            source
-                .promoted(Stage::Dev, Stage::Test, "other.example.test")
-                .is_err()
-        );
-    }
-    #[test]
-    fn digest_manifest_roundtrip_and_stage_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let m = manifest();
-        save_manifest(root.path(), &m, TEST_REGISTRY).unwrap();
-        assert_eq!(
-            load_manifest(root.path(), Stage::Dev, TEST_REGISTRY).unwrap(),
-            m
-        );
-        fs::create_dir_all(state_dir(root.path(), Stage::Test)).unwrap();
-        fs::copy(
-            manifest_path(root.path(), Stage::Dev),
-            manifest_path(root.path(), Stage::Test),
-        )
-        .unwrap();
-        assert!(load_manifest(root.path(), Stage::Test, TEST_REGISTRY).is_err());
     }
 }

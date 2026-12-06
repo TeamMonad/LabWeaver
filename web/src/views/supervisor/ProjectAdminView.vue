@@ -4,7 +4,6 @@
       <h1>{{ adminPage ? '项目与成员' : '我的项目' }}</h1>
       <p>项目角色：owner 管理成员与项目设置；editor 可以创建、修改、执行和发布产物；viewer 只能查看和下载有权访问的文件。组织管理员可以查看本组织的项目、停止资源和打开终端/VNC/文件，不能修改成员或删除项目。成员变更在成员的下一次请求时生效。</p>
     </header>
-
     <div v-if="projects.outcome" class="outcome" data-testid="project-outcome">
       <DiagnosticBanner
         :diagnostic="projects.outcome.diagnostic"
@@ -19,7 +18,6 @@
         </li>
       </ul>
     </div>
-
     <div class="layout">
       <section class="md-card list-card" aria-labelledby="admin-projects-title">
         <h2 id="admin-projects-title">项目</h2>
@@ -48,7 +46,6 @@
         </AsyncStateView>
         <DiagnosticBanner v-if="projects.loadMoreError" :diagnostic="projects.loadMoreError" @retry="projects.loadMore()" />
       </section>
-
       <section v-if="selected" class="md-card detail-card" aria-labelledby="admin-project-title">
         <h2 id="admin-project-title">{{ selected.name }}</h2>
         <p v-if="selected.access?.viaOrganizationAdmin" class="hint" data-testid="project-detail-via-org-admin">你是该项目所属组织的管理员。</p>
@@ -67,7 +64,6 @@
           </div>
         </form>
         <p v-else-if="selected.description" class="hint">{{ selected.description }}</p>
-
         <div class="tabs" role="tablist" aria-label="项目设置">
           <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'members' }" :aria-selected="detailTab === 'members'" @click="detailTab = 'members'">成员</button>
           <button v-if="canAudit" type="button" role="tab" class="tab" :class="{ active: detailTab === 'audit' }" :aria-selected="detailTab === 'audit'" data-testid="project-tab-audit" @click="detailTab = 'audit'">审计</button>
@@ -138,7 +134,6 @@
         </template>
       </section>
     </div>
-
     <ConfirmDialog
       :open="confirmDelete"
       title="删除项目？"
@@ -150,7 +145,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -168,21 +162,12 @@ import { useMe } from '@/composables/useAccount'
 import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
 import { shortId } from '@/utils/format'
 import { projectReferenceLabel, projectReferenceLink } from '@/utils/projectReferences'
-
 const ROLES: ProjectRole[] = ['owner', 'editor', 'viewer']
 const ROLE_LABEL: Record<ProjectRole, string> = { owner: 'owner（所有者）', editor: 'editor（编辑者）', viewer: 'viewer（查看者）' }
 const EFFECTIVE_ROLE_LABEL: Record<EffectiveProjectRole, string> = { owner: 'owner', editor: 'editor', viewer: 'viewer', org_admin: '组织管理员', platform_admin: '平台管理员' }
-
-/**
- * One page for two routes: "Supervisor → 项目与成员" (platform administrators,
- * every project) and "个人设置 → 我的项目" (any signed-in user). What a reader
- * may change follows their effective role in the selected project; the server
- * checks every request.
- */
 const route = useRoute()
 const adminPage = computed(() => Boolean(route?.path.startsWith('/supervisor/')))
 const { me, load: loadMe } = useMe()
-
 const projects = useProjects()
 const selectedId = ref<string | null>(null)
 const members = useProjectMemberships(selectedId)
@@ -193,51 +178,37 @@ const searchText = ref('')
 const newMemberRole = ref<ProjectRole>('viewer')
 const confirmDelete = ref(false)
 const detailTab = ref<'members' | 'limits' | 'audit'>('members')
-
-/** Only the caller's own organizations may own a new project. */
 const myOrganizations = computed(() => (me.value.kind === 'success' ? me.value.data.organizations : []))
-
 const selected = computed<PlatformProject | null>(() => projects.projects.kind === 'success'
   ? projects.projects.data.find((project) => project.id === selectedId.value) ?? null
   : null)
-
-/** Members and project settings: owners and platform administrators; organization administrators only view. */
 const canManage = computed(() => selected.value?.effectiveRole === 'owner' || selected.value?.effectiveRole === 'platform_admin')
-/** The project audit trail is served to owners (and platform administrators). */
 const canAudit = canManage
-
 const memberColumns = computed<DataTableColumn[]>(() => [
   { key: 'subjectId', title: '用户标识' },
   { key: 'issuer', title: '签发方', truncate: true },
   { key: 'role', title: '角色' },
   ...(canManage.value ? [{ key: 'actions', title: '操作' }] : []),
 ])
-
 onMounted(() => void loadMe())
-
-/** The objects that kept the selected project from being deleted, with the page that shows each one. */
 const references = computed(() => (projects.outcome?.references ?? []).map((reference) => ({
   reference,
   label: projectReferenceLabel(reference),
   link: selectedId.value ? projectReferenceLink(reference, selectedId.value) : null,
 })))
-
 function select(project: PlatformProject) {
   if (selectedId.value !== project.id) projects.outcome = null
   selectedId.value = project.id
   directory.clear()
 }
-
 function isMember(user: DirectoryUser): boolean {
   return members.memberships.kind === 'success'
     && members.memberships.data.some((member) => member.issuer === user.issuer && member.subjectId === user.subjectId)
 }
-
 watch(selected, (project) => {
   edit.name = project?.name ?? ''
   edit.description = project?.description ?? ''
 }, { immediate: true })
-
 async function createProject() {
   const created = await projects.create(newProject.name, newProject.description, newProject.organizationId || null)
   if (!created) return
@@ -246,24 +217,20 @@ async function createProject() {
   newProject.organizationId = ''
   selectedId.value = created.id
 }
-
 async function saveProject() {
   if (!selected.value) return
   await projects.update(selected.value, { name: edit.name, description: edit.description || null })
 }
-
 async function removeProject() {
   confirmDelete.value = false
   const project = selected.value
   if (!project) return
   if (await projects.remove(project)) selectedId.value = null
 }
-
 async function addMember(user: DirectoryUser) {
   await members.add({ issuer: user.issuer, subjectId: user.subjectId, role: newMemberRole.value })
 }
 </script>
-
 <style scoped>
 .project-admin-view {
   display: grid;
@@ -271,66 +238,30 @@ async function addMember(user: DirectoryUser) {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint,
-.project-item span {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint, .project-item span { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .layout {
   display: grid;
   grid-template-columns: minmax(260px, 340px) 1fr;
   gap: var(--space-4);
   align-items: start;
 }
-
 @media (max-width: 900px) {
-  .layout {
-    grid-template-columns: 1fr;
-  }
+.layout { grid-template-columns: 1fr; }
 }
-
-.list-card,
-.detail-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.list-card h2,
-.detail-card h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.detail-card h3 {
-  font: var(--md-sys-title-small);
-}
-
-.create-form,
-.edit-form {
-  display: grid;
-  gap: var(--space-2);
-}
-
+.list-card, .detail-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.list-card h2, .detail-card h2 { font: var(--md-sys-title-medium); }
+.detail-card h3 { font: var(--md-sys-title-small); }
+.create-form, .edit-form { display: grid; gap: var(--space-2); }
 .member-search {
   display: grid;
   grid-template-columns: 1fr 180px auto;
   gap: var(--space-2);
   align-items: center;
 }
-
 @media (max-width: 900px) {
-  .member-search {
-    grid-template-columns: 1fr;
-  }
+.member-search { grid-template-columns: 1fr; }
 }
-
 .directory-results {
   display: grid;
   gap: var(--space-1);
@@ -338,7 +269,6 @@ async function addMember(user: DirectoryUser) {
   overflow-y: auto;
   list-style: none;
 }
-
 .directory-user {
   display: flex;
   align-items: center;
@@ -348,23 +278,9 @@ async function addMember(user: DirectoryUser) {
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container-low);
 }
-
-.directory-user__name {
-  display: grid;
-  gap: 2px;
-}
-
-.directory-user__name span {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.project-list {
-  display: grid;
-  gap: var(--space-1);
-  list-style: none;
-}
-
+.directory-user__name { display: grid; gap: 2px; }
+.directory-user__name span { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.project-list { display: grid; gap: var(--space-1); list-style: none; }
 .project-item {
   display: grid;
   width: 100%;
@@ -375,32 +291,14 @@ async function addMember(user: DirectoryUser) {
   background: transparent;
   text-align: start;
 }
-
-.project-item.active,
-.project-item:hover {
+.project-item.active, .project-item:hover {
   border-color: var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-low);
 }
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.mono,
-.issuer {
-  font-family: var(--md-sys-font-family-mono);
-}
-
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-medium); }
+.actions { display: flex; gap: var(--space-2); }
+.mono, .issuer { font-family: var(--md-sys-font-family-mono); }
 .project-item .via-org {
   width: fit-content;
   padding: 0 var(--space-2);
@@ -409,18 +307,8 @@ async function addMember(user: DirectoryUser) {
   color: var(--md-sys-color-on-secondary-container);
   font: var(--md-sys-label-small);
 }
-
-.references {
-  padding-left: var(--space-5);
-  font: var(--md-sys-body-small);
-}
-
-.tabs {
-  display: flex;
-  gap: var(--space-1);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
+.references { padding-left: var(--space-5); font: var(--md-sys-body-small); }
+.tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .tab {
   padding: var(--space-2) var(--space-4);
   border: none;
@@ -430,9 +318,5 @@ async function addMember(user: DirectoryUser) {
   font: var(--md-sys-title-small);
   cursor: pointer;
 }
-
-.tab.active {
-  border-bottom-color: var(--md-sys-color-primary);
-  color: var(--md-sys-color-primary);
-}
+.tab.active { border-bottom-color: var(--md-sys-color-primary); color: var(--md-sys-color-primary); }
 </style>

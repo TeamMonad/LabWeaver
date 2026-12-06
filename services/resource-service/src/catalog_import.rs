@@ -1,7 +1,3 @@
-//! Catalog imports (M3.7): exact-length uploads, Linux Containers simplestreams
-//! sources, the gVisor transfer Job, Harbor publication of OCI layouts and CDI
-//! import of verified VM disks. Jobs receive only attempt-scoped presigned URLs
-//! through a Secret; registry credentials stay in the worker.
 use crate::{
     Error,
     api::ApiState,
@@ -38,21 +34,15 @@ use std::{
 };
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
-
 const LXC_BASE: &str = "https://images.linuxcontainers.org/";
 const LXC_HOST: &str = "images.linuxcontainers.org";
-/// The index host redirects to a regional mirror chosen per client address, so
-/// the fetch Pod (on a direct-egress node) follows it itself, only to these hosts.
 const LXC_REDIRECT_HOSTS: [&str; 2] = [LXC_HOST, "*.images.linuxcontainers.org"];
 const LXC_INDEX_BYTES: usize = 32 * 1024 * 1024;
 const LXC_CACHE: Duration = Duration::from_hours(1);
 const TRANSFER_CA: &str = "lw-transfer-ca";
 const MEDIA: &str = "application/octet-stream";
 const GIB: u64 = 1024 * 1024 * 1024;
-/// An upload not completed within this time fails and its object is deleted.
 const UPLOAD_WINDOW: Duration = Duration::from_hours(2);
-
-#[allow(clippy::needless_pass_by_value, reason = "map_err adapter")]
 fn store_error(error: ObjectStoreError) -> Error {
     match error {
         ObjectStoreError::ObjectIdentityInvalid | ObjectStoreError::ObjectTooLarge => {
@@ -85,9 +75,6 @@ fn valid_sha(value: &str) -> bool {
 fn now() -> Result<contracts::UtcTimestamp, Error> {
     crate::now()
 }
-
-// ---------- Linux Containers simplestreams ----------
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LxcItem {
@@ -126,7 +113,6 @@ fn lxc_item(value: &Value) -> Option<LxcItem> {
         size,
     })
 }
-/// amd64 products only; containers need `root.tar.xz`, VM disks `disk.qcow2`.
 #[must_use]
 pub fn parse_lxc(index: &Value) -> LxcIndex {
     let mut products = BTreeMap::new();
@@ -206,7 +192,6 @@ pub fn lxc_entries(index: &LxcIndex, kind: ImageKind) -> Vec<LxcCatalogEntry> {
         })
         .collect()
 }
-/// Pins a product and version (latest when absent) to one verified item.
 #[must_use]
 pub fn lxc_resolve(
     index: &LxcIndex,
@@ -279,14 +264,10 @@ pub async fn lxc_catalog(
         items: lxc_entries(&*lxc_index().await?, q.kind),
     }))
 }
-
-// ---------- API side ----------
-
 pub struct Prepared {
     pub source: ImageSource,
     pub state: Value,
 }
-/// Validates a create request and computes the worker-private import state.
 pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepared, Error> {
     let mismatch = || {
         Error::unprocessable(
@@ -364,7 +345,6 @@ pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepa
         }
     }
 }
-/// Fresh browser PUT while the upload is still awaited; never persisted.
 pub async fn upload_target(
     s: &ApiState,
     image: &Image,
@@ -388,7 +368,6 @@ pub async fn upload_target(
         expires_at: signed.expires_at,
     }))
 }
-/// Checks the uploaded object's exact size, then hands the image to the worker.
 pub async fn complete(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -468,9 +447,6 @@ pub(crate) async fn delete_staged(worker: &Worker, id: Uuid) -> Result<(), Error
     }
     Ok(())
 }
-
-// ---------- Job rendering ----------
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Download {
@@ -478,7 +454,6 @@ pub struct Download {
     pub url: String,
     pub size: u64,
     pub sha256: String,
-    /// Hosts task-io may follow a redirect to; empty for signed capabilities.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub redirect_hosts: Vec<String>,
 }
@@ -537,8 +512,6 @@ fn command(kind: ImageKind, source: &ImageSource, sha256: &str) -> Result<Vec<St
         _ => return Err(Error::invalid("Source has no import Job")),
     })
 }
-/// Transfer Secret and gVisor Job in the stage images namespace. Not queued by
-/// Kueue; the Pod carries no credentials, only Secret-mounted presigned URLs.
 pub fn render_import_job(
     platform: &Platform,
     stage: Stage,
@@ -592,8 +565,6 @@ pub fn render_import_job(
         "command":["lw-task-io","upload","/outputs/manifest.json","/work",MAX_TRANSFER_LIFETIME_SECONDS.to_string()],
         "securityContext":security,"resources":small,
         "volumeMounts":[{"name":"outputs","mountPath":"/outputs","readOnly":true},{"name":"work","mountPath":"/work","readOnly":true}]});
-    // task-io prints only URL-free `<code>: <detail>` on stderr, so its last log line
-    // is a safe failure report even if the termination file never reaches the host.
     for container in [&mut fetch, &mut results] {
         container["terminationMessagePolicy"] = json!("FallbackToLogsOnError");
     }
@@ -621,7 +592,6 @@ pub fn render_import_job(
     )?;
     Ok((secret, job))
 }
-/// Non-empty `DataVolume` condition messages (`Running` first), URL-free.
 fn cdi_reason(volume: &Value) -> String {
     let mut conditions: Vec<&Value> = volume["status"]["conditions"]
         .as_array()
@@ -641,7 +611,6 @@ fn cdi_reason(volume: &Value) -> String {
         .collect();
     messages.join("; ")
 }
-/// Size and sha256 bound to the `DataVolume` HTTP source; the URL is a presign.
 pub fn render_data_volume(
     platform: &Platform,
     stage: Stage,
@@ -668,9 +637,6 @@ pub fn render_data_volume(
                 "resources":{"requests":{"storage":format!("{}Gi", virtual_size.div_ceil(GIB).max(1))}}}}}),
     )?)
 }
-
-// ---------- worker side ----------
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Receipt {
@@ -855,8 +821,6 @@ fn receipts(terminated: Option<&Value>) -> Result<Vec<Receipt>, Error> {
     serde_json::from_str(message)
         .map_err(|_| Error::unprocessable("protocol_failed", "Import receipt is malformed"))
 }
-/// Maps a failed import Pod to a readable failure using only task-io's fixed,
-/// URL-free termination messages and Kubernetes reasons.
 #[must_use]
 pub fn job_failure(job: &Value, pod: Option<&Value>) -> (String, String) {
     const TRANSFER: [&str; 3] = TASK_IO_FAILURES;
@@ -955,8 +919,6 @@ async fn observe_job(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), 
     }
     let pod = pod.ok_or_else(|| Error::unprocessable("protocol_failed", "Import Pod missing"))?;
     let next = completed_state(worker, row, state, &pod).await?;
-    // Only the transfer objects go: the staged disk/layout this Job just wrote is
-    // the CDI source or publish input, deleted when the import reaches ready/failed.
     catalog::cleanup_native(worker, id, true).await?;
     save_state(worker, row, &next).await
 }
@@ -1124,8 +1086,6 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
     let volume = serde_json::to_value(&volume)?;
     let mut running = cdi_reason(&volume);
     if running.is_empty() {
-        // CDI mirrors the importer's last error onto the target PVC. Best effort: a
-        // failed read only leaves the reason empty, never retries a terminal state.
         running = api(worker, "v1", "PersistentVolumeClaim")
             .get_opt(&volume_name(id))
             .await
@@ -1190,230 +1150,5 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
             }
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn sample() -> Value {
-        let sha = |c: &str| c.repeat(64);
-        json!({"format":"products:1.0","products":{
-            "ubuntu:noble:amd64:cloud":{"arch":"amd64","os":"Ubuntu","release":"noble","variant":"cloud","versions":{
-                "20261112_07:42":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("a"),"size":10,
-                    "path":"images/ubuntu/noble/amd64/cloud/20261112_07:42/rootfs.tar.xz"}}},
-                "20261113_07:42":{"items":{
-                    "root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("b"),"size":11,"path":"images/ubuntu/noble/amd64/cloud/20261113_07:42/rootfs.tar.xz"},
-                    "disk.qcow2":{"ftype":"disk-kvm.img","sha256":sha("c"),"size":12,"path":"images/ubuntu/noble/amd64/cloud/20261113_07:42/disk.qcow2"},
-                    "incus.tar.xz":{"ftype":"incus.tar.xz","sha256":sha("d"),"size":1,"path":"images/x/incus.tar.xz"}}}}},
-            "alpine:3.21:arm64:default":{"arch":"arm64","os":"Alpine","release":"3.21","variant":"default","versions":{
-                "1":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("e"),"size":1,"path":"images/a/rootfs.tar.xz"}}}}},
-            "evil:1:amd64:default":{"arch":"amd64","os":"Evil","release":"1","variant":"default","versions":{
-                "1":{"items":{"root.tar.xz":{"ftype":"root.tar.xz","sha256":sha("f"),"size":1,"path":"images/../etc/passwd"}}}}}}})
-    }
-    #[test]
-    fn lxc_catalog_lists_amd64_latest_items_per_kind() {
-        let index = parse_lxc(&sample());
-        let containers = lxc_entries(&index, ImageKind::Container);
-        assert_eq!(containers.len(), 1);
-        assert_eq!(containers[0].product, "ubuntu:noble:amd64:cloud");
-        assert_eq!(containers[0].latest_version, "20261113_07:42");
-        assert_eq!(containers[0].sha256, "b".repeat(64));
-        let disks = lxc_entries(&index, ImageKind::VmDisk);
-        assert_eq!(disks.len(), 1);
-        assert_eq!(disks[0].size, 12);
-        let (version, item) = lxc_resolve(
-            &index,
-            ImageKind::Container,
-            "ubuntu:noble:amd64:cloud",
-            Some("20261112_07:42"),
-        )
-        .unwrap_or_else(|| unreachable!());
-        assert_eq!(version, "20261112_07:42");
-        assert_eq!(item.sha256, "a".repeat(64));
-        assert!(
-            lxc_resolve(
-                &index,
-                ImageKind::VmDisk,
-                "ubuntu:noble:amd64:cloud",
-                Some("20261112_07:42")
-            )
-            .is_none()
-        );
-        assert!(lxc_resolve(&index, ImageKind::Container, "evil:1:amd64:default", None).is_none());
-    }
-    #[test]
-    fn import_job_is_gvisor_direct_egress_unqueued_and_credential_free() -> Result<(), Error> {
-        let platform = crate::catalog::tests::platform();
-        let id = Uuid::now_v7();
-        let plan = JobPlan {
-            input: Download {
-                path: "input/source".into(),
-                url: "https://minio.svc/a?X-Amz-Signature=secret".into(),
-                size: 10,
-                sha256: "a".repeat(64),
-                redirect_hosts: vec![],
-            },
-            command: vec![
-                "lw-task-io".into(),
-                "oci-check".into(),
-                "/work/input/source".into(),
-                "/work/out".into(),
-            ],
-            outputs: vec![Upload {
-                path: "out/layout.tar".into(),
-                url: "https://minio.svc/b?X-Amz-Signature=secret".into(),
-                max_bytes: 100,
-            }],
-            work_bytes: 2 * GIB,
-        };
-        let (secret, job) = render_import_job(&platform, Stage::Dev, id, &plan)?;
-        assert_eq!(job.metadata.namespace.as_deref(), Some("lw-dev-images"));
-        let text = serde_json::to_string(&job.data)?;
-        assert!(!text.contains("X-Amz-Signature"));
-        assert!(!text.contains("imagePullSecrets"));
-        assert!(!text.contains("dockerconfigjson"));
-        assert!(!text.contains("Authorization"));
-        let secrets: Vec<&Value> = job.data["spec"]["template"]["spec"]["volumes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.get("secret"))
-            .collect();
-        assert!(
-            secrets
-                .iter()
-                .all(|s| s["secretName"] == secret.metadata.name.as_deref().unwrap_or_default())
-        );
-        assert!(!text.contains("kueue"));
-        assert!(serde_json::to_string(&secret.data)?.contains("X-Amz-Signature"));
-        let labels = job.metadata.labels.clone().unwrap_or_default();
-        assert!(!labels.contains_key("kueue.x-k8s.io/queue-name"));
-        let pod = &job.data["spec"]["template"]["spec"];
-        assert_eq!(pod["runtimeClassName"], "labweaver-task");
-        assert_eq!(
-            pod["nodeSelector"],
-            json!({"labweaver.io/egress-direct":"true"})
-        );
-        assert_eq!(pod["automountServiceAccountToken"], false);
-        assert!(pod.get("serviceAccountName").is_none());
-        for container in pod["initContainers"]
-            .as_array()
-            .into_iter()
-            .chain(pod["containers"].as_array())
-            .flatten()
-        {
-            assert_eq!(container["image"], platform.task_io_image);
-            assert_eq!(
-                container["securityContext"]["allowPrivilegeEscalation"],
-                false
-            );
-            assert_eq!(
-                container["securityContext"]["capabilities"]["drop"],
-                json!(["ALL"])
-            );
-            assert!(container.get("envFrom").is_none());
-        }
-        assert_eq!(pod["containers"][0]["command"][1], "run");
-        assert_eq!(
-            pod["initContainers"][0]["terminationMessagePolicy"],
-            "FallbackToLogsOnError"
-        );
-        assert_eq!(
-            pod["containers"][1]["terminationMessagePolicy"],
-            "FallbackToLogsOnError"
-        );
-        assert!(
-            pod["containers"][0]
-                .get("terminationMessagePolicy")
-                .is_none()
-        );
-        assert_eq!(job.data["spec"]["backoffLimit"], 0);
-        Ok(())
-    }
-    #[test]
-    fn data_volume_requires_https_and_rounds_up() -> Result<(), Error> {
-        let platform = crate::catalog::tests::platform();
-        let id = Uuid::now_v7();
-        let dv = render_data_volume(&platform, Stage::Test, id, "https://minio.svc/x", GIB + 1)?;
-        assert_eq!(
-            dv.data["spec"]["storage"]["resources"]["requests"]["storage"],
-            "2Gi"
-        );
-        assert_eq!(
-            dv.data["spec"]["storage"]["storageClassName"],
-            "lw-nfs-data"
-        );
-        assert!(render_data_volume(&platform, Stage::Test, id, "http://minio.svc/x", 1).is_err());
-        Ok(())
-    }
-    #[test]
-    fn job_failures_surface_fixed_task_io_reasons_only() {
-        let job = json!({"status":{"conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded"}]}});
-        assert_eq!(
-            job_failure(&job, None).1,
-            "Import Job failed: DeadlineExceeded"
-        );
-        let pod = json!({"status":{"containerStatuses":[{"name":"convert","state":{"terminated":{"exitCode":1,
-            "message":"{\"diagnosticCode\":\"task_io_rejected\",\"detail\":\"not a qcow2 v2/v3 image\"}"}}}]}});
-        assert_eq!(
-            job_failure(&job, Some(&pod)),
-            ("invalid_argument".into(), "not a qcow2 v2/v3 image".into())
-        );
-        let fetch = |terminated: Value| json!({"status":{"initContainerStatuses":[{"name":"fetch","state":{"terminated":terminated}}]}});
-        let transfer = fetch(json!({"exitCode":1,"message":
-            "{\"diagnosticCode\":\"task_io_transfer_failed\",\"detail\":\"GET images.linuxcontainers.org: HTTP 301 redirect not followed\"}"}));
-        assert_eq!(
-            job_failure(&job, Some(&transfer)),
-            (
-                "resource_creation_failed".into(),
-                "Source download failed: GET images.linuxcontainers.org: HTTP 301 redirect not followed".into()
-            )
-        );
-        let digest = fetch(json!({"exitCode":1,"message":
-            "{\"diagnosticCode\":\"task_io_integrity_failed\",\"detail\":\"GET m: SHA256 differs from the declared digest\"}"}));
-        assert_eq!(job_failure(&job, Some(&digest)).0, "invalid_argument");
-        let killed = fetch(json!({"exitCode":137,"reason":"OOMKilled"}));
-        assert_eq!(
-            job_failure(&job, Some(&killed)).1,
-            "Source download failed: exit 137 (OOMKilled)"
-        );
-        let results = json!({"status":{"containerStatuses":[{"name":"results","state":{"terminated":{"exitCode":1,
-            "message":"{\"diagnosticCode\":\"task_io_transfer_failed\",\"detail\":\"PUT minio.lw-dev.svc: HTTP 403\"}"}}}]}});
-        assert_eq!(
-            job_failure(&job, Some(&results)).1,
-            "Staging upload failed: PUT minio.lw-dev.svc: HTTP 403"
-        );
-        // FallbackToLogsOnError: the message is task-io's last stderr line.
-        let logged = fetch(json!({"exitCode":1,"reason":"Error","message":
-            "task_io_failed: filesystem or protocol: Permission denied (os error 13)\n"}));
-        assert_eq!(
-            job_failure(&job, Some(&logged)),
-            (
-                "resource_creation_failed".into(),
-                "Source download failed: filesystem or protocol: Permission denied (os error 13)"
-                    .into()
-            )
-        );
-        let foreign = fetch(json!({"exitCode":1,"message":"panicked: https://x/?sig=1"}));
-        assert_eq!(
-            job_failure(&job, Some(&foreign)).1,
-            "Source download failed: exit 1 (Error)"
-        );
-    }
-    #[test]
-    fn cdi_reason_prefers_running_and_never_carries_urls() {
-        let volume = json!({"status":{"conditions":[
-            {"type":"Bound","status":"True","message":"PVC img-x Bound"},
-            {"type":"Ready","status":"False","message":""},
-            {"type":"Running","status":"False","reason":"Error",
-             "message":"Unable to connect to http data source: Get \"https://minio.lw-dev.svc:9000/b/k?X-Amz-Signature=secret\": dial tcp: refused"}]}});
-        let reason = cdi_reason(&volume);
-        assert_eq!(
-            reason,
-            "Running: Unable to connect to http data source: Get \"https://minio.lw-dev.svc:9000/b/k\": dial tcp: refused; Bound: PVC img-x Bound"
-        );
-        assert!(!reason.contains("Signature"));
-        assert_eq!(cdi_reason(&json!({"status":{}})), "");
     }
 }

@@ -1,21 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-
-/// Stable machine-readable diagnostic code.
-///
-/// Consumers must treat an unknown `LW_*` code as blocking. The newtype is intentionally open so
-/// additive diagnostics do not force a wire-version change.
 #[derive(Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct DiagnosticCode(String);
-
 impl DiagnosticCode {
-    /// Creates a registered or forward-compatible LabWeaver diagnostic code.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error unless the value starts with `LW_` and contains only ASCII uppercase
-    /// letters, digits, and underscores.
     pub fn parse(value: impl Into<String>) -> Result<Self, DiagnosticCodeError> {
         let value = value.into();
         let legacy = value.starts_with("LW_")
@@ -28,21 +16,16 @@ impl DiagnosticCode {
         }
         Ok(Self(value))
     }
-
-    /// Returns the wire value.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Creates a compile-time registered code.
     #[must_use]
     pub fn registered(value: &'static str) -> Self {
         debug_assert!(Self::parse(value).is_ok());
         Self(value.to_owned())
     }
 }
-
 impl<'de> Deserialize<'de> for DiagnosticCode {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -51,54 +34,33 @@ impl<'de> Deserialize<'de> for DiagnosticCode {
         Self::parse(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
-
-/// Failure returned for malformed diagnostic codes.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("invalid LabWeaver diagnostic code: {0}")]
 pub struct DiagnosticCodeError(String);
-
-/// One safe field-level contract violation.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Violation {
-    /// JSON Pointer or stable logical field path.
     pub field: String,
-    /// Stable diagnostic for this field.
     pub code: DiagnosticCode,
-    /// Bounded, client-safe explanation.
     pub message: String,
 }
-
-/// RFC 9457 Problem Details with LabWeaver correlation and retry semantics.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemDetails {
-    /// Stable problem type URI.
     #[serde(rename = "type")]
     pub problem_type: String,
-    /// Short safe title.
     pub title: String,
-    /// HTTP status represented by the response.
     pub status: u16,
-    /// Safe detail; never includes secrets, submissions, or raw provider payloads.
     pub detail: String,
-    /// Request-local problem instance URI.
     pub instance: String,
-    /// Stable LabWeaver diagnostic.
     pub diagnostic_code: DiagnosticCode,
-    /// Request correlation identity.
     pub request_id: String,
-    /// Distributed trace identity, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
-    /// Whether the same operation may be retried without changing its input.
     pub retryable: bool,
-    /// Bounded field violations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<Violation>,
 }
-
-/// Stable diagnostics for the general resource platform.
 pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "unauthenticated",
     "forbidden",
@@ -148,18 +110,12 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "organization_not_empty",
     "account_disabling",
 ];
-
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {
         $(pub const $name: &str = $value;)+
-
-        /// Coarse-grained registry for the private single-university deployment.
-        /// Each code is a stable coarse class; `detail` carries the per-domain
-        /// context. The newtype remains open so unknown `LW_*` codes stay blocking.
         pub const REGISTERED_DIAGNOSTICS: &[&str] = &[$($value),+];
     };
 }
-
 diagnostic_codes! {
     CONTRACT_DOCUMENT_INVALID => "LW_CONTRACT_DOCUMENT_INVALID",
     IDEMPOTENCY_CONFLICT => "LW_IDEMPOTENCY_CONFLICT",
@@ -238,13 +194,10 @@ diagnostic_codes! {
     ACCESS_DIRECTORY_USER_DISABLED => "LW_ACCESS_DIRECTORY_USER_DISABLED",
     AGENT_RUN_HISTORY_PAGE_INVALID => "LW_AGENT_RUN_HISTORY_PAGE_INVALID",
 }
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-
     use super::{DiagnosticCode, REGISTERED_DIAGNOSTICS};
-
     #[test]
     fn diagnostic_registry_is_unique_and_valid() {
         let unique = REGISTERED_DIAGNOSTICS

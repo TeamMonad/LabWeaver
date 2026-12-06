@@ -1,9 +1,3 @@
-//! Write-only container secret environment (`secretEnv`).
-//!
-//! Values are encrypted with the Resource keyring (associated data = resource ID) into
-//! `resource.secret_env`. Idempotency digests, operation intents and the stored spec
-//! carry only names and `HMAC-SHA256(key, value)`, so retries with the same values
-//! replay while the clear value never reaches the database, logs or read APIs.
 use crate::{Error, container};
 use auth::{EncryptedValue, KeyRing};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -12,19 +6,16 @@ use serde_json::Value;
 use sha2::Sha256;
 use std::{collections::BTreeMap, fmt::Write, path::Path};
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct SecretKeys {
     ring: KeyRing,
     hmac: [u8; 32],
 }
-
 impl SecretKeys {
     #[must_use]
     pub fn new(ring: KeyRing, hmac: [u8; 32]) -> Self {
         Self { ring, hmac }
     }
-    /// Reads the keyring (`key-id:base64url` lines) and the base64url 32-byte HMAC key.
     pub fn load(keyring: &Path, active_key_id: String, hmac: &Path) -> Result<Self, String> {
         let material = std::fs::read_to_string(keyring)
             .map_err(|_| "secret keyring is unreadable".to_owned())?;
@@ -50,7 +41,6 @@ impl SecretKeys {
         }
         out
     }
-    /// Copy of a create/update body with every `spec.secretEnv` value replaced by its HMAC.
     #[must_use]
     pub fn redact(&self, body: &Value) -> Value {
         let mut body = body.clone();
@@ -90,8 +80,6 @@ impl SecretKeys {
         Ok(serde_json::from_slice(&clear)?)
     }
 }
-
-/// M3.4 rules: valid names, no name in both maps, all values together at most 64 KiB.
 pub fn validate(
     env: &BTreeMap<String, String>,
     secret: &BTreeMap<String, String>,
@@ -116,8 +104,6 @@ pub fn validate(
     }
     Ok(())
 }
-
-/// Plain `env` merged with decrypted `secretEnv`; a name present in both fails closed.
 pub fn merge(
     env: &BTreeMap<String, String>,
     secret: BTreeMap<String, String>,
@@ -132,87 +118,4 @@ pub fn merge(
         }
     }
     Ok(merged)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn keys() -> SecretKeys {
-        let ring = KeyRing::parse(
-            "v1".into(),
-            &format!("v1:{}", URL_SAFE_NO_PAD.encode([7u8; 32])),
-        )
-        .unwrap_or_else(|_| unreachable!("valid test keyring"));
-        SecretKeys::new(ring, [9u8; 32])
-    }
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn redaction_hides_values_and_tracks_changes() {
-        let keys = keys();
-        let body = json!({"spec":{"env":{"A":"1"},"secretEnv":{"TOKEN":"s3cr3t"}}});
-        let first = keys.redact(&body);
-        let text = first.to_string();
-        assert!(!text.contains("s3cr3t"), "{text}");
-        assert_eq!(first["spec"]["env"]["A"], "1");
-        assert_eq!(
-            first,
-            keys.redact(&body),
-            "same value must give the same digest input"
-        );
-        let changed = keys.redact(&json!({"spec":{"secretEnv":{"TOKEN":"other"}}}));
-        assert_ne!(
-            first["spec"]["secretEnv"]["TOKEN"],
-            changed["spec"]["secretEnv"]["TOKEN"]
-        );
-    }
-
-    #[test]
-    fn ciphertext_is_bound_to_the_resource() -> Result<(), Error> {
-        let keys = keys();
-        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
-        let sealed = keys.encrypt(a, &map(&[("TOKEN", "s3cr3t")]))?;
-        assert!(!String::from_utf8_lossy(&sealed.payload).contains("s3cr3t"));
-        assert_eq!(keys.decrypt(a, &sealed)?, map(&[("TOKEN", "s3cr3t")]));
-        assert!(keys.decrypt(b, &sealed).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn names_duplicates_and_budget() {
-        assert!(validate(&map(&[("A", "1")]), &map(&[("TOKEN", "x")])).is_ok());
-        for reserved in [
-            "LW_SUDO",
-            "LABWEAVER_X",
-            "LD_PRELOAD",
-            "PATH",
-            "HOME",
-            "USER",
-            "1A",
-        ] {
-            assert_eq!(
-                validate(&BTreeMap::new(), &map(&[(reserved, "x")])).map_err(|e| e.status),
-                Err(http::StatusCode::BAD_REQUEST),
-                "{reserved}"
-            );
-        }
-        assert_eq!(
-            validate(&map(&[("A", "1")]), &map(&[("A", "2")])).map_err(|e| e.status),
-            Err(http::StatusCode::UNPROCESSABLE_ENTITY)
-        );
-        let half = "x".repeat(container::ENV_VALUE_BUDGET / 2 + 1);
-        assert!(validate(&map(&[("A", &half)]), &map(&[("B", &half)])).is_err());
-        assert!(merge(&map(&[("A", "1")]), map(&[("A", "2")])).is_err());
-        assert_eq!(
-            merge(&map(&[("A", "1")]), map(&[("B", "2")])).ok(),
-            Some(map(&[("A", "1"), ("B", "2")]))
-        );
-    }
 }

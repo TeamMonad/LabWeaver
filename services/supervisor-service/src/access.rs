@@ -1,5 +1,3 @@
-//! Incremental access snapshot for Resource: complete current states of the
-//! projects, organizations and subjects changed after a global revision.
 use crate::{Error, store::project_id_from_uuid};
 use contracts::platform::{
     AccessMember, AccessSnapshot, AccessSshKey, AccessSubjectRef, OrganizationAccessState,
@@ -9,15 +7,8 @@ use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one consistent read of three object kinds"
-)]
 pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error> {
     let since = i64::try_from(since).map_err(|_| Error::invalid("since exceeds range"))?;
-    // One snapshot: the revision and every state are read consistently. Writers
-    // serialize on the revision row, so revisions become visible in order.
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
@@ -25,7 +16,6 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
     let revision: i64 = sqlx::query_scalar("SELECT revision FROM platform.access_state")
         .fetch_one(&mut *tx)
         .await?;
-    // A consumer ahead of this database (for example after a restore) starts over.
     let full = since == 0 || since > revision;
     let (projects, organizations, subjects): (Vec<Uuid>, Vec<Uuid>, Vec<(String, String)>) = if full
     {
@@ -47,7 +37,6 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
                     .bind(since).bind(revision).fetch_all(&mut *tx).await?,
             )
     };
-
     let mut project_states: BTreeMap<Uuid, ProjectAccessState> = BTreeMap::new();
     for id in &projects {
         project_states.insert(
@@ -81,7 +70,6 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
             });
         }
     }
-
     let mut org_states: BTreeMap<Uuid, OrganizationAccessState> = organizations
         .iter()
         .map(|id| {
@@ -116,7 +104,6 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
             });
         }
     }
-
     let issuers: Vec<String> = subjects.iter().map(|(i, _)| i.clone()).collect();
     let subject_ids: Vec<String> = subjects.iter().map(|(_, s)| s.clone()).collect();
     let mut subject_states: BTreeMap<(String, String), SubjectAccessState> = subjects

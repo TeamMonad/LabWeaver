@@ -5,7 +5,6 @@ use serde_json::Value;
 use sqlx::Row;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
 #[derive(Clone, Copy)]
 pub enum ProjectHistory {
     Entries,
@@ -13,8 +12,6 @@ pub enum ProjectHistory {
     Charges,
 }
 impl BillingStore {
-    /// Caller authorizes `project` on every request. Even an authorized pooled payer
-    /// does not broaden a student's source-project slice through this function.
     pub async fn project_history(
         &self,
         project: Uuid,

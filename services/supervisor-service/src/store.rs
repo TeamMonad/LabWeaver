@@ -1,4 +1,3 @@
-//! Short transactions own business facts, operation attribution and replay responses.
 use crate::{Error, identity::Actor};
 use contracts::{
     OperationId, ProjectId, Revision, UtcTimestamp,
@@ -17,9 +16,6 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use std::str::FromStr;
 use uuid::Uuid;
-
-/// Organization administrators of the project's organization or its parent
-/// college. Expects `$3` issuer and `$4` subject.
 macro_rules! org_admin_of {
     ($alias:literal) => {
         concat!(
@@ -29,7 +25,6 @@ macro_rules! org_admin_of {
         )
     };
 }
-/// Caller access columns for alias `p`: `$2` admin, `$3` issuer, `$4` subject, `$5` mapped project.
 macro_rules! project_access {
     () => {
         concat!(
@@ -39,14 +34,11 @@ macro_rules! project_access {
         )
     };
 }
-
 #[derive(Clone)]
 pub struct Store {
     pub pool: PgPool,
-    /// SMTP is configured: email-requesting notifications also enter the outbox.
     pub smtp: bool,
 }
-
 pub enum Change {
     CreateProject(CreateProject),
     UpdateProject {
@@ -86,7 +78,6 @@ pub enum Change {
     DisableClient {
         id: Uuid,
     },
-    /// M8 accounts, organizations, policies, announcements and personal data.
     Foundation(crate::foundation::FoundationChange),
 }
 impl Change {
@@ -258,7 +249,6 @@ impl Store {
         tx.commit().await?;
         Ok(response)
     }
-
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
         let mut tx = self.pool.begin().await?;
         authorize(&mut tx, actor, id, false).await?;
@@ -288,7 +278,6 @@ impl Store {
             .as_deref()
             .map(mutation::decode_position)
             .transpose()?;
-        // $1 is the page size so the shared access fragment keeps $2..$5.
         let rows=sqlx::query(concat!("SELECT p.*,", project_access!(), " FROM platform.projects p WHERE p.deleted_at IS NULL AND ($2 OR p.id=$5 OR EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$3 AND m.subject_id=$4) OR ", org_admin_of!("p"), ") AND ($6::timestamptz IS NULL OR (p.created_at,p.id)<($6,$7)) ORDER BY p.created_at DESC,p.id DESC LIMIT $1"))
             .bind(i64::from(limit)+1).bind(actor.admin).bind(&actor.issuer).bind(&actor.subject).bind(actor.mapped_project).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).fetch_all(&self.pool).await?;
         let mut items = rows
@@ -527,7 +516,6 @@ impl Store {
         Ok(Page { items, next_cursor })
     }
 }
-
 pub async fn authorize(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -567,8 +555,6 @@ pub async fn authorize(
         _ => Ok(()),
     }
 }
-/// Organization administrators may view a project and operate its resources,
-/// never change its members or delete it.
 pub(crate) async fn org_admin(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -606,7 +592,6 @@ pub(crate) async fn validate_billing(
         None => Err(Error::not_found()),
     }
 }
-/// A consumer's default cluster must be registered in Resource's catalog.
 pub(crate) async fn validate_cluster(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -669,6 +654,7 @@ pub(crate) async fn enqueue_client(
     settings: Value,
 ) -> Result<(), Error> {
     sqlx::query("INSERT INTO platform.client_commands(operation_id,consumer_id,kind,settings) VALUES($1,$2,$3,$4)").bind(operation.as_uuid()).bind(id).bind(kind).bind(settings).execute(&mut **tx).await?;
+    persistence::wake::notify_tx(tx, "lw_supervisor").await;
     Ok(())
 }
 pub(crate) fn accepted(id: OperationId) -> Value {
@@ -699,8 +685,6 @@ pub(crate) fn stored_revision(row: &PgRow) -> Result<Revision, Error> {
     )
     .map_err(|_| Error::invalid("Invalid revision"))
 }
-/// Maps a row selected with `project_access!()`: a membership role wins and
-/// `org_admin` applies only without one; `viaOrganizationAdmin` is reported either way.
 pub(crate) fn project_with_access(row: &PgRow) -> Result<Project, Error> {
     let via_organization_admin: bool = row.try_get("via_org")?;
     let role = match row.try_get::<Option<String>, _>("member_role")? {

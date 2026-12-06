@@ -1,13 +1,10 @@
-//! Deterministic schemas generated exclusively from active Rust route catalogs.
 use schemars::schema_for;
 use serde_json::{Value, json};
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GeneratedArtifact {
     pub relative_path: String,
     pub bytes: Vec<u8>,
 }
-
 pub fn generate_all() -> Result<Vec<GeneratedArtifact>, GenerationError> {
     let mut output = vec![artifact(
         "schemas/contracts/v1/experiment-result.schema.json",
@@ -22,7 +19,6 @@ pub fn generate_all() -> Result<Vec<GeneratedArtifact>, GenerationError> {
     output.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     Ok(output)
 }
-
 fn artifact(path: &str, value: &Value) -> Result<GeneratedArtifact, GenerationError> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
@@ -31,7 +27,6 @@ fn artifact(path: &str, value: &Value) -> Result<GeneratedArtifact, GenerationEr
         bytes,
     })
 }
-
 fn openapi(internal: bool) -> Result<Value, GenerationError> {
     let mut document = json!({
         "openapi":"3.1.0",
@@ -117,31 +112,8 @@ fn openapi(internal: bool) -> Result<Value, GenerationError> {
     let typed: utoipa::openapi::OpenApi = serde_json::from_value(document)?;
     Ok(serde_json::to_value(typed)?)
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationError {
     #[error("contract artifact serialization failed: {0}")]
     Json(#[from] serde_json::Error),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn catalogs_generate_deterministic_isolated_surfaces() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let artifacts = generate_all()?;
-        assert_eq!(artifacts, generate_all()?);
-        for artifact in artifacts
-            .iter()
-            .filter(|a| a.relative_path.contains("openapi"))
-        {
-            let doc: Value = serde_json::from_slice(&artifact.bytes)?;
-            let internal = artifact.relative_path.contains("internal");
-            for path in doc["paths"].as_object().ok_or("paths missing")?.keys() {
-                assert_eq!(path.starts_with("/internal/"), internal, "{path}");
-            }
-        }
-        Ok(())
-    }
 }

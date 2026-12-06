@@ -3,9 +3,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-/// Native UID and incarnation must come from an observed Pod/VMI/Job/PVC, never a DB desired spec.
-/// Include retained PVCs as separate observations even when their compute is stopped.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectionObservation {
@@ -15,15 +12,10 @@ pub struct ProjectionObservation {
     #[serde(with = "time::serde::rfc3339")]
     pub observed_at: OffsetDateTime,
     pub known: bool,
-    /// Stable per-resource component: `compute` or `volume:<PVC stable ID>`.
     pub component: String,
-    /// Empty only when actually observed stopped/deleted; a stop REQUEST is not an observation.
     pub allocation: Vec<MeterAllocation>,
 }
-
 impl BillingStore {
-    /// Called by the active per-cluster worker every 30 seconds, and on native stop/change.
-    /// Stale projections submit known=false; wall-clock gaps >45 seconds remain unknown.
     pub async fn observe(&self, observation: &ProjectionObservation) -> Result<(), BillingError> {
         if observation.resource_uid.is_empty()
             || observation.incarnation.is_empty()
@@ -44,11 +36,6 @@ impl BillingStore {
             return Err(BillingError::Invalid);
         }
         let mut tx = self.pool.begin().await?;
-        // Cursors, interval ends and rate boundaries are all timestamptz(3), which
-        // PostgreSQL *rounds*. Use that exact stored value for comparison and for both
-        // interval ends: a repeat within one stored millisecond is a no-op (never a
-        // zero-length interval), and slices split at a stored rate boundary keep their
-        // exact durations (a client-side truncation shifted them by up to 1 ms).
         let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT $1::timestamptz(3)")
             .bind(observation.observed_at)
             .fetch_one(&mut *tx)
@@ -65,7 +52,6 @@ impl BillingStore {
         .await?
         {
             let at: OffsetDateTime = previous.try_get("observed_at")?;
-            // Older native/watch events cannot rewind the durable sampling cursor.
             if observed_at <= at {
                 return Ok(());
             }
@@ -90,9 +76,6 @@ impl BillingStore {
         tx.commit().await?;
         Ok(())
     }
-
-    /// Durable pending settlement; `rate_missing` stays pending, unknown never becomes a zero charge.
-    /// Explicit interval ID also allows a missing-rate interval to be retried after configuration.
     pub async fn settle(&self, id: Uuid) -> Result<bool, BillingError> {
         let mut tx = self.pool.begin().await?;
         let outcome: String = sqlx::query_scalar("SELECT resource.settle_usage_interval($1)")
@@ -106,8 +89,6 @@ impl BillingStore {
             _ => Ok(false),
         }
     }
-
-    /// Bound each worker pass; no polling HTTP request is needed to accrue usage.
     pub async fn settle_pending(&self, limit: i64) -> Result<(), BillingError> {
         let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM resource.usage_intervals WHERE NOT settled AND measurement_status='known' ORDER BY ends_at,id LIMIT $1").bind(limit.clamp(1,1000)).fetch_all(&self.pool).await?;
         for id in ids {

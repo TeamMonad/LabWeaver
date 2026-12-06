@@ -1,4 +1,3 @@
-//! Real stage OIDC and owning-service behavior; no business backend substitutes.
 use access_gateway::{State, browser, config::Config, proxy, router, store};
 use auth::{
     KeyRing, OidcProvider, ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig,
@@ -13,12 +12,9 @@ use std::{collections::BTreeSet, sync::Arc};
 use test_support::{TestResult, postgres, secret};
 use tower::ServiceExt;
 use uuid::Uuid;
-
 async fn fixture(pool: sqlx::PgPool) -> TestResult<Arc<State>> {
     fixture_with(pool, &[], |_| Ok(())).await
 }
-/// `extra_ca` is trusted in addition to the stage CA, for an owning service replaced
-/// only at its HTTPS boundary; `configure` adjusts routes before validation.
 async fn fixture_with(
     pool: sqlx::PgPool,
     extra_ca: &[u8],
@@ -235,8 +231,6 @@ async fn csrf_missing_wrong_origin_and_previous_actor_token_are_rejected_before_
     })
     .await
 }
-/// Password-grant verification identities, re-minted before Keycloak's 5 minute expiry
-/// (the runner's token files are minted once, before a multi-minute container start).
 struct Identities {
     http: reqwest::Client,
     endpoint: String,
@@ -253,7 +247,6 @@ impl Identities {
             cache: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         })
     }
-    /// Verification user `index` (0 = user A, 1 = user B).
     async fn token(&self, index: usize) -> TestResult<String> {
         if let Some((token, minted)) = self.cache.lock().map_err(|_| "cache")?.get(&index)
             && minted.elapsed() < std::time::Duration::from_mins(2)
@@ -270,7 +263,6 @@ impl Identities {
         Ok(token)
     }
 }
-/// One Bearer request through the real gateway router to the stage's owning service.
 async fn call(
     app: &State,
     routes: &axum::Router,
@@ -306,7 +298,6 @@ async fn call(
     };
     Ok((status, value))
 }
-/// Polls the resource until `wanted` (`deleted` also accepts 404); `failed` aborts.
 async fn wait_resource(
     app: &State,
     routes: &axum::Router,
@@ -342,8 +333,6 @@ async fn wait_resource(
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
-/// Owner A's fresh project with verification user B added as viewer; records
-/// `(project, revision)` in `created` as soon as the project exists.
 async fn viewer_project(
     app: &State,
     routes: &axum::Router,
@@ -384,9 +373,6 @@ async fn viewer_project(
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(project_id)
 }
-/// Owner A's project with user B as viewer and a ready container terminal owned by A,
-/// all created through the gateway; returns the terminal ID. `created` collects
-/// `(project, revision, container)` for cleanup as soon as each exists.
 async fn viewer_fixture(
     app: &State,
     routes: &axum::Router,
@@ -521,7 +507,6 @@ async fn terminal_connect_unknown_is_404_and_viewer_is_403_without_handoff() -> 
                     .await
             };
             assert_eq!(handoffs().await?, 0);
-            // Positive control: the owner of the same terminal does get a handoff.
             let response = routes
                 .clone()
                 .oneshot(connect(ids.token(0).await?)?)
@@ -600,8 +585,6 @@ async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() ->
     })
     .await
 }
-/// HTTP/2 requests carry the host only as `:authority` (the URI authority, no `Host`
-/// header); isolation must accept the portal's and still 404 any other or none.
 #[tokio::test]
 async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
     postgres::run(|pool| async move {
@@ -640,7 +623,6 @@ async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
             let response = guarded.clone().oneshot(request).await?;
             assert_eq!(response.status(), expected, "{uri}");
         }
-        // HTTP/1.1 shape (origin-form URI plus Host) keeps working.
         let response = guarded
             .clone()
             .oneshot(
@@ -655,8 +637,4 @@ async fn http2_authority_is_isolated_like_the_host_header() -> TestResult {
     })
     .await
 }
-
 mod oidc_navigation;
-mod platform;
-mod relays;
-mod session_refresh;

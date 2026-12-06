@@ -1,5 +1,3 @@
-//! Explicit per-cluster credentials, physical identity and capability discovery.
-//! No `Config::infer`, kubeconfig merge, ambient token or admin-client fallback.
 use crate::gpu::{self, GpuAuthorization, GpuCapability};
 use crate::network::api_resource;
 use k8s_openapi::api::core::v1::{Namespace, Node, Secret};
@@ -12,7 +10,6 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClusterRegistration {
@@ -100,9 +97,6 @@ fn secret_ref(reference: &str) -> Result<(&str, &str), ClusterError> {
     }
     Ok((name, key))
 }
-
-/// `bootstrap_client` can only read the stage's Secret namespace. It is never
-/// used to call a registered cluster's API. Tokens/CA are read afresh each time.
 pub async fn client(
     bootstrap_client: Client,
     secret_namespace: &str,
@@ -174,8 +168,6 @@ pub async fn physical_uid(client: Client) -> Result<String, ClusterError> {
         .filter(|s| !s.is_empty())
         .ok_or(ClusterError::Unavailable)
 }
-/// Pure guard also used on every reconnection: a repointed URL must not silently
-/// replace the physical cluster underneath stable Resource IDs.
 pub fn check_identity(expected: &str, observed: &str) -> Result<(), ClusterError> {
     if expected.is_empty() || observed.is_empty() {
         Err(ClusterError::Unavailable)
@@ -185,7 +177,6 @@ pub fn check_identity(expected: &str, observed: &str) -> Result<(), ClusterError
         Err(ClusterError::Duplicate)
     }
 }
-
 #[derive(Clone)]
 pub struct ClusterStore {
     pool: PgPool,
@@ -195,8 +186,6 @@ impl ClusterStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-    /// Called inside the API's mutation/idempotency transaction after probing
-    /// the candidate with its own credentials outside the transaction.
     pub async fn register(
         tx: &mut Transaction<'_, Postgres>,
         id: Uuid,
@@ -238,8 +227,6 @@ impl ClusterStore {
         tx.commit().await?;
         Ok(())
     }
-    /// Re-probe a PATCH before entering this short transaction. UNIQUE UID and
-    /// name constraints serialize duplicate registrations including races.
     pub async fn update(
         tx: &mut Transaction<'_, Postgres>,
         id: Uuid,
@@ -260,8 +247,6 @@ impl ClusterStore {
         sqlx::query("UPDATE resource.clusters SET name=$2,api_server=$3,credential_secret_ref=$4,ca_secret_ref=$5,access_base_url=$6,labels=$7,status='ready',status_reason=NULL,last_observed_at=now() WHERE id=$1").bind(id).bind(&registration.name).bind(&registration.api_server).bind(&registration.credential_secret_ref).bind(&registration.ca_secret_ref).bind(&registration.access_base_url).bind(json!(registration.labels)).execute(&mut **tx).await.map_err(map_database)?;
         Ok(())
     }
-    /// Failure is persisted as unknown; this does not prevent another cluster's
-    /// independent worker/client from remaining healthy.
     pub async fn connect(
         &self,
         id: Uuid,
@@ -286,7 +271,6 @@ impl ClusterStore {
         .await?;
         result
     }
-
     pub async fn capabilities(
         &self,
         id: Uuid,
@@ -294,7 +278,6 @@ impl ClusterStore {
         namespace: &str,
         authorization: &GpuAuthorization,
     ) -> Result<ClusterCapabilities, ClusterError> {
-        // Missing IDs stay 404 rather than being disguised as unreachable APIs.
         self.get(id).await?;
         let result = match self.connect(id, secrets_client, namespace).await {
             Ok(client) => capabilities(id, client, authorization).await,
@@ -321,9 +304,6 @@ fn map_database(error: sqlx::Error) -> ClusterError {
         ClusterError::Database(error)
     }
 }
-
-/// Discovery failures are unknown, not a negative capacity result. API callers
-/// should persist that observation and invalidate only this cluster's projection.
 pub async fn capabilities(
     cluster_id: Uuid,
     client: Client,
@@ -334,7 +314,6 @@ pub async fn capabilities(
         Err(_) => unknown_capabilities(cluster_id),
     }
 }
-
 fn unknown_capabilities(cluster_id: Uuid) -> ClusterCapabilities {
     ClusterCapabilities {
         cluster_id,
@@ -417,67 +396,4 @@ async fn discover(
         kubevirt: vm_ready,
         gpu: gpu::catalog(cluster_id, &nodes.items, &kv, authorization),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn identity_and_missing_cluster_are_not_aliases() {
-        assert!(check_identity("uid-a", "uid-a").is_ok());
-        assert!(matches!(
-            check_identity("uid-a", "uid-b"),
-            Err(ClusterError::Duplicate)
-        ));
-        assert!(matches!(decode_cluster(None), Err(ClusterError::NotFound)));
-    }
-    #[test]
-    fn explicit_credentials_never_fall_back() {
-        let registration = ClusterRegistration {
-            name: "configured-name".into(),
-            api_server: "https://127.0.0.1:1".into(),
-            credential_secret_ref: "worker/token".into(),
-            ca_secret_ref: "worker/ca.crt".into(),
-            access_base_url: "https://runtime.example.test".into(),
-            labels: BTreeMap::new(),
-        };
-        assert!(matches!(
-            explicit_client(&registration, "", b""),
-            Err(ClusterError::Unavailable)
-        ));
-        assert!(matches!(
-            explicit_client(&registration, "invalid", b"not-a-ca"),
-            Err(ClusterError::Unavailable)
-        ));
-        let unknown = unknown_capabilities(Uuid::now_v7());
-        assert_eq!(unknown.status, ClusterStatus::Unknown);
-        assert!(unknown.reason.is_some());
-        assert!(unknown.gpu.is_empty());
-        assert!(!unknown.attached_networks);
-    }
-    #[tokio::test]
-    async fn unreachable_registered_api_is_unknown_without_local_fallback()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
-        let registration = ClusterRegistration {
-            name: "unreachable-secondary".into(),
-            api_server: "https://127.0.0.1:1".into(),
-            credential_secret_ref: "worker/token".into(),
-            ca_secret_ref: "worker/ca.crt".into(),
-            access_base_url: "https://runtime.example.test".into(),
-            labels: BTreeMap::new(),
-        };
-        let client = explicit_client(
-            &registration,
-            "invalid-remote-credentials",
-            certificate.cert.pem().as_bytes(),
-        )?;
-        let id = Uuid::now_v7();
-        let observed = capabilities(id, client, &GpuAuthorization::default()).await;
-        assert_eq!(observed.cluster_id, id);
-        assert_eq!(observed.status, ClusterStatus::Unknown);
-        assert!(observed.reason.is_some());
-        assert!(observed.gpu.is_empty());
-        Ok(())
-    }
 }

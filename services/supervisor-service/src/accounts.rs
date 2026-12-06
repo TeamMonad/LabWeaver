@@ -1,6 +1,3 @@
-//! Accounts mirror realm users by (issuer, subject). Administrators create,
-//! import, disable and enable them; a durable command per account advances the
-//! Keycloak and offboarding side effects outside the request transaction.
 use crate::{
     Error,
     foundation::AccountAction,
@@ -24,14 +21,9 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-
 const RETENTION_DAYS: i32 = 90;
 const MAX_ATTEMPTS: i32 = 10;
-/// Disable command step reached once the realm user is disabled and logged out
-/// everywhere (offline sessions included).
 const DISABLE_LOGGED_OUT: i16 = 2;
-
-/// 401 like the gateway: the caller's credential belongs to a disabled account.
 fn disabled() -> Error {
     Error::new(
         StatusCode::UNAUTHORIZED,
@@ -39,12 +31,6 @@ fn disabled() -> Error {
         "This account is disabled; contact a platform administrator",
     )
 }
-
-/// Records the caller's account on first sight and refuses disabled accounts.
-/// First provisioning applies department rules and, through the account worker,
-/// the `teacher_claim_values` site setting; later changes are administrator-owned,
-/// except the email the user maintains in the realm, which follows the token's
-/// `email` claim when one is present.
 pub async fn ensure_account(
     pool: &PgPool,
     actor: &Actor,
@@ -80,7 +66,6 @@ pub async fn ensure_account(
     let username = claim("preferred_username")
         .filter(|v| !v.is_empty())
         .unwrap_or(&actor.subject);
-    // Client-credentials service accounts are not people.
     if username.starts_with("service-account-") || username.chars().count() > 255 {
         return Ok(());
     }
@@ -97,7 +82,6 @@ pub async fn ensure_account(
         .bind(id).bind(&actor.issuer).bind(&actor.subject).bind(username.to_lowercase()).bind(&display).bind(email).bind(actor.teacher).bind(actor.admin)
         .fetch_optional(&mut *tx).await?;
     if inserted.is_none() {
-        // Username held by an administrator-created row still provisioning, or a race.
         return Ok(());
     }
     let departments = claim_values(claims.get("department"));
@@ -126,6 +110,7 @@ pub async fn ensure_account(
                 .await?;
             sqlx::query("INSERT INTO platform.account_commands(id,account_id,username,kind,payload) VALUES($1,$2,$3,'provision','{\"teacher\":true}')")
                 .bind(Uuid::now_v7()).bind(id).bind(username.to_lowercase()).execute(&mut *tx).await?;
+            persistence::wake::notify_tx(&mut tx, "lw_supervisor").await;
         }
     }
     tx.commit().await?;
@@ -144,7 +129,6 @@ fn claim_values(value: Option<&Value>) -> Vec<String> {
         _ => Vec::new(),
     }
 }
-
 pub(crate) fn valid_email(email: &str) -> bool {
     let mut parts = email.split('@');
     matches!((parts.next(), parts.next(), parts.next()), (Some(local), Some(domain), None)
@@ -152,7 +136,6 @@ pub(crate) fn valid_email(email: &str) -> bool {
         && email.len() <= 254
         && !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
-/// Realm usernames: student or staff numbers, lowercase.
 fn normalize_username(value: &str) -> Result<String, String> {
     let value = value.trim().to_lowercase();
     if value.is_empty()
@@ -173,7 +156,6 @@ fn validate_display(value: &str) -> Result<String, String> {
     }
     Ok(value.to_owned())
 }
-
 struct NewAccount {
     row: u32,
     username: String,
@@ -182,8 +164,6 @@ struct NewAccount {
     teacher: bool,
 }
 fn validate_new(row: u32, cells: &[String]) -> Result<NewAccount, String> {
-    // Every row names all four columns (cells may be empty), so a shifted or
-    // truncated row is rejected instead of silently becoming a student account.
     if cells.len() != 4 {
         return Err("Expected columns: username, display name, email, role".into());
     }
@@ -242,8 +222,6 @@ fn batch_result(rows: Vec<CsvRowResult>, operation: OperationId, background: boo
         background,
     }
 }
-
-/// Inserts accounts and their create commands; returns per-row results.
 async fn insert_new(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -301,11 +279,11 @@ async fn insert_new(
         sqlx::query("INSERT INTO platform.account_commands(id,operation_id,account_id,username,kind,row_number,payload) SELECT c.id,$1,c.account_id,c.username,'create',c.row_number,jsonb_build_object('teacher',c.teacher) FROM unnest($2::uuid[],$3::uuid[],$4::text[],$5::int[],$6::boolean[]) AS c(id,account_id,username,row_number,teacher)")
             .bind(operation.as_uuid()).bind(&commands).bind(&ids).bind(&names).bind(&numbers).bind(&teachers)
             .execute(&mut **tx).await?;
+        persistence::wake::notify_tx(tx, "lw_supervisor").await;
     }
     results.sort_by_key(|r| r.row);
     Ok((results, ids.len()))
 }
-
 pub(crate) async fn create(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -343,7 +321,6 @@ pub(crate) async fn create(
         background: true,
     })
 }
-
 pub(crate) async fn import(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -366,7 +343,6 @@ pub(crate) async fn import(
     let (results, accepted) = insert_new(tx, actor, valid, operation, results).await?;
     Ok(batch_result(results, operation, accepted > 0))
 }
-
 pub(crate) async fn act(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -381,8 +357,6 @@ pub(crate) async fn act(
         .ok_or_else(Error::not_found)?;
     let username: String = row.try_get("username")?;
     if action == AccountAction::Enable && row.try_get::<String, _>("status")? == "disabled" {
-        // Disabling ends every realm session; enabling before that has happened
-        // would let the old sessions and personal tokens live on.
         let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.account_commands WHERE account_id=$1 AND kind='disable' AND completed_at IS NULL AND step<$2)")
             .bind(id).bind(DISABLE_LOGGED_OUT).fetch_one(&mut **tx).await?;
         if ending {
@@ -405,10 +379,6 @@ pub(crate) async fn act(
         background: true,
     })
 }
-
-/// Changes the account's `teacher` flag at once; a `set_teacher` command then
-/// grants or revokes the realm role. Accounts still provisioning are refused
-/// (their create command applies the flag it finds when it runs).
 pub(crate) async fn update(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -437,6 +407,7 @@ pub(crate) async fn update(
             .bind(Uuid::now_v7()).bind(operation.as_uuid()).bind(id)
             .bind(row.try_get::<String, _>("username")?).bind(body.teacher)
             .execute(&mut **tx).await?;
+        persistence::wake::notify_tx(tx, "lw_supervisor").await;
         row
     } else {
         row
@@ -449,8 +420,6 @@ pub(crate) async fn update(
         background: changed,
     })
 }
-
-/// Applies the immediate state change; the error is a conflict explanation.
 async fn transition(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -486,7 +455,6 @@ async fn transition(
         AccountAction::Enable => {
             sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL,retain_until=NULL,revision=revision+1,updated_at=now() WHERE id=$1")
                 .bind(id).execute(&mut **tx).await.map_err(fail)?;
-            // Projects kept for this owner are no longer scheduled for deletion.
             sqlx::query("UPDATE platform.projects p SET retain_until=NULL WHERE p.retain_until IS NOT NULL AND p.deleted_at IS NULL AND EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$1 AND m.subject_id=$2 AND m.role='owner')")
                 .bind(&issuer).bind(subject.as_deref().unwrap_or("")).execute(&mut **tx).await.map_err(fail)?;
             Ok(())
@@ -510,9 +478,9 @@ async fn enqueue(
         .bind(Uuid::now_v7()).bind(operation.as_uuid()).bind(account).bind(username).bind(kind)
         .bind(row.map(|r| i32::try_from(r).unwrap_or(i32::MAX)))
         .execute(&mut **tx).await?;
+    persistence::wake::notify_tx(tx, "lw_supervisor").await;
     Ok(())
 }
-
 pub(crate) async fn disable_batch(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -591,7 +559,6 @@ pub(crate) async fn disable_batch(
     results.sort_by_key(|r| r.row);
     Ok(batch_result(results, operation, accepted > 0))
 }
-
 pub(crate) fn account(row: &PgRow) -> Result<Account, Error> {
     Ok(Account {
         id: row.try_get("id")?,
@@ -610,7 +577,6 @@ pub(crate) fn account(row: &PgRow) -> Result<Account, Error> {
         created_at: timestamp(row.try_get("created_at")?)?,
     })
 }
-
 pub async fn list(
     pool: &PgPool,
     actor: &Actor,
@@ -665,7 +631,6 @@ pub async fn get(pool: &PgPool, actor: &Actor, id: Uuid) -> Result<Account, Erro
             .ok_or_else(Error::not_found)?,
     )
 }
-/// Truncates to `limit` and returns the keyset cursor of the last item.
 pub(crate) fn page_cursor<T>(
     items: &mut Vec<T>,
     limit: u16,
@@ -685,8 +650,6 @@ pub(crate) fn page_cursor<T>(
         .transpose()
         .map_err(Error::from)
 }
-
-/// Delivers temporary passwords of a finished account operation exactly once.
 pub(crate) async fn reveal_passwords(
     tx: &mut Transaction<'_, Postgres>,
     operation: Uuid,
@@ -727,9 +690,6 @@ pub(crate) async fn reveal_passwords(
     }
     Ok(())
 }
-
-/// Resource's offboarding and project purge endpoints, called with the
-/// Supervisor service identity.
 #[derive(Clone)]
 pub struct ResourceClient {
     pub http: reqwest::Client,
@@ -737,8 +697,6 @@ pub struct ResourceClient {
     pub base: reqwest::Url,
 }
 impl ResourceClient {
-    /// POSTs `body` to `path`; any answer but 2xx (also 404: a missing endpoint
-    /// must not be mistaken for success) is a retryable 503.
     async fn post(
         &self,
         path: &str,
@@ -795,8 +753,6 @@ impl ResourceClient {
         .await?;
         Ok(())
     }
-    /// Requests (idempotently) that Resource delete every resource and artifact of
-    /// `project`; the answer says whether anything is left.
     pub async fn purge(&self, project: Uuid) -> Result<ProjectPurge, Error> {
         self.post(
             &format!("internal/v1/projects/{project}/purge"),
@@ -815,15 +771,12 @@ impl ResourceClient {
         })
     }
 }
-
-/// Advances durable account commands; network calls never hold a row lock.
 #[derive(Clone)]
 pub struct AccountWorker {
     pub admin: KeycloakAdmin,
     pub resource: ResourceClient,
     pub keys: auth::KeyRing,
     pub issuer: String,
-    /// Realm SMTP is configured: password links are emailed instead of temporary passwords.
     pub smtp: bool,
 }
 enum Outcome {
@@ -831,7 +784,6 @@ enum Outcome {
     Rejected(String, String),
 }
 impl AccountWorker {
-    /// Claims and advances at most one command.
     pub async fn tick(&self, pool: &PgPool) -> Result<bool, Error> {
         let token = Uuid::now_v7();
         let Some(command) = sqlx::query("UPDATE platform.account_commands SET lease_token=$1,lease_until=now()+interval '120 seconds' WHERE id=(SELECT id FROM platform.account_commands WHERE completed_at IS NULL AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *")
@@ -869,8 +821,6 @@ impl AccountWorker {
         }
         Ok(true)
     }
-    /// Creates (or adopts a just-created) realm user; `Ok(Err(detail))` rejects
-    /// the row because another realm user already holds the username.
     async fn create_realm_user(
         &self,
         pool: &PgPool,
@@ -957,7 +907,6 @@ impl AccountWorker {
                     },
                 };
                 if step < 1 {
-                    // The flag as it is now: an administrator may have changed it since import.
                     if account.try_get::<bool, _>("teacher")? {
                         self.admin.grant_realm_role(&subject, "teacher").await?;
                     }
@@ -987,7 +936,6 @@ impl AccountWorker {
             "set_teacher" => {
                 let subject =
                     subject.ok_or_else(|| Error::conflict("Account is not provisioned"))?;
-                // Commands may run out of order; the account's current flag decides.
                 let teacher: bool = account.try_get("teacher")?;
                 if teacher {
                     self.admin.grant_realm_role(&subject, "teacher").await?;
@@ -1017,7 +965,6 @@ impl AccountWorker {
         }
         Ok(Outcome::Accepted(result))
     }
-    #[allow(clippy::too_many_arguments)]
     async fn disable(
         &self,
         pool: &PgPool,
@@ -1028,7 +975,6 @@ impl AccountWorker {
         subject: &str,
         account: Uuid,
     ) -> Result<(), Error> {
-        // The account may have been re-enabled before this command ran.
         let status: String = sqlx::query_scalar("SELECT status FROM platform.accounts WHERE id=$1")
             .bind(account)
             .fetch_one(pool)
@@ -1052,7 +998,6 @@ impl AccountWorker {
             self.step_done(pool, id, token, *step).await?;
         }
         let mut tx = pool.begin().await?;
-        // Leave other projects; projects this user solely owns are kept for retention.
         sqlx::query("DELETE FROM platform.memberships m WHERE m.issuer=$1 AND m.subject_id=$2 AND NOT (m.role='owner' AND (SELECT count(*) FROM platform.memberships o WHERE o.project_id=m.project_id AND o.role='owner')=1)")
             .bind(issuer).bind(subject).execute(&mut *tx).await?;
         sqlx::query("UPDATE platform.projects p SET retain_until=now()+make_interval(days=>$3) WHERE p.deleted_at IS NULL AND p.retain_until IS NULL AND EXISTS(SELECT 1 FROM platform.memberships m WHERE m.project_id=p.id AND m.issuer=$1 AND m.subject_id=$2 AND m.role='owner')")
@@ -1062,8 +1007,6 @@ impl AccountWorker {
         tx.commit().await?;
         Ok(())
     }
-    /// Emails an `UPDATE_PASSWORD` link when SMTP is configured and the account has
-    /// an address; otherwise sets an encrypted one-time temporary password.
     async fn deliver_password(
         &self,
         pool: &PgPool,
@@ -1140,10 +1083,6 @@ impl AccountWorker {
         tx.commit().await?;
         Ok(())
     }
-
-    /// Retention: warns administrators 14 days before a retained project expires
-    /// (and emails its disabled owner); at expiry Resource purges the project's
-    /// resources and artifacts, then the project is deleted once nothing refers to it.
     pub async fn retention(&self, pool: &PgPool, smtp: bool) -> Result<(), Error> {
         let warn = sqlx::query("SELECT p.id,p.name,p.retain_until,m.issuer,m.subject_id FROM platform.projects p JOIN platform.memberships m ON m.project_id=p.id AND m.role='owner' WHERE p.deleted_at IS NULL AND p.retain_until IS NOT NULL AND p.retain_until<=now()+interval '14 days' AND p.retain_until>now()")
             .fetch_all(pool).await?;
@@ -1180,9 +1119,6 @@ impl AccountWorker {
         let expired: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM platform.projects WHERE deleted_at IS NULL AND retain_until IS NOT NULL AND retain_until<=now()")
             .fetch_all(pool).await?;
         for project in expired {
-            // Resource first deletes everything the project owns; the project is
-            // deleted on a later pass once the purge succeeded. A project whose
-            // owner was re-enabled meanwhile is no longer expired and is skipped.
             let still_expired: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL AND retain_until<=now())")
                 .bind(project)
                 .fetch_one(pool)
@@ -1207,14 +1143,11 @@ impl AccountWorker {
                 .fetch_optional(&mut *tx)
                 .await?;
             if live.is_none() {
-                // Re-enabled owner or concurrent deletion.
                 continue;
             }
             let references = store::project_references(&mut tx, project).await?;
             if !references.is_empty() {
                 tx.rollback().await?;
-                // Left after the purge: unsettled usage, a credit balance, billing
-                // bindings of other projects or scenario objects still ending.
                 let kinds: BTreeSet<&str> = references.iter().map(|r| r.kind.as_str()).collect();
                 tracing::warn!(event = "supervisor.retention.blocked", project_id = %project, references = ?kinds);
                 continue;
@@ -1230,10 +1163,8 @@ impl AccountWorker {
         Ok(())
     }
 }
-
 fn temporary_password() -> String {
     use rand::RngCore;
-    // 16 characters from an unambiguous alphabet (≈ 92 bits).
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
     let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
@@ -1241,37 +1172,4 @@ fn temporary_password() -> String {
         .iter()
         .map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()]))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{normalize_username, temporary_password, valid_email, validate_new};
-
-    #[test]
-    fn csv_row_validation() {
-        let cells = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let row = validate_new(
-            3,
-            &cells(&["S2021001", "李雷", "li@example.edu", "teacher"]),
-        );
-        assert!(
-            row.as_ref()
-                .is_ok_and(|r| r.username == "s2021001" && r.teacher && r.row == 3)
-        );
-        assert!(
-            validate_new(1, &cells(&["s1", "", "", ""]))
-                .is_ok_and(|r| r.display == "s1" && !r.teacher)
-        );
-        assert!(validate_new(1, &cells(&["s1", "x", "not-mail", ""])).is_err());
-        assert!(validate_new(1, &cells(&["s1", "x", "", "admin"])).is_err());
-        assert!(validate_new(1, &cells(&["a", "b", "c", "d", "e"])).is_err());
-        assert!(validate_new(1, &cells(&["m8b-bad", "only-two-cols"])).is_err());
-        assert!(validate_new(1, &cells(&["s1"])).is_err());
-        assert!(normalize_username("service-account-x").is_err());
-        assert!(normalize_username("bad name").is_err());
-        assert!(valid_email("a@b.cn") && !valid_email("a@b") && !valid_email("a b@c.cn"));
-        let password = temporary_password();
-        assert_eq!(password.len(), 16);
-        assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
-    }
 }

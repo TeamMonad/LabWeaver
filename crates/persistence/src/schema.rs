@@ -1,33 +1,20 @@
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
-
 use serde::{Deserialize, Serialize};
-
 use crate::Sha256Digest;
 use sqlx::{Executor, Postgres, Row};
-
 use crate::{CatalogDomain, PersistenceError};
-
-/// Closed set of `PostgreSQL` business domains in release order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Domain {
-    /// Access Service state.
     Access,
-    /// Resource Service state.
     Resource,
-    /// Supervisor-owned project, client and operation facts.
     Platform,
-    /// Sandbox-owned scenario facts.
     Sandbox,
-    /// Workspace-owned composition facts.
     Workspace,
-    /// Experiment-owned teaching facts.
     Experiment,
 }
-
 impl Domain {
-    /// Canonical release order.
     pub const ALL: [Self; 6] = [
         Self::Platform,
         Self::Resource,
@@ -36,8 +23,6 @@ impl Domain {
         Self::Experiment,
         Self::Access,
     ];
-
-    /// Returns the fixed `PostgreSQL` schema.
     #[must_use]
     pub const fn schema(self) -> &'static str {
         match self {
@@ -49,8 +34,6 @@ impl Domain {
             Self::Experiment => "experiment",
         }
     }
-
-    /// Returns the fixed Migration login.
     #[must_use]
     pub const fn migration_role(self) -> &'static str {
         match self {
@@ -62,8 +45,6 @@ impl Domain {
             Self::Experiment => "lw_experiment_migration",
         }
     }
-
-    /// Returns the fixed NOLOGIN schema owner.
     #[must_use]
     pub const fn owner_role(self) -> &'static str {
         match self {
@@ -75,8 +56,6 @@ impl Domain {
             Self::Experiment => "lw_experiment_owner",
         }
     }
-
-    /// Returns the fixed runtime login.
     #[must_use]
     pub const fn runtime_role(self) -> &'static str {
         match self {
@@ -89,36 +68,23 @@ impl Domain {
         }
     }
 }
-
 impl Display for Domain {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.schema())
     }
 }
-
-/// Result of comparing one live schema with the immutable catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchemaStatus {
-    /// History exactly matches the catalog.
     Ready,
-    /// Schema or history does not exist.
     Missing,
-    /// History contains an unrecognized identity.
     Unknown,
-    /// History is newer than this build.
     Ahead,
-    /// History is an exact prefix of this build.
     Behind,
-    /// History has a gap or non-applied outcome.
     Incomplete,
-    /// A known ID has different immutable content.
     ChecksumMismatch,
-    /// `PostgreSQL` could not be reached.
     Unavailable,
 }
-
 impl SchemaStatus {
-    /// Stable startup/readiness diagnostic, if the schema is not ready.
     #[must_use]
     pub const fn diagnostic_code(self) -> Option<&'static str> {
         match self {
@@ -133,15 +99,8 @@ impl SchemaStatus {
         }
     }
 }
-
-/// Read-only schema identity verifier. It never applies or repairs a Migration.
 pub struct SchemaVerifier;
-
 impl SchemaVerifier {
-    /// Classifies the live history against one catalog domain.
-    ///
-    /// Accepts a pool or an existing connection. Callers holding a connection
-    /// (for example, an advisory lock) should reuse it to avoid acquiring another.
     pub async fn classify<'e, E>(executor: E, expected: &CatalogDomain) -> SchemaStatus
     where
         E: Executor<'e, Database = Postgres>,
@@ -196,8 +155,6 @@ impl SchemaVerifier {
             SchemaStatus::Ready
         }
     }
-
-    /// Returns an error when a live schema is not ready.
     pub async fn require_ready<'e, E>(
         executor: E,
         expected: &CatalogDomain,
@@ -218,7 +175,6 @@ impl SchemaVerifier {
         }
     }
 }
-
 fn is_missing_schema(error: &sqlx::Error) -> bool {
     error
         .as_database_error()

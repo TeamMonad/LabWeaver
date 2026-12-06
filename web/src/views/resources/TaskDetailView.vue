@@ -16,7 +16,6 @@
         </header>
         <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
         <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
         <section class="md-card section-card" aria-label="概况">
           <dl class="facts">
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId }}</code></dd></div>
@@ -38,7 +37,6 @@
             <div v-if="data.diagnosticCode"><dt>诊断码</dt><dd><code>{{ data.diagnosticCode }}</code></dd></div>
           </dl>
         </section>
-
         <section class="md-card section-card" aria-labelledby="task-logs-title">
           <div class="section-header">
             <h2 id="task-logs-title">日志（最后 {{ LOG_TAIL_LINES }} 行）</h2>
@@ -49,7 +47,6 @@
           <pre v-else-if="logs !== null" class="logs" data-testid="task-logs">{{ logs || '（暂无输出）' }}</pre>
           <p v-else class="hint">加载日志…</p>
         </section>
-
         <section class="md-card section-card" aria-labelledby="task-artifacts-title">
           <div class="section-header">
             <h2 id="task-artifacts-title">产物</h2>
@@ -79,7 +76,6 @@
         </section>
       </template>
     </AsyncStateView>
-
     <ConfirmDialog
       :open="confirmCancel"
       title="取消任务？"
@@ -111,7 +107,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -137,12 +132,9 @@ import { taskCancellable, taskOutcomeLabel, taskPhaseLabel, taskQueueReasonLabel
 import { downloadBlob } from '@/utils/sandbox'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { TASK_DELETE_DESCRIPTION, taskClassLabel, taskDeletable, taskDeleteFailure, taskSpecOf, taskStateLabel } from '@/utils/tasks'
-
 const LOG_TAIL_LINES = 500
-
 const route = useRoute()
 const projects = useProjects()
-/** Cancelling stops the task (Operate, organization administrators too); deleting the task or its artifacts is Mutate. */
 const operable = computed(() => canOperate(projects.selectedProject?.effectiveRole))
 const mutable = computed(() => canMutate(projects.selectedProject?.effectiveRole))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
@@ -150,7 +142,6 @@ const task = ref<AsyncState<Resource>>({ kind: 'idle' })
 const busy = ref(false)
 const confirmCancel = ref(false)
 const confirmDelete = ref(false)
-/** The followed cancel or delete; `deleteOf` marks a delete so a stuck `deleting` task is not offered a second one meanwhile. */
 const operation = ref<{ statusUrl: string; label: string; deleteOf?: string } | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const logs = ref<string | null>(null)
@@ -162,7 +153,6 @@ const artifactDiagnostic = ref<DiagnosticViewModel | null>(null)
 const pendingArtifactDelete = ref<Artifact | null>(null)
 const artifactDeleting = ref(false)
 let artifactSeen = new Set<string>()
-
 const artifactColumns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'artifactId', title: '产物 ID' },
@@ -170,20 +160,15 @@ const artifactColumns: DataTableColumn[] = [
   { key: 'expiresAt', title: '到期' },
   { key: 'actions', title: '操作' },
 ]
-
 const spec = computed(() => (task.value.kind === 'success' ? taskSpecOf(task.value.data) : null))
 const observation = computed(() => (task.value.kind === 'success' ? task.value.data.observation : null))
 const outcome = computed(() => taskOutcomeLabel(observation.value?.phase, observation.value?.reason, observation.value?.message))
-/** Kueue/Job reason and message as the platform recorded them, for support only. */
 const rawObservation = computed(() => [observation.value?.reason, observation.value?.message].filter(Boolean).join(' · '))
-/** Queued, running and cancelling tasks keep the phase and reason fresh. */
 const transitional = computed(() => task.value.kind === 'success' && ['creating', 'ready', 'deleting'].includes(task.value.data.status))
 useVisiblePolling(() => load(), transitional, 5_000, 15_000)
-
 function isExpired(artifact: Artifact) {
   return Date.parse(artifact.expiresAt) <= Date.now()
 }
-
 async function load() {
   const id = resourceId.value
   if (task.value.kind !== 'success') task.value = { kind: 'loading', message: '加载任务…' }
@@ -195,8 +180,6 @@ async function load() {
   }
   task.value = { kind: 'success', data: result.data }
 }
-
-/** Logs are read on demand: the Job Pod keeps them only while it exists. */
 async function loadLogs() {
   const id = resourceId.value
   logsLoading.value = true
@@ -213,11 +196,9 @@ async function loadLogs() {
     logsLoading.value = false
   }
 }
-
 function artifactPage(id: string, cursor: string | undefined) {
   return listResourceArtifacts({ path: { id }, query: { limit: 50, ...(cursor ? { cursor } : {}) } })
 }
-
 async function loadArtifacts() {
   const id = resourceId.value
   artifactSeen = new Set<string>()
@@ -231,7 +212,6 @@ async function loadArtifacts() {
     artifacts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'TASK_ARTIFACTS_FAILED', '加载产物失败。') }
   }
 }
-
 async function loadMoreArtifacts() {
   const id = resourceId.value
   const cursor = artifactCursor.value
@@ -245,8 +225,6 @@ async function loadMoreArtifacts() {
     artifactDiagnostic.value = diagnosticFromError(error, 'TASK_ARTIFACTS_MORE_FAILED', '加载更多产物失败。')
   }
 }
-
-/** Each download asks the stable download path again; it re-authorizes and follows a fresh short-lived link. */
 async function download(artifact: Artifact) {
   artifactDiagnostic.value = null
   const result = await downloadArtifact({ path: { artifactId: artifact.artifactId }, timeout: 0 })
@@ -260,7 +238,6 @@ async function download(artifact: Artifact) {
   }
   downloadBlob(result.data, artifact.name)
 }
-
 async function runArtifactDelete() {
   const artifact = pendingArtifactDelete.value
   pendingArtifactDelete.value = null
@@ -278,12 +255,9 @@ async function runArtifactDelete() {
     artifactDeleting.value = false
   }
 }
-
-/** A task being or already deleted offers no cancel even if its last phase was still running. */
 function cancellable(data: Resource) {
   return data.status !== 'deleting' && data.status !== 'deleted' && taskCancellable(data.observation?.phase)
 }
-
 async function runCancel() {
   confirmCancel.value = false
   busy.value = true
@@ -299,8 +273,6 @@ async function runCancel() {
     busy.value = false
   }
 }
-
-/** Also the retry of a delete that did not finish; the deleted task stays readable, so its published artifacts can still be deleted here. */
 async function runDelete() {
   confirmDelete.value = false
   busy.value = true
@@ -318,7 +290,6 @@ async function runDelete() {
     busy.value = false
   }
 }
-
 function onDone(snapshot: StatusSnapshot) {
   const done = operation.value
   operation.value = null
@@ -329,17 +300,14 @@ function onDone(snapshot: StatusSnapshot) {
   }
   void load()
 }
-
 watch(resourceId, () => {
   task.value = { kind: 'idle' }
   operation.value = null
   logs.value = null
-  // A deleted task has no Pod left, so its logs are not asked for.
   void load().then(() => { if (task.value.kind !== 'success' || task.value.data.status !== 'deleted') void loadLogs() })
   void loadArtifacts()
 }, { immediate: true })
 </script>
-
 <style scoped>
 .task-detail-view {
   display: grid;
@@ -347,49 +315,24 @@ watch(resourceId, () => {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.detail-header,
-.section-header {
+.detail-header, .section-header {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.detail-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.section-header h2 {
-  font: var(--md-sys-title-small);
-}
-
-.actions,
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.section-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
+.detail-header h1 { font: var(--md-sys-headline-small); }
+.section-header h2 { font: var(--md-sys-title-small); }
+.actions, .row-actions { display: flex; align-items: center; gap: var(--space-2); }
+.section-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: var(--space-3);
   font: var(--md-sys-body-medium);
 }
-
-.facts dt {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-label-medium);
-}
-
+.facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
 .logs {
   max-height: 480px;
   overflow: auto;
@@ -400,21 +343,7 @@ watch(resourceId, () => {
   font-size: 12px;
   white-space: pre-wrap;
 }
-
-.raw {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-2);
-}
-
-.hint,
-.subtitle {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
+.raw { white-space: pre-wrap; overflow-wrap: anywhere; }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-2); }
+.hint, .subtitle { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 </style>

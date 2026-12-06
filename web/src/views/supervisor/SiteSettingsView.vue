@@ -4,7 +4,6 @@
       <h1>站点设置</h1>
       <p>站点名称和 Logo 显示在顶栏，联系方式显示在每页底部；教职工类型决定统一认证用户首次登录时是否自动获得教师角色。</p>
     </header>
-
     <AsyncStateView :state="settings" empty-text="没有站点设置。" @retry="load">
       <template #success="{ data }">
         <section class="md-card lw-card" aria-labelledby="site-form-title">
@@ -45,7 +44,6 @@
     </AsyncStateView>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { getSiteSettings, updateSiteSettings } from '@labweaver/client-sdk'
@@ -56,10 +54,8 @@ import { useSite } from '@/composables/useAccount'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { idempotencyKey } from '@/utils/format'
-
 const LOGO_MAX_BYTES = 256 * 1024
 const LOGO_TYPES: readonly LogoContentType[] = ['image/png', 'image/svg+xml']
-
 const site = useSite()
 const settings = ref<AsyncState<SiteSettings>>({ kind: 'idle' })
 const form = reactive({ siteName: '', footerContact: '', teacherClaimValues: '', removeLogo: false })
@@ -67,13 +63,11 @@ const logo = ref<{ upload: LogoUpload; objectUrl: string } | null>(null)
 const formError = ref('')
 const saving = ref(false)
 const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
-
 const previewUrl = computed(() => {
   if (logo.value) return logo.value.objectUrl
   if (form.removeLogo || settings.value.kind !== 'success') return null
   return settings.value.data.logoUrl ?? null
 })
-
 function apply(data: SiteSettings) {
   settings.value = { kind: 'success', data }
   form.siteName = data.siteName
@@ -82,12 +76,10 @@ function apply(data: SiteSettings) {
   form.removeLogo = false
   clearLogo()
 }
-
 function clearLogo() {
   if (logo.value) URL.revokeObjectURL(logo.value.objectUrl)
   logo.value = null
 }
-
 async function load() {
   settings.value = { kind: 'loading' }
   const result = await getSiteSettings()
@@ -97,7 +89,6 @@ async function load() {
   }
   apply(result.data)
 }
-
 async function pickLogo(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -120,7 +111,6 @@ async function pickLogo(event: Event) {
   logo.value = { upload: { contentType, dataBase64: btoa(binary) }, objectUrl: URL.createObjectURL(file) }
   form.removeLogo = false
 }
-
 async function save() {
   formError.value = ''
   outcome.value = null
@@ -151,11 +141,9 @@ async function save() {
     saving.value = false
   }
 }
-
 onMounted(load)
 onBeforeUnmount(clearLogo)
 </script>
-
 <style scoped>
 .site-logo {
   display: flex;
@@ -163,7 +151,6 @@ onBeforeUnmount(clearLogo)
   align-items: center;
   gap: var(--space-3);
 }
-
 .site-logo__preview {
   width: 64px;
   height: 64px;
@@ -171,10 +158,5 @@ onBeforeUnmount(clearLogo)
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-small);
 }
-
-.site-check {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
+.site-check { display: flex; align-items: center; gap: var(--space-2); }
 </style>

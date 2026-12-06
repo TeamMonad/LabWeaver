@@ -1,12 +1,9 @@
-//! Dedicated `vm` cluster suite: `KubeVirt` VM from a ready catalog `vm_disk`
-//! image, VNC console handoff, stop and delete on the deployed stage.
 mod common;
 use common::{Cluster, Principal};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use test_support::TestResult;
-
 #[tokio::test]
 async fn vm_from_catalog_disk_console_stop_delete() -> TestResult {
     common::run("vm", |c| async move {
@@ -40,10 +37,7 @@ async fn vm_from_catalog_disk_console_stop_delete() -> TestResult {
     })
     .await
 }
-
-/// Admin-issued browser upload through the public S3 proxy, then the full import.
 async fn upload_through_public_s3(c: &Cluster, image: &mut Option<String>) -> TestResult {
-    // 1 MiB raw disk: virtual size equals the file size, a multiple of 512.
     let disk = vec![0_u8; 1024 * 1024];
     let sha256 = format!("{:x}", Sha256::digest(&disk));
     let (status, created) = c
@@ -64,7 +58,6 @@ async fn upload_through_public_s3(c: &Cluster, image: &mut Option<String>) -> Te
     *image = Some(id.clone());
     let target = &created["upload"];
     let url = url::Url::parse(target["url"].as_str().ok_or("upload url missing")?)?;
-    // The public proxy serves an ACME certificate: built-in roots, no proxy.
     let public = reqwest::Client::builder()
         .no_proxy()
         .https_only(true)
@@ -81,7 +74,6 @@ async fn upload_through_public_s3(c: &Cluster, image: &mut Option<String>) -> Te
         uploaded, 200,
         "browser upload PUT through the public S3 proxy"
     );
-    // Only the Resource-issued upload keys accept writes; the rest of the bucket does not.
     let mut other = url.clone();
     other.set_path("/artifacts/other/key");
     other.set_query(None);
@@ -119,7 +111,6 @@ async fn upload_through_public_s3(c: &Cluster, image: &mut Option<String>) -> Te
         }
     }
 }
-
 #[tokio::test]
 async fn public_s3_browser_upload_imports_a_raw_vm_disk() -> TestResult {
     common::run("vm", |c| async move {

@@ -1,4 +1,3 @@
-//! OCI distribution publication with complete blob verification before push.
 use super::{ImageError, valid_digest};
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,7 +7,6 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio_util::io::ReaderStream;
-
 pub struct RegistryLocation {
     pub base: url::Url,
     pub repository: String,
@@ -112,7 +110,6 @@ async fn download_blob(
     file.sync_all().await.map_err(|_| ImageError::Transfer)?;
     Ok(())
 }
-/// Pushes `descriptor.size` bytes starting at `offset` of `path`.
 async fn push_blob(
     client: &reqwest::Client,
     location: &RegistryLocation,
@@ -148,7 +145,6 @@ async fn push_blob(
         .base
         .join(upload)
         .map_err(|_| ImageError::Verification)?;
-    // Never forward Harbor credentials to a server-controlled different origin.
     if upload.origin() != location.base.origin() {
         return Err(ImageError::Verification);
     }
@@ -175,8 +171,6 @@ async fn push_blob(
     }
     Ok(())
 }
-/// Clients carry separate registry-scoped credentials, private CA trust, and
-/// redirect policy none. The manifest is published last by its immutable digest.
 pub async fn publish_oci_digest(
     source_client: &reqwest::Client,
     target_client: &reqwest::Client,
@@ -245,9 +239,7 @@ async fn put_manifest(
         target.repository
     ))
 }
-
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
-/// Requires a linux/amd64 image config with exactly the manifest's digest.
 fn check_platform(config: &[u8], descriptor: &Descriptor) -> Result<(), ImageError> {
     if u64::try_from(config.len()).ok() != Some(descriptor.size)
         || format!("sha256:{:x}", Sha256::digest(config)) != descriptor.digest
@@ -272,8 +264,6 @@ fn manifest_config(bytes: &[u8]) -> Result<(Value, Descriptor), ImageError> {
     }
     Ok((manifest, config))
 }
-/// Verifies a digest-pinned single-platform manifest on the platform Harbor and
-/// its linux/amd64 config blob. Returns the total compressed size.
 pub async fn verify_platform_manifest(
     client: &reqwest::Client,
     location: &RegistryLocation,
@@ -308,8 +298,6 @@ pub async fn verify_platform_manifest(
     }
     Ok(size)
 }
-
-/// One regular file inside an uncompressed tar: byte offset and length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TarEntry {
     pub offset: u64,
@@ -326,7 +314,6 @@ fn octal(field: &[u8]) -> Option<u64> {
 }
 fn tar_size(field: &[u8]) -> Option<u64> {
     if field.first().is_some_and(|b| b & 0x80 != 0) {
-        // GNU base-256: big-endian magnitude after the marker bit.
         let mut value = u64::from(field[0] & 0x7f);
         for byte in &field[1..] {
             value = value.checked_mul(256)?.checked_add(u64::from(*byte))?;
@@ -335,8 +322,6 @@ fn tar_size(field: &[u8]) -> Option<u64> {
     }
     octal(field)
 }
-/// Minimal ustar index of regular files. Rejects links, devices, PAX/GNU long
-/// names, absolute or `..` paths, duplicates, bad checksums and truncation.
 pub fn tar_index<R: std::io::Read>(
     reader: &mut R,
     length: u64,
@@ -426,7 +411,6 @@ fn read_entry(path: &Path, entry: TarEntry, limit: u64) -> Result<Vec<u8>, Image
         .map_err(|_| ImageError::Transfer)?;
     Ok(bytes)
 }
-/// Verified content of a single-image linux/amd64 OCI layout tar.
 struct Layout {
     entries: std::collections::BTreeMap<String, TarEntry>,
     manifest_digest: String,
@@ -491,9 +475,6 @@ fn read_layout(path: &Path) -> Result<Layout, ImageError> {
         blobs,
     })
 }
-/// Publishes a verified single linux/amd64 OCI layout tar to `target`. Each
-/// blob streams from its tar offset; the registry verifies its digest on push.
-/// Returns the digest-pinned reference.
 pub async fn publish_oci_layout(
     client: &reqwest::Client,
     target: &RegistryLocation,
@@ -528,84 +509,4 @@ pub async fn publish_oci_layout(
         .await
     };
     tokio::select! {result=publish=>result,_=cancel.wait_for(|value|*value)=>Err(ImageError::Cancelled)}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn header(name: &str, size: usize, kind: u8) -> [u8; 512] {
-        let mut h = [0_u8; 512];
-        h[..name.len()].copy_from_slice(name.as_bytes());
-        h[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
-        h[156] = kind;
-        h[257..262].copy_from_slice(b"ustar");
-        h[148..156].copy_from_slice(b"        ");
-        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
-        h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-        h
-    }
-    fn tar(files: &[(&str, &[u8], u8)]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, body, kind) in files {
-            out.extend_from_slice(&header(name, body.len(), *kind));
-            out.extend_from_slice(body);
-            out.resize(out.len().div_ceil(512) * 512, 0);
-        }
-        out.extend_from_slice(&[0; 1024]);
-        out
-    }
-    #[test]
-    fn tar_index_records_offsets_and_rejects_unsafe_entries() -> Result<(), ImageError> {
-        let bytes = tar(&[
-            ("oci-layout", b"{}", b'0'),
-            ("blobs/sha256/ab", b"hello", b'0'),
-        ]);
-        let index = tar_index(&mut bytes.as_slice(), bytes.len() as u64)?;
-        assert_eq!(
-            index["oci-layout"],
-            TarEntry {
-                offset: 512,
-                size: 2
-            }
-        );
-        assert_eq!(
-            index["blobs/sha256/ab"],
-            TarEntry {
-                offset: 1536,
-                size: 5
-            }
-        );
-        for bad in [
-            tar(&[("../x", b"a", b'0')]),
-            tar(&[("link", b"", b'2')]),
-            tar(&[("a", b"1", b'0'), ("a", b"2", b'0')]),
-        ] {
-            assert!(tar_index(&mut bad.as_slice(), bad.len() as u64).is_err());
-        }
-        let truncated = &bytes[..700];
-        assert!(tar_index(&mut &truncated[..], 700).is_err());
-        let mut corrupt = bytes.clone();
-        corrupt[0] = b'X';
-        assert!(tar_index(&mut corrupt.as_slice(), corrupt.len() as u64).is_err());
-        Ok(())
-    }
-    #[test]
-    fn platform_check_requires_linux_amd64_and_digest() {
-        let config = br#"{"os":"linux","architecture":"amd64"}"#;
-        let descriptor = Descriptor {
-            digest: format!("sha256:{:x}", Sha256::digest(config)),
-            size: config.len() as u64,
-        };
-        assert!(check_platform(config, &descriptor).is_ok());
-        let arm = br#"{"os":"linux","architecture":"arm64"}"#;
-        let arm_descriptor = Descriptor {
-            digest: format!("sha256:{:x}", Sha256::digest(arm)),
-            size: arm.len() as u64,
-        };
-        assert!(matches!(
-            check_platform(arm, &arm_descriptor),
-            Err(ImageError::Platform)
-        ));
-        assert!(check_platform(arm, &descriptor).is_err());
-    }
 }

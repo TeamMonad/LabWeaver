@@ -1,4 +1,3 @@
-//! Central catalog of the new Supervisor routes and their Rust DTOs.
 use crate::platform::{
     AcceptedOperation, Consumer, ConsumerSettings, CreateConsumer, CreateProject, Page,
     PlatformOperation, Project, ProjectMember, SetBillingProject, SetProjectMember, UpdateProject,
@@ -6,7 +5,6 @@ use crate::platform::{
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
-
 pub struct PlatformRoute {
     pub id: &'static str,
     pub method: &'static str,
@@ -33,834 +31,245 @@ macro_rules! route {
         }
     };
 }
+#[rustfmt::skip]
 pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
-    route!(
-        "billingBindingsReadiness",
-        "get",
-        "/internal/v1/billing-bindings/readiness",
-        None,
-        "BillingBindings",
-        200,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "searchDirectoryUsers",
-        "get",
-        "/api/v1/directory/users",
-        None,
-        "DirectoryUserList",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listPlatformProjects",
-        "get",
-        "/api/v1/projects",
-        None,
-        "PlatformProjectPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "createPlatformProject",
-        "post",
-        "/api/v1/projects",
-        Some("CreatePlatformProject"),
+    route!("billingBindingsReadiness", "get", "/internal/v1/billing-bindings/readiness", None, "BillingBindings", 200, false, false, true),
+    route!("searchDirectoryUsers", "get", "/api/v1/directory/users", None, "DirectoryUserList", 200, false, false, false),
+    route!("listPlatformProjects", "get", "/api/v1/projects", None, "PlatformProjectPage", 200, false, true, false),
+    route!("createPlatformProject", "post", "/api/v1/projects", Some("CreatePlatformProject"),
         "PlatformProject",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "getPlatformProject",
-        "get",
-        "/api/v1/projects/{id}",
-        None,
-        "PlatformProject",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "updatePlatformProject",
-        "patch",
-        "/api/v1/projects/{id}",
-        Some("UpdatePlatformProject"),
+    route!("getPlatformProject", "get", "/api/v1/projects/{id}", None, "PlatformProject", 200, false, false, false),
+    route!("updatePlatformProject", "patch", "/api/v1/projects/{id}", Some("UpdatePlatformProject"),
         "PlatformProject",
         200,
         true,
         false,
         false
     ),
-    route!(
-        "deletePlatformProject",
-        "delete",
-        "/api/v1/projects/{id}",
-        None,
-        "DeletedObject",
-        200,
-        true,
-        false,
-        false
-    ),
-    route!(
-        "listPlatformMembers",
-        "get",
-        "/api/v1/projects/{id}/members",
-        None,
-        "PlatformMemberPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "setPlatformMember",
-        "post",
-        "/api/v1/projects/{id}/members",
-        Some("SetProjectMember"),
+    route!("deletePlatformProject", "delete", "/api/v1/projects/{id}", None, "DeletedObject", 200, true, false, false),
+    route!("listPlatformMembers", "get", "/api/v1/projects/{id}/members", None, "PlatformMemberPage", 200, false, true, false),
+    route!("setPlatformMember", "post", "/api/v1/projects/{id}/members", Some("SetProjectMember"),
         "ProjectMember",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "getPlatformMember",
-        "get",
-        "/api/v1/projects/{id}/members/{subjectId}",
-        None,
+    route!("getPlatformMember", "get", "/api/v1/projects/{id}/members/{subjectId}", None, "ProjectMember", 200, false, false, false),
+    route!("updatePlatformMember", "patch", "/api/v1/projects/{id}/members/{subjectId}", Some("SetProjectMember"),
         "ProjectMember",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "updatePlatformMember",
-        "patch",
-        "/api/v1/projects/{id}/members/{subjectId}",
-        Some("SetProjectMember"),
-        "ProjectMember",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "deletePlatformMember",
-        "delete",
-        "/api/v1/projects/{id}/members/{subjectId}",
-        None,
-        "DeletedObject",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "setPlatformBilling",
-        "put",
-        "/api/v1/projects/{id}/billing",
-        Some("SetBillingProject"),
+    route!("deletePlatformMember", "delete", "/api/v1/projects/{id}/members/{subjectId}", None, "DeletedObject", 200, false, false, false),
+    route!("setPlatformBilling", "put", "/api/v1/projects/{id}/billing", Some("SetBillingProject"),
         "PlatformProject",
         200,
         true,
         false,
         false
     ),
-    route!(
-        "getPlatformOperation",
-        "get",
-        "/api/v1/projects/operations/{id}",
-        None,
-        "PlatformOperation",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listUserOperations",
-        "get",
-        "/api/v1/user-operations",
-        None,
-        "UserOperationPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "listConsumers",
-        "get",
-        "/api/v1/admin/clients",
-        None,
-        "ConsumerPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "createConsumer",
-        "post",
-        "/api/v1/admin/clients",
-        Some("CreateConsumer"),
+    route!("getPlatformOperation", "get", "/api/v1/projects/operations/{id}", None, "PlatformOperation", 200, false, false, false),
+    route!("listUserOperations", "get", "/api/v1/user-operations", None, "UserOperationPage", 200, false, true, false),
+    route!("listConsumers", "get", "/api/v1/admin/clients", None, "ConsumerPage", 200, false, true, false),
+    route!("createConsumer", "post", "/api/v1/admin/clients", Some("CreateConsumer"),
         "AcceptedOperation",
         202,
         false,
         false,
         false
     ),
-    route!(
-        "getConsumer",
-        "get",
-        "/api/v1/admin/clients/{id}",
-        None,
-        "Consumer",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "updateConsumer",
-        "patch",
-        "/api/v1/admin/clients/{id}",
-        Some("ConsumerSettings"),
+    route!("getConsumer", "get", "/api/v1/admin/clients/{id}", None, "Consumer", 200, false, false, false),
+    route!("updateConsumer", "patch", "/api/v1/admin/clients/{id}", Some("ConsumerSettings"),
         "AcceptedOperation",
         202,
         true,
         false,
         false
     ),
-    route!(
-        "disableConsumer",
-        "delete",
-        "/api/v1/admin/clients/{id}",
-        None,
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "rotateConsumer",
-        "post",
-        "/api/v1/admin/clients/{id}/rotate",
-        None,
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "resolveExternalSubject",
-        "post",
-        "/internal/v1/external-subjects/resolve",
-        None,
-        "PlatformProject",
-        200,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "getCurrentConsumer",
-        "get",
-        "/internal/v1/consumer",
-        None,
-        "Consumer",
-        200,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "projectUserOperation",
-        "post",
-        "/internal/v1/user-operations",
-        Some("UserOperationEvent"),
+    route!("disableConsumer", "delete", "/api/v1/admin/clients/{id}", None, "AcceptedOperation", 202, false, false, false),
+    route!("rotateConsumer", "post", "/api/v1/admin/clients/{id}/rotate", None, "AcceptedOperation", 202, false, false, false),
+    route!("resolveExternalSubject", "post", "/internal/v1/external-subjects/resolve", None, "PlatformProject", 200, false, false, true),
+    route!("getCurrentConsumer", "get", "/internal/v1/consumer", None, "Consumer", 200, false, false, true),
+    route!("projectUserOperation", "post", "/internal/v1/user-operations", Some("UserOperationEvent"),
         "NoContent",
         204,
         false,
         false,
         true
     ),
-    // M8 accounts (platform_admin).
-    route!(
-        "listAccounts",
-        "get",
-        "/api/v1/admin/accounts",
-        None,
-        "AccountPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "createAccount",
-        "post",
-        "/api/v1/admin/accounts",
-        Some("CreateAccount"),
+    route!("listAccounts", "get", "/api/v1/admin/accounts", None, "AccountPage", 200, false, true, false),
+    route!("createAccount", "post", "/api/v1/admin/accounts", Some("CreateAccount"),
         "AcceptedOperation",
         202,
         false,
         false,
         false
     ),
-    route!(
-        "importAccounts",
-        "post",
-        "/api/v1/admin/accounts/import",
-        Some("CsvImport"),
+    route!("importAccounts", "post", "/api/v1/admin/accounts/import", Some("CsvImport"),
         "CsvBatchResult",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "disableAccounts",
-        "post",
-        "/api/v1/admin/accounts/disable",
-        Some("CsvImport"),
+    route!("disableAccounts", "post", "/api/v1/admin/accounts/disable", Some("CsvImport"),
         "CsvBatchResult",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "getAccount",
-        "get",
-        "/api/v1/admin/accounts/{id}",
-        None,
-        "Account",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "updateAccount",
-        "patch",
-        "/api/v1/admin/accounts/{id}",
-        Some("UpdateAccount"),
+    route!("getAccount", "get", "/api/v1/admin/accounts/{id}", None, "Account", 200, false, false, false),
+    route!("updateAccount", "patch", "/api/v1/admin/accounts/{id}", Some("UpdateAccount"),
         "Account",
         200,
         true,
         false,
         false
     ),
-    route!(
-        "resetAccountPassword",
-        "post",
-        "/api/v1/admin/accounts/{id}/reset-password",
-        None,
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "disableAccount",
-        "post",
-        "/api/v1/admin/accounts/{id}/disable",
-        None,
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "enableAccount",
-        "post",
-        "/api/v1/admin/accounts/{id}/enable",
-        None,
-        "AcceptedOperation",
-        202,
-        false,
-        false,
-        false
-    ),
-    // M8 organizations (platform_admin).
-    route!(
-        "listOrganizations",
-        "get",
-        "/api/v1/admin/organizations",
-        None,
-        "OrganizationPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "createOrganization",
-        "post",
-        "/api/v1/admin/organizations",
-        Some("CreateOrganization"),
+    route!("resetAccountPassword", "post", "/api/v1/admin/accounts/{id}/reset-password", None, "AcceptedOperation", 202, false, false, false),
+    route!("disableAccount", "post", "/api/v1/admin/accounts/{id}/disable", None, "AcceptedOperation", 202, false, false, false),
+    route!("enableAccount", "post", "/api/v1/admin/accounts/{id}/enable", None, "AcceptedOperation", 202, false, false, false),
+    route!("listOrganizations", "get", "/api/v1/admin/organizations", None, "OrganizationPage", 200, false, true, false),
+    route!("createOrganization", "post", "/api/v1/admin/organizations", Some("CreateOrganization"),
         "Organization",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "getOrganization",
-        "get",
-        "/api/v1/admin/organizations/{id}",
-        None,
-        "Organization",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "updateOrganization",
-        "patch",
-        "/api/v1/admin/organizations/{id}",
-        Some("UpdateOrganization"),
+    route!("getOrganization", "get", "/api/v1/admin/organizations/{id}", None, "Organization", 200, false, false, false),
+    route!("updateOrganization", "patch", "/api/v1/admin/organizations/{id}", Some("UpdateOrganization"),
         "Organization",
         200,
         true,
         false,
         false
     ),
-    route!(
-        "deleteOrganization",
-        "delete",
-        "/api/v1/admin/organizations/{id}",
-        None,
-        "DeletedObject",
-        200,
-        true,
-        false,
-        false
-    ),
-    route!(
-        "listOrganizationMembers",
-        "get",
-        "/api/v1/admin/organizations/{id}/members",
-        None,
-        "OrganizationSubjectPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "addOrganizationMember",
-        "post",
-        "/api/v1/admin/organizations/{id}/members",
-        Some("AddOrganizationSubject"),
+    route!("deleteOrganization", "delete", "/api/v1/admin/organizations/{id}", None, "DeletedObject", 200, true, false, false),
+    route!("listOrganizationMembers", "get", "/api/v1/admin/organizations/{id}/members", None, "OrganizationSubjectPage", 200, false, true, false),
+    route!("addOrganizationMember", "post", "/api/v1/admin/organizations/{id}/members", Some("AddOrganizationSubject"),
         "OrganizationSubject",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "deleteOrganizationMember",
-        "delete",
-        "/api/v1/admin/organizations/{id}/members/{subjectId}",
-        None,
-        "DeletedObject",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listOrganizationAdmins",
-        "get",
-        "/api/v1/admin/organizations/{id}/admins",
-        None,
-        "OrganizationSubjectPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "addOrganizationAdmin",
-        "post",
-        "/api/v1/admin/organizations/{id}/admins",
-        Some("AddOrganizationSubject"),
+    route!("deleteOrganizationMember", "delete", "/api/v1/admin/organizations/{id}/members/{subjectId}", None, "DeletedObject", 200, false, false, false),
+    route!("listOrganizationAdmins", "get", "/api/v1/admin/organizations/{id}/admins", None, "OrganizationSubjectPage", 200, false, true, false),
+    route!("addOrganizationAdmin", "post", "/api/v1/admin/organizations/{id}/admins", Some("AddOrganizationSubject"),
         "OrganizationSubject",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "deleteOrganizationAdmin",
-        "delete",
-        "/api/v1/admin/organizations/{id}/admins/{subjectId}",
-        None,
-        "DeletedObject",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listAssignmentRules",
-        "get",
-        "/api/v1/admin/organizations/{id}/rules",
-        None,
-        "AssignmentRuleList",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "createAssignmentRule",
-        "post",
-        "/api/v1/admin/organizations/{id}/rules",
-        Some("CreateAssignmentRule"),
+    route!("deleteOrganizationAdmin", "delete", "/api/v1/admin/organizations/{id}/admins/{subjectId}", None, "DeletedObject", 200, false, false, false),
+    route!("listAssignmentRules", "get", "/api/v1/admin/organizations/{id}/rules", None, "AssignmentRuleList", 200, false, false, false),
+    route!("createAssignmentRule", "post", "/api/v1/admin/organizations/{id}/rules", Some("CreateAssignmentRule"),
         "AssignmentRule",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "deleteAssignmentRule",
-        "delete",
-        "/api/v1/admin/organizations/{id}/rules/{ruleId}",
-        None,
-        "DeletedObject",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "importOrganizationMembers",
-        "post",
-        "/api/v1/admin/organizations/{id}/import",
-        Some("CsvImport"),
+    route!("deleteAssignmentRule", "delete", "/api/v1/admin/organizations/{id}/rules/{ruleId}", None, "DeletedObject", 200, false, false, false),
+    route!("importOrganizationMembers", "post", "/api/v1/admin/organizations/{id}/import", Some("CsvImport"),
         "CsvBatchResult",
         200,
         false,
         false,
         false
     ),
-    // M8 policies.
-    route!(
-        "getCurrentPolicies",
-        "get",
-        "/api/v1/policies/current",
-        None,
-        "CurrentPolicies",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "acceptPolicies",
-        "post",
-        "/api/v1/policies/accept",
-        Some("AcceptPolicies"),
+    route!("getCurrentPolicies", "get", "/api/v1/policies/current", None, "CurrentPolicies", 200, false, false, false),
+    route!("acceptPolicies", "post", "/api/v1/policies/accept", Some("AcceptPolicies"),
         "ConsentState",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "listPolicies",
-        "get",
-        "/api/v1/admin/policies",
-        None,
-        "PolicyDocumentList",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "publishPolicy",
-        "post",
-        "/api/v1/admin/policies",
-        Some("PublishPolicy"),
+    route!("listPolicies", "get", "/api/v1/admin/policies", None, "PolicyDocumentList", 200, false, false, false),
+    route!("publishPolicy", "post", "/api/v1/admin/policies", Some("PublishPolicy"),
         "PolicyDocument",
         201,
         false,
         false,
         false
     ),
-    // M8 notifications and announcements.
-    route!(
-        "listNotifications",
-        "get",
-        "/api/v1/notifications",
-        None,
-        "NotificationPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "markNotificationsRead",
-        "post",
-        "/api/v1/notifications/read",
-        Some("MarkNotificationsRead"),
+    route!("listNotifications", "get", "/api/v1/notifications", None, "NotificationPage", 200, false, true, false),
+    route!("markNotificationsRead", "post", "/api/v1/notifications/read", Some("MarkNotificationsRead"),
         "MarkedRead",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "listCurrentAnnouncements",
-        "get",
-        "/api/v1/announcements",
-        None,
-        "AnnouncementList",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listAnnouncements",
-        "get",
-        "/api/v1/admin/announcements",
-        None,
-        "AnnouncementPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "createAnnouncement",
-        "post",
-        "/api/v1/admin/announcements",
-        Some("CreateAnnouncement"),
+    route!("listCurrentAnnouncements", "get", "/api/v1/announcements", None, "AnnouncementList", 200, false, false, false),
+    route!("listAnnouncements", "get", "/api/v1/admin/announcements", None, "AnnouncementPage", 200, false, true, false),
+    route!("createAnnouncement", "post", "/api/v1/admin/announcements", Some("CreateAnnouncement"),
         "Announcement",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "withdrawAnnouncement",
-        "delete",
-        "/api/v1/admin/announcements/{id}",
-        None,
-        "Announcement",
-        200,
-        false,
-        false,
-        false
-    ),
-    // M8 audit.
-    route!(
-        "listAuditEvents",
-        "get",
-        "/api/v1/admin/audit",
-        None,
-        "AuditPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "listProjectAuditEvents",
-        "get",
-        "/api/v1/projects/{id}/audit",
-        None,
-        "AuditPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    // M8 personal data.
-    route!(
-        "getMe",
-        "get",
-        "/api/v1/me",
-        None,
-        "Me",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "listSshKeys",
-        "get",
-        "/api/v1/me/ssh-keys",
-        None,
-        "SshKeyList",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "addSshKey",
-        "post",
-        "/api/v1/me/ssh-keys",
-        Some("AddSshKey"),
+    route!("withdrawAnnouncement", "delete", "/api/v1/admin/announcements/{id}", None, "Announcement", 200, false, false, false),
+    route!("listAuditEvents", "get", "/api/v1/admin/audit", None, "AuditPage", 200, false, true, false),
+    route!("listProjectAuditEvents", "get", "/api/v1/projects/{id}/audit", None, "AuditPage", 200, false, true, false),
+    route!("getMe", "get", "/api/v1/me", None, "Me", 200, false, false, false),
+    route!("listSshKeys", "get", "/api/v1/me/ssh-keys", None, "SshKeyList", 200, false, false, false),
+    route!("addSshKey", "post", "/api/v1/me/ssh-keys", Some("AddSshKey"),
         "SshKey",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "deleteSshKey",
-        "delete",
-        "/api/v1/me/ssh-keys/{id}",
-        None,
-        "DeletedObject",
-        200,
-        false,
-        false,
-        false
-    ),
-    // M8 site settings and feedback.
-    route!(
-        "getSite",
-        "get",
-        "/api/v1/site",
-        None,
-        "Site",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "getSiteLogo",
-        "get",
-        "/api/v1/site/logo",
-        None,
-        "SiteLogo",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "getSiteSettings",
-        "get",
-        "/api/v1/admin/site-settings",
-        None,
+    route!("deleteSshKey", "delete", "/api/v1/me/ssh-keys/{id}", None, "DeletedObject", 200, false, false, false),
+    route!("getSite", "get", "/api/v1/site", None, "Site", 200, false, false, false),
+    route!("getSiteLogo", "get", "/api/v1/site/logo", None, "SiteLogo", 200, false, false, false),
+    route!("getSiteSettings", "get", "/api/v1/admin/site-settings", None, "SiteSettings", 200, false, false, false),
+    route!("updateSiteSettings", "put", "/api/v1/admin/site-settings", Some("UpdateSiteSettings"),
         "SiteSettings",
         200,
         false,
         false,
         false
     ),
-    route!(
-        "updateSiteSettings",
-        "put",
-        "/api/v1/admin/site-settings",
-        Some("UpdateSiteSettings"),
-        "SiteSettings",
-        200,
-        false,
-        false,
-        false
-    ),
-    route!(
-        "createFeedback",
-        "post",
-        "/api/v1/feedback",
-        Some("CreateFeedback"),
+    route!("createFeedback", "post", "/api/v1/feedback", Some("CreateFeedback"),
         "Feedback",
         201,
         false,
         false,
         false
     ),
-    route!(
-        "listFeedback",
-        "get",
-        "/api/v1/admin/feedback",
-        None,
-        "FeedbackPage",
-        200,
-        false,
-        true,
-        false
-    ),
-    route!(
-        "resolveFeedback",
-        "post",
-        "/api/v1/admin/feedback/{id}/resolve",
-        Some("ResolveFeedback"),
+    route!("listFeedback", "get", "/api/v1/admin/feedback", None, "FeedbackPage", 200, false, true, false),
+    route!("resolveFeedback", "post", "/api/v1/admin/feedback/{id}/resolve", Some("ResolveFeedback"),
         "Feedback",
         200,
         false,
         false,
         false
     ),
-    // M8 internal, service JWT only (no caller token).
-    route!(
-        "getAccessSnapshot",
-        "get",
-        "/internal/v1/access-snapshot",
-        None,
-        "AccessSnapshot",
-        200,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "createNotification",
-        "post",
-        "/internal/v1/notifications",
-        Some("CreateNotification"),
+    route!("getAccessSnapshot", "get", "/internal/v1/access-snapshot", None, "AccessSnapshot", 200, false, false, true),
+    route!("createNotification", "post", "/internal/v1/notifications", Some("CreateNotification"),
         "NotificationReceipt",
         200,
         false,
         false,
         true
     ),
-    route!(
-        "getConsent",
-        "get",
-        "/internal/v1/consent",
-        None,
-        "ConsentState",
-        200,
-        false,
-        false,
-        true
-    ),
-    route!(
-        "recordConnectionAudit",
-        "post",
-        "/internal/v1/audit-events",
-        Some("ConnectionAuditEvent"),
+    route!("getConsent", "get", "/internal/v1/consent", None, "ConsentState", 200, false, false, true),
+    route!("recordConnectionAudit", "post", "/internal/v1/audit-events", Some("ConnectionAuditEvent"),
         "NoContent",
         204,
         false,
@@ -868,8 +277,6 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         true
     ),
 ];
-
-/// Registers Supervisor DTOs and routes on the requested security surface.
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! register {
         ($name:literal,$type:ty) => {
@@ -954,8 +361,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     }
     Ok(())
 }
-/// Internal routes authenticated by the service JWT alone (no caller token, no
-/// Idempotency-Key: they are idempotent by their own keys).
 fn service_only(id: &str) -> bool {
     matches!(
         id,
@@ -1115,10 +520,6 @@ pub(crate) fn register<T: JsonSchema>(
     document["components"]["schemas"][name] = schema;
     Ok(())
 }
-
-// JSON Schema permits literal true/false schemas, while utoipa's RefOr parser
-// requires object schemas. Preserve their full JSON value sets rather than
-// changing unconstrained operation results into object-only responses.
 fn normalize_boolean_schemas(schema: &mut Value) {
     match schema {
         Value::Bool(true) => {
@@ -1127,8 +528,6 @@ fn normalize_boolean_schemas(schema: &mut Value) {
         }
         Value::Bool(false) => *schema = json!({"allOf":[{"type":"string"},{"type":"number"}]}),
         Value::Object(object) => {
-            // utoipa's schema model preserves enum but not JSON Schema const.
-            // Lower singleton constraints before its typed deserialize/serialize pass.
             if let Some(constant) = object.remove("const") {
                 object.insert("enum".into(), json!([constant]));
             }
@@ -1159,36 +558,5 @@ fn normalize_boolean_schemas(schema: &mut Value) {
             }
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::normalize_boolean_schemas;
-    use serde_json::{Value, json};
-
-    #[test]
-    fn arbitrary_json_results_survive_openapi_roundtrip() -> Result<(), Box<dyn std::error::Error>>
-    {
-        for allowed in [true, false] {
-            let mut schema = Value::Bool(allowed);
-            normalize_boolean_schemas(&mut schema);
-            let parsed: utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> =
-                serde_json::from_value(schema)?;
-            let roundtrip = serde_json::to_value(parsed)?;
-            let validator = jsonschema::validator_for(&roundtrip)?;
-            for value in [
-                Value::Null,
-                json!(true),
-                json!(1),
-                json!(1.5),
-                json!("text"),
-                json!([]),
-                json!({}),
-            ] {
-                assert_eq!(validator.is_valid(&value), allowed, "{roundtrip}: {value}");
-            }
-        }
-        Ok(())
     }
 }

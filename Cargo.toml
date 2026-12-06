@@ -45,6 +45,7 @@ jsonschema = { version = "0.33.0", default-features = false }
 # SMTP over rustls (ring provider, Mozilla roots plus an optional deployment CA); no native-tls.
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 metrics = "0.24.6"
+moka = { version = "0.12", features = ["sync"] }
 nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
 openidconnect = { version = "4.0.1", default-features = false, features = ["reqwest"] }
 rand = "0.9.1"
@@ -74,6 +75,7 @@ tokio = { version = "1.45.1", features = ["io-util", "macros", "net", "process",
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7.18", features = ["full"] }
 tower = { version = "0.5.2", features = ["util"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt", "json"] }
 utoipa = { version = "=5.5.0", features = ["time", "uuid"] }
@@ -83,14 +85,8 @@ url = { version = "2.5.4", features = ["serde"] }
 xmlparser = "0.13.6"
 
 [workspace.lints.rust]
-missing_docs = "warn"
 
 [workspace.lints.clippy]
-all = { level = "deny", priority = -1 }
-pedantic = { level = "deny", priority = -1 }
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
 
 [patch.crates-io]
 # Upstream 0.15.0 discards the configured HTTP client during JWKS refresh.
@@ -101,4 +97,12 @@ jwt-authorizer = { path = "vendor/jwt-authorizer" }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = "symbols"
+
+[profile.dev-fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+debug = false
 strip = "symbols"

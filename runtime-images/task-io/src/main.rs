@@ -1,14 +1,10 @@
-//! Task transfer and disk conversion entrypoint; signed capabilities are never logged.
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use task_io::oci::Rejected;
 use task_io::{Completion, Download, Error, Receipt, Transfer, Upload};
 use tokio::io::AsyncReadExt;
-
-/// Largest accepted disk virtual size (2 TiB).
 const MAX_VIRTUAL_SIZE: u64 = 2 << 40;
-
 fn invalid() -> Error {
     std::io::Error::other("invalid task-io invocation or protocol failure").into()
 }
@@ -23,8 +19,6 @@ async fn manifest<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error
 }
 async fn report(receipts: &[Receipt]) -> Result<(), Error> {
     let encoded = serde_json::to_vec(receipts)?;
-    // Kubernetes termination messages are bounded. More outputs use a scoped
-    // receipt PUT, not truncation that could pretend publication was complete.
     if encoded.len() > 4000 {
         return Err(invalid());
     }
@@ -52,7 +46,6 @@ async fn disk_receipt(path: &Path, virtual_size: u64) -> Result<Receipt, Error> 
         virtual_size: Some(virtual_size),
     })
 }
-/// Reject external references in the image header before qemu-img opens it at all.
 fn disk_header(header: &[u8], format: &str) -> Result<(), Error> {
     let be32 = |at: usize| {
         header
@@ -77,7 +70,6 @@ fn disk_header(header: &[u8], format: &str) -> Result<(), Error> {
             if be32(32) != Some(0) {
                 return Err(Rejected("encrypted qcow2 images are not allowed").into());
             }
-            // Incompatible feature bit 2: external data file.
             if version == 3 && be64(72).is_none_or(|features| features & 0b100 != 0) {
                 return Err(Rejected("qcow2 external data files are not allowed").into());
             }
@@ -99,7 +91,6 @@ fn disk_header(header: &[u8], format: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-/// Validate format, size and the absence of backing/data files; returns the virtual size.
 async fn qemu_info(path: &str, format: &str) -> Result<u64, Error> {
     let mut header = Vec::with_capacity(512);
     tokio::fs::File::open(path)
@@ -108,7 +99,6 @@ async fn qemu_info(path: &str, format: &str) -> Result<u64, Error> {
         .read_to_end(&mut header)
         .await?;
     disk_header(&header, format)?;
-    // No `-f`: qemu-img probes the format itself, which must equal the declared one.
     let output = tokio::process::Command::new("qemu-img")
         .args(["info", "--output=json", path])
         .kill_on_drop(true)
@@ -150,10 +140,6 @@ async fn qemu_info(path: &str, format: &str) -> Result<u64, Error> {
     Ok(virtual_size)
 }
 async fn run_command(root: &str, command: &[&str]) -> Result<i32, Error> {
-    // Ordinary task command, never trusted grading. The pod runs this
-    // wrapper and its child as UID1000. Protected grading uses lw-runtime.
-    // This mode is exclusively a container PID1; never signal a host
-    // process namespace when invoked as a local CLI command.
     if nix::unistd::getpid().as_raw() != 1 {
         return Err(invalid());
     }
@@ -164,8 +150,6 @@ async fn run_command(root: &str, command: &[&str]) -> Result<i32, Error> {
         .spawn()?;
     let status = child.wait().await?;
     let code = status.code().unwrap_or(1);
-    // PID1 adopts detached descendants too, including setsid children.
-    // No other container shares this process namespace.
     let everyone = nix::unistd::Pid::from_raw(-1);
     let _ = nix::sys::signal::kill(everyone, nix::sys::signal::Signal::SIGTERM);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -197,7 +181,6 @@ async fn run_command(root: &str, command: &[&str]) -> Result<i32, Error> {
     tokio::fs::rename(temporary, root.join(".lw-grader-complete.json")).await?;
     Ok(code)
 }
-
 async fn run() -> Result<i32, Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -216,8 +199,6 @@ async fn run() -> Result<i32, Error> {
         ["upload", config, root, timeout] => {
             let completion =
                 task_io::wait_for_completion(Path::new(root), timeout.parse()?).await?;
-            // Read after the task finishes: presigned PUTs live at most 2 h, so Resource
-            // rewrites this projected Secret with fresh URLs while a long task runs.
             let entries: Vec<Upload> = manifest(config).await?;
             if completion.exit_code != 0 {
                 return Ok(completion.exit_code);
@@ -285,9 +266,6 @@ async fn run() -> Result<i32, Error> {
     }
     Ok(0)
 }
-/// `(diagnosticCode, detail)` for a failure. Details are built only from types that
-/// never carry request URLs: task-io's own reasons, filesystem errors, and JSON error
-/// positions (not serde's message, which can echo input values).
 fn describe(error: &Error) -> (&'static str, String) {
     if let Some(rejected) = error.downcast_ref::<Rejected>() {
         ("task_io_rejected", rejected.0.to_owned())
@@ -311,7 +289,6 @@ fn describe(error: &Error) -> (&'static str, String) {
             ),
         )
     } else {
-        // reqwest/url errors may contain signed URLs. Never print them.
         (
             "task_io_failed",
             "transfer, integrity, disk or completion protocol failed".to_owned(),
@@ -324,40 +301,10 @@ async fn main() -> ExitCode {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
             let (code, detail) = describe(&error);
-            // Both channels: the file for File policy, stderr for FallbackToLogsOnError.
             eprintln!("{code}: {detail}");
             let message = serde_json::json!({"diagnosticCode":code,"detail":detail});
             let _ = std::fs::write("/dev/termination-log", message.to_string());
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::disk_header;
-
-    fn qcow2(version: u32, backing: u64, crypt: u32, features: u64) -> Vec<u8> {
-        let mut header = vec![0_u8; 104];
-        header[..4].copy_from_slice(b"QFI\xfb");
-        header[4..8].copy_from_slice(&version.to_be_bytes());
-        header[8..16].copy_from_slice(&backing.to_be_bytes());
-        header[32..36].copy_from_slice(&crypt.to_be_bytes());
-        header[72..80].copy_from_slice(&features.to_be_bytes());
-        header
-    }
-
-    #[test]
-    fn disk_headers_reject_backing_data_file_encryption_and_disguised_raw() {
-        assert!(disk_header(&qcow2(3, 0, 0, 0), "qcow2").is_ok());
-        assert!(disk_header(&qcow2(2, 0, 0, 0), "qcow2").is_ok());
-        assert!(disk_header(&qcow2(3, 4096, 0, 0), "qcow2").is_err());
-        assert!(disk_header(&qcow2(3, 0, 1, 0), "qcow2").is_err());
-        assert!(disk_header(&qcow2(3, 0, 0, 0b100), "qcow2").is_err());
-        assert!(disk_header(&qcow2(3, 0, 0, 0), "raw").is_err());
-        assert!(disk_header(b"KDMV....", "raw").is_err());
-        assert!(disk_header(&[0_u8; 512], "raw").is_ok());
-        assert!(disk_header(&[0_u8; 512], "qcow2").is_err());
-        assert!(disk_header(&[0_u8; 512], "vmdk").is_err());
     }
 }

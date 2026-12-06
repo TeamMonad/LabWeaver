@@ -4,12 +4,10 @@
       <h1>节点与 GPU</h1>
       <p>每个节点只属于一个分组，规格、VM 和任务通过分组选择节点。P40 等设备插件 GPU 可以在独占和时间片之间切换；V100 固定为 VM 直通。切换 GPU 模式前必须先删除正在使用该节点 GPU 的工作负载。</p>
     </header>
-
     <div class="list-header">
       <h2>节点</h2>
       <button type="button" class="text-button small" @click="load">刷新</button>
     </div>
-
     <AsyncStateView :state="nodes" empty-text="集群中没有节点。" @retry="load">
       <template #success="{ data }">
         <p v-if="!writable" class="md-card readonly-note" role="status" data-testid="nodes-readonly">
@@ -63,7 +61,6 @@
         </ul>
       </template>
     </AsyncStateView>
-
     <FormDialog :open="groupTarget !== null" :title="`修改 ${groupTarget?.name ?? ''} 的分组`" :busy="saving" @close="closeDialogs">
       <form id="node-group-form" class="dialog-form" novalidate @submit.prevent="saveGroup">
         <label class="field">
@@ -79,7 +76,6 @@
         <button type="submit" form="node-group-form" class="filled-button" :disabled="saving" data-testid="node-group-save">保存</button>
       </template>
     </FormDialog>
-
     <FormDialog :open="gpuTarget !== null" :title="`切换 ${gpuTarget?.name ?? ''} 的 GPU 模式`" :busy="saving" @close="closeDialogs">
       <fieldset class="field">
         <legend class="field-label">模式</legend>
@@ -123,7 +119,6 @@
     </FormDialog>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { listAdminNodes, updateAdminNode } from '@labweaver/client-sdk'
@@ -149,7 +144,6 @@ import {
   usageView,
 } from '@/utils/nodes'
 import { formatCores } from '@/utils/quantity'
-
 const nodes = ref<AsyncState<AdminNode[]>>({ kind: 'idle' })
 const groupTarget = shallowRef<AdminNode | null>(null)
 const gpuTarget = shallowRef<AdminNode | null>(null)
@@ -159,16 +153,13 @@ const gpuMode = ref<'exclusive' | 'time_slice'>('exclusive')
 const gpuReplicas = ref<number>(4)
 const saving = ref(false)
 const failure = shallowRef<AdminFailure | null>(null)
-
 const loaded = computed(() => (nodes.value.kind === 'success' ? nodes.value.data : []))
 const writable = computed(() => nodeAdminHere(loaded.value))
 const adminStage = computed(() => loaded.value.find((node) => node.adminStage)?.adminStage ?? null)
 const dialogHolders = computed(() => (gpuTarget.value ? gpuHolders(gpuTarget.value) : null))
 const currentConfig = computed(() => (gpuTarget.value ? switchableGpus(gpuTarget.value)[0]?.config ?? null : null))
 const chosenConfig = computed(() => gpuConfigValue(gpuMode.value, gpuReplicas.value))
-/** Disabled while any Pod holds the GPU, while unchanged and while a request is in flight. */
 const canSwitch = computed(() => !saving.value && dialogHolders.value?.length === 0 && chosenConfig.value !== currentConfig.value)
-
 async function load() {
   nodes.value = { kind: 'loading', message: '加载节点…' }
   const result = await listAdminNodes()
@@ -178,7 +169,6 @@ async function load() {
   }
   nodes.value = result.data.items.length > 0 ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
-
 function closeDialogs() {
   if (saving.value) return
   groupTarget.value = null
@@ -186,13 +176,11 @@ function closeDialogs() {
   failure.value = null
   groupError.value = ''
 }
-
 function openGroup(node: AdminNode) {
   closeDialogs()
   groupValue.value = node.nodeGroup ?? ''
   groupTarget.value = node
 }
-
 function openGpu(node: AdminNode) {
   closeDialogs()
   const config = switchableGpus(node)[0]?.config ?? 'exclusive'
@@ -201,12 +189,10 @@ function openGpu(node: AdminNode) {
   gpuReplicas.value = replicas || 4
   gpuTarget.value = node
 }
-
 function replaceNode(updated: AdminNode) {
   if (nodes.value.kind !== 'success') return
   nodes.value = { kind: 'success', data: nodes.value.data.map((node) => (node.name === updated.name ? updated : node)) }
 }
-
 async function patch(node: AdminNode, body: UpdateNode): Promise<boolean> {
   saving.value = true
   failure.value = null
@@ -216,7 +202,6 @@ async function patch(node: AdminNode, body: UpdateNode): Promise<boolean> {
       failure.value = adminFailure(result.error, 'NODE_UPDATE_FAILED', '修改节点失败。')
       return false
     }
-    // The PATCH answer carries no Rawfile sample; reload so every column stays authoritative.
     replaceNode(result.data)
     void load()
     return true
@@ -224,7 +209,6 @@ async function patch(node: AdminNode, body: UpdateNode): Promise<boolean> {
     saving.value = false
   }
 }
-
 async function saveGroup() {
   const node = groupTarget.value
   if (!node) return
@@ -232,16 +216,13 @@ async function saveGroup() {
   if (groupError.value) return
   if (await patch(node, { nodeGroup: groupValue.value })) closeDialogs()
 }
-
 async function saveGpu() {
   const node = gpuTarget.value
   if (!node || !canSwitch.value) return
   if (await patch(node, { gpuConfig: chosenConfig.value })) closeDialogs()
 }
-
 void load()
 </script>
-
 <style scoped>
 .nodes-admin-view {
   display: grid;
@@ -249,33 +230,11 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.list-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.readonly-note {
-  padding: var(--space-3) var(--space-4);
-  margin-bottom: var(--space-3);
-  font: var(--md-sys-body-medium);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.list-header { display: flex; align-items: center; justify-content: space-between; }
+.list-header h2 { font: var(--md-sys-title-medium); }
+.readonly-note { padding: var(--space-3) var(--space-4); margin-bottom: var(--space-3); font: var(--md-sys-body-medium); }
 .node-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
@@ -283,52 +242,28 @@ void load()
   padding: 0;
   list-style: none;
 }
-
 .node-card {
   display: grid;
   align-content: start;
   gap: var(--space-3);
   padding: var(--space-4);
 }
-
-.node-head,
-.gpu-title,
-.actions,
-.checks,
-.checkbox {
+.node-head, .gpu-title, .actions, .checks, .checkbox {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.node-head {
-  justify-content: space-between;
-}
-
-.node-head h3 {
-  font: var(--md-sys-title-small);
-}
-
+.node-head { justify-content: space-between; }
+.node-head h3 { font: var(--md-sys-title-small); }
 .facts {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: var(--space-1) var(--space-3);
   font: var(--md-sys-body-small);
 }
-
-.facts dt {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.usage,
-.gpu-rows,
-.dialog-form,
-.impact {
-  display: grid;
-  gap: var(--space-2);
-}
-
+.facts dt { color: var(--md-sys-color-on-surface-variant); }
+.usage, .gpu-rows, .dialog-form, .impact { display: grid; gap: var(--space-2); }
 .gpu-row {
   display: grid;
   gap: var(--space-1);
@@ -336,52 +271,23 @@ void load()
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container-low);
 }
-
 .badge {
   padding: 0 var(--space-2);
   border-radius: var(--md-sys-shape-full);
   background: var(--md-sys-color-surface-container-highest);
   font: var(--md-sys-label-small);
 }
-
-.badge--ok {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
+.badge--ok { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .holders {
   display: grid;
   gap: var(--space-1);
   padding-left: var(--space-4);
   font: var(--md-sys-body-small);
 }
-
-.holders-block {
-  display: grid;
-  gap: var(--space-1);
-  color: var(--md-sys-color-error);
-}
-
-.warning-text {
-  color: var(--md-sys-color-error);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.holders-block { display: grid; gap: var(--space-1); color: var(--md-sys-color-error); }
+.warning-text { color: var(--md-sys-color-error); }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

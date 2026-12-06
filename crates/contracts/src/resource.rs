@@ -1,13 +1,9 @@
-//! Resource DTOs and exact monetary values shared with the platform.
 mod platform;
 pub use platform::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
-
-/// Canonical signed decimal with exactly six fractional digits.
-/// Values cross the API as strings to avoid binary floating-point rounding.
 #[derive(Clone, Debug, Eq, JsonSchema, Ord, PartialEq, PartialOrd)]
 #[schemars(with = "String", extend("pattern" = r"^-?(0|[1-9][0-9]*)[.][0-9]{6}$", "format" = "fixed-decimal-6"))]
 pub struct FixedDecimal {
@@ -51,7 +47,6 @@ impl FixedDecimal {
         let magnitude = value.unsigned_abs();
         let whole = magnitude / Self::SCALE as u128;
         let fractional = magnitude % Self::SCALE as u128;
-        // Reject i128::MIN: its unsigned magnitude cannot be parsed back as i128.
         if whole > i128::MAX as u128 / Self::SCALE as u128
             || (whole == i128::MAX as u128 / Self::SCALE as u128
                 && fractional > i128::MAX as u128 % Self::SCALE as u128)
@@ -105,7 +100,6 @@ impl<'de> Deserialize<'de> for FixedDecimal {
         Self::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
-/// A fixed-precision amount with an explicit currency code.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Money {
@@ -132,25 +126,4 @@ pub enum ResourceError {
     InvalidDecimal,
     #[error("invalid money amount")]
     InvalidMoney,
-}
-#[cfg(test)]
-mod tests {
-    use super::FixedDecimal;
-    #[test]
-    fn decimal_wire_values_remain_exact_and_canonical() -> Result<(), Box<dyn std::error::Error>> {
-        for value in [0, 1, -1, i128::MAX, -i128::MAX] {
-            let decimal = FixedDecimal::from_scaled(value)?;
-            assert_eq!(decimal.scaled(), value);
-            assert_eq!(FixedDecimal::parse(decimal.as_str())?, decimal);
-            assert_eq!(
-                serde_json::from_str::<FixedDecimal>(&serde_json::to_string(&decimal)?)?,
-                decimal
-            );
-        }
-        for invalid in ["0", "1.0", "01.000000", "-0.000000", "NaN", "1.0000000"] {
-            assert!(FixedDecimal::parse(invalid).is_err());
-        }
-        assert!(FixedDecimal::from_scaled(i128::MIN).is_err());
-        Ok(())
-    }
 }

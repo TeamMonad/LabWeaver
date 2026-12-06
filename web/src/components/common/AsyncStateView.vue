@@ -1,13 +1,11 @@
 <template>
   <div class="async-state-view">
     <slot v-if="state.kind === 'success'" name="success" :data="state.data" />
-
     <!-- Cloudscape status indicator: inline spinner + text inside the content area. -->
     <div v-else-if="state.kind === 'loading'" class="state-loading" role="status" aria-live="polite" aria-busy="true">
       <span class="state-spinner" aria-hidden="true" />
       <span class="state-loading__text">{{ state.message ?? loadingText }}</span>
     </div>
-
     <slot v-else-if="state.kind === 'empty'" name="empty">
       <!-- Cloudscape empty state: bold title, optional description and action. -->
       <div class="state-message" role="status">
@@ -16,7 +14,6 @@
         <div v-if="$slots['empty-action']" class="state-message__action"><slot name="empty-action" /></div>
       </div>
     </slot>
-
     <!-- Pass the whole diagnostic so the manual link (helpLink) is kept. -->
     <DiagnosticBanner
       v-else-if="state.kind === 'error' || isFailureState(state.kind)"
@@ -26,32 +23,25 @@
     />
   </div>
 </template>
-
 <script setup lang="ts" generic="T">
 import DiagnosticBanner from './DiagnosticBanner.vue'
 import type { AsyncState } from '@/types/async'
-
 interface Props {
   state: AsyncState<T>
   loadingText?: string
   emptyText?: string
 }
-
 withDefaults(defineProps<Props>(), {
   loadingText: '加载中…',
   emptyText: '暂无数据',
 })
-
 defineEmits<{
   retry: []
 }>()
-
 type FailureKind = 'error' | 'blocked' | 'timeout' | 'conflict' | 'unauthorized' | 'revoked' | 'sse-gap'
-
 function isFailureState(kind: string): kind is FailureKind {
   return ['error', 'blocked', 'timeout', 'conflict', 'unauthorized', 'revoked', 'sse-gap'].includes(kind)
 }
-
 function bannerSeverity(kind: FailureKind): 'error' | 'warning' | 'info' {
   switch (kind) {
     case 'unauthorized':
@@ -67,12 +57,8 @@ function bannerSeverity(kind: FailureKind): 'error' | 'warning' | 'info' {
   }
 }
 </script>
-
 <style scoped>
-.async-state-view {
-  width: 100%;
-}
-
+.async-state-view { width: 100%; }
 .state-message {
   display: flex;
   flex-direction: column;
@@ -84,16 +70,8 @@ function bannerSeverity(kind: FailureKind): 'error' | 'warning' | 'info' {
   font: var(--md-sys-body-medium);
   text-align: center;
 }
-
-.state-message__title {
-  color: var(--md-sys-color-on-surface);
-  font: var(--md-sys-title-small);
-}
-
-.state-message__action {
-  margin-top: var(--space-3);
-}
-
+.state-message__title { color: var(--md-sys-color-on-surface); font: var(--md-sys-title-small); }
+.state-message__action { margin-top: var(--space-3); }
 .state-loading {
   display: flex;
   align-items: center;
@@ -103,7 +81,6 @@ function bannerSeverity(kind: FailureKind): 'error' | 'warning' | 'info' {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-medium);
 }
-
 .state-spinner {
   width: 16px;
   height: 16px;
@@ -112,10 +89,7 @@ function bannerSeverity(kind: FailureKind): 'error' | 'warning' | 'info' {
   border-radius: 50%;
   animation: state-spin 0.7s linear infinite;
 }
-
 @keyframes state-spin {
-  to {
-    transform: rotate(360deg);
-  }
+to { transform: rotate(360deg); }
 }
 </style>

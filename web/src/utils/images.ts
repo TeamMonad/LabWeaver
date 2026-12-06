@@ -1,11 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import type { CapabilityState, Image, ImageKind, ImageSource, LxcCatalogEntry, UploadFormat } from '@labweaver/client-sdk'
-
 export type ImageSourceKind = 'harbor' | 'upload' | 'lxc'
-
 export const KIND_LABEL: Record<ImageKind, string> = { container: '容器镜像', vm_disk: 'VM 磁盘' }
-
 export const UPLOAD_FORMATS: Record<ImageKind, { value: UploadFormat; label: string }[]> = {
   container: [
     { value: 'docker_archive', label: 'docker save 归档（.tar）' },
@@ -16,7 +13,6 @@ export const UPLOAD_FORMATS: Record<ImageKind, { value: UploadFormat; label: str
     { value: 'raw', label: 'raw 磁盘' },
   ],
 }
-
 export const STATUS_LABEL: Record<Image['status'], string> = {
   importing: '导入中',
   verifying: '验证中',
@@ -24,27 +20,22 @@ export const STATUS_LABEL: Record<Image['status'], string> = {
   failed: '失败',
   disabled: '已停用',
 }
-
 export function statusTone(status: Image['status']): 'success' | 'running' | 'error' | 'neutral' {
   if (status === 'ready') return 'success'
   if (status === 'failed') return 'error'
   if (status === 'disabled') return 'neutral'
   return 'running'
 }
-
 export function sourceLabel(source: ImageSource): string {
   if ('harbor' in source) return `Harbor ${source.harbor.reference}`
   if ('upload' in source) return `上传（${source.upload.format}）`
   if ('lxc' in source) return `lxc-images ${source.lxc.product}${source.lxc.version ? ` @ ${source.lxc.version}` : ''}`
   return `内置 ${source.builtin.name}`
 }
-
 export interface CapabilityBadge {
   label: string
   ok: boolean
 }
-
-/** `lw-runtime selftest` facts as badges; absent until a container image has been verified. */
 export function capabilityBadges(image: Image): CapabilityBadge[] {
   const caps = image.capabilities
   if (!caps) return []
@@ -56,7 +47,6 @@ export function capabilityBadges(image: Image): CapabilityBadge[] {
     { label: `用户 ${caps.user}（uid ${caps.uid}）`, ok: true },
   ]
 }
-
 export interface ImageWizardForm {
   kind: ImageKind
   source: ImageSourceKind
@@ -66,12 +56,8 @@ export interface ImageWizardForm {
   file: Blob | null
   lxcProduct: LxcCatalogEntry | null
 }
-
 export type ImageWizardErrors = Partial<Record<'name' | 'harborReference' | 'file' | 'lxcProduct' | 'source', string>>
-
 const HARBOR_REFERENCE = /^[^\s/@]+\/[a-z0-9._-]+(?:\/[a-z0-9._-]+)*@sha256:[0-9a-f]{64}$/
-
-/** The checks the Resource service applies to a create request, so the wizard can point at the field. */
 export function validateImageWizard(form: ImageWizardForm): ImageWizardErrors {
   const errors: ImageWizardErrors = {}
   const name = form.name.trim()
@@ -88,13 +74,7 @@ export function validateImageWizard(form: ImageWizardForm): ImageWizardErrors {
   }
   return errors
 }
-
 const HASH_CHUNK_BYTES = 8 * 1024 * 1024
-
-/**
- * Lowercase hex SHA-256 of a file read in chunks, so multi-GiB disks never sit
- * in memory at once. The import verifies the uploaded object against it.
- */
 export async function sha256File(file: Blob, onProgress: (percent: number) => void, signal?: AbortSignal): Promise<string> {
   const hasher = sha256.create()
   for (let offset = 0; offset < file.size; offset += HASH_CHUNK_BYTES) {

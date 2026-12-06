@@ -7,7 +7,6 @@
         <AlertDialogDescription as="p" class="consent-dialog__lead">
           继续使用平台前，请阅读并同意以下最新版本。未同意前平台不会执行任何操作。
         </AlertDialogDescription>
-
         <div v-if="policies.kind === 'loading'" class="consent-dialog__status" role="status">正在读取…</div>
         <DiagnosticBanner v-else-if="policies.kind === 'error'" :diagnostic="policies.diagnostic" @retry="loadPolicies" />
         <div v-else-if="policies.kind === 'success'" class="consent-dialog__documents">
@@ -16,7 +15,6 @@
             <div class="consent-dialog__body" tabindex="0">{{ document.body }}</div>
           </section>
         </div>
-
         <DiagnosticBanner v-if="acceptError" :diagnostic="acceptError" />
         <div class="consent-dialog__actions">
           <button type="button" class="text-button" :disabled="accepting" @click="auth.logout()">退出登录</button>
@@ -34,14 +32,7 @@
     </AlertDialogPortal>
   </AlertDialogRoot>
 </template>
-
 <script setup lang="ts">
-/**
- * Blocks the portal until the signed-in user accepts the current terms and
- * privacy notice. Opened on first login (`/api/v1/me` reports no consent) and
- * whenever a request is refused with 403 `consent_required`; it has no close
- * control: the only ways out are accepting or signing out.
- */
 import { computed, ref, watch } from 'vue'
 import {
   AlertDialogContent,
@@ -60,21 +51,17 @@ import { useAuth } from '@/composables/useAuth'
 import { useMe } from '@/composables/useAccount'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
 const KIND_LABEL: Record<PolicyKind, string> = { terms: '使用规范', privacy: '个人信息说明' }
-
 const auth = useAuth()
 const { me, load: loadMe } = useMe()
 const policies = ref<AsyncState<CurrentPolicies>>({ kind: 'idle' })
 const accepting = ref(false)
 const acceptError = ref<DiagnosticViewModel | null>(null)
-
 const documents = computed<PolicyDocument[]>(() => {
   if (policies.value.kind !== 'success') return []
   const { terms, privacy } = policies.value.data
   return [terms, privacy].filter((document): document is PolicyDocument => Boolean(document))
 })
-
 async function loadPolicies() {
   policies.value = { kind: 'loading' }
   const result = await getCurrentPolicies()
@@ -82,11 +69,9 @@ async function loadPolicies() {
     policies.value = { kind: 'error', diagnostic: { ...diagnosticFromError(result.error, 'POLICIES_LOAD_FAILED', '读取使用规范失败。'), retryable: true } }
     return
   }
-  // Accepted meanwhile (another tab) or nothing published: nothing to ask.
   if (result.data.consent.accepted) consentRequired.value = false
   else policies.value = { kind: 'success', data: result.data }
 }
-
 async function accept() {
   if (policies.value.kind !== 'success') return
   accepting.value = true
@@ -105,15 +90,12 @@ async function accept() {
       consentRequired.value = false
       void loadMe(true)
     } else {
-      // A newer version was published while reading: show it.
       await loadPolicies()
     }
   } finally {
     accepting.value = false
   }
 }
-
-// First login: the profile tells whether the current versions were accepted.
 watch(
   () => [auth.isAuthenticated.value, sessionEpoch.value] as const,
   async ([signedIn]) => {
@@ -126,14 +108,12 @@ watch(
   },
   { immediate: true },
 )
-
 watch(consentRequired, (open) => {
   acceptError.value = null
   if (open) void loadPolicies()
   else policies.value = { kind: 'idle' }
 }, { immediate: true })
 </script>
-
 <style scoped>
 .consent-dialog__scrim {
   position: fixed;
@@ -141,7 +121,6 @@ watch(consentRequired, (open) => {
   z-index: 2100;
   background: var(--md-sys-color-scrim);
 }
-
 .consent-dialog {
   position: fixed;
   top: 50%;
@@ -159,25 +138,17 @@ watch(consentRequired, (open) => {
   color: var(--md-sys-color-on-surface);
   transform: translate(-50%, -50%);
 }
-
-.consent-dialog__title {
-  font: var(--md-sys-headline-small);
-}
-
-.consent-dialog__lead,
-.consent-dialog__status,
-.consent-dialog__version {
+.consent-dialog__title { font: var(--md-sys-headline-small); }
+.consent-dialog__lead, .consent-dialog__status, .consent-dialog__version {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-medium);
 }
-
 .consent-dialog__documents {
   display: grid;
   gap: var(--space-4);
   min-height: 0;
   overflow-y: auto;
 }
-
 .consent-dialog__document h3 {
   display: flex;
   flex-wrap: wrap;
@@ -186,11 +157,7 @@ watch(consentRequired, (open) => {
   margin-bottom: var(--space-2);
   font: var(--md-sys-title-medium);
 }
-
-.consent-dialog__version {
-  font: var(--md-sys-body-small);
-}
-
+.consent-dialog__version { font: var(--md-sys-body-small); }
 .consent-dialog__body {
   max-height: 40vh;
   padding: var(--space-3);
@@ -201,10 +168,5 @@ watch(consentRequired, (open) => {
   font: var(--md-sys-body-medium);
   white-space: pre-wrap;
 }
-
-.consent-dialog__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
+.consent-dialog__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 </style>

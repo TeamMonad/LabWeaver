@@ -1,4 +1,3 @@
-//! Resource-only SQL authority. No cross-schema application reads or writes.
 use crate::{Error, identity::Actor, timestamp};
 use contracts::{
     UtcTimestamp,
@@ -24,7 +23,6 @@ pub struct Accepted {
     pub operation_id: Uuid,
 }
 impl Store {
-    #[allow(clippy::too_many_arguments)]
     pub async fn replay(
         &self,
         actor: &Actor,
@@ -117,6 +115,7 @@ impl Store {
         }
         let resource: Uuid = row.try_get("object_id")?;
         sqlx::query("UPDATE resource.operations SET status='accepted',diagnostic_code=NULL,detail=NULL,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(id).execute(&mut *tx).await?;
+        persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         if action == "create" {
             sqlx::query("UPDATE resource.resource_locations SET lifecycle='creating',diagnostic_code=NULL WHERE resource_id=$1 AND lifecycle='failed'").bind(resource).execute(&mut *tx).await?;
         }
@@ -205,7 +204,6 @@ impl Store {
             created_at: timestamp(r.try_get("created_at")?)?,
         })
     }
-    #[allow(clippy::too_many_arguments)]
     pub async fn accept(
         &self,
         actor: &Actor,
@@ -238,8 +236,6 @@ impl Store {
         )
         .await
     }
-    /// `accept` for a create that also stores its encrypted `secretEnv` atomically.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub async fn accept_with_secret(
         &self,
         actor: &Actor,
@@ -325,8 +321,6 @@ impl Store {
         }
         if action == "delete" {
             sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE object_id=$1 AND action='create' AND status IN ('accepted','running')").bind(resource_id).execute(&mut *tx).await?;
-            // Runtime data operations queue ahead of the delete; it supersedes them
-            // (their staged objects are removed by the failed/cancelled cleanup).
             sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true,detail=COALESCE(detail,'Superseded by resource deletion') WHERE object_id=$1 AND action = ANY($2) AND status IN ('accepted','running')").bind(resource_id).bind(&crate::worker::DATA_ACTIONS[..]).execute(&mut *tx).await?;
             sqlx::query(
                 "UPDATE resource.resource_locations SET lifecycle='deleting' WHERE resource_id=$1",
@@ -346,6 +340,7 @@ impl Store {
         )
         .await?;
         sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(operation_id).bind(project_id).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(resource_id).bind(action).bind(if ["execution","cancelExecution"].contains(&action){"succeeded"}else{"accepted"}).bind(request).execute(&mut *tx).await?;
+        persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         sqlx::query("INSERT INTO resource.resource_events(resource_id,event_id,action,actor) VALUES($1,$2,$3,$4)").bind(resource_id).bind(operation_id).bind(action).bind(serde_json::to_value(actor)?).execute(&mut *tx).await?;
         let response = MutationResponse {
             status,
@@ -535,7 +530,6 @@ fn page<T>(
     };
     Ok(Page { items, next_cursor })
 }
-/// Finishes a short operation claim with no locks spanning native I/O.
 pub async fn finish(
     tx: &mut Transaction<'_, Postgres>,
     operation: Uuid,
@@ -544,7 +538,6 @@ pub async fn finish(
     sqlx::query("UPDATE resource.operations SET status='succeeded',result=$2,diagnostic_code=NULL,detail=NULL,claim_until=NULL,sync_pending=true,updated_at=now() WHERE operation_id=$1").bind(operation).bind(result).execute(&mut **tx).await?;
     Ok(())
 }
-
 async fn accept_runtime_action(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -571,14 +564,12 @@ async fn accept_runtime_action(
     }
     Ok(())
 }
-
 async fn lock_acceptance_state(
     tx: &mut Transaction<'_, Postgres>,
     resource_id: Uuid,
     action: &str,
     request: &Value,
 ) -> Result<(), Error> {
-    // Hold the object lock only through durable acceptance, never native I/O.
     let row=sqlx::query("SELECT lifecycle,revision FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE").bind(resource_id).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
     let lifecycle: String = row.try_get("lifecycle")?;
     if ["deleted", "deleting"].contains(&lifecycle.as_str())

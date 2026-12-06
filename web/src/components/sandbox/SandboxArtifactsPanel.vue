@@ -2,7 +2,6 @@
   <section class="artifacts-panel" aria-labelledby="sandbox-artifacts-title">
     <h2 id="sandbox-artifacts-title">产物</h2>
     <p class="panel-note">发布会冻结所选文件的当前内容。产物独立于会话保留，会话删除后在保留期内仍可下载；到期后不可再下载。</p>
-
     <form v-if="canPublish" class="publish-form" @submit.prevent="publish">
       <label class="field">
         <span class="field-label">要发布的文件（相对 /workspace，每行一个）</span>
@@ -20,7 +19,6 @@
       </div>
       <DiagnosticBanner v-if="publishDiagnostic" :diagnostic="publishDiagnostic" />
     </form>
-
     <AsyncStateView :state="artifacts" empty-text="还没有发布的产物。" @retry="load">
       <template #success="{ data }">
         <DataTable :columns="columns" :rows="data" aria-label="已发布产物">
@@ -44,7 +42,6 @@
       </template>
     </AsyncStateView>
     <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
     <section v-if="preview" class="preview md-card-filled" aria-labelledby="artifact-preview-title">
       <header class="preview-header">
         <h3 id="artifact-preview-title">{{ preview.name }}</h3>
@@ -54,7 +51,6 @@
       <pre v-else class="preview-text">{{ preview.text }}</pre>
       <p v-if="preview.kind === 'text' && preview.truncated" class="panel-note">只预览前 256 KiB。</p>
     </section>
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       :title="`删除产物 ${pendingDelete?.name ?? ''}？`"
@@ -66,7 +62,6 @@
     />
   </section>
 </template>
-
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { downloadArtifact, listSandboxArtifacts, publishSandboxArtifacts } from '@labweaver/client-sdk'
@@ -80,25 +75,17 @@ import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
 import { downloadBlob } from '@/utils/sandbox'
-
 const props = defineProps<{
   sandboxId: string
-  /** Publishing reads the live /workspace, so it needs a writer and a ready session. */
   canPublish: boolean
-  /** Deleting is a Resource operation on the artifact; any writer may do it whatever the session status. */
   canDelete: boolean
 }>()
-
-/** `activity`: publishing went through the sandbox proxy and moved last activity; the page reloads it. Deletes do not. */
 const emit = defineEmits<{ activity: [] }>()
-
 const PREVIEW_TEXT_BYTES = 256 * 1024
 const PREVIEW_IMAGE_BYTES = 20 * 1024 * 1024
-
 type Preview =
   | { kind: 'image'; name: string; url: string }
   | { kind: 'text'; name: string; text: string; truncated: boolean }
-
 const pathsText = ref('')
 const retentionText = ref('')
 const formError = ref('')
@@ -112,7 +99,6 @@ const pendingDelete = ref<Artifact | null>(null)
 const deleting = ref(false)
 let seen = new Set<string>()
 let generation = 0
-
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'mediaType', title: '类型' },
@@ -121,16 +107,13 @@ const columns: DataTableColumn[] = [
   { key: 'expiresAt', title: '到期' },
   { key: 'actions', title: '操作' },
 ]
-
 function isExpired(artifact: Artifact) {
   return Date.parse(artifact.expiresAt) <= Date.now()
 }
-
 function previewable(artifact: Artifact) {
   if (artifact.mediaType.startsWith('image/')) return artifact.size <= PREVIEW_IMAGE_BYTES
   return artifact.mediaType.startsWith('text/') || ['application/json', 'text/csv', 'text/markdown'].includes(artifact.mediaType)
 }
-
 async function load() {
   const current = ++generation
   seen = new Set<string>()
@@ -145,7 +128,6 @@ async function load() {
     artifacts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_ARTIFACTS_LIST_FAILED', '加载产物失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = artifacts.value
@@ -160,14 +142,11 @@ async function loadMore() {
     if (current === generation) actionDiagnostic.value = diagnosticFromError(error, 'SANDBOX_ARTIFACTS_LIST_MORE_FAILED', '加载更多产物失败。')
   }
 }
-
-/** Publish the given paths; the files view hands single paths here. */
 function addPath(path: string) {
   const lines = pathsText.value.split('\n').map((line) => line.trim()).filter(Boolean)
   if (!lines.includes(path)) lines.push(path)
   pathsText.value = lines.join('\n')
 }
-
 async function publish() {
   formError.value = ''
   publishDiagnostic.value = null
@@ -202,11 +181,8 @@ async function publish() {
     publishing.value = false
   }
 }
-
-/** Each download asks the stable download path again; it re-authorizes and follows a fresh short-lived link. */
 async function fetchArtifact(artifact: Artifact): Promise<Blob | null> {
   actionDiagnostic.value = null
-  // The SDK reads the download (after the authenticated redirect) as Blob.
   const result = await downloadArtifact({ path: { artifactId: artifact.artifactId }, timeout: 0 })
   if (result.error) {
     actionDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_ARTIFACT_DOWNLOAD_FAILED', '下载产物失败。')
@@ -218,12 +194,10 @@ async function fetchArtifact(artifact: Artifact): Promise<Blob | null> {
   }
   return result.data
 }
-
 async function download(artifact: Artifact) {
   const blob = await fetchArtifact(artifact)
   if (blob) downloadBlob(blob, artifact.name)
 }
-
 async function openPreview(artifact: Artifact) {
   const blob = await fetchArtifact(artifact)
   if (!blob) return
@@ -235,12 +209,10 @@ async function openPreview(artifact: Artifact) {
   const text = await blob.slice(0, PREVIEW_TEXT_BYTES).text()
   preview.value = { kind: 'text', name: artifact.name, text, truncated: blob.size > PREVIEW_TEXT_BYTES }
 }
-
 function closePreview() {
   if (preview.value?.kind === 'image') URL.revokeObjectURL(preview.value.url)
   preview.value = null
 }
-
 async function runDelete() {
   const artifact = pendingDelete.value
   pendingDelete.value = null
@@ -259,92 +231,27 @@ async function runDelete() {
     deleting.value = false
   }
 }
-
 watch(() => props.sandboxId, () => { void load() }, { immediate: true })
 onBeforeUnmount(closePreview)
-
 defineExpose({ addPath })
 </script>
-
 <style scoped>
-.artifacts-panel {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.artifacts-panel h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.panel-note {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.publish-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 640px;
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-large);
-}
-
-.retention {
-  max-width: 280px;
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
-
-.form-error {
-  color: var(--md-sys-color-error);
-}
-
-.row-actions {
-  display: flex;
-  gap: var(--space-1);
-}
-
-.expired {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-2);
-}
-
-.preview {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.preview-header h3 {
-  font: var(--md-sys-title-small);
-}
-
-.preview-image {
-  max-height: 480px;
-  object-fit: contain;
-  background: var(--md-sys-color-surface);
-}
-
+.artifacts-panel { display: grid; gap: var(--space-3); }
+.artifacts-panel h2 { font: var(--md-sys-title-medium); }
+.panel-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.publish-form { display: grid; gap: var(--space-3); max-width: 640px; }
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-large); }
+.retention { max-width: 280px; }
+.mono { font-family: var(--md-sys-font-family-mono); }
+.form-error { color: var(--md-sys-color-error); }
+.row-actions { display: flex; gap: var(--space-1); }
+.expired { color: var(--md-sys-color-on-surface-variant); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-2); }
+.preview { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.preview-header { display: flex; align-items: center; justify-content: space-between; }
+.preview-header h3 { font: var(--md-sys-title-small); }
+.preview-image { max-height: 480px; object-fit: contain; background: var(--md-sys-color-surface); }
 .preview-text {
   max-height: 480px;
   overflow: auto;

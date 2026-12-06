@@ -3,7 +3,6 @@ const RETRYABLE_HTTP_STATUSES = new Set([429, 503])
 const RETRY_BASE_DELAY_MS = 1000
 const MAX_ERROR_BODY_LENGTH = 8 * 1024
 const MAX_ERROR_FIELD_LENGTH = 256
-
 class ObjectStoreUploadError extends Error {
   constructor(
     readonly status: number,
@@ -17,7 +16,6 @@ class ObjectStoreUploadError extends Error {
     this.name = 'ObjectStoreUploadError'
   }
 }
-
 function readObjectStoreError(responseText: string | undefined) {
   if (!responseText) return null
   const body = responseText.slice(0, MAX_ERROR_BODY_LENGTH)
@@ -35,20 +33,15 @@ function readObjectStoreError(responseText: string | undefined) {
   if (!safeCode && !safeMessage) return null
   return { code: safeCode, message: safeMessage }
 }
-
-/** The object already exists: conditional PUTs never overwrite, so the session must be queried. */
 export function isPreconditionFailed(error: unknown): boolean {
   return error instanceof ObjectStoreUploadError && error.status === 412
 }
-
 function cancelledError() {
   return new Error('上传已取消。')
 }
-
 function isRetryableUploadError(error: unknown): error is ObjectStoreUploadError {
   return error instanceof ObjectStoreUploadError && RETRYABLE_HTTP_STATUSES.has(error.status)
 }
-
 function waitForRetry(delayMs: number, signal?: AbortSignal) {
   if (signal?.aborted) return Promise.reject(cancelledError())
   return new Promise<void>((resolve, reject) => {
@@ -68,7 +61,6 @@ function waitForRetry(delayMs: number, signal?: AbortSignal) {
     signal?.addEventListener('abort', abort, { once: true })
   })
 }
-
 function uploadOnce(
   file: Blob,
   url: string,
@@ -117,17 +109,6 @@ function uploadOnce(
     xhr.send(file)
   })
 }
-
-/**
- * Upload one browser blob straight to a presigned object-store URL.
- *
- * The object store authorizes the exact signed request, so the caller-supplied
- * headers are applied verbatim and the file body is sent unmodified. Progress
- * is reported as a whole percentage so callers can render it directly. A
- * transient 429 or 503 retries the same multipart part with bounded full-jitter
- * backoff; permanent responses and transport errors retain their original
- * failure behavior.
- */
 export async function putFileWithProgress(
   file: Blob,
   url: string,
@@ -145,6 +126,5 @@ export async function putFileWithProgress(
       await waitForRetry(delayMs, signal)
     }
   }
-
   throw new Error('对象存储上传重试状态无效。')
 }

@@ -1,9 +1,7 @@
-//! Deterministic release/result validation, independent of infrastructure observations.
 use crate::Error;
 use contracts::experiment::{EvaluationResult, PublishRelease};
 use rust_decimal::Decimal;
 use std::str::FromStr;
-
 pub fn text(value: &str, max: usize) -> Result<(), Error> {
     if value.trim().is_empty() || value.len() > max || value.contains('\0') {
         return Err(Error::invalid("Text is empty or exceeds its limit"));
@@ -143,7 +141,6 @@ pub fn result(r: &EvaluationResult) -> Result<(), Error> {
     }
     Ok(())
 }
-/// At dueAt a submission is late; at lateUntil it is closed.
 pub fn late(r: &PublishRelease, now: contracts::UtcTimestamp) -> Result<bool, Error> {
     if now < r.opens_at {
         return Err(Error::conflict("Experiment is not open"));

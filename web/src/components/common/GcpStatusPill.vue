@@ -11,23 +11,17 @@
     <span v-if="diagnostic" class="status-diagnostic" aria-hidden="true">[{{ diagnostic }}]</span>
   </span>
 </template>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { StatusPillTone } from '@/types/statusPill'
-
 interface Props {
   state: string | null | undefined
-  /** Readable label; scenario pages map their own contract states. Without it the raw state is shown. */
   label?: string
   diagnostic?: string | null
   size?: 'sm' | 'md'
-  /** Explicit colour category; when set, `state` is not used for colour or shown in the tooltip. */
   tone?: StatusPillTone
-  /** Tooltip text used together with `tone`; defaults to the label. */
   title?: string
 }
-
 const props = withDefaults(defineProps<Props>(), {
   label: undefined,
   diagnostic: null,
@@ -35,9 +29,7 @@ const props = withDefaults(defineProps<Props>(), {
   tone: undefined,
   title: undefined,
 })
-
 const displayLabel = computed(() => props.label || props.state || '—')
-
 const category = computed<StatusPillTone>(() => {
   if (props.tone) return props.tone
   const s = (props.state ?? '').toLowerCase()
@@ -55,16 +47,13 @@ const category = computed<StatusPillTone>(() => {
   }
   return 'neutral'
 })
-
 const isPulsing = computed(() => category.value === 'running')
-
 const titleText = computed(() => {
   if (props.tone) return props.title ?? displayLabel.value
   const base = `${displayLabel.value} (${props.state ?? 'unknown'})`
   return props.diagnostic ? `${base} - ${props.diagnostic}` : base
 })
 </script>
-
 <style scoped>
 .gcp-status-pill {
   display: inline-flex;
@@ -79,12 +68,7 @@ const titleText = computed(() => {
   vertical-align: middle;
   border: 1px solid transparent;
 }
-
-.gcp-status-pill--sm {
-  padding: 1px var(--space-2);
-  font-size: 11px;
-}
-
+.gcp-status-pill--sm { padding: 1px var(--space-2); font-size: 11px; }
 .status-indicator {
   position: relative;
   display: inline-flex;
@@ -94,14 +78,7 @@ const titleText = computed(() => {
   height: 8px;
   flex-shrink: 0;
 }
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-/* Pulse animation for running/provisioning states */
+.status-dot { width: 6px; height: 6px; border-radius: 50%; }
 .status-indicator--pulse::after {
   content: '';
   position: absolute;
@@ -111,75 +88,44 @@ const titleText = computed(() => {
   opacity: 0.8;
   animation: gcp-pulse 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
-
 @keyframes gcp-pulse {
-  0% {
-    transform: scale(0.6);
-    opacity: 0.9;
-  }
-  70% {
-    transform: scale(1.6);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.6);
-    opacity: 0;
-  }
+0% { transform: scale(0.6); opacity: 0.9; }
+70% { transform: scale(1.6); opacity: 0; }
+100% { transform: scale(1.6); opacity: 0; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .status-indicator--pulse::after {
-    animation: none;
-    opacity: 0.4;
-  }
+.status-indicator--pulse::after { animation: none; opacity: 0.4; }
 }
-
-/* Theme states */
 .gcp-status-pill--success {
   background: rgba(23, 107, 58, 0.1);
   color: var(--md-sys-color-success);
   border-color: rgba(23, 107, 58, 0.25);
 }
-.gcp-status-pill--success .status-dot {
-  background: var(--md-sys-color-success);
-}
-
+.gcp-status-pill--success .status-dot { background: var(--md-sys-color-success); }
 .gcp-status-pill--running {
   background: rgba(0, 106, 106, 0.1);
   color: var(--md-sys-color-primary);
   border-color: rgba(0, 106, 106, 0.25);
 }
-.gcp-status-pill--running .status-dot {
-  background: var(--md-sys-color-primary);
-}
-
+.gcp-status-pill--running .status-dot { background: var(--md-sys-color-primary); }
 .gcp-status-pill--warning {
   background: rgba(138, 79, 0, 0.1);
   color: var(--md-sys-color-warning);
   border-color: rgba(138, 79, 0, 0.25);
 }
-.gcp-status-pill--warning .status-dot {
-  background: var(--md-sys-color-warning);
-}
-
+.gcp-status-pill--warning .status-dot { background: var(--md-sys-color-warning); }
 .gcp-status-pill--error {
   background: rgba(186, 26, 26, 0.1);
   color: var(--md-sys-color-error);
   border-color: rgba(186, 26, 26, 0.25);
 }
-.gcp-status-pill--error .status-dot {
-  background: var(--md-sys-color-error);
-}
-
+.gcp-status-pill--error .status-dot { background: var(--md-sys-color-error); }
 .gcp-status-pill--neutral {
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface-variant);
   border-color: var(--md-sys-color-outline-variant);
 }
-.gcp-status-pill--neutral .status-dot {
-  background: var(--md-sys-color-outline);
-}
-
+.gcp-status-pill--neutral .status-dot { background: var(--md-sys-color-outline); }
 .status-diagnostic {
   font-family: monospace;
   font-size: 10px;

@@ -1,22 +1,18 @@
-//! Human CLI Device Authorization Grant and private native token storage.
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 use url::Url;
-
-/// User-facing authorization instructions. The device code is never logged.
 #[derive(Deserialize)]
 pub struct DeviceAuthorization {
     device_code: String,
-    /// Code the user enters at the identity provider.
     pub user_code: String,
-    /// Identity provider's HTTPS verification page.
     pub verification_uri: Url,
-    /// Provider URL already containing the user code, if supplied.
     pub verification_uri_complete: Option<Url>,
     expires_in: u64,
     #[serde(default = "default_interval")]
@@ -25,17 +21,11 @@ pub struct DeviceAuthorization {
 const fn default_interval() -> u64 {
     5
 }
-
-/// Native short-lived token set; serialization is only for private storage.
 #[derive(Serialize, Deserialize)]
 pub struct NativeTokens {
-    /// Current access token.
     pub access_token: String,
-    /// Native provider refresh token, not a fixed platform credential.
     pub refresh_token: Option<String>,
-    /// Lifetime returned by the identity provider.
     pub expires_in: u64,
-    /// Standard token type, validated as Bearer.
     pub token_type: String,
 }
 #[derive(Deserialize)]
@@ -44,14 +34,12 @@ struct Discovery {
     device_authorization_endpoint: Url,
     token_endpoint: Url,
 }
-/// Concrete public-client OAuth device flow for `labweaver-cli`.
 pub struct DeviceClient {
     http: reqwest::Client,
     device_endpoint: Url,
     token_endpoint: Url,
 }
 impl DeviceClient {
-    /// Uses the deployment CA client and rejects insecure or mismatched discovery.
     pub async fn discover(issuer: &Url, http: reqwest::Client) -> Result<Self, DeviceError> {
         require_https(issuer)?;
         let mut discovery = issuer.clone();
@@ -80,7 +68,6 @@ impl DeviceClient {
             token_endpoint: metadata.token_endpoint,
         })
     }
-    /// Begins a real provider authorization; the user must complete verification.
     pub async fn begin(&self) -> Result<DeviceAuthorization, DeviceError> {
         let authorization: DeviceAuthorization = self
             .http
@@ -103,7 +90,6 @@ impl DeviceClient {
         }
         Ok(authorization)
     }
-    /// Polls only for this expiring grant, honoring `authorization_pending` and `slow_down`.
     pub async fn complete(
         &self,
         authorization: &DeviceAuthorization,
@@ -140,7 +126,6 @@ impl DeviceClient {
             }
         }
     }
-    /// Refreshes native tokens using the same public client and provider.
     pub async fn refresh(&self, refresh_token: &str) -> Result<NativeTokens, DeviceError> {
         let response = self
             .http
@@ -175,8 +160,6 @@ fn require_https(url: &Url) -> Result<(), DeviceError> {
         Ok(())
     }
 }
-
-/// Required XDG token location for the invoking local account.
 pub fn token_file() -> Result<PathBuf, DeviceError> {
     let root = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -185,7 +168,7 @@ pub fn token_file() -> Result<PathBuf, DeviceError> {
         .ok_or(DeviceError::Storage)?;
     Ok(root.join("labweaver/tokens.json"))
 }
-/// Atomically saves native tokens as mode 0600 in the private `LabWeaver` directory.
+#[cfg(unix)]
 pub fn save_tokens(path: &Path, tokens: &NativeTokens) -> Result<(), DeviceError> {
     let directory = path.parent().ok_or(DeviceError::Storage)?;
     if !directory.exists() {
@@ -215,7 +198,11 @@ pub fn save_tokens(path: &Path, tokens: &NativeTokens) -> Result<(), DeviceError
     }
     result
 }
-/// Reads only a regular protected token file, never a shared/symlink credential.
+#[cfg(not(unix))]
+pub fn save_tokens(_path: &Path, _tokens: &NativeTokens) -> Result<(), DeviceError> {
+    Err(DeviceError::Storage)
+}
+#[cfg(unix)]
 pub fn load_tokens(path: &Path) -> Result<NativeTokens, DeviceError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| DeviceError::Storage)?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
@@ -226,7 +213,10 @@ pub fn load_tokens(path: &Path) -> Result<NativeTokens, DeviceError> {
             .map_err(|_| DeviceError::Storage)?,
     )
 }
-/// Logout removes this account's native token file; it does not revoke other users.
+#[cfg(not(unix))]
+pub fn load_tokens(_path: &Path) -> Result<NativeTokens, DeviceError> {
+    Err(DeviceError::Storage)
+}
 pub fn logout(path: &Path) -> Result<(), DeviceError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -234,19 +224,14 @@ pub fn logout(path: &Path) -> Result<(), DeviceError> {
         Err(_) => Err(DeviceError::Storage),
     }
 }
-/// Safe device-flow diagnostics never contain a token or provider body.
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceError {
-    /// Discovery or token exchange failed.
     #[error("OAuth provider request failed")]
     Provider,
-    /// User rejected the grant.
     #[error("OAuth device grant denied")]
     Denied,
-    /// Device authorization expired.
     #[error("OAuth device grant expired")]
     Expired,
-    /// Local private-token storage was unavailable or insecure.
     #[error("OAuth private token storage unavailable")]
     Storage,
 }

@@ -1,10 +1,8 @@
-//! Ported from 274bdeac Access persistence cases: real stage `PostgreSQL`, one DB per test.
 use access_gateway::store;
 use auth::{KeyRing, OidcTransaction, provider::BrowserTokens};
 use sqlx::Row;
 use test_support::{TestResult, postgres};
 use uuid::Uuid;
-
 fn keys() -> TestResult<KeyRing> {
     Ok(KeyRing::parse(
         "test".into(),
@@ -22,7 +20,6 @@ async fn oidc_binding_is_checked_before_atomic_consumption_and_expiry() -> TestR
         assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&second.browser_binding).await.is_err());
         let (a,b)=tokio::join!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding),store::consume_transaction::<OidcTransaction>(&pool,&keys,&first.state,&first.browser_binding));
         assert_eq!(usize::from(a.is_ok())+usize::from(b.is_ok()),1);
-        // A login transaction never completes a personal-token grant, and is not consumed by trying.
         assert!(store::consume_transaction::<access_gateway::tokens::PatTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
         assert_eq!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await?,second);
         assert!(store::consume_transaction::<OidcTransaction>(&pool,&keys,&second.state,&second.browser_binding).await.is_err());
@@ -89,17 +86,13 @@ async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_dis
         )
         .await?;
         let session = store::load_session(&pool, &keys, &cookie, 60).await?;
-        // A secret that never had a row names nobody.
         assert_eq!(store::ended_session(&pool, &store::random()?).await?, None);
         store::revoke(&pool, session.id).await?;
         assert!(store::load_session(&pool, &keys, &cookie, 60).await.is_err());
-        // Revoking ends the credential, not the association behind it.
         assert_eq!(
             store::ended_session(&pool, &cookie).await?,
             Some(("https://issuer.example".to_owned(), subject.clone()))
         );
-        // Supervisor's disable sets `disabled_at` in the same statement as the status;
-        // `accounts_check1` requires the two to agree.
         sqlx::query("INSERT INTO platform.accounts(id,issuer,subject,username,status,disabled_at,created_by) VALUES($1,$2,$3,$4,'disabled',now(),'gateway-test')")
             .bind(Uuid::now_v7())
             .bind("https://issuer.example")
@@ -117,7 +110,6 @@ async fn an_ended_session_still_names_its_subject_and_survives_cleanup_while_dis
             Some(("https://issuer.example".to_owned(), subject.clone())),
             "a disabled account keeps its ended session"
         );
-        // Enabling clears `disabled_at` in the same statement, as Supervisor's enable does.
         sqlx::query("UPDATE platform.accounts SET status='active',disabled_at=NULL WHERE issuer=$1 AND subject=$2")
             .bind("https://issuer.example")
             .bind(&subject)

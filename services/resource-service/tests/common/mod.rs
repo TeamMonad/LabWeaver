@@ -1,11 +1,3 @@
-//! HTTPS client for the dedicated `cluster_{vm,gpu,network}` suites.
-//!
-//! These suites exercise the deployed stage: the per-case database of the
-//! in-process `RuntimeFixture` never holds verified catalog images (builtins are
-//! seeded only by the stage-global worker, VM disks only by admin imports), so the
-//! suites call the real resource-service and Supervisor over TLS with real
-//! verification tokens. A fresh project is created through the Supervisor API and
-//! deleted afterwards; the cluster is the deployment's registered `primary`.
 #![allow(dead_code)]
 use futures_util::FutureExt;
 use serde_json::{Value, json};
@@ -17,21 +9,16 @@ use std::{
 };
 use test_support::{TestResult, https};
 use uuid::Uuid;
-
-/// Keycloak access tokens default to 5 minutes; re-mint well before that.
 const TOKEN_TTL: Duration = Duration::from_mins(2);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Principal {
     UserA,
     Admin,
 }
-
 struct Cached {
     token: String,
     minted: Instant,
 }
-
 pub struct Cluster {
     http: reqwest::Client,
     resource: url::Url,
@@ -45,8 +32,6 @@ pub struct Cluster {
     project_revision: u64,
     pub primary: Uuid,
 }
-
-/// Runs `body` against a fresh project and always cleans up what it created.
 pub async fn run<F, Fut>(suite: &str, body: F) -> TestResult
 where
     F: FnOnce(Arc<Cluster>) -> Fut,
@@ -65,7 +50,6 @@ where
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }
-
 impl Cluster {
     async fn new(suite: &str) -> TestResult<Self> {
         let http = test_support::http()?;
@@ -127,7 +111,6 @@ impl Cluster {
             .ok_or_else(|| format!("Project revision missing: {project}"))?;
         Ok(cluster)
     }
-
     async fn mint(&self, principal: Principal) -> TestResult<String> {
         let user = match principal {
             Principal::UserA => &self.auth["users"][0],
@@ -135,7 +118,6 @@ impl Cluster {
         };
         test_support::password_grant(&self.http, &self.token_endpoint, &self.auth, user).await
     }
-
     async fn token(&self, principal: Principal) -> TestResult<String> {
         let slot = match principal {
             Principal::UserA => &self.user_a,
@@ -153,9 +135,6 @@ impl Cluster {
         cached.minted = Instant::now();
         Ok(token)
     }
-
-    /// Sends one request; mutations always carry a fresh `Idempotency-Key`.
-    /// `/api/v1/projects*` goes to the Supervisor, everything else to Resource.
     pub async fn request(
         &self,
         principal: Principal,
@@ -196,9 +175,6 @@ impl Cluster {
         };
         Ok((status, value))
     }
-
-    /// User A request with a raw body; `chunked` streams it without Content-Length
-    /// (as the CLI does through the proxies). Returns status and raw response bytes.
     pub async fn raw(
         &self,
         method: &str,
@@ -228,8 +204,6 @@ impl Cluster {
         let response = request.send().await?;
         Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
     }
-
-    /// User A request with an optional JSON body.
     pub async fn json(
         &self,
         method: &str,
@@ -239,15 +213,11 @@ impl Cluster {
         self.request(Principal::UserA, method, path, &[], body.as_ref())
             .await
     }
-
-    /// Raw create: returns status and body so callers can assert refusals.
     pub async fn try_create(&self, kind: &str, spec: Value) -> TestResult<(u16, Value)> {
         let project = self.project;
         let body = json!({"projectId":project,"clusterId":self.primary,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":kind,"spec":spec});
         self.json("POST", "/api/v1/resources", Some(body)).await
     }
-
-    /// Creates a resource (202 required) and returns its resourceId.
     pub async fn create(&self, kind: &str, spec: Value) -> TestResult<Uuid> {
         let (status, accepted) = self.try_create(kind, spec).await?;
         if status != 202 {
@@ -276,9 +246,6 @@ impl Cluster {
             .push((id, kind.to_owned()));
         Ok(id)
     }
-
-    /// Polls `GET /api/v1/resources/{id}` until `wanted`; `failed` aborts early.
-    /// For `deleted`, a 404 also counts as reached.
     pub async fn wait_status(
         &self,
         id: Uuid,
@@ -306,10 +273,6 @@ impl Cluster {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
-
-    /// `POST /api/v1/resources/{id}/{action}` (start/stop), 202 required; returns the
-    /// operation. The projected status can show `stopped` before the operation commits
-    /// the lifecycle, so fences that depend on it must wait for the operation.
     pub async fn action(&self, id: Uuid, action: &str) -> TestResult<Uuid> {
         let (status, body) = self
             .json(
@@ -326,8 +289,6 @@ impl Cluster {
             .ok_or_else(|| format!("{action} {id}: missing operationId: {body}"))?
             .parse()?)
     }
-
-    /// Polls a Resource operation until `succeeded`; `failed`/`cancelled` abort.
     pub async fn wait_operation(&self, operation: Uuid, timeout: Duration) -> TestResult {
         let deadline = Instant::now() + timeout;
         loop {
@@ -353,9 +314,6 @@ impl Cluster {
             }
         }
     }
-
-    /// Raw delete: returns status and body (a 202 body carries `operationId`) so
-    /// callers can assert refusals.
     pub async fn try_delete(&self, id: Uuid) -> TestResult<(u16, Value)> {
         self.json(
             "DELETE",
@@ -364,11 +322,6 @@ impl Cluster {
         )
         .await
     }
-
-    /// Deletes and waits for the delete *operation* to succeed: only its commit sets
-    /// the lifecycle the project and network delete fences read. 404 means already
-    /// gone. A repeated delete queues behind the first one; if that later operation
-    /// does not succeed, it is accepted only when the resource really is gone.
     pub async fn delete_and_wait(&self, id: Uuid) -> TestResult {
         let (status, body) = self.try_delete(id).await?;
         match status {
@@ -390,8 +343,6 @@ impl Cluster {
         }
         Ok(())
     }
-
-    /// Runs `argv` in a container and returns `(exitCode, stdout)`.
     pub async fn exec(&self, id: Uuid, argv: &[&str]) -> TestResult<(i32, String)> {
         let (status, execution) = self
             .json(
@@ -438,8 +389,6 @@ impl Cluster {
                 .to_owned(),
         ))
     }
-
-    /// A ready image of `kind` visible to the project, optionally by name.
     pub async fn image(&self, kind: &str, name: Option<&str>) -> TestResult<Uuid> {
         let (status, list) = self
             .json(
@@ -454,7 +403,6 @@ impl Cluster {
         list["items"]
             .as_array()
             .and_then(|items| {
-                // LXC-imported VM disks are refused at VM create (no sshd, UEFI-only).
                 items.iter().find(|i| {
                     i["status"] == "ready"
                         && (kind != "vm_disk" || i["source"].get("lxc").is_none())
@@ -471,8 +419,6 @@ impl Cluster {
             .parse()
             .map_err(Into::into)
     }
-
-    /// Container spec in the current contract shape (owner-independent profile).
     #[must_use]
     pub fn container_spec(
         image: Uuid,
@@ -485,8 +431,6 @@ impl Cluster {
             "sudo":false,"dockerMode":"none","gpu":gpu,"nodeGroup":node_group,
             "egressPolicy":"offline","maxTimeoutSeconds":600}})
     }
-
-    /// Admin override of the project's limits (first write: `If-Match: 0`).
     pub async fn set_gpu_limit(&self, gpu: u32) -> TestResult {
         let body = json!({"cpu":"4","memory":"8Gi","storageGiB":50,"gpu":gpu,"vmCount":1,"privilegedContainers":false});
         let (status, limits) = self
@@ -503,8 +447,6 @@ impl Cluster {
         }
         Ok(())
     }
-
-    /// Deletes every live resource it created (networks last), then the project.
     async fn cleanup(&self) -> TestResult {
         let created = self
             .created
@@ -549,9 +491,5 @@ impl Cluster {
         first.map_or(Ok(()), Err)
     }
 }
-
-/// Prints the IPv4 address of interface `argv[1]` (the image has no iproute2).
 pub const IPV4_OF: &str = "import fcntl,socket,struct,sys\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\nprint(socket.inet_ntoa(fcntl.ioctl(s.fileno(),0x8915,struct.pack('256s',sys.argv[1][:15].encode()))[20:24]))";
-/// Three ICMP echoes over an unprivileged ping socket (the image has no ping);
-/// exits 0 when at least one reply arrives, like `ping -c3`.
 pub const PING3: &str = "import socket,sys,time\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM,socket.IPPROTO_ICMP)\ns.settimeout(2)\nok=0\nfor i in range(3):\n    s.sendto(bytes([8,0,0,0,0,0,0,i])+b'labweaver',(sys.argv[1],0))\n    try:\n        d,_=s.recvfrom(1024)\n        ok+=d[0]==0\n    except OSError:\n        pass\n    time.sleep(0.5)\nsys.exit(0 if ok else 1)";

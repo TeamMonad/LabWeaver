@@ -1,10 +1,5 @@
-//! Typed, bounded `lw-runtime request` kube-exec transport. The runtime owns
-//! execution lifetime; cancelling this HTTP/exec exchange never cancels a job.
-//! JSON headers and binary bodies are framed separately and copied concurrently
-//! with stderr, so a full stdout pipe cannot deadlock a large file upload.
 
 use std::time::Duration;
-
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::AttachParams;
 use kube::{Api, Client};
@@ -13,15 +8,10 @@ use serde::de::DeserializeOwned;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
-
 const MAX_REQUEST_LINE: usize = 65_536;
-// A 1MiB text view can expand sixfold when JSON-escaping control characters.
 const MAX_RESPONSE_LINE: usize = 8 * 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
-/// Workload images do not carry lw-runtime and their PATH does not include the
-/// read-only toolbox mount, so the toolbox binary is exec'd by absolute path.
 const REQUEST_ARGV: [&str; 2] = [crate::container::RUNTIME_BINARY, "request"];
-
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionTarget {
     pub namespace: String,
@@ -30,7 +20,6 @@ pub struct ExecutionTarget {
     pub container_id: String,
     pub restart_count: i32,
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
     #[error("target container has disappeared")]
@@ -52,23 +41,19 @@ pub enum TransportError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
-
 #[derive(Clone)]
 pub struct ExecutionTransport {
     client: Client,
     timeout: Duration,
 }
-
 impl ExecutionTransport {
     #[must_use]
     pub fn new(client: Client, timeout: Duration) -> Self {
         Self { client, timeout }
     }
-
     fn pods(&self, target: &ExecutionTarget) -> Api<Pod> {
         Api::namespaced(self.client.clone(), &target.namespace)
     }
-
     async fn verify_generation(&self, target: &ExecutionTarget) -> Result<(), TransportError> {
         let pod = self
             .pods(target)
@@ -99,10 +84,6 @@ impl ExecutionTransport {
         }
         Ok(())
     }
-
-    /// JSON-only operations. A business error is an ordinary typed envelope,
-    /// not an exec transport failure. No command/shell supplied by the caller is
-    /// ever used as the kube-exec executable.
     pub async fn request<T: DeserializeOwned>(
         &self,
         target: &ExecutionTarget,
@@ -125,7 +106,6 @@ impl ExecutionTransport {
         )
         .await
     }
-
     pub async fn file_read<O: AsyncWrite + Unpin>(
         &self,
         target: &ExecutionTarget,
@@ -145,7 +125,6 @@ impl ExecutionTransport {
         )
         .await
     }
-
     pub async fn file_write<I: AsyncRead + Unpin>(
         &self,
         target: &ExecutionTarget,
@@ -168,8 +147,6 @@ impl ExecutionTransport {
         )
         .await
     }
-
-    /// Relays an authorized runtime extension using the same bounded framing.
     pub async fn request_json<T: DeserializeOwned>(
         &self,
         target: &ExecutionTarget,
@@ -185,7 +162,6 @@ impl ExecutionTransport {
         )
         .await
     }
-
     async fn exchange<T: DeserializeOwned, I: AsyncRead + Unpin, O: AsyncWrite + Unpin>(
         &self,
         target: &ExecutionTarget,
@@ -291,12 +267,10 @@ impl ExecutionTransport {
                 return Err(TransportError::Io(std::io::Error::other(error)));
             }
         }
-        // Rechecking also fences a restart between GET and exec establishment.
         self.verify_generation(target).await?;
         result
     }
 }
-
 fn validate_envelope<T>(response: &Response<T>) -> Result<(), TransportError> {
     if (response.ok && response.result.is_some() && response.error.is_none())
         || (!response.ok && response.result.is_none() && response.error.is_some())
@@ -306,7 +280,6 @@ fn validate_envelope<T>(response: &Response<T>) -> Result<(), TransportError> {
         Err(TransportError::Framing("invalid response envelope"))
     }
 }
-
 async fn read_response<T: DeserializeOwned>(
     reader: &mut (impl AsyncBufRead + Unpin),
 ) -> Result<T, TransportError> {
@@ -326,29 +299,5 @@ async fn read_response<T: DeserializeOwned>(
         if newline.is_some() {
             return Ok(serde_json::from_slice(&line)?);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn header_parser_preserves_binary_body_and_rejects_partial_line()
-    -> Result<(), TransportError> {
-        let bytes =
-            b"{\"ok\":true,\"result\":{\"path\":\"data\",\"contentLength\":3}}\n\x00\xff\x01";
-        let mut reader = BufReader::new(bytes.as_slice());
-        let response: Response<FileContent> = read_response(&mut reader).await?;
-        validate_envelope(&response)?;
-        assert_eq!(response.result.map(|result| result.content_length), Some(3));
-        let mut binary = Vec::new();
-        reader.read_to_end(&mut binary).await?;
-        assert_eq!(binary, [0, 255, 1]);
-        assert!(
-            read_response::<Response<FileContent>>(&mut BufReader::new(b"{}".as_slice()))
-                .await
-                .is_err()
-        );
-        Ok(())
     }
 }

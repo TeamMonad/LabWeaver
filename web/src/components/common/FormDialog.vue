@@ -14,27 +14,17 @@
     </DialogPortal>
   </DialogRoot>
 </template>
-
 <script setup lang="ts">
-/**
- * A modal form built on Reka UI Dialog: focus is trapped inside and returns to
- * the opener. The parent owns `open`; Esc and outside clicks report `close`
- * unless `busy` is set, so a submit in flight is never abandoned silently.
- */
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-
 const props = withDefaults(defineProps<{ open: boolean; title: string; busy?: boolean }>(), { busy: false })
 const emit = defineEmits<{ close: [] }>()
-
 function onOpenChange(next: boolean) {
   if (!next && !props.busy) emit('close')
 }
-
 function guardDismiss(event: Event) {
   if (props.busy) event.preventDefault()
 }
 </script>
-
 <style scoped>
 .form-dialog__scrim {
   position: fixed;
@@ -42,7 +32,6 @@ function guardDismiss(event: Event) {
   z-index: 2000;
   background: var(--md-sys-color-scrim);
 }
-
 .form-dialog {
   position: fixed;
   top: 50%;
@@ -60,20 +49,7 @@ function guardDismiss(event: Event) {
   transform: translate(-50%, -50%);
   box-shadow: var(--md-sys-elevation-3);
 }
-
-.form-dialog__title {
-  font: var(--md-sys-headline-small);
-}
-
-.form-dialog__body {
-  display: grid;
-  gap: var(--space-3);
-  font: var(--md-sys-body-medium);
-}
-
-.form-dialog__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
+.form-dialog__title { font: var(--md-sys-headline-small); }
+.form-dialog__body { display: grid; gap: var(--space-3); font: var(--md-sys-body-medium); }
+.form-dialog__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 </style>

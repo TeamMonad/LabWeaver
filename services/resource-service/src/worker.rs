@@ -1,4 +1,3 @@
-//! Per-cluster Lease leadership and resumable native operations.
 use crate::{
     Error,
     container::{self, ContainerClient, ContainerPlan, ResourceRef},
@@ -25,21 +24,11 @@ use sqlx::Row;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
-/// Runtime data operations (accepted by the API, executed by the worker). They
-/// queue ahead of later operations of the same resource, including its delete.
 pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
-/// A data operation whose retryable failure persists this long becomes terminal.
 const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
-/// Kubernetes clients sharing one selected credential and its connect/write
-/// timeouts; they differ only in how long a read may wait.
 pub struct ClusterClients {
-    /// Ordinary API calls: a read waits at most 20 s.
     pub request: Client,
-    /// Watches wait up to 290 s for events; a 20 s read timeout would end every
-    /// idle watch, mark objects unknown and relist every 20 s.
     pub watch: Client,
-    /// Interactive upgraded streams (terminal exec, VM VNC/serial console, SSH
-    /// port-forward) stay open while the user is idle, so reads never time out.
     pub stream: Client,
 }
 impl ClusterClients {
@@ -62,10 +51,7 @@ impl ClusterClients {
 pub struct Worker {
     pub store: Store,
     pub kube: Client,
-    /// [`ClusterClients::watch`]; only for long watches.
     pub watch_kube: Client,
-    /// [`ClusterClients::stream`]; only for interactive exec/attach,
-    /// port-forward and console streams, never for ordinary API calls.
     pub stream_kube: Client,
     pub cluster_id: Uuid,
     pub stage: container::Stage,
@@ -235,8 +221,6 @@ impl Worker {
             result?;
         }
     }
-    /// Every [`crate::access_sync::INTERVAL`]: pull the access feed (stage-global,
-    /// so never in project-scoped test workers) and advance running project purges.
     async fn access_tick(&self) {
         if self.project_scope.is_none()
             && let Err(e) = crate::access_sync::sync(
@@ -261,10 +245,6 @@ impl Worker {
             );
         }
     }
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one leadership term wires every loop"
-    )]
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
         owned.reconcile(self.live_projects().await?);
@@ -295,15 +275,17 @@ impl Worker {
             Ok::<(), Error>(())
         };
         let operations = async {
-            let mut timer = tokio::time::interval(Duration::from_millis(500));
+            let mut wake = persistence::wake::PgWake::new(
+                self.store.pool.clone(),
+                "lw_resource",
+                Duration::from_secs(2),
+            );
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut next_egress = tokio::time::Instant::now();
             let mut next_access = tokio::time::Instant::now();
-            // Live VM CNPs are re-rendered once per leadership term, so rule changes
-            // shipped with a new worker (e.g. tunnel ingress) reach existing VMs.
             let mut vm_policies_converged = false;
             loop {
-                timer.tick().await;
+                wake.wait().await;
                 if let Err(e) = self.operation_tick(&namespaces).await {
                     tracing::error!(
                         event = "resource.operation.tick.failed",
@@ -362,7 +344,6 @@ impl Worker {
             operations,
             namespace_tracking,
             async {
-                // The catalog is stage-global; project-scoped test workers never run it.
                 if self.project_scope.is_none() {
                     crate::catalog::run(self, stop).await;
                 }
@@ -392,7 +373,6 @@ impl Worker {
             controllers::ObservedStatus::Deleted => "deleted",
             controllers::ObservedStatus::Unknown => "unknown",
         };
-        // Subnets are cluster-scoped; their projection carries status only.
         let native = if status != "unknown" && status != "deleted" && expected != "network" {
             ContainerClient::new(self.kube.clone())
                 .observe(&update.resource)
@@ -426,7 +406,6 @@ impl Worker {
                 .fetch_one(&self.store.pool)
                 .await?;
                 let age = time::OffsetDateTime::now_utc() - created;
-                // Shared by every kind: a permanent Kubernetes rejection is terminal.
                 let error = crate::for_operation(error, &action, age);
                 tracing::warn!(
                     event = "resource.operation.attempt_failed",
@@ -435,9 +414,6 @@ impl Worker {
                     diagnostic_code = %error.code,
                     detail = %error.detail
                 );
-                // Runtime data operations (file writes, publications, terminals, pi)
-                // block every later operation of the resource, including its delete:
-                // a cause that persists past the deadline is terminal, not retried.
                 let expired =
                     DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
                 if error.status.is_server_error() && !expired {
@@ -449,7 +425,6 @@ impl Worker {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_lines, reason = "one per-kind operation dispatcher")]
     async fn advance(
         &self,
         operation: Uuid,
@@ -532,7 +507,6 @@ impl Worker {
         let actual = match action {
             "start" | "stop" => {
                 if action == "start" {
-                    // Links created while stopped attach on this start.
                     let Some(annotations) =
                         crate::networks::container_annotations(self, &plan).await?
                     else {
@@ -640,7 +614,6 @@ impl Worker {
                 .ok_or_else(|| Error::conflict("Volume UID missing"))?,
         };
         self.save_refs(id, std::slice::from_ref(&target)).await?;
-        // Rawfile claims bind on first consumer (WaitForFirstConsumer); NFS binds immediately.
         if spec.backing == contracts::resource::VolumeBacking::Network
             && object.data["status"]["phase"] != "Bound"
         {
@@ -660,7 +633,6 @@ impl Worker {
             .await?;
         Ok(())
     }
-    /// A volume is deletable only when no live container or VM plan mounts it.
     async fn ensure_volume_unbound(&self, id: Uuid) -> Result<(), Error> {
         let refs=sqlx::query("SELECT resource_id,kind,plan FROM resource.resource_locations WHERE cluster_id=$1 AND lifecycle NOT IN ('deleted','failed') AND kind IN ('container','vm')").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
         for row in refs {
@@ -769,9 +741,6 @@ impl Worker {
         }
         self.finish_delete(operation, id).await
     }
-    /// Worker RBAC is granted per project namespace, so any read inside a namespace that
-    /// does not exist is 403, not 404. Without the namespace no namespaced object of the
-    /// project can exist (e.g. a delete accepted before create provisioned it).
     async fn project_namespace_exists(&self, project: Uuid) -> Result<bool, Error> {
         let namespaces: Api<Namespace> = Api::all(self.kube.clone());
         Ok(namespaces
@@ -1021,7 +990,6 @@ impl Worker {
                 .execute(&self.store.pool)
                 .await?;
         }
-        // Deleted artifacts whose object removal failed after the delete committed.
         let deleted=sqlx::query("SELECT a.id,a.object_key FROM resource.artifacts a JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND a.state='deleted' AND a.object_version IS NOT NULL LIMIT 20").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?;
         for row in deleted {
             crate::data::remove_deleted_object(
@@ -1041,7 +1009,6 @@ fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc
     )
     .ok_or_else(|| Error::invalid("Clock outside timestamp range"))
 }
-
 impl Worker {
     async fn sync_operations(&self) -> Result<(), Error> {
         let rows=sqlx::query("SELECT o.* FROM resource.operations o LEFT JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE (l.cluster_id=$1 OR l.resource_id IS NULL) AND o.sync_pending ORDER BY o.created_at,o.operation_id LIMIT 50").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
@@ -1076,13 +1043,11 @@ impl Worker {
                     "Supervisor operation projection unavailable",
                 ));
             }
-            // A concurrent terminal transition remains pending even if this older status was acknowledged.
             sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.store.pool).await?;
         }
         Ok(())
     }
 }
-
 impl Worker {
     async fn apply_native(
         &self,
@@ -1131,7 +1096,6 @@ impl Worker {
                 ports: spec.ports,
             };
             if env_changed {
-                // env.json is read at start; a new revision rolls the Pod.
                 plan.env_revision += 1;
                 let env = self.container_env(plan).await?;
                 client.apply_env_secret(plan, &env).await?;
@@ -1145,8 +1109,6 @@ impl Worker {
             .get("beforeFingerprint")
             .ok_or_else(|| Error::conflict("Native operation has no acceptance spec identity"))?;
         let actual_identity = Self::fingerprint(&actual)?;
-        // A response can be lost after native apply but before progress commit.
-        // Exact intended configuration proves recovery without a second patch.
         let intended =
             container::validate_manifest(&updated, &actual).is_ok_and(|p| p.spec == updated.spec);
         let applied = if actual_identity != *before && intended {
@@ -1176,7 +1138,6 @@ impl Worker {
         Ok(())
     }
 }
-
 impl Worker {
     async fn create_container(
         &self,
@@ -1206,7 +1167,6 @@ impl Worker {
         let (egress, egress_revision) =
             crate::egress::definition(&self.store.pool, &plan.profile.egress_policy).await?;
         if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
-            // This tick creates the CNP from exactly this revision; later edits recompile.
             sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1")
                 .bind(id)
                 .bind(egress_revision)
@@ -1244,7 +1204,6 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
-    /// Merged `env.json` content: plain `env` plus decrypted `secretEnv`.
     async fn container_env(
         &self,
         plan: &ContainerPlan,
@@ -1266,8 +1225,6 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
-    /// Five-second governance convergence: egress recompilation and project limits;
-    /// once per leadership term (until `vm_policies_converged`), every VM's CNP.
     async fn governance_tick(&self, vm_policies_converged: &mut bool) {
         if !*vm_policies_converged {
             match self.converge_vm_policies().await {
@@ -1303,8 +1260,6 @@ impl Worker {
             );
         }
     }
-    /// Recompile CNPs of live containers whose policy changed since they were compiled.
-    /// Resources whose CNP is not created yet are left to `create_container`.
     async fn recompile_egress(&self) -> Result<(), Error> {
         let rows = sqlx::query("SELECT l.resource_id,l.kind,l.plan,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind IN ('container','vm','task') AND l.lifecycle IN ('creating','ready','stopped') AND l.egress_policy_revision<p.revision ORDER BY l.resource_id LIMIT 50")
             .bind(self.cluster_id)
@@ -1350,9 +1305,6 @@ impl Worker {
         }
         Ok(())
     }
-    /// Re-applies every live VM's CNP from its current egress policy. Server-side
-    /// apply of the CNP alone: the running VMI and its disks are untouched. One VM's
-    /// failure (e.g. deleted concurrently) is logged and does not block the others.
     async fn converge_vm_policies(&self) -> Result<(), Error> {
         let rows = sqlx::query("SELECT l.resource_id,l.refs,p.mode,p.tcp_ports,p.rules,p.revision FROM resource.resource_locations l JOIN resource.egress_policies p ON p.name=l.egress_policy WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='vm' AND l.lifecycle IN ('creating','ready','stopped') ORDER BY l.resource_id")
             .bind(self.cluster_id)
@@ -1400,7 +1352,6 @@ impl Worker {
             let plan: ContainerPlan = serde_json::from_value(
                 plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
             )?;
-            // Names only: the CNP name does not depend on the policy content.
             container::plan_create(
                 &plan,
                 &self.facts,
@@ -1487,7 +1438,6 @@ impl Worker {
         Ok(row)
     }
 }
-
 impl Worker {
     async fn live_projects(&self) -> Result<Vec<Uuid>, Error> {
         Ok(sqlx::query_scalar("SELECT DISTINCT project_id FROM resource.resource_locations WHERE cluster_id=$1 AND ($2::uuid IS NULL OR project_id=$2) AND lifecycle<>'deleted'").bind(self.cluster_id).bind(self.project_scope).fetch_all(&self.store.pool).await?)

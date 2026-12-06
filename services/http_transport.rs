@@ -1,7 +1,5 @@
-//! TLS transport shared by the independently deployed HTTP services.
 
 use std::{io::Cursor, path::Path, sync::Arc, time::Duration};
-
 use axum::Router;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
@@ -11,36 +9,18 @@ use hyper_util::{
 use rustls::{ServerConfig, pki_types::PrivateKeyDer};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// TLS server configuration and serving failures.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpTransportError {
-    /// The configured server certificate or key could not be read.
     #[error("LW_HTTP_TLS_MATERIAL_READ_FAILED")]
     MaterialRead(#[source] std::io::Error),
-    /// The configured PEM material did not contain a usable certificate or key.
     #[error("LW_HTTP_TLS_MATERIAL_INVALID")]
     MaterialInvalid,
-    /// Rustls rejected the server certificate and key combination.
     #[error("LW_HTTP_TLS_CONFIGURATION_INVALID")]
     Configuration(#[source] rustls::Error),
-    /// The listener could not accept a new connection.
     #[error("LW_HTTP_TLS_ACCEPT_FAILED")]
     Accept(#[source] std::io::Error),
 }
-
-/// Loads a one-way TLS server configuration from deployment-owned PEM files.
-///
-/// Internal service identity is carried by a JWT.  This transport only
-/// protects the token and request in transit; it does not derive an identity
-/// from a client certificate or a request header.
-///
-/// # Errors
-///
-/// Returns [`HttpTransportError::MaterialRead`] when either file cannot be
-/// read, or one of the configuration errors when the PEM material is invalid.
 pub fn load_server_config(
     certificate_path: impl AsRef<Path>,
     private_key_path: impl AsRef<Path>,
@@ -51,14 +31,6 @@ pub fn load_server_config(
         std::fs::read(private_key_path).map_err(HttpTransportError::MaterialRead)?;
     server_config(&certificate_pem, &private_key_pem)
 }
-
-/// Builds a one-way TLS server configuration from PEM material.
-///
-/// # Errors
-///
-/// Returns [`HttpTransportError::MaterialInvalid`] when the PEM input does not
-/// contain a certificate and private key, or
-/// [`HttpTransportError::Configuration`] when they cannot be used together.
 pub fn server_config(
     certificate_pem: &[u8],
     private_key_pem: &[u8],
@@ -80,14 +52,6 @@ pub fn server_config(
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
-
-/// Stops accepting on process shutdown and drains already accepted HTTP connections.
-///
-/// # Errors
-///
-/// Returns [`HttpTransportError::Accept`] when accepting a TCP connection
-/// fails. Individual handshake and connection failures are logged and do not
-/// stop the accept loop.
 pub async fn serve_tls(
     listener: TcpListener,
     router: Router,
@@ -150,7 +114,6 @@ pub async fn serve_tls(
                     }
                 };
             let io = TokioIo::new(stream);
-            // The TCP peer, readable through `axum::extract::ConnectInfo<SocketAddr>`.
             let service = TowerToHyperService::new(
                 router.layer(axum::Extension(axum::extract::ConnectInfo(peer))),
             );
@@ -181,11 +144,9 @@ pub async fn serve_tls(
     while connections.join_next().await.is_some() {}
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::server_config;
-
     #[test]
     fn invalid_server_material_fails_closed() {
         assert!(server_config(b"not-a-certificate", b"not-a-key").is_err());

@@ -1,9 +1,7 @@
-//! Realm user search uses a separate HTTPS service account with view-users only.
 use crate::Error;
 use auth::ServiceTokenClient;
 use contracts::platform::DirectoryUser;
 use serde::Deserialize;
-
 #[derive(Clone)]
 pub struct Directory {
     pub http: reqwest::Client,

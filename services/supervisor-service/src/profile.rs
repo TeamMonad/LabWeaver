@@ -1,4 +1,3 @@
-//! The caller's own data (`/api/v1/me`, SSH keys), site settings and feedback.
 use crate::{
     Error,
     accounts::page_cursor,
@@ -21,11 +20,9 @@ use persistence::mutation;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
-
 const MAX_LOGO_BYTES: usize = 256 * 1024;
 const MAX_SSH_KEYS: i64 = 50;
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
-
 pub async fn me(pool: &PgPool, actor: &Actor) -> Result<Me, Error> {
     actor.require_person()?;
     let account = sqlx::query("SELECT username,display_name,email,status FROM platform.accounts WHERE issuer=$1 AND subject=$2")
@@ -78,7 +75,6 @@ pub async fn me(pool: &PgPool, actor: &Actor) -> Result<Me, Error> {
         consent: crate::policies::consent(pool, &actor.issuer, &actor.subject).await?,
     })
 }
-
 fn ssh_key(row: &PgRow) -> Result<SshKey, Error> {
     let public_key: String = row.try_get("public_key")?;
     Ok(SshKey {
@@ -113,7 +109,6 @@ pub(crate) async fn add_ssh_key(
     body: AddSshKey,
 ) -> Result<ChangeResult, Error> {
     let key = crate::sshkeys::admit(&body.public_key)?;
-    // Serialize one subject's additions so the per-user limit holds.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('platform.ssh_keys:'||$1||':'||$2))")
         .bind(&actor.issuer)
         .bind(&actor.subject)
@@ -159,7 +154,6 @@ pub(crate) async fn delete_ssh_key(
     }
     Ok(object_result(id, json!({"id":id,"deleted":true}), 200))
 }
-
 async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
     let rows: Vec<(String, Value, i64)> = sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('site_name','footer_contact','teacher_claim_values','logo')")
         .fetch_all(pool).await?;
@@ -200,7 +194,6 @@ pub async fn site_settings(pool: &PgPool, actor: &Actor) -> Result<SiteSettings,
     store::require_admin(actor)?;
     settings(pool).await
 }
-/// The stored (already sanitized) logo bytes and content type.
 pub async fn logo(pool: &PgPool) -> Result<(&'static str, Vec<u8>), Error> {
     let value: Option<Value> =
         sqlx::query_scalar("SELECT value FROM platform.site_settings WHERE key='logo'")
@@ -318,8 +311,6 @@ pub(crate) async fn update_site(
         200,
     ))
 }
-
-/// Reporter account columns for a `platform.feedback` row (`RETURNING` or `SELECT` list).
 macro_rules! reporter_columns {
     () => {
         "(SELECT a.username FROM platform.accounts a WHERE a.issuer=reporter_issuer AND a.subject=reporter_subject) AS reporter_username,(SELECT NULLIF(a.display_name,'') FROM platform.accounts a WHERE a.issuer=reporter_issuer AND a.subject=reporter_subject) AS reporter_display_name"

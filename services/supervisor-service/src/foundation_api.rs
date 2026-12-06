@@ -1,4 +1,3 @@
-//! Axum routes for the M8 platform foundation.
 use crate::{
     Error,
     api::{ApiState, EmptyMutation, IssuerQuery, MutationJson, id, key, response, revision},
@@ -25,104 +24,49 @@ use contracts::platform::{
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use std::sync::Arc;
 use uuid::Uuid;
-
 type S = State<Arc<ApiState>>;
 type A = Extension<Actor>;
-
-/// Routes behind caller authentication.
 pub fn authenticated() -> Router<Arc<ApiState>> {
     Router::new()
-        .route(
-            "/api/v1/admin/accounts",
-            get(list_accounts).post(create_account),
-        )
+        .route("/api/v1/admin/accounts", get(list_accounts).post(create_account))
         .route("/api/v1/admin/accounts/import", post(import_accounts))
         .route("/api/v1/admin/accounts/disable", post(disable_accounts))
-        .route(
-            "/api/v1/admin/accounts/{id}",
-            get(get_account).patch(update_account),
-        )
-        .route(
-            "/api/v1/admin/accounts/{id}/reset-password",
-            post(reset_password),
-        )
+        .route("/api/v1/admin/accounts/{id}", get(get_account).patch(update_account))
+        .route("/api/v1/admin/accounts/{id}/reset-password", post(reset_password))
         .route("/api/v1/admin/accounts/{id}/disable", post(disable_account))
         .route("/api/v1/admin/accounts/{id}/enable", post(enable_account))
-        .route(
-            "/api/v1/admin/organizations",
-            get(list_organizations).post(create_organization),
-        )
+        .route("/api/v1/admin/organizations", get(list_organizations).post(create_organization))
         .route(
             "/api/v1/admin/organizations/{id}",
             get(get_organization)
                 .patch(update_organization)
                 .delete(delete_organization),
         )
-        .route(
-            "/api/v1/admin/organizations/{id}/members",
-            get(list_members).post(add_member),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/members/{subjectId}",
-            axum::routing::delete(remove_member),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/admins",
-            get(list_admins).post(add_admin),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/admins/{subjectId}",
-            axum::routing::delete(remove_admin),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/rules",
-            get(list_rules).post(create_rule),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/rules/{ruleId}",
-            axum::routing::delete(delete_rule),
-        )
-        .route(
-            "/api/v1/admin/organizations/{id}/import",
-            post(import_members),
-        )
+        .route("/api/v1/admin/organizations/{id}/members", get(list_members).post(add_member))
+        .route("/api/v1/admin/organizations/{id}/members/{subjectId}", axum::routing::delete(remove_member))
+        .route("/api/v1/admin/organizations/{id}/admins", get(list_admins).post(add_admin))
+        .route("/api/v1/admin/organizations/{id}/admins/{subjectId}", axum::routing::delete(remove_admin))
+        .route("/api/v1/admin/organizations/{id}/rules", get(list_rules).post(create_rule))
+        .route("/api/v1/admin/organizations/{id}/rules/{ruleId}", axum::routing::delete(delete_rule))
+        .route("/api/v1/admin/organizations/{id}/import", post(import_members))
         .route("/api/v1/policies/current", get(current_policies))
         .route("/api/v1/policies/accept", post(accept_policies))
-        .route(
-            "/api/v1/admin/policies",
-            get(list_policies).post(publish_policy),
-        )
+        .route("/api/v1/admin/policies", get(list_policies).post(publish_policy))
         .route("/api/v1/notifications", get(list_notifications))
         .route("/api/v1/notifications/read", post(mark_read))
         .route("/api/v1/announcements", get(current_announcements))
-        .route(
-            "/api/v1/admin/announcements",
-            get(list_announcements).post(create_announcement),
-        )
-        .route(
-            "/api/v1/admin/announcements/{id}",
-            axum::routing::delete(withdraw_announcement),
-        )
+        .route("/api/v1/admin/announcements", get(list_announcements).post(create_announcement))
+        .route("/api/v1/admin/announcements/{id}", axum::routing::delete(withdraw_announcement))
         .route("/api/v1/admin/audit", get(list_audit))
         .route("/api/v1/projects/{id}/audit", get(project_audit))
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/ssh-keys", get(list_ssh_keys).post(add_ssh_key))
-        .route(
-            "/api/v1/me/ssh-keys/{id}",
-            axum::routing::delete(delete_ssh_key),
-        )
-        .route(
-            "/api/v1/admin/site-settings",
-            get(site_settings).put(update_site_settings),
-        )
+        .route("/api/v1/me/ssh-keys/{id}", axum::routing::delete(delete_ssh_key))
+        .route("/api/v1/admin/site-settings", get(site_settings).put(update_site_settings))
         .route("/api/v1/feedback", post(create_feedback))
         .route("/api/v1/admin/feedback", get(list_feedback))
-        .route(
-            "/api/v1/admin/feedback/{id}/resolve",
-            post(resolve_feedback),
-        )
+        .route("/api/v1/admin/feedback/{id}/resolve", post(resolve_feedback))
 }
-/// Anonymous site branding and service-JWT-only internal routes.
 pub fn unauthenticated() -> Router<Arc<ApiState>> {
     Router::new()
         .route("/api/v1/site", get(site))
@@ -132,7 +76,6 @@ pub fn unauthenticated() -> Router<Arc<ApiState>> {
         .route("/internal/v1/consent", get(consent))
         .route("/internal/v1/audit-events", post(record_audit_event))
 }
-
 async fn change(
     s: &ApiState,
     a: &Actor,
@@ -147,7 +90,6 @@ async fn change(
     )
 }
 const NULL: &serde_json::Value = &serde_json::Value::Null;
-
 async fn list_accounts(
     State(s): S,
     Extension(a): A,
@@ -254,7 +196,6 @@ async fn enable_account(
 ) -> Result<Response, Error> {
     account_action(&s, &a, &h, value, AccountAction::Enable).await
 }
-
 async fn list_organizations(
     State(s): S,
     Extension(a): A,
@@ -490,7 +431,6 @@ async fn import_members(
     )
     .await
 }
-
 async fn current_policies(State(s): S, Extension(a): A) -> Result<Json<CurrentPolicies>, Error> {
     Ok(Json(crate::policies::current(&s.store.pool, &a).await?))
 }
@@ -514,7 +454,6 @@ async fn publish_policy(
 ) -> Result<Response, Error> {
     change(&s, &a, &h, F::PublishPolicy(typed), &raw).await
 }
-
 async fn list_notifications(
     State(s): S,
     Extension(a): A,
@@ -562,7 +501,6 @@ async fn withdraw_announcement(
 ) -> Result<Response, Error> {
     change(&s, &a, &h, F::WithdrawAnnouncement { id: id(value)? }, NULL).await
 }
-
 async fn list_audit(
     State(s): S,
     Extension(a): A,
@@ -580,7 +518,6 @@ async fn project_audit(
         crate::audit::list_project(&s.store.pool, &a, id(value)?, &q).await?,
     ))
 }
-
 async fn me(State(s): S, Extension(a): A) -> Result<Json<Me>, Error> {
     Ok(Json(crate::profile::me(&s.store.pool, &a).await?))
 }
@@ -655,7 +592,6 @@ async fn resolve_feedback(
     )
     .await
 }
-
 async fn site(State(s): S) -> Result<Json<Site>, Error> {
     Ok(Json(crate::profile::site(&s.store.pool).await?))
 }
@@ -678,8 +614,6 @@ async fn site_logo(State(s): S) -> Result<Response, Error> {
     );
     Ok(response)
 }
-
-/// Internal routes accept only a verified service JWT with `invoke`.
 async fn service(s: &ApiState, h: &HeaderMap) -> Result<auth::ServiceIdentity, Error> {
     s.services
         .authenticate_with_permission(h, "invoke")

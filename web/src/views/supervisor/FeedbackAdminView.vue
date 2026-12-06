@@ -4,7 +4,6 @@
       <h1>反馈与举报</h1>
       <p>用户从页面底部“反馈与举报”提交的内容。填写处理结果并标记已处理后，提交人会收到通知。</p>
     </header>
-
     <section class="md-card lw-card" aria-labelledby="feedback-list-title">
       <div class="feedback-toolbar">
         <h2 id="feedback-list-title">反馈列表</h2>
@@ -57,7 +56,6 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { listFeedback, resolveFeedback } from '@labweaver/client-sdk'
@@ -69,9 +67,7 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-
 const CATEGORY_LABEL: Record<FeedbackCategory, string> = { feedback: '意见反馈', report: '违规举报', personal_info: '个人信息问题' }
-
 const status = ref<FeedbackStatus | ''>('open')
 const items = ref<AsyncState<Feedback[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
@@ -79,12 +75,10 @@ const resolutions = reactive<Record<string, string>>({})
 const acting = ref<string | null>(null)
 const failure = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
-
 function readPage(cursor: string | undefined) {
   const query = { limit: 50, ...(status.value ? { status: status.value } : {}) }
   return readCursorPage((next) => listFeedback({ query: next ? { ...query, cursor: next } : query }), cursor, seen)
 }
-
 async function load() {
   seen = new Set<string>()
   items.value = { kind: 'loading' }
@@ -96,7 +90,6 @@ async function load() {
     items.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'FEEDBACK_LOAD_FAILED', '加载反馈失败。') }
   }
 }
-
 async function loadMore() {
   const loaded = items.value
   if (!nextCursor.value || loaded.kind !== 'success') return
@@ -108,7 +101,6 @@ async function loadMore() {
     failure.value = diagnosticFromError(error, 'FEEDBACK_MORE_FAILED', '加载更多反馈失败。')
   }
 }
-
 async function resolve(item: Feedback) {
   acting.value = item.id
   failure.value = null
@@ -124,10 +116,8 @@ async function resolve(item: Feedback) {
     acting.value = null
   }
 }
-
 onMounted(load)
 </script>
-
 <style scoped>
 .feedback-toolbar {
   display: flex;
@@ -135,13 +125,7 @@ onMounted(load)
   justify-content: space-between;
   gap: var(--space-3);
 }
-
-.feedback-list {
-  display: grid;
-  gap: var(--space-3);
-  list-style: none;
-}
-
+.feedback-list { display: grid; gap: var(--space-3); list-style: none; }
 .feedback-item {
   display: grid;
   gap: var(--space-2);
@@ -150,7 +134,6 @@ onMounted(load)
   border-radius: var(--md-sys-shape-small);
   font: var(--md-sys-body-medium);
 }
-
 .feedback-item__head {
   display: flex;
   flex-wrap: wrap;

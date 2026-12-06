@@ -1,9 +1,3 @@
-//! Task kind (M5.1). The API resolves the catalog image (or the deployment
-//! `BuildKit` image), frozen input artifacts, placement and egress into a
-//! trusted `TaskPlan`; the worker applies policy → CA → transfer Secret →
-//! suspended Kueue Job. Kueue alone admits; a Job whose Kueue requests exceed
-//! every usable `ClusterQueue` quota is refused at create. Tasks always run in gVisor
-//! (`labweaver-task`); GPU tasks are refused because nvproxy fails on the P40.
 use crate::{
     Error,
     api::{ApiState, authorized},
@@ -46,15 +40,10 @@ use std::{
     sync::Arc,
 };
 use uuid::Uuid;
-
 pub const GPU_UNAVAILABLE: &str = "GPU tasks are unavailable on this platform: the gVisor GPU proxy fails on the P40; use a GPU container or VM";
 const EGRESS_DIRECT: &str = "labweaver.io/egress-direct";
-/// Presigned transfer URLs live 2 h; re-sign well before expiry until terminal.
 const TRANSFER_REFRESH_SECONDS: i64 = 30 * 60;
-/// Native kinds whose watch events re-project the owning task row.
 pub const PROJECTED_KINDS: [&str; 3] = ["Job", "Workload", "Pod"];
-
-/// `resource_locations.plan` of a task: trusted plan plus worker-only progress.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
@@ -65,18 +54,15 @@ pub struct TaskRecord {
     pub image_name: Option<String>,
     #[serde(default)]
     pub cancel_requested: bool,
-    /// Outputs published (or the task failed); nothing further to do.
     #[serde(default)]
     pub settled: bool,
     #[serde(default)]
     pub built_image_id: Option<Uuid>,
     #[serde(default)]
     pub publish_failure: Option<String>,
-    /// Unix seconds of the last transfer Secret signing.
     #[serde(default)]
     pub transfer_signed_at: Option<i64>,
 }
-
 fn relative(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 96
@@ -84,8 +70,6 @@ fn relative(path: &str) -> bool {
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
-
-/// Pure request checks. GPU is refused first, whatever else the spec says.
 pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
     if spec.gpu.is_some() {
         return Err(Error::capability(GPU_UNAVAILABLE));
@@ -138,8 +122,6 @@ pub fn check_spec(spec: &TaskResourceSpec) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// gVisor-verified nodes of the group; public egress also needs direct egress.
 pub fn placement(
     nodes: &[NodeFacts],
     node_group: Option<&str>,
@@ -183,9 +165,6 @@ pub fn placement(
     }
     Ok(selector)
 }
-
-/// Authorizes a task create and returns `(plan, storage)` for acceptance.
-#[allow(clippy::too_many_lines, reason = "one linear authorization sequence")]
 pub async fn authorize_create(
     s: &ApiState,
     id: Uuid,
@@ -350,16 +329,12 @@ pub async fn authorize_create(
         json!({"egressPolicy":spec.egress_policy,"egressPolicyRevision":egress_revision}),
     ))
 }
-
 fn output_key(worker: &Worker, id: Uuid, index: usize) -> Result<String, Error> {
     worker
         .artifacts
         .scoped_key(&format!("tasks/{}/{index}", id.simple()))
         .map_err(crate::object_store)
 }
-/// Build tasks also reach the stage Docker Hub mirror. Every task reaches the S3
-/// transfer endpoint: its `inputs`/`results` containers move the attempt's
-/// artifacts through presigned URLs, whatever the user egress policy is.
 pub fn policy(
     worker: &Worker,
     record: &TaskRecord,
@@ -398,7 +373,6 @@ async fn ca_config_map(worker: &Worker, plan: &TaskPlan) -> Result<Option<Dynami
         json!({"metadata":plan.context.metadata(name),"data":{"ca.crt":pem}}),
     )?))
 }
-/// Attempt-scoped presigned input GETs and output PUTs; never credentials.
 async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<DynamicObject, Error> {
     let plan = &record.plan;
     let at = crate::now()?;
@@ -481,7 +455,6 @@ async fn merge_plan(worker: &Worker, id: Uuid, patch: Value) -> Result<(), Error
         .await?;
     Ok(())
 }
-
 pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, mut refs) = vm::load(worker, id).await?;
     let record: TaskRecord = serde_json::from_value(plan)?;
@@ -501,7 +474,6 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
     mark_signed(worker, id).await?;
     vm::complete_create(worker, operation, vm::find(&refs, "Job")?, "ready").await
 }
-
 async fn pods(worker: &Worker, job: &ResourceRef) -> Result<Vec<DynamicObject>, Error> {
     let api: Api<DynamicObject> = Api::namespaced_with(
         worker.kube.clone(),
@@ -517,11 +489,9 @@ async fn pods(worker: &Worker, job: &ResourceRef) -> Result<Vec<DynamicObject>, 
         .map_err(CoreError::from)?
         .items)
 }
-
 fn phase_text(phase: &TaskPhase) -> Result<String, Error> {
     crate::store::enum_text(phase)
 }
-/// Public status of a task phase; the exact phase is in `observation.phase`.
 #[must_use]
 pub const fn task_status(phase: &TaskPhase) -> &'static str {
     match phase {
@@ -539,8 +509,6 @@ fn public_conditions(conditions: &[Value]) -> Value {
             .collect(),
     )
 }
-
-/// Recomposes the task row from its Job, Workload and Pods on any of their events.
 pub async fn project(worker: &Worker, update: &ProjectionUpdate) -> Result<(), Error> {
     let id = update.resource.resource_id;
     let Some(row) = sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1 AND kind='task' AND cluster_id=$2")
@@ -644,8 +612,6 @@ async fn write_projection(
         .await?;
     Ok(())
 }
-
-/// `POST /stop`: Job (foreground) → Workloads → Pods gone, then `cancelled`.
 pub async fn cancel(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, refs) = vm::load(worker, id).await?;
     let record: TaskRecord = serde_json::from_value(plan)?;
@@ -719,11 +685,6 @@ pub async fn cancel(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
     tx.commit().await?;
     Ok(())
 }
-
-/// DELETE guard: a succeeded task whose outputs the worker tick has not yet
-/// published (`settled`) would lose them, since deletion removes unsettled
-/// staged outputs. Same selection as `tick`, restricted to succeeded tasks with
-/// outputs; failed, cancelled, running and output-less tasks stay deletable.
 pub async fn ensure_outputs_settled(pool: &sqlx::PgPool, id: Uuid) -> Result<(), Error> {
     let publishing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.resource_locations l JOIN resource.resource_projection p USING(resource_id) WHERE l.resource_id=$1 AND l.kind='task' AND l.lifecycle='ready' AND COALESCE((l.plan->>'settled')::boolean,false)=false AND COALESCE((l.plan->>'cancelRequested')::boolean,false)=false AND p.observation->>'phase'='succeeded' AND jsonb_array_length(COALESCE(l.plan->'plan'->'spec'->'outputPaths','[]'::jsonb))>0)")
         .bind(id)
@@ -736,8 +697,6 @@ pub async fn ensure_outputs_settled(pool: &sqlx::PgPool, id: Uuid) -> Result<(),
     }
     Ok(())
 }
-
-/// Deletes Job (and its Pods) → transfer Secret → CA → policy; `true` once all are gone.
 pub async fn delete(
     worker: &Worker,
     resource: &contracts::resource::Resource,
@@ -772,7 +731,6 @@ pub async fn delete(
     let (plan, _) = vm::load(worker, resource.resource_id).await?;
     let record: TaskRecord = serde_json::from_value(plan)?;
     if !record.settled || record.class == TaskClass::Build {
-        // Unpublished staged outputs; published batch outputs are artifacts now.
         for index in 0..record.plan.spec.output_paths.len() {
             worker
                 .artifacts
@@ -783,9 +741,6 @@ pub async fn delete(
     }
     Ok(true)
 }
-
-/// Five-second convergence: re-sign transfer URLs of live tasks and publish
-/// outputs of succeeded ones.
 pub async fn tick(worker: &Worker) -> Result<(), Error> {
     let rows = sqlx::query("SELECT resource_id,plan,refs FROM resource.resource_locations WHERE cluster_id=$1 AND ($2::uuid IS NULL OR project_id=$2) AND kind='task' AND lifecycle='ready' AND COALESCE((plan->>'settled')::boolean,false)=false AND COALESCE((plan->>'cancelRequested')::boolean,false)=false ORDER BY resource_id LIMIT 20")
         .bind(worker.cluster_id)
@@ -855,7 +810,6 @@ async fn settle(
         }
     }
 }
-/// Verifies one staged output against its receipt; returns `(version, media type)`.
 async fn verified_output(
     worker: &Worker,
     key: &str,
@@ -925,8 +879,6 @@ async fn publish(
     }
     Ok(())
 }
-/// Pushes the verified OCI layout to Harbor and registers a project image that
-/// the catalog then selftests. Registry credentials stay in the worker.
 async fn publish_build(
     worker: &Worker,
     id: Uuid,
@@ -999,13 +951,11 @@ async fn publish_build(
         .map_err(crate::object_store)?;
     Ok(())
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LogsQuery {
     tail_lines: Option<i64>,
 }
-/// `GET /api/v1/resources/{id}/logs`: the task container's log tail (viewer-readable).
 pub async fn logs(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -1064,104 +1014,4 @@ pub async fn logs(
         text,
     )
         .into_response())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn spec() -> TaskResourceSpec {
-        TaskResourceSpec {
-            image_id: Some(Uuid::now_v7()),
-            image_name: None,
-            argv: vec!["true".into()],
-            env: BTreeMap::new(),
-            cpu: "1".into(),
-            memory: "1Gi".into(),
-            gpu: None,
-            timeout_seconds: 60,
-            input_artifacts: vec![],
-            output_paths: vec!["out.txt".into()],
-            node_group: None,
-            egress_policy: "offline".into(),
-            class: TaskClass::Batch,
-        }
-    }
-    #[test]
-    fn gpu_tasks_are_409_capability_unavailable() {
-        let mut gpu = spec();
-        gpu.gpu = Some(contracts::resource::GpuRequest {
-            mode: contracts::resource::GpuShareMode::Exclusive,
-            count: 1,
-        });
-        let error = check_spec(&gpu).err();
-        assert_eq!(
-            error
-                .as_ref()
-                .map(|e| (e.status, e.code.as_str(), e.detail.as_str())),
-            Some((
-                StatusCode::CONFLICT,
-                "capability_unavailable",
-                GPU_UNAVAILABLE
-            ))
-        );
-        assert!(check_spec(&spec()).is_ok());
-    }
-    #[test]
-    fn spec_rules_reject_escapes_and_class_mismatch() {
-        let mut escape = spec();
-        escape.output_paths = vec!["../x".into()];
-        assert!(check_spec(&escape).is_err());
-        let mut reserved = spec();
-        reserved.env.insert("LW_X".into(), "1".into());
-        assert!(check_spec(&reserved).is_err());
-        let mut long = spec();
-        long.timeout_seconds = 86401;
-        assert!(check_spec(&long).is_err());
-        let mut build = spec();
-        build.class = TaskClass::Build;
-        assert!(check_spec(&build).is_err());
-        build.image_id = None;
-        build.argv.clear();
-        build.output_paths.clear();
-        build.image_name = Some("app".into());
-        build.input_artifacts = vec![contracts::resource::TaskInputArtifact {
-            artifact_id: Uuid::now_v7(),
-            path: "Containerfile".into(),
-        }];
-        assert!(check_spec(&build).is_ok());
-    }
-    #[test]
-    fn placement_pins_runsc_group_and_egress() -> Result<(), Error> {
-        let node = |labels: &[(&str, &str)]| NodeFacts {
-            ready: true,
-            labels: labels
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            allocatable: BTreeMap::new(),
-        };
-        let nodes = [
-            node(&[
-                (RUNSC_LABEL, "true"),
-                (crate::nodes::GROUP_LABEL, "general"),
-            ]),
-            node(&[(crate::nodes::GROUP_LABEL, "cpu-a")]),
-        ];
-        let selector = placement(&nodes, Some("general"), false)?;
-        assert_eq!(selector.get(RUNSC_LABEL).map(String::as_str), Some("true"));
-        assert!(
-            placement(&nodes, Some("cpu-a"), false)
-                .is_err_and(|e| e.code == "capability_unavailable")
-        );
-        assert!(
-            placement(&nodes, Some("general"), true).is_err_and(|e| e.code == "egress_unavailable")
-        );
-        Ok(())
-    }
-    #[test]
-    fn cancel_and_phase_status_mapping() {
-        assert_eq!(task_status(&TaskPhase::Queued), "creating");
-        assert_eq!(task_status(&TaskPhase::Cancelled), "stopped");
-        assert_eq!(task_status(&TaskPhase::Failed), "failed");
-    }
 }

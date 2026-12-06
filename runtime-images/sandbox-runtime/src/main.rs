@@ -1,4 +1,3 @@
-//! Root-owned execution and file transport for the sandbox data plane.
 mod docker;
 mod execution;
 mod files;
@@ -9,7 +8,6 @@ mod space;
 mod terminal;
 mod toolbox;
 mod user;
-
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::Shutdown;
@@ -20,18 +18,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
 use protocol::{Request, Result, failure, reply};
-
 const SOCKET: &str = "/run/labweaver/control.sock";
 const STATE: &str = "/var/lib/lw-runtime";
 const WORK: &str = "/workspace";
-
 fn main() {
     if let Err(error) = run() {
         eprintln!("lw-runtime: {error}");
         if let Some(diagnostic) = error.downcast_ref::<user::Diagnostic>() {
-            // Resource reads the terminated container message; no values are included.
             let _ = fs::write(
                 "/dev/termination-log",
                 serde_json::json!({"diagnosticCode": diagnostic.code}).to_string(),
@@ -40,7 +34,6 @@ fn main() {
         std::process::exit(1);
     }
 }
-
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -49,7 +42,6 @@ fn run() -> Result<()> {
         Some("request") => {
             let socket = UnixStream::connect(SOCKET)?;
             let mut input = socket.try_clone()?;
-            // stdin is a JSON line followed by raw fileWrite bytes, never a JSON byte array.
             let sender = std::thread::spawn(move || -> io::Result<()> {
                 io::copy(&mut io::stdin().lock(), &mut input)?;
                 input.shutdown(Shutdown::Write)
@@ -93,7 +85,6 @@ fn run() -> Result<()> {
         ),
     }
 }
-
 fn private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
@@ -104,7 +95,6 @@ fn private_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 fn serve() -> Result<()> {
     if std::process::id() != 1 {
         return Err(
@@ -112,15 +102,12 @@ fn serve() -> Result<()> {
                 .into(),
         );
     }
-    // Account, sudoers and Docker prerequisites are written before capabilities shrink.
     let context = user::prepare()?;
     let gid = context.account.gid;
-    // The Secret is read exactly once and kept in memory; values are never logged.
     let user_env = user::load_user_env()?;
     security::root_caps()?;
     private_dir(Path::new(STATE))?;
     private_dir(Path::new("/run/labweaver"))?;
-    // Public traversal is needed for the UID1000 tmux socket; control.sock stays 0600.
     fs::set_permissions("/run/labweaver", fs::Permissions::from_mode(0o755))?;
     fs::create_dir_all(WORK)?;
     security::chown(Path::new(WORK), user::UID, gid)?;
@@ -147,7 +134,6 @@ fn serve() -> Result<()> {
         execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap, context, user_env)?;
     engine.recover()?;
     let engine = Arc::new(Mutex::new(engine));
-    // Separate from the scheduler lock: a large upload must not delay deadlines.
     let uploads = Arc::new(Mutex::new(()));
     let scheduler = Arc::clone(&engine);
     std::thread::spawn(move || {
@@ -177,7 +163,6 @@ fn serve() -> Result<()> {
     }
     Ok(())
 }
-
 fn connection(
     mut socket: &UnixStream,
     engine: Arc<Mutex<execution::Engine>>,
@@ -201,7 +186,6 @@ fn connection(
         helper
             .arg("file-helper")
             .arg(serde_json::to_string(&request)?);
-        // A pipe preserves any payload bytes buffered by the JSON line reader.
         let out: OwnedFd = socket.try_clone()?.into();
         let mut child = helper
             .stdin(Stdio::piped())
@@ -213,8 +197,6 @@ fn connection(
         drop(stdin);
         let status = child.wait()?;
         if !status.success() {
-            // A helper may already have emitted a length-delimited binary header.
-            // Close on failure; never append JSON into its raw byte payload.
             eprintln!("runtime file helper exited without a complete response: {status}");
         }
         return Ok(());
@@ -225,7 +207,6 @@ fn connection(
         .handle(request)?;
     reply(&mut socket, &serde_json::json!({"ok":true,"result":value}))
 }
-
 struct ResponseWriter<W> {
     inner: W,
     started: bool,

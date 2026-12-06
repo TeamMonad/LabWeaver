@@ -1,4 +1,3 @@
-//! Cluster-only transaction behavior. Uses real stage `PostgreSQL` and signed OIDC callers.
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
 use contracts::sandbox::{CreateSandbox, SandboxProfile};
 use http::{HeaderMap, HeaderValue};
@@ -13,7 +12,6 @@ use sqlx::PgPool;
 use std::collections::BTreeSet;
 use test_support::{TestResult, postgres};
 use uuid::Uuid;
-
 async fn caller() -> TestResult<(auth::caller::VerifiedCaller, HeaderMap)> {
     test_support::verified_caller("LABWEAVER_TEST_USER_A_TOKEN_FILE").await
 }
@@ -23,7 +21,6 @@ async fn project(pool: &PgPool) -> TestResult<Uuid> {
     Ok(id)
 }
 fn keys() -> SecretKeys {
-    // Test-only keys: 32 bytes of 0x07 (AEAD) and 0x09 (HMAC), base64url.
     SecretKeys::load(
         "v1:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
         "v1".into(),
@@ -82,8 +79,6 @@ async fn create(
         )
         .await?)
 }
-/// Supervisor's project DELETE reads `sandbox.project_references`: a live session
-/// (and its billing binding) blocks deletion, a deleted session does not.
 #[tokio::test]
 async fn only_undeleted_sessions_reference_their_project() -> TestResult {
     postgres::run(|pool| async move {
@@ -105,7 +100,6 @@ async fn only_undeleted_sessions_reference_their_project() -> TestResult {
         );
         store.mutate(&actor, id, "refs-delete", "deleteSandbox", &Value::Null).await?;
         assert_eq!(references().await?.len(), 2, "a deleting session still holds its Resource");
-        // The worker's observed-deletion checkpoint (Resource cleanup is cluster-tested).
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
         assert!(references().await?.is_empty());
         Ok(())
@@ -125,8 +119,6 @@ async fn binding_reuse_mismatch_deleting_generation_and_old_key() -> TestResult 
         let error=store.create(&actor,"mismatch",&body,&serde_json::from_value(body.clone())?,project,project,cluster,&changed).await.err().ok_or("expected profile conflict")?;assert_eq!(error.status,http::StatusCode::CONFLICT);
         store.mutate(&actor,id,"delete","deleteSandbox",&Value::Null).await?;
         let error=create(&store,&actor,project,cluster,"deleting","same",&profile).await.err().ok_or("expected deleting conflict")?;assert!(error.to_string().contains("deleting"));
-        // This store-only test supplies the worker's observed deletion checkpoint;
-        // physical Resource cleanup is covered by the cluster end-to-end suite.
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
         let next=create(&store,&actor,project,cluster,"next","same",&profile).await?;assert_ne!(first.body["sandboxId"],next.body["sandboxId"]);assert_eq!(next.body["generation"],2);assert_eq!(next.body["previousSandboxId"],first.body["sandboxId"]);assert_eq!(next.body["workspaceReset"],true);
         let old=create(&store,&actor,project,cluster,"first","same",&profile).await?;assert_eq!(old.body,first.body);
@@ -281,7 +273,6 @@ async fn ordinary_caller_cannot_override_tenant_subject() -> TestResult {
     assert_eq!(error.status, http::StatusCode::FORBIDDEN);
     Ok(())
 }
-
 #[tokio::test]
 async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResult {
     postgres::run(|pool| async move {
@@ -356,7 +347,6 @@ async fn consumer_limit_counts_unreleased_sessions_across_subjects() -> TestResu
     })
     .await
 }
-
 #[tokio::test]
 async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
     use contracts::sandbox::{SandboxListQuery, SandboxStatus};
@@ -431,7 +421,6 @@ async fn filters_intersect_permissions_on_every_keyset_page() -> TestResult {
     })
     .await
 }
-
 #[tokio::test]
 async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult {
     postgres::run(|pool| async move {
@@ -444,7 +433,6 @@ async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult
         }))?;
         let first = builtin.profile(Uuid::now_v7());
         assert!(profiles.seed(&first).await?);
-        // A second replica or restart, even with a different resolved image, inserts nothing.
         assert!(!profiles.seed(&builtin.profile(Uuid::now_v7())).await?);
         let (caller, headers) = caller().await?;
         let actor = Actor::from_caller(&caller, None, &headers)?;
@@ -462,9 +450,6 @@ async fn builtin_seeding_is_idempotent_and_keeps_admin_revisions() -> TestResult
     })
     .await
 }
-
-/// Soft delete: refused while a session that is not deleted snapshots the profile, then the
-/// name leaves reads, revisions and new sessions but stays reserved and is never re-seeded.
 #[tokio::test]
 async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> TestResult {
     postgres::run(|pool| async move {
@@ -486,21 +471,18 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
         let store = store(&pool);
         let created = create(&store, &actor, project, Uuid::now_v7(), "session", "live", &profile).await?;
         let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
-
         let busy = delete("busy", 1).await.err().ok_or("expected profile_in_use")?;
         assert_eq!((busy.status, busy.code.as_str()), (http::StatusCode::CONFLICT, "profile_in_use"));
         assert_eq!(
             busy.violations.iter().map(|v| (v.field.clone(), v.message.clone())).collect::<Vec<_>>(),
             vec![("sandboxId".to_owned(), id.to_string())]
         );
-        // A deleting (not yet deleted) session still blocks.
         store.mutate(&actor, id, "session-delete", "deleteSandbox", &Value::Null).await?;
         let deleting = delete("deleting", 1).await.err().ok_or("expected profile_in_use")?;
         assert_eq!(deleting.code, "profile_in_use");
         sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=now() WHERE id=$1").bind(id).execute(&pool).await?;
         let stale = delete("stale", 2).await.err().ok_or("expected revision conflict")?;
         assert_eq!((stale.status, stale.code.as_str()), (http::StatusCode::CONFLICT, "conflict"));
-
         let deleted = delete("delete", 1).await?;
         assert_eq!(deleted.status, 204);
         assert_eq!(delete("delete", 1).await?.status, 204, "same key replays the receipt");
@@ -522,7 +504,6 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
             (http::StatusCode::CONFLICT, "conflict", "Profile name was used by a deleted profile"));
         let session = create(&store, &actor, project, Uuid::now_v7(), "after", "after", &profile).await.err().ok_or("expected 404")?;
         assert!(session.to_string().starts_with("not_found"));
-        // Builtin seeding counts the tombstone as existing.
         let builtin: BuiltinProfile = serde_json::from_value(json!({
             "name":"ubuntu-24.04","builtinImage":"ubuntu-24.04","cpu":"1","memory":"2Gi","diskGiB":5,
             "sudo":true,"dockerMode":"none","egressPolicy":"public-web","maxTimeoutSeconds":3600,
@@ -536,7 +517,6 @@ async fn profile_delete_requires_no_live_session_and_reserves_the_name() -> Test
     })
     .await
 }
-
 #[tokio::test]
 async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestResult {
     postgres::run(|pool| async move {
@@ -563,20 +543,15 @@ async fn secret_env_never_reaches_digest_intent_session_or_response() -> TestRes
         }
         let sealed: Vec<u8> = sqlx::query_scalar("SELECT payload FROM sandbox.secret_env WHERE sandbox_id=$1").bind(id).fetch_one(&pool).await?;
         assert!(!String::from_utf8_lossy(&sealed).contains("s3cr3t"));
-        // Same key with a different secret value is a different request.
         let changed = json!({"externalSessionId":"secret","projectId":project,"clusterId":cluster,"profile":profile.name,"env":{"A":"1"},"secretEnv":{"TOKEN":"other"}});
         let error = store.create(&actor, "secret", &changed, &serde_json::from_value(changed.clone())?, project, project, cluster, &profile).await.err().ok_or("expected idempotency conflict")?;
         assert_eq!(error.code, "idempotency_conflict");
-        // A new key reusing the binding with a different secret value conflicts with the live sandbox.
         let error = store.create(&actor, "secret-2", &changed, &serde_json::from_value(changed.clone())?, project, project, cluster, &profile).await.err().ok_or("expected binding conflict")?;
         assert_eq!(error.status, http::StatusCode::CONFLICT);
         Ok(())
     })
     .await
 }
-
-/// A session whose create Resource refused (no `resourceId`, create operation failed)
-/// finishes deletion without any Resource call; one still creating does not.
 #[tokio::test]
 async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
     postgres::run(|pool| async move {
@@ -587,7 +562,6 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
         let cluster = Uuid::now_v7();
         let failed = create(&store, &actor, project, cluster, "failed", "failed", &profile()).await?;
         let failed: Uuid = serde_json::from_value(failed.body["sandboxId"].clone())?;
-        // The worker's creation_failed checkpoint after Resource refused the create.
         sqlx::query("UPDATE sandbox.sessions SET status='failed',failure='{\"diagnosticCode\":\"resource_creation_failed\",\"detail\":\"Egress policy does not exist\"}' WHERE id=$1").bind(failed).execute(&pool).await?;
         sqlx::query("UPDATE sandbox.operations SET status='failed' WHERE object_id=$1 AND action='createSandbox'").bind(failed).execute(&pool).await?;
         let accepted = store.mutate(&actor, failed, "delete-failed", "deleteSandbox", &Value::Null).await?;
@@ -599,8 +573,6 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
         assert!(!store.complete_unprovisioned_deletion(failed).await?, "already deleted");
         let again = store.mutate(&actor, failed, "delete-again", "deleteSandbox", &Value::Null).await?;
         assert_eq!((again.status, &again.body["operationId"]), (200, &accepted.body["operationId"]));
-
-        // Still creating: its create may have reached Resource, so the worker must replay it.
         let creating = create(&store, &actor, project, cluster, "creating", "creating", &profile()).await?;
         let creating: Uuid = serde_json::from_value(creating.body["sandboxId"].clone())?;
         store.mutate(&actor, creating, "delete-creating", "deleteSandbox", &Value::Null).await?;
@@ -610,9 +582,6 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
     })
     .await
 }
-
-/// Submitting an execution is user activity: it restarts the idle window at request time,
-/// not only once Resource dispatches the run.
 #[tokio::test]
 async fn execution_request_restarts_the_idle_window() -> TestResult {
     postgres::run(|pool| async move {
@@ -636,14 +605,10 @@ async fn execution_request_restarts_the_idle_window() -> TestResult {
     })
     .await
 }
-
 #[path = "../../http_transport.rs"]
 mod http_transport;
 #[path = "../../service_runtime.rs"]
 mod service_runtime;
-/// The sandbox REST router in front of a real in-process Supervisor (this branch)
-/// serving TLS on the case database, so authorization reads Supervisor's own
-/// `access.role`. Resource is configured but never reached by these cases.
 struct ApiFixture {
     state: std::sync::Arc<sandbox_service::api::ApiState>,
     app: axum::Router,
@@ -652,7 +617,6 @@ struct ApiFixture {
     _task: tokio_util::task::AbortOnDropHandle<Result<(), http_transport::HttpTransportError>>,
     _tls: tempfile::TempDir,
 }
-/// Stage OIDC facts shared by the in-process Supervisor and the sandbox API.
 struct Oidc {
     issuer: String,
     clients: BTreeSet<String>,
@@ -702,8 +666,6 @@ impl Oidc {
         .await?)
     }
 }
-/// Supervisor's production router on the case database; it accepts callers
-/// forwarded by the sandbox service client.
 async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Router> {
     let directory = test_support::realm_management_tokens(
         &oidc.http,
@@ -718,7 +680,6 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
                 pool: pool.clone(),
                 smtp: false,
             },
-            // Test-only credential key: 32 bytes of 0x0b, base64url.
             credential_keys: auth::KeyRing::parse(
                 "test".into(),
                 "test:CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
@@ -739,14 +700,11 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
         },
     )))
 }
-/// The sandbox API state as `main.rs` wires it, with its Supervisor at `supervisor`.
 async fn sandbox_state(
     pool: &PgPool,
     oidc: Oidc,
     supervisor: url::Url,
 ) -> TestResult<sandbox_service::api::ApiState> {
-    // The verification configuration mount holds the sandbox service client
-    // secret next to the Resource config (as `containers/cluster_auth.py` reads it).
     let secret = std::path::Path::new(&test_support::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
         .with_file_name("sandbox-client-secret");
     let tokens = oidc
@@ -800,7 +758,7 @@ async fn sandbox_state(
 }
 impl ApiFixture {
     async fn new(pool: &PgPool) -> TestResult<Self> {
-        use std::{os::unix::fs::PermissionsExt, sync::Arc};
+        use std::sync::Arc;
         let issuer = test_support::issuer()?;
         let clients = test_support::allowed_client_ids()?;
         let tls = tempfile::tempdir()?;
@@ -809,7 +767,11 @@ impl ApiFixture {
         let key = tls.path().join("key.pem");
         std::fs::write(&certificate, certified.cert.pem())?;
         std::fs::write(&key, certified.signing_key.serialize_pem())?;
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        }
         let mut ca = test_support::ca()?;
         ca.extend_from_slice(certified.cert.pem().as_bytes());
         let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
@@ -898,9 +860,6 @@ impl ApiFixture {
         Ok(serde_json::from_str(&text)?)
     }
 }
-/// A session (store-created, never provisioned) in a fresh organization project
-/// owned by the platform administrator, with user A as a viewer member.
-/// Returns (organization, project, session).
 async fn organization_session(f: &ApiFixture, admin: &str) -> TestResult<(String, Uuid, Uuid)> {
     let (admin_caller, admin_headers) =
         test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
@@ -966,9 +925,6 @@ async fn organization_session(f: &ApiFixture, admin: &str) -> TestResult<(String
     let id = serde_json::from_value(created.body["sandboxId"].clone())?;
     Ok((organization, project_id, id))
 }
-/// Organization administrators (real Supervisor `access.role = org_admin`) operate a
-/// project's sessions — execute, cancel executions, write files, open terminals — but
-/// never create, renew, publish artifacts or delete; viewers only read.
 #[tokio::test]
 async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult {
     use http::{Method, StatusCode};
@@ -994,12 +950,10 @@ async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult 
         .await?;
         let command = json!({"argv":["true"],"cwd":"/workspace","timeoutSeconds":60});
         let executions = format!("{path}/executions");
-        // Viewer: reads only.
         let (status, read) = f.json(&user_a, Method::GET, &path, &Value::Null).await?;
         assert_eq!(status, StatusCode::OK, "{read}");
         let (status, denied) = f.json(&user_a, Method::POST, &executions, &command).await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "viewer executes: {denied}");
-        // Organization administrator: View and Operate.
         let (status, read) = f.json(&user_b, Method::GET, &path, &Value::Null).await?;
         assert_eq!(status, StatusCode::OK, "{read}");
         let (status, accepted) = f.json(&user_b, Method::POST, &executions, &command).await?;
@@ -1012,8 +966,6 @@ async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult 
         let (status, cancelled) = f.json(&user_b, Method::POST, &cancel, &json!({})).await?;
         assert!(status.is_success(), "cancel: {status} {cancelled}");
         assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
-        // Authorized file writes and terminals reach the readiness check: the session
-        // is still creating (no worker runs here), which is a conflict, not a denial.
         let files = format!("{path}/files?path=notes.txt");
         let octets = "application/octet-stream";
         let (status, problem) = f

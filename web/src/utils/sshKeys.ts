@@ -1,13 +1,5 @@
-/**
- * Account SSH keys: the platform accepts ed25519, ECDSA P-256/P-384 and RSA of
- * at least 3072 bits (checked by the server, which parses the key). The page
- * only catches what is visibly wrong before sending.
- */
 export const ACCOUNT_SSH_KEY_TYPES = ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ssh-rsa'] as const
-
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
-
-/** Chinese reason the input cannot be an accepted public key line, or `''`. */
 export function sshKeyInputError(input: string): string {
   const value = input.trim()
   if (!value) return '请粘贴一行 SSH 公钥。'

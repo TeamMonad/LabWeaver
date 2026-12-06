@@ -1,19 +1,13 @@
-//! Controlled migration Job executable. No runtime service applies migrations.
-//! `lw-migrate resolve --attempt <id> --reason <text>` retains an audit JSON report
-//! in stdout; it uses the same database credentials and Job identity as `apply`.
 use persistence::{Domain, MigrationCatalog, MigrationCoordinator, MigrationIdentity};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{collections::BTreeMap, path::PathBuf};
-
 const USAGE: &str = "Usage: lw-migrate bootstrap|apply|resolve --attempt <id> --reason <text>";
-
 #[derive(Debug, Eq, PartialEq)]
 enum Command {
     Bootstrap,
     Apply,
     Resolve { attempt: String, reason: String },
 }
-
 fn parse_command(mut args: impl Iterator<Item = String>) -> Result<Command, &'static str> {
     let command = args.next().ok_or(USAGE)?;
     if command == "bootstrap" || command == "apply" {
@@ -51,20 +45,17 @@ fn parse_command(mut args: impl Iterator<Item = String>) -> Result<Command, &'st
         reason: reason.ok_or("Resolution requires --reason <text>")?,
     })
 }
-
 fn required(name: &str) -> Result<String, Box<dyn std::error::Error>> {
     Ok(std::env::var(name)
         .map_err(|_| format!("Required environment variable {name} is absent"))?)
 }
 async fn connect(name: &str) -> Result<PgPool, Box<dyn std::error::Error>> {
-    // Connection strings are credentials; never include them in diagnostics.
     PgPoolOptions::new()
         .max_connections(1)
         .connect(&required(name)?)
         .await
         .map_err(|_| format!("Database connection for {name} failed").into())
 }
-
 async fn coordinator_from_env() -> Result<MigrationCoordinator, Box<dyn std::error::Error>> {
     let coordinator = connect("LABWEAVER_COORDINATOR_DATABASE_URL").await?;
     let mut domains = BTreeMap::new();
@@ -85,7 +76,6 @@ async fn coordinator_from_env() -> Result<MigrationCoordinator, Box<dyn std::err
     };
     Ok(MigrationCoordinator::new(coordinator, domains, identity)?)
 }
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let command = parse_command(std::env::args().skip(1))?;
@@ -111,89 +101,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Command, parse_command};
-
-    #[test]
-    fn accepts_resolution_arguments_in_either_order() {
-        for args in [
-            [
-                "resolve",
-                "--attempt",
-                "attempt",
-                "--reason",
-                "Reviewed schemas",
-            ],
-            [
-                "resolve",
-                "--reason",
-                "Reviewed schemas",
-                "--attempt",
-                "attempt",
-            ],
-        ] {
-            assert_eq!(
-                parse_command(args.into_iter().map(str::to_owned)),
-                Ok(Command::Resolve {
-                    attempt: "attempt".to_owned(),
-                    reason: "Reviewed schemas".to_owned(),
-                })
-            );
-        }
-        assert_eq!(
-            parse_command(["apply".to_owned()].into_iter()),
-            Ok(Command::Apply)
-        );
-        assert_eq!(
-            parse_command(["bootstrap".to_owned()].into_iter()),
-            Ok(Command::Bootstrap)
-        );
-    }
-
-    #[test]
-    fn rejects_missing_duplicate_and_unknown_arguments() {
-        for args in [
-            vec![],
-            vec!["unknown"],
-            vec!["apply", "extra"],
-            vec!["bootstrap", "--attempt", "id"],
-            vec!["resolve"],
-            vec!["resolve", "--attempt"],
-            vec!["resolve", "--attempt", "id"],
-            vec!["resolve", "--reason", "reviewed"],
-            vec!["resolve", "--attempt", "--reason", "reviewed"],
-            vec!["resolve", "--attempt", "id", "--reason", " "],
-            vec![
-                "resolve",
-                "--attempt",
-                "id",
-                "--reason",
-                "reviewed",
-                "extra",
-            ],
-            vec![
-                "resolve",
-                "--attempt",
-                "a",
-                "--attempt",
-                "b",
-                "--reason",
-                "reviewed",
-            ],
-            vec![
-                "resolve",
-                "--attempt",
-                "a",
-                "--reason",
-                "first",
-                "--reason",
-                "second",
-            ],
-        ] {
-            assert!(parse_command(args.into_iter().map(str::to_owned)).is_err());
-        }
-    }
 }

@@ -1,4 +1,3 @@
-//! Concrete Supervisor mutations, executed only inside the receipt transaction.
 use crate::{
     Error,
     identity::Actor,
@@ -15,7 +14,6 @@ use persistence::mutation::MutationResponse;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
-
 pub(crate) struct ChangeResult {
     pub status: u16,
     pub project_id: Option<Uuid>,
@@ -41,7 +39,6 @@ fn client_result(id: Uuid, operation: OperationId) -> ChangeResult {
         background: true,
     }
 }
-
 pub(crate) async fn authorize_replay(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -84,13 +81,6 @@ async fn project_exists(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<
     .fetch_one(&mut **tx)
     .await?)
 }
-/// The body a receipt replay answers with. A stored project body is the Project
-/// contract as it was when the mutation committed; older receipts (V0 rows lack
-/// `access`, `organizationId`, `hidden` and `dnsLabel`) no longer decode as the
-/// current DTO, and Resource replays its stable resolve key on every consumer
-/// request. Project-returning changes therefore re-render the stored project row
-/// in the current shape, with the access the mutation itself reports. Projects
-/// are only soft-deleted, so the row is always there.
 pub(crate) async fn replay_response(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -124,14 +114,12 @@ pub(crate) async fn replay_response(
         body: json!(store::project(&row, access)?),
     })
 }
-/// A consumer's mapped project is always edited through the consumer.
 const fn resolved_access() -> contracts::platform::ProjectAccess {
     contracts::platform::ProjectAccess {
         role: contracts::platform::EffectiveProjectRole::Editor,
         via_organization_admin: false,
     }
 }
-
 pub(crate) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -170,7 +158,6 @@ pub(crate) async fn apply(
         }
     }
 }
-
 async fn create_project(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -186,10 +173,6 @@ async fn create_project(
     let id = Uuid::now_v7();
     let row=sqlx::query("INSERT INTO platform.projects(id,name,description,billing_project_id,organization_id) VALUES($1,$2,$3,$1,$4) RETURNING *").bind(id).bind(body.name).bind(body.description).bind(body.organization_id).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'owner')").bind(Uuid::now_v7()).bind(id).bind(&actor.issuer).bind(&actor.subject).execute(&mut **tx).await?;
-    // M9 call point: reserve the project's default quota from the organization
-    // (or platform root) pool through Resource here; a refusal deletes this
-    // project and returns 409 organization_pool_exhausted. Until M9 lands there
-    // is no pool and creation performs no quota accounting.
     Ok(project_result(
         id,
         json!(store::project(&row, owner_access(actor))?),
@@ -237,9 +220,6 @@ async fn delete_project(
     soft_delete_project(tx, id).await?;
     Ok(project_result(id, json!({"id":id,"deleted":true}), 200))
 }
-/// Removes the members and marks an unreferenced project deleted. The row stays
-/// (soft delete): Resource tombstones and billing history keep referencing it;
-/// every Supervisor read treats `deleted_at` as absent.
 pub(crate) async fn soft_delete_project(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -389,7 +369,6 @@ async fn update_client(
     store::require_admin(actor)?;
     store::validate_consumer(&settings)?;
     store::validate_cluster(tx, settings.default_cluster_id).await?;
-    // Same consumer-then-account lock order as external-subject creation.
     if sqlx::query(
         "SELECT consumer_id FROM platform.service_clients WHERE consumer_id=$1 FOR UPDATE",
     )
@@ -407,7 +386,6 @@ async fn update_client(
             "Client revision changed or another client operation is active",
         ));
     }
-    // Update future-resource bindings only. Resource billing snapshots never change.
     sqlx::query("UPDATE platform.projects SET billing_project_id=$2,revision=revision+1,updated_at=now() WHERE id IN (SELECT project_id FROM platform.external_subjects WHERE consumer_id=$1) AND billing_project_id IS DISTINCT FROM $2").bind(id).bind(settings.billing_project_id.as_uuid()).execute(&mut **tx).await?;
     store::enqueue_client(tx, operation, id, "update", json!(settings)).await?;
     Ok(client_result(id, operation))
@@ -439,7 +417,6 @@ async fn change_client_status(
     .await?;
     Ok(client_result(id, operation))
 }
-
 fn owner_access(actor: &Actor) -> contracts::platform::ProjectAccess {
     contracts::platform::ProjectAccess {
         role: if actor.admin {

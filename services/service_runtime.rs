@@ -1,61 +1,45 @@
-//! Shared process lifecycle compiled (via `#[path]`) into each service binary.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    dead_code,
-    reason = "each binary uses its own subset of the shared shell"
-)]
-
+#![allow(dead_code)]
 use std::path::Path;
-
 const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 static SHUTDOWN: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
-
-/// Reads a deployment-owned secret file: a regular file no other user can read,
-/// returned without its trailing newline.
 pub fn read_secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+    if !metadata.is_file() {
         return Err("secret reference must identify a protected regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err("secret reference must identify a protected regular file".into());
+        }
     }
     Ok(std::fs::read_to_string(path)?
         .trim_end_matches(['\n', '\r'])
         .to_owned())
 }
-
 fn shutdown_sender() -> &'static tokio::sync::watch::Sender<bool> {
     &SHUTDOWN
 }
-
-/// Subscribes a real worker to the process-wide stop request.
 #[must_use]
 pub fn subscribe_shutdown() -> tokio::sync::watch::Receiver<bool> {
     shutdown_sender().subscribe()
 }
-
-/// Returns true once the process must stop claiming work. This transition is irreversible.
 #[must_use]
 pub fn is_stopping() -> bool {
     *shutdown_sender().borrow()
 }
-
-/// Stops acquisition before draining already-owned work.
 pub fn request_shutdown() {
     shutdown_sender().send_replace(true);
 }
-
-/// Waits for the shared stop request, including one sent before subscription.
 pub async fn wait_for_shutdown() {
     let mut receiver = subscribe_shutdown();
     if !*receiver.borrow_and_update() {
         let _ = receiver.changed().await;
     }
 }
-
-/// Waits for a polling tick unless shutdown wins. Call before acquiring another task.
 pub async fn worker_tick(interval: &mut tokio::time::Interval) -> bool {
     tokio::select! {
         biased;
@@ -63,9 +47,13 @@ pub async fn worker_tick(interval: &mut tokio::time::Interval) -> bool {
         _ = interval.tick() => !is_stopping(),
     }
 }
-
-/// Owns the single process signal handler and bounds cooperative worker/HTTP drain.
-/// Expiry drops unfinished futures without marking them complete or releasing their leases.
+pub async fn worker_wake(wake: &mut persistence::wake::PgWake) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_for_shutdown() => false,
+        () = wake.wait() => !is_stopping(),
+    }
+}
 pub async fn supervise<E>(
     service: &'static str,
     work: impl Future<Output = Result<(), E>>,
@@ -94,7 +82,6 @@ pub async fn supervise<E>(
         Ok(())
     }
 }
-
 async fn shutdown_signal(service: &'static str) {
     #[cfg(unix)]
     {
@@ -117,7 +104,6 @@ async fn shutdown_signal(service: &'static str) {
         log_shutdown_signal_failure(service);
     }
 }
-
 fn log_shutdown_signal_failure(service: &'static str) {
     tracing::error!(
         schema = telemetry::LOG_SCHEMA,
@@ -134,8 +120,7 @@ fn log_shutdown_signal_failure(service: &'static str) {
         safe_detail = "redacted_unclassified",
     );
 }
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn read_secret_rejects_group_or_world_readable_files() -> Result<(), Box<dyn std::error::Error>>

@@ -1,6 +1,3 @@
-//! M8 mutations (accounts, organizations, policies, announcements and personal
-//! data). They share the receipt transaction, attribution and replay of
-//! `Store::change`; each concrete mutation lives with its domain module.
 use crate::{Error, identity::Actor, mutations::ChangeResult, store};
 use contracts::{
     OperationId,
@@ -13,14 +10,12 @@ use contracts::{
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountAction {
     ResetPassword,
     Disable,
     Enable,
 }
-
 pub enum FoundationChange {
     CreateAccount(CreateAccount),
     ImportAccounts(String),
@@ -83,9 +78,7 @@ pub enum FoundationChange {
         body: ResolveFeedback,
     },
 }
-
 impl FoundationChange {
-    #[allow(clippy::too_many_lines, reason = "one flat route table per change")]
     pub(crate) fn identity(&self) -> (&'static str, &'static str, &'static str, Value) {
         const ORG: &str = "/api/v1/admin/organizations/{id}";
         match self {
@@ -232,9 +225,6 @@ impl FoundationChange {
         )
     }
 }
-
-/// Replays are scoped to the original caller by the receipt; administration
-/// replays additionally require the caller to still be a platform administrator.
 pub(crate) fn authorize_replay(actor: &Actor, change: &FoundationChange) -> Result<(), Error> {
     if change.personal() {
         actor.require_person()
@@ -242,7 +232,6 @@ pub(crate) fn authorize_replay(actor: &Actor, change: &FoundationChange) -> Resu
         store::require_admin(actor)
     }
 }
-
 pub(crate) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -305,8 +294,6 @@ pub(crate) async fn apply(
         }
     }
 }
-
-/// A synchronous result that is not attached to a project.
 pub(crate) fn object_result(object_id: Uuid, body: Value, status: u16) -> ChangeResult {
     ChangeResult {
         status,

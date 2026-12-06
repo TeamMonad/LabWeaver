@@ -1,9 +1,7 @@
-//! Stage Keycloak navigation, ported from the real OIDC lifecycle case at 274bdeac.
 use super::*;
 use axum::body::to_bytes;
 use scraper::{Html, Selector};
 use serde_json::Value;
-
 pub(super) async fn provider_callback(
     client: &reqwest::Client,
     authorization: &str,
@@ -70,12 +68,7 @@ pub(super) fn cookie_pair(value: &http::HeaderValue) -> TestResult<String> {
         .ok_or("cookie pair missing")?
         .to_owned())
 }
-
 #[tokio::test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one real OIDC journey protects binding, concurrent tabs, session rotation and logout"
-)]
 async fn real_oidc_preserves_browser_binding_tabs_pkce_replay_and_logout() -> TestResult {
     postgres::run(|pool| async move {
         let app = fixture(pool).await?;

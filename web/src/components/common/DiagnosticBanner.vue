@@ -36,17 +36,11 @@
     </details>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 import CopyButton from './CopyButton.vue'
 import SvgIcon from './SvgIcon.vue'
 import type { DiagnosticViewModel } from '@/types/async'
-
-/**
- * Reason first, then the next step; code and requestId stay copyable in a
- * collapsed detail so they never become the primary text.
- */
 const props = withDefaults(
   defineProps<{
     diagnostic?: DiagnosticViewModel | null
@@ -67,11 +61,9 @@ const props = withDefaults(
     severity: 'error',
   }
 )
-
 defineEmits<{
   retry: []
 }>()
-
 const resolvedCode = computed(() => props.code ?? props.diagnostic?.code ?? '')
 const resolvedMessage = computed(() => props.message ?? props.diagnostic?.message ?? '')
 const resolvedRequestId = computed(() => props.requestId ?? props.diagnostic?.requestId ?? '')
@@ -83,7 +75,6 @@ const copyText = computed(() => [
   resolvedRequestId.value && `请求 ID：${resolvedRequestId.value}`,
   resolvedMessage.value && `说明：${resolvedMessage.value}`,
 ].filter(Boolean).join('\n'))
-
 const iconName = computed(() => {
   switch (props.severity) {
     case 'warning':
@@ -95,10 +86,7 @@ const iconName = computed(() => {
   }
 })
 </script>
-
 <style scoped>
-/* Calm, tinted surface with a severity accent; the human reason and next step
-   lead, while code/requestId stay as quiet monospace metadata in the details. */
 .diagnostic-banner {
   --diagnostic-accent: var(--md-sys-color-error);
   display: grid;
@@ -114,20 +102,9 @@ const iconName = computed(() => {
   font: var(--md-sys-body-medium);
   animation: diagnostic-in var(--motion-duration-base) var(--motion-ease-out);
 }
-
-.diagnostic-banner--warning {
-  --diagnostic-accent: var(--md-sys-color-warning);
-}
-
-.diagnostic-banner--info {
-  --diagnostic-accent: var(--md-sys-color-primary);
-}
-
-.diagnostic-icon {
-  margin-top: 1px;
-  color: var(--diagnostic-accent);
-}
-
+.diagnostic-banner--warning { --diagnostic-accent: var(--md-sys-color-warning); }
+.diagnostic-banner--info { --diagnostic-accent: var(--md-sys-color-primary); }
+.diagnostic-icon { margin-top: 1px; color: var(--diagnostic-accent); }
 .diagnostic-content {
   display: flex;
   min-width: 0;
@@ -135,70 +112,23 @@ const iconName = computed(() => {
   flex: 1;
   gap: var(--space-1);
 }
-
-.diagnostic-message {
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.diagnostic-help {
-  width: fit-content;
-  color: var(--md-sys-color-primary);
-}
-
-.diagnostic-next-step {
-  color: var(--md-sys-color-on-surface-variant);
-  overflow-wrap: anywhere;
-}
-
-.diagnostic-retry {
-  flex-shrink: 0;
-  align-self: center;
-}
-
-.diagnostic-details {
-  grid-column: 2 / -1;
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.diagnostic-details summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.diagnostic-details summary:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
+.diagnostic-message { font-weight: 500; overflow-wrap: anywhere; }
+.diagnostic-help { width: fit-content; color: var(--md-sys-color-primary); }
+.diagnostic-next-step { color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.diagnostic-retry { flex-shrink: 0; align-self: center; }
+.diagnostic-details { grid-column: 2 / -1; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.diagnostic-details summary { width: fit-content; cursor: pointer; }
+.diagnostic-details summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .diagnostic-fields {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 2px var(--space-3);
   margin: var(--space-2) 0;
 }
-
-.diagnostic-fields dd {
-  min-width: 0;
-  margin: 0;
-}
-
-.diagnostic-fields code {
-  font-family: var(--md-sys-font-family-mono);
-  letter-spacing: 0.02em;
-  overflow-wrap: anywhere;
-}
-
-/* Flashbar stacking: consecutive notifications sit tightly together. */
-.diagnostic-banner + .diagnostic-banner {
-  margin-top: var(--layout-flashbar-gap);
-}
-
+.diagnostic-fields dd { min-width: 0; margin: 0; }
+.diagnostic-fields code { font-family: var(--md-sys-font-family-mono); letter-spacing: 0.02em; overflow-wrap: anywhere; }
+.diagnostic-banner + .diagnostic-banner { margin-top: var(--layout-flashbar-gap); }
 @keyframes diagnostic-in {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
+from { opacity: 0; transform: translateY(-2px); }
 }
 </style>

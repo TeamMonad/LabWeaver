@@ -1,34 +1,25 @@
-# LabWeaver
+# LabWeaver — 架构设计与开发指南
 
-LabWeaver 是通用资源与 Sandbox 平台，服务教学、科研、环境配置和资源管理。六个服务域（Resource、Sandbox、Supervisor、Workspace、Experiment、Access Gateway）共同提供容器和虚拟机资源、Sandbox、Workspace、原生 pi 协作、教学评测与 Credits。
+## 1. 六服务域架构与单一数据归属（ADR-0002 / 0004 / 0015 / 0019）
+| 服务 | 职责 | PG Schema（唯一写入者） |
+|---|---|---|
+| `access-gateway` | 浏览器 OIDC Auth Code+PKCE BFF、Host-only Secure Cookie、CSRF、连接交接与 HTTP/WS/SSE 代理（令牌绝不放 URL） | `access` |
+| `supervisor-service` | 项目/成员/组织/账号/PAT/外部调用方/公告/站点设置/协议同意/审计汇总，管理本环境 Keycloak client | `platform` |
+| `resource-service` | K8s/KubeVirt 容器、VM、Task、网络、存储、GPU、执行、文件、终端、noVNC 控制台、S3 工件目录及 Credits 计费（API + 每集群 worker 同 crate） | `resource` |
+| `sandbox-service` | Sandbox 会话、外部绑定、Profile 版本、TTL/代次重建（REST + MCP 共用应用层，底层复用 Resource） | `sandbox` |
+| `workspace-service` | 多资源 Workspace 编排、模板版本与原生 pi 会话绑定（M10+） | `workspace` |
+| `experiment-service` | 课程/小组、实验发布、冻结不可变提交归档、确定性评测尝试、成绩与申诉（LLM 不写确定性分） | `experiment` |
 
-现行方向见 [ADR 0019](docs/adr/0019-general-resource-and-sandbox-platform.md)，实施步骤见 [v3 重构执行计划](docs/plans/labweaver-v3-plan.md)。目标能力不等于已经通过实机验证；实际变更和测试结果写在本地提交说明与完成报告中。
+## 2. 关键技术决策（ADR 精华）
+- **契约与 SDK 单一真源（ADR-0005）**：`crates/contracts` → OpenAPI JSON → `@labweaver/client-sdk`（`@hey-api/openapi-ts`）；生成物不入 Git，按需生成。
+- **零信任与运行时隔离（ADR-0001 / 0006 / 0009 / 0012 / 0016 / 0020）**：内部调用采用 Keycloak client credentials（目标 `audience: labweaver-<svc>`）+ `X-Labweaver-Caller-Token` + 严格 CA/SAN TLS；普通容器 `hostUsers:false` 非特权运行，批量任务用 gVisor（`runsc`），内核/特权实验用 KubeVirt VM；控制台统一经 Gateway 交接（xterm / noVNC）；工件存不可变版本化 S3（`crates/artifact-store`）；队列准入与抢占由 Kueue 管理（ADR-0018）。
+- **高性能控制面**：Worker 基于 PostgreSQL `LISTEN/NOTIFY`（`persistence::wake::PgWake`）事件唤醒 + 批量排空（低延迟且降空载查询）；`resource-service` 对 Supervisor 项目鉴权采用 3s 正向短 TTL 缓存；HTTP/DB 连接池启用 `tcp_nodelay` 与常驻连接。
+- **顺序迁移与阶段提升**：PostgreSQL 升级走 `migrations/` 顺序迁移（`lw-migrate`），绝不清库；集群按 `dev → test → prod` 提升同一 release digest，支持 `site.registryMirrors` / `site.harborProxyCache`；当前里程碑：V0(M7) 已上线 prod，M8 平台基础收尾，M9–M12 依次推进。
 
-## 开发
-
-使用仓库固定的 Rust 工具链与前端 package scripts。优先运行受影响范围：
-
+## 3. 常用命令
 ```sh
-cargo check -p resource-service --locked
-cargo test -p contracts --locked
-pnpm --dir web typecheck
-pnpm --dir web test
+cargo xtask contracts generate && pnpm --dir web contracts:generate && pnpm --dir packages/client-sdk build
+cargo check --workspace --exclude sandbox-runtime --exclude task-io --tests --locked
+VITE_API_PROXY_TARGET=https://<dev-portal> pnpm --dir web dev
+cargo xtask cluster build --stage dev --services-only --skip-runtime --fast && cargo xtask cluster apply --stage dev --features sandbox
 ```
-
-启动真实业务服务需要显式配置数据库、OIDC、TLS 和对象存储。缺少配置必须明确失败，不启动模拟业务产品。
-
-本机编译、集群行为验证及按 digest 提升见 [v3 集群工作流](docs/deployment/cluster-v3.md)。
-
-## 文档
-
-- 用户手册（门户内 `/help/<章节>`）：[学生与普通用户](docs/usage/student.md)、[教师与组织管理员](docs/usage/teacher.md)、[科研用户](docs/usage/research.md)、[平台管理员](docs/usage/admin.md)
-- [v3 重构执行计划](docs/plans/labweaver-v3-plan.md)
-- [开发约定](AGENTS.md)
-- [服务边界](docs/architecture/service-boundaries.md)
-- [数据所有权](docs/architecture/data-ownership.md)
-- [资源占用与费用](docs/architecture/resource-accounting.md)
-- [访问边界](docs/architecture/access-trust-boundary.md)
-- [v3 架构决定](docs/adr/0015-v3-project-work-resource-platform.md)
-- [开发与测试](docs/development/README.md)
-
-应用部署与基础组件安装分开。真实 KubeVirt、GPU 和共享集群验证需要对应环境；普通本地测试不能替代实机验证。不得将凭据或用户提交内容放入仓库。

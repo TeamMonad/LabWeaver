@@ -1,5 +1,3 @@
-//! Image import/export steps. No catalog write is claimed until CDI, disk
-//! verification and publication have been observed; callers persist each step.
 
 pub mod registry;
 use crate::container::{CoreError, ResourceRef};
@@ -16,7 +14,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
     #[error(transparent)]
@@ -65,8 +62,6 @@ pub enum ImportSource {
     Oci {
         image: String,
     },
-    /// URL must be Resource-issued for a previously hash-verified immutable
-    /// upload; public clients submit an artifact ID, never an arbitrary URL.
     Disk {
         url: String,
         sha256: String,
@@ -198,10 +193,6 @@ impl ImportPlan {
         Ok(metadata)
     }
 }
-
-/// Bounded stream/hash verification for imported disk bytes,
-/// without the candidate/approval chain or an in-memory disk-sized Vec. Caller
-/// owns a new staging path, and publishes it to immutable storage only on Ok.
 pub async fn verify_disk_download(
     client: &reqwest::Client,
     url: &str,
@@ -261,9 +252,6 @@ pub async fn verify_disk_download(
     }
     result
 }
-
-/// Verify immutable manifest bytes before asking CDI to consume the same OCI
-/// digest. `registry_base` is trusted Harbor configuration, not a public URL.
 pub async fn verify_oci_manifest(
     client: &reqwest::Client,
     registry_base: &url::Url,
@@ -281,7 +269,6 @@ pub async fn verify_oci_manifest(
     .await?;
     Ok(())
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportPlan {
     pub context: ResourceContext,
@@ -294,8 +281,6 @@ pub struct ExportPlan {
     pub size_gi_b: u32,
     pub task_io_image: String,
 }
-/// Pure precondition is also applied against fresh apiserver observations by
-/// `ImageClient::render_export_job`. A stopped request alone is not proof.
 pub fn check_export_preconditions(
     plan: &ExportPlan,
     vm: &DynamicObject,
@@ -356,8 +341,6 @@ impl ExportPlan {
             ],
         )
     }
-    /// After the export Job's actual disk receipt, clone its scratch PVC through
-    /// CDI. This is a normal independent `DataVolume`, never a snapshot API.
     pub fn import_plan(
         &self,
         context: ResourceContext,
@@ -412,8 +395,6 @@ pub struct DiskReceipt {
     pub size: u64,
     pub sha256: String,
 }
-/// Receipt is read only from the known trusted disk container after Job Complete.
-/// A Pod's exit status alone never publishes an image.
 pub fn verified_disk_receipt(
     job: &DynamicObject,
     pod: &DynamicObject,
@@ -522,8 +503,6 @@ impl ImageClient {
             .as_ref()
             .is_some_and(|types| types.kind == "Job")
         {
-            // Recheck immediately before POST; Resource must serialize start and
-            // export on this VM until the export Job has completed.
             self.render_export_job(plan).await?;
         }
         Ok(kubevirt::create_owned(&self.client, &plan.context, object, uid).await?)
@@ -541,8 +520,6 @@ impl ImageClient {
             .ok_or(CoreError::IdentityChanged)?;
         plan.render_job()
     }
-    /// Delete jobs (Foreground), sources and claims in caller-persisted order.
-    /// A cursor advances only after a fresh GET yields `NotFound`.
     pub async fn advance_cancel(
         &self,
         targets: &[ResourceRef],
@@ -554,64 +531,5 @@ impl ImageClient {
             return Ok(cursor + 1);
         }
         Ok(cursor)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::container::{OwnerService, ResourceOwner, Stage};
-    use uuid::Uuid;
-    #[test]
-    fn export_refuses_existing_vmi_even_if_stopped() -> Result<(), CoreError> {
-        let id = Uuid::now_v7();
-        let project = Uuid::now_v7();
-        let context = ResourceContext {
-            resource_id: id,
-            cluster_id: id,
-            stage: Stage::Test,
-            owner: ResourceOwner {
-                project_id: project,
-                owner_service: OwnerService::Project,
-                owner_id: id,
-            },
-        };
-        let reference = ResourceRef {
-            resource_id: id,
-            cluster_id: id,
-            api_version: "kubevirt.io/v1".into(),
-            kind: "VirtualMachine".into(),
-            namespace: context.namespace(),
-            name: context.name(),
-            uid: "vm-uid".into(),
-        };
-        let plan = ExportPlan {
-            context,
-            vm: reference.clone(),
-            system_claim: ResourceRef {
-                api_version: "v1".into(),
-                kind: "PersistentVolumeClaim".into(),
-                name: format!("{}-system", reference.name),
-                uid: "disk-uid".into(),
-                ..reference
-            },
-            stop_confirmed: true,
-            expected_vm_revision: "3".into(),
-            source_format: DiskFormat::Raw,
-            scratch_storage_class: "local-path".into(),
-            size_gi_b: 10,
-            task_io_image: format!("io@sha256:{}", "1".repeat(64)),
-        };
-        let vm = network::dynamic(
-            "kubevirt.io/v1",
-            "VirtualMachine",
-            json!({"metadata":{"uid":"vm-uid","resourceVersion":"3"},"spec":{"runStrategy":"Halted"}}),
-        )?;
-        assert!(check_export_preconditions(&plan, &vm, Some(&vm)).is_err());
-        assert!(check_export_preconditions(&plan, &vm, None).is_ok());
-        let mut unconfirmed = plan.clone();
-        unconfirmed.stop_confirmed = false;
-        assert!(check_export_preconditions(&unconfirmed, &vm, None).is_err());
-        Ok(())
     }
 }

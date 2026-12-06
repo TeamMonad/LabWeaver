@@ -1,4 +1,3 @@
-//! CA-verifying REST edges. No cross-schema reads and no persisted user tokens.
 use crate::Error;
 use auth::{
     ServiceTokenClient,
@@ -9,7 +8,6 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Clients {
     pub http: reqwest::Client,
@@ -81,8 +79,6 @@ impl Clients {
             .headers(headers)
             .timeout(std::time::Duration::from_secs(20)))
     }
-    /// Relays a problem answer's status and detail; only a registered platform diagnostic
-    /// passes through, anything else is reported as `cluster_unavailable`.
     pub async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, Error> {
         let status = response.status();
         if !status.is_success() {

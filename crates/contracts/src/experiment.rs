@@ -1,10 +1,8 @@
-//! Teaching, frozen submissions and deterministic evaluation contracts.
 use crate::UtcTimestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CourseRole {
@@ -68,7 +66,6 @@ pub struct Experiment {
     pub title: String,
     pub created_at: UtcTimestamp,
 }
-/// Strictly non-secret native pi defaults. Unknown fields (including apiKey) are rejected.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PiModelSettings {
@@ -200,7 +197,6 @@ pub enum TestStatus {
     Failed,
     Skipped,
 }
-/// Exact decimal strings; the evaluator, never the platform or an LLM, determines scores.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Score {
@@ -275,7 +271,6 @@ pub struct Grade {
     pub superseded_adjustment_ids: Vec<Uuid>,
     pub pending: bool,
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CourseMember {

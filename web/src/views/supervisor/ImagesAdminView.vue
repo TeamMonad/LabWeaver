@@ -4,7 +4,6 @@
       <h1>镜像</h1>
       <p>运行规格、VM 和任务只能使用这里登记且状态为"可用"的镜像。容器镜像导入后会运行一次自检，结果显示为能力标签（sudo、Docker 等）；VM 磁盘以 CDI 导入成功为准。正在被资源使用的镜像不能删除。</p>
     </header>
-
     <div class="tabs" role="tablist" aria-label="镜像类型">
       <button
         v-for="kind in KINDS"
@@ -20,7 +19,6 @@
         {{ KIND_LABEL[kind] }}
       </button>
     </div>
-
     <section class="md-card form-card" aria-labelledby="image-wizard-title">
       <h2 id="image-wizard-title">添加{{ KIND_LABEL[tab] }}</h2>
       <form class="wizard" novalidate @submit.prevent="submit">
@@ -42,20 +40,17 @@
           </div>
           <span v-if="errors.source" class="field-error">{{ errors.source }}</span>
         </fieldset>
-
         <label class="field">
           <span class="field-label">名称</span>
           <input v-model="form.name" class="text-input" data-testid="image-name" />
           <span v-if="errors.name" class="field-error">{{ errors.name }}</span>
         </label>
-
         <label v-if="form.source === 'harbor'" class="field">
           <span class="field-label">镜像引用（固定摘要）</span>
           <input v-model.trim="form.harborReference" class="text-input mono" placeholder="harbor.example/team/app@sha256:…" data-testid="image-harbor" />
           <span class="field-hint">只接受本平台 Harbor 中的镜像，必须带 @sha256 摘要，平台只取 linux/amd64。</span>
           <span v-if="errors.harborReference" class="field-error">{{ errors.harborReference }}</span>
         </label>
-
         <template v-if="form.source === 'upload'">
           <label class="field">
             <span class="field-label">格式</span>
@@ -70,7 +65,6 @@
             <span v-if="errors.file" class="field-error">{{ errors.file }}</span>
           </label>
         </template>
-
         <div v-if="form.source === 'lxc'" class="field">
           <span class="field-label">lxc-images 目录（amd64{{ tab === 'vm_disk' ? '，含 disk.qcow2 的版本' : '' }}）</span>
           <DiagnosticBanner v-if="form.kind === 'vm_disk'" :diagnostic="LXC_VM_DISK_WARNING" severity="warning" data-testid="lxc-vm-disk-warning" />
@@ -95,7 +89,6 @@
           </AsyncStateView>
           <span v-if="errors.lxcProduct" class="field-error">{{ errors.lxcProduct }}</span>
         </div>
-
         <div v-if="progress" class="progress" role="status" data-testid="image-progress">
           <span>{{ progress.label }} {{ progress.percent }}%</span>
           <progress max="100" :value="progress.percent" />
@@ -107,7 +100,6 @@
         <DiagnosticBanner v-if="submitFailure" :diagnostic="submitFailure" />
       </form>
     </section>
-
     <section class="list-section" aria-labelledby="images-title">
       <div class="list-header">
         <h2 id="images-title">{{ KIND_LABEL[tab] }}</h2>
@@ -145,7 +137,6 @@
         </ul>
       </div>
     </section>
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       title="删除镜像？"
@@ -157,7 +148,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { completeImageUpload, createImage, deleteImage, getLxcCatalog, listAdminImages } from '@labweaver/client-sdk'
@@ -186,15 +176,11 @@ import {
 } from '@/utils/images'
 import { putFileWithProgress } from '@/utils/upload'
 import { lxcVmDisk, LXC_VM_DISK_REASON } from '@/utils/vms'
-
 const KINDS: ImageKind[] = ['container', 'vm_disk']
-/** Resource refuses lxc VM disks for VMs (`vm::check_image_source`); importing one is allowed but warned about. */
 const LXC_VM_DISK_WARNING = makeDiagnostic('LXC_VM_DISK_UNUSABLE', `${LXC_VM_DISK_REASON}。从这里导入的 VM 磁盘不能用来创建 VM。`, false)
-
 function emptyForm(kind: ImageKind): ImageWizardForm {
   return { kind, source: kind === 'container' ? 'harbor' : 'upload', name: '', harborReference: '', uploadFormat: UPLOAD_FORMATS[kind][0].value, file: null, lxcProduct: null }
 }
-
 const tab = ref<ImageKind>('container')
 const images = ref<AsyncState<Image[]>>({ kind: 'idle' })
 const form = ref<ImageWizardForm>(emptyForm('container'))
@@ -207,7 +193,6 @@ const catalogFilter = ref('')
 const pendingDelete = shallowRef<Image | null>(null)
 const deleteFailure = shallowRef<AdminFailure | null>(null)
 let uploadAbort: AbortController | null = null
-
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'status', title: '状态' },
@@ -216,11 +201,8 @@ const columns: DataTableColumn[] = [
   { key: 'references', title: '引用数', align: 'end' },
   { key: 'actions', title: '操作' },
 ]
-
-/** Imports finish in the worker; poll while any listed image is still moving. */
 const importing = computed(() => images.value.kind === 'success' && images.value.data.some((image) => image.status === 'importing' || image.status === 'verifying'))
 useVisiblePolling(() => load(true), importing)
-
 async function load(quiet = false) {
   const kind = tab.value
   if (!quiet) images.value = { kind: 'loading', message: '加载镜像…' }
@@ -232,7 +214,6 @@ async function load(quiet = false) {
   }
   images.value = result.data.items.length > 0 ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
-
 async function loadCatalog() {
   const kind = tab.value
   catalog.value = { kind: 'loading', message: '读取 lxc-images 目录…' }
@@ -244,17 +225,14 @@ async function loadCatalog() {
   }
   catalog.value = result.data.items.length > 0 ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
-
 function filteredCatalog(entries: LxcCatalogEntry[]) {
   const needle = catalogFilter.value.toLowerCase()
   return needle ? entries.filter((entry) => `${entry.product} ${entry.os} ${entry.release} ${entry.variant}`.toLowerCase().includes(needle)) : entries
 }
-
 function selectTab(kind: ImageKind) {
   if (submitting.value) return
   tab.value = kind
 }
-
 watch(tab, (kind) => {
   form.value = emptyForm(kind)
   errors.value = {}
@@ -263,25 +241,20 @@ watch(tab, (kind) => {
   catalog.value = { kind: 'idle' }
   void load()
 }, { immediate: true })
-
 watch(() => form.value.source, (source) => {
   if (source === 'lxc' && catalog.value.kind === 'idle') void loadCatalog()
 })
-
 function onFile(event: Event) {
   form.value.file = (event.target as HTMLInputElement).files?.[0] ?? null
   if (form.value.file && !form.value.name.trim()) form.value.name = (form.value.file as File).name ?? ''
 }
-
 function pickProduct(entry: LxcCatalogEntry) {
   form.value.lxcProduct = entry
   if (!form.value.name.trim()) form.value.name = `${entry.os} ${entry.release} ${entry.variant}`
 }
-
 function cancelUpload() {
   uploadAbort?.abort()
 }
-
 async function submit() {
   submitFailure.value = null
   errors.value = validateImageWizard(form.value)
@@ -332,7 +305,6 @@ async function submit() {
     uploadAbort = null
   }
 }
-
 async function runDelete() {
   const image = pendingDelete.value
   pendingDelete.value = null
@@ -346,7 +318,6 @@ async function runDelete() {
   await load()
 }
 </script>
-
 <style scoped>
 .images-admin-view {
   display: grid;
@@ -354,24 +325,9 @@ async function runDelete() {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.hint,
-.field-hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.tabs {
-  display: flex;
-  gap: var(--space-1);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .hint, .field-hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .tab {
   padding: var(--space-2) var(--space-4);
   border: none;
@@ -381,54 +337,19 @@ async function runDelete() {
   font: var(--md-sys-title-small);
   cursor: pointer;
 }
-
-.tab.active {
-  border-bottom-color: var(--md-sys-color-primary);
-  color: var(--md-sys-color-primary);
-}
-
-.form-card {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5);
-}
-
-.form-card h2,
-.list-header h2 {
-  font: var(--md-sys-title-medium);
-}
-
-.wizard {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 880px;
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  border: none;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.checks,
-.checkbox,
-.actions,
-.progress {
+.tab.active { border-bottom-color: var(--md-sys-color-primary); color: var(--md-sys-color-primary); }
+.form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
+.wizard { display: grid; gap: var(--space-3); max-width: 880px; }
+.field { display: grid; gap: var(--space-1); border: none; }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.checks, .checkbox, .actions, .progress {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
 .catalog {
   display: grid;
   gap: var(--space-1);
@@ -440,19 +361,13 @@ async function runDelete() {
   list-style: none;
   font: var(--md-sys-body-small);
 }
-
-.progress progress {
-  flex: 1;
-  min-width: 160px;
-}
-
+.progress progress { flex: 1; min-width: 160px; }
 .list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-3);
 }
-
 .badge {
   display: inline-block;
   margin: 0 var(--space-1) var(--space-1) 0;
@@ -462,25 +377,8 @@ async function runDelete() {
   color: var(--md-sys-color-on-secondary-container);
   font: var(--md-sys-label-small);
 }
-
-.badge--off {
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.failure,
-.references {
-  display: grid;
-  gap: var(--space-1);
-  margin-top: var(--space-2);
-}
-
-.references {
-  padding-left: var(--space-4);
-  font: var(--md-sys-body-small);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.badge--off { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.failure, .references { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.references { padding-left: var(--space-4); font: var(--md-sys-body-small); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

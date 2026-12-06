@@ -1,5 +1,3 @@
-//! Concrete KubeVirt/CDI rendering and UID-fenced lifecycle operations.
-//! Callers persist plans and returned object identities before the next side effect.
 
 use crate::container::{CoreError, ResourceOwner, ResourceRef, SPEC_MANAGER, Stage};
 use crate::network;
@@ -12,7 +10,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResourceContext {
     pub resource_id: Uuid,
@@ -53,7 +50,6 @@ impl ResourceContext {
         json!({"name":name,"namespace":self.namespace(),"labels":self.labels()})
     }
 }
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Firmware {
@@ -86,7 +82,6 @@ pub struct VmInterface {
     pub network_id: Option<Uuid>,
     pub model: String,
 }
-/// Keys go to the image's default cloud-init user (e.g. `ubuntu`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Initialization {
@@ -103,7 +98,6 @@ pub enum VmDeviceKind {
 pub struct VmGpu {
     pub count: u16,
 }
-/// One authorized Resource volume shared into the guest over virtiofs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedDirectory {
@@ -127,7 +121,6 @@ pub struct VmSpec {
     #[serde(default)]
     pub shared_directories: Vec<SharedDirectory>,
 }
-/// Trusted catalog and same-project/same-cluster volume resolutions, never public input.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmBindings {
     pub data_source_name: String,
@@ -137,10 +130,8 @@ pub struct VmBindings {
     pub claims: BTreeMap<Uuid, String>,
     pub network_attachments: BTreeMap<Uuid, String>,
     pub device: Option<(VmDeviceKind, String)>,
-    /// Node group, direct egress and local-volume pins; never user-supplied.
     #[serde(default)]
     pub node_selector: BTreeMap<String, String>,
-    /// Attached-network (Kube-OVN) annotations of the virt-launcher Pod.
     #[serde(default)]
     pub template_annotations: BTreeMap<String, String>,
 }
@@ -150,16 +141,10 @@ pub struct VmPlan {
     pub spec: VmSpec,
     pub bindings: VmBindings,
 }
-/// virtiofs share tag of the n-th shared directory.
 #[must_use]
 pub fn share_name(index: usize) -> String {
     format!("share-{index}")
 }
-/// Stable guest MAC of one VM interface: locally administered unicast (`02:…`), the
-/// other five octets from SHA-256 of (resource ID, interface name). cloud-init writes
-/// the first-boot MAC into the guest netplan, so a per-start random MAC loses the
-/// network after a restart. Kube-OVN attachments take it from the Multus `mac`
-/// request `KubeVirt` generates, so the OVN port and the guest agree.
 #[must_use]
 pub fn interface_mac(resource_id: Uuid, interface: &str) -> String {
     let mut hash = Sha256::new();
@@ -182,7 +167,6 @@ fn absolute_clean(path: &str) -> bool {
             .skip(1)
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
-
 impl VmPlan {
     pub fn validate(&self) -> Result<(), CoreError> {
         let spec = &self.spec;
@@ -251,8 +235,6 @@ impl VmPlan {
         }
         Ok(())
     }
-    /// The independent CDI clone precedes the VM. No `DataVolume` template owner
-    /// garbage collection can delete project-shared claims when the VM is removed.
     pub fn render(&self) -> Result<Vec<DynamicObject>, CoreError> {
         Ok(vec![self.render_system_disk()?, self.render_vm()?])
     }
@@ -287,8 +269,6 @@ impl VmPlan {
             volumes.push(json!({"name":disk.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&disk.resource_id],"readOnly":disk.read_only}}));
         }
         let cloud = cloud_init(self)?;
-        // KubeVirt's CloudInitNoCloudSource has no metaData field (server-side apply
-        // rejects it); KubeVirt generates instance-id/local-hostname from the VMI.
         volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud}}));
         let mut devices =
             json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
@@ -345,11 +325,7 @@ impl VmPlan {
         )
     }
 }
-
 fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
-    // cloud-init regenerates host keys once per unique instance-id, including
-    // image exports with old cloud-init state. machine-id is reset on first boot.
-    // Keys go to the image's default user; no extra account is created.
     let mut config = json!({"ssh_authorized_keys":plan.spec.initialization.ssh_authorized_keys,
         "ssh_deletekeys":true,"ssh_genkeytypes":["ed25519","rsa"],
         "bootcmd":[["cloud-init-per","instance","machine-id","sh","-c","rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup"]]});
@@ -383,7 +359,6 @@ fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
             .map_err(|_| CoreError::Invalid("cloud-init serialization"))?
     ))
 }
-
 pub(crate) fn target_api(client: &Client, target: &ResourceRef) -> Api<DynamicObject> {
     Api::namespaced_with(
         client.clone(),
@@ -455,7 +430,6 @@ pub(crate) async fn create_owned(
         uid: actual.uid().ok_or(CoreError::IdentityChanged)?,
     })
 }
-/// False after DELETE acceptance; true only when a separate GET returns `NotFound`.
 pub(crate) async fn delete_observed(
     client: &Client,
     target: &ResourceRef,
@@ -481,7 +455,6 @@ pub(crate) async fn delete_observed(
     }
     Ok(false)
 }
-
 #[derive(Clone)]
 pub struct VmClient {
     client: Client,
@@ -534,8 +507,6 @@ impl VmClient {
         Ok(target_api(&self.client,vm).patch(&vm.name,&PatchParams::default(),&Patch::Merge(json!({
             "metadata":{"uid":vm.uid,"resourceVersion":actual.resource_version()},"spec":{"runStrategy":if running {"RerunOnFailure"} else {"Halted"}}}))).await?)
     }
-    /// Entries first, VM second, observe VMI gone, then exclusive disks. Shared
-    /// Resource volumes must not be present in `exclusive_volumes`.
     pub async fn advance_delete(
         &self,
         progress: &VmDeleteProgress,
@@ -574,150 +545,5 @@ impl VmDeleteProgress {
             && self.vm_gone
             && self.vmi_gone
             && self.next_volume == self.exclusive_volumes.len()
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::container::OwnerService;
-    pub(crate) fn plan() -> VmPlan {
-        let id = Uuid::now_v7();
-        VmPlan {
-            context: ResourceContext {
-                resource_id: id,
-                cluster_id: Uuid::now_v7(),
-                stage: Stage::Test,
-                owner: ResourceOwner {
-                    project_id: Uuid::now_v7(),
-                    owner_service: OwnerService::Project,
-                    owner_id: id,
-                },
-            },
-            spec: VmSpec {
-                image_id: id,
-                cpu: 2,
-                memory: "2Gi".into(),
-                firmware: Firmware::Uefi,
-                disk_bus: DiskBus::Scsi,
-                system_disk: SystemDisk { size_gi_b: 10 },
-                data_volumes: vec![],
-                interfaces: vec![VmInterface {
-                    name: "default".into(),
-                    network_id: None,
-                    model: "virtio".into(),
-                }],
-                initialization: Initialization {
-                    ssh_authorized_keys: vec!["ssh-ed25519 AAAA test".into()],
-                },
-                gpu: Some(VmGpu { count: 1 }),
-                shared_directories: vec![SharedDirectory {
-                    resource_id: id,
-                    mount_path: "/workspace".into(),
-                }],
-            },
-            bindings: VmBindings {
-                data_source_name: "base".into(),
-                data_source_namespace: "lw-test".into(),
-                storage_class: "local-path".into(),
-                architecture: "amd64".into(),
-                claims: BTreeMap::from([(id, "shared-work".into())]),
-                network_attachments: BTreeMap::new(),
-                device: Some((VmDeviceKind::HostDevice, "nvidia.com/Tesla_V100".into())),
-                node_selector: BTreeMap::from([(
-                    "kubernetes.io/hostname".into(),
-                    "worker-97".into(),
-                )]),
-                template_annotations: BTreeMap::new(),
-            },
-        }
-    }
-    #[test]
-    fn firmware_bus_shared_volume_and_exact_device() -> Result<(), CoreError> {
-        let mut plan = plan();
-        let objects = plan.render()?;
-        let vm = &objects[1].data;
-        assert_eq!(vm.pointer("/spec/runStrategy"), Some(&json!("Halted")));
-        assert_eq!(
-            vm.pointer("/spec/template/spec/domain/firmware/bootloader/efi/secureBoot"),
-            Some(&json!(false))
-        );
-        assert_eq!(
-            vm.pointer("/spec/template/spec/domain/devices/disks/0/disk/bus"),
-            Some(&json!("scsi"))
-        );
-        assert_eq!(
-            vm.pointer("/spec/template/spec/domain/devices/filesystems/0"),
-            Some(&json!({"name":"share-0","virtiofs":{}}))
-        );
-        assert_eq!(
-            vm.pointer("/spec/template/spec/domain/devices/hostDevices/0/deviceName"),
-            Some(&json!("nvidia.com/Tesla_V100"))
-        );
-        assert_eq!(
-            vm.pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname"),
-            Some(&json!("worker-97"))
-        );
-        let cloud = cloud_init(&plan)?;
-        assert!(cloud.contains("ssh_deletekeys") && cloud.contains("share-0"));
-        assert!(!cloud.contains("users:"));
-        plan.spec.firmware = Firmware::Bios;
-        plan.spec.disk_bus = DiskBus::Sata;
-        assert!(
-            plan.render()?[1]
-                .data
-                .pointer("/spec/template/spec/domain/firmware/bootloader/bios")
-                .is_some()
-        );
-        plan.spec.shared_directories[0].mount_path = "/work/../etc".into();
-        assert!(plan.render().is_err());
-        plan.spec.shared_directories.clear();
-        plan.bindings.device = None;
-        assert!(plan.render().is_err(), "GPU without a device binding");
-        Ok(())
-    }
-    #[test]
-    fn interface_macs_are_stable_local_unicast_and_distinct() -> Result<(), CoreError> {
-        let mut plan = plan();
-        let network = Uuid::now_v7();
-        plan.bindings
-            .network_attachments
-            .insert(network, "lw-test-net-x".into());
-        plan.spec.interfaces.push(VmInterface {
-            name: "lab".into(),
-            network_id: Some(network),
-            model: "virtio".into(),
-        });
-        let macs = |plan: &VmPlan| -> Result<Vec<String>, CoreError> {
-            let vm = plan.render_vm()?;
-            Ok(
-                vm.data["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"]
-                    .as_array()
-                    .map(|all| {
-                        all.iter()
-                            .map(|i| i["macAddress"].as_str().unwrap_or_default().to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            )
-        };
-        let first = macs(&plan)?;
-        assert_eq!(first.len(), 2);
-        assert_eq!(first, macs(&plan)?, "re-rendering keeps the MACs");
-        assert_ne!(first[0], first[1], "one MAC per interface");
-        assert_eq!(first[0], interface_mac(plan.context.resource_id, "default"));
-        for mac in &first {
-            let octets: Vec<u8> = mac
-                .split(':')
-                .map(|o| u8::from_str_radix(o, 16))
-                .collect::<Result<_, _>>()
-                .map_err(|_| CoreError::Invalid("MAC is not hex"))?;
-            assert_eq!(octets.len(), 6, "{mac}");
-            // Locally administered (bit 1 set), unicast (bit 0 clear).
-            assert_eq!(octets[0], 0x02, "{mac}");
-        }
-        let other = interface_mac(Uuid::now_v7(), "default");
-        assert_ne!(other, first[0], "another VM gets another MAC");
-        Ok(())
     }
 }

@@ -1,4 +1,3 @@
-//! Central Experiment route catalog, also used by the service router.
 use crate::experiment::{
     Accepted, AdjustGrade, Appeal, Assignment, Course, CourseMember, CreateAppeal,
     CreateAssignment, CreateCourse, CreateEvaluation, CreateExperiment, CreateGroup,
@@ -8,7 +7,6 @@ use crate::experiment::{
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
-
 pub struct Route {
     pub id: &'static str,
     pub method: &'static str,
@@ -31,270 +29,90 @@ macro_rules! r {
         }
     };
 }
+#[rustfmt::skip]
 pub const EXPERIMENT_ROUTES: &[Route] = &[
-    r!(
-        "experimentListCourses",
-        "get",
-        "/api/v1/courses",
-        None,
-        "ExperimentCoursePage",
-        200,
-        true
-    ),
-    r!(
-        "experimentCreateCourse",
-        "post",
-        "/api/v1/courses",
-        Some("ExperimentCreateCourse"),
+    r!("experimentListCourses", "get", "/api/v1/courses", None, "ExperimentCoursePage", 200, true),
+    r!("experimentCreateCourse", "post", "/api/v1/courses", Some("ExperimentCreateCourse"),
         "ExperimentCourse",
         201,
         false
     ),
-    r!(
-        "experimentListMembers",
-        "get",
-        "/api/v1/courses/{id}/members",
-        None,
-        "ExperimentMemberPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentSetMember",
-        "post",
-        "/api/v1/courses/{id}/members",
-        Some("ExperimentSetMember"),
+    r!("experimentListMembers", "get", "/api/v1/courses/{id}/members", None, "ExperimentMemberPage", 200, true),
+    r!("experimentSetMember", "post", "/api/v1/courses/{id}/members", Some("ExperimentSetMember"),
         "ExperimentMember",
         200,
         false
     ),
-    r!(
-        "experimentListGroups",
-        "get",
-        "/api/v1/courses/{id}/groups",
-        None,
-        "ExperimentGroupPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentCreateGroup",
-        "post",
-        "/api/v1/courses/{id}/groups",
-        Some("ExperimentCreateGroup"),
+    r!("experimentListGroups", "get", "/api/v1/courses/{id}/groups", None, "ExperimentGroupPage", 200, true),
+    r!("experimentCreateGroup", "post", "/api/v1/courses/{id}/groups", Some("ExperimentCreateGroup"),
         "ExperimentGroup",
         201,
         false
     ),
-    r!(
-        "experimentList",
-        "get",
-        "/api/v1/experiments",
-        None,
-        "ExperimentPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentCreate",
-        "post",
-        "/api/v1/experiments",
-        Some("ExperimentCreate"),
+    r!("experimentList", "get", "/api/v1/experiments", None, "ExperimentPage", 200, true),
+    r!("experimentCreate", "post", "/api/v1/experiments", Some("ExperimentCreate"),
         "Experiment",
         201,
         false
     ),
-    r!(
-        "experimentGet",
-        "get",
-        "/api/v1/experiments/{id}",
-        None,
-        "Experiment",
-        200,
-        false
-    ),
-    r!(
-        "experimentListReleases",
-        "get",
-        "/api/v1/experiments/{id}/releases",
-        None,
-        "ExperimentReleasePage",
-        200,
-        true
-    ),
-    r!(
-        "experimentPublishRelease",
-        "post",
-        "/api/v1/experiments/{id}/releases",
-        Some("ExperimentPublishRelease"),
+    r!("experimentGet", "get", "/api/v1/experiments/{id}", None, "Experiment", 200, false),
+    r!("experimentListReleases", "get", "/api/v1/experiments/{id}/releases", None, "ExperimentReleasePage", 200, true),
+    r!("experimentPublishRelease", "post", "/api/v1/experiments/{id}/releases", Some("ExperimentPublishRelease"),
         "ExperimentRelease",
         201,
         false
     ),
-    r!(
-        "experimentPreview",
-        "post",
-        "/api/v1/experiments/{id}/preview",
-        Some("ExperimentPreview"),
+    r!("experimentPreview", "post", "/api/v1/experiments/{id}/preview", Some("ExperimentPreview"),
         "ExperimentAccepted",
         202,
         false
     ),
-    r!(
-        "experimentListAssignments",
-        "get",
-        "/api/v1/experiments/{id}/assignments",
-        None,
-        "ExperimentAssignmentPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentCreateAssignment",
-        "post",
-        "/api/v1/experiments/{id}/assignments",
-        Some("ExperimentCreateAssignment"),
+    r!("experimentListAssignments", "get", "/api/v1/experiments/{id}/assignments", None, "ExperimentAssignmentPage", 200, true),
+    r!("experimentCreateAssignment", "post", "/api/v1/experiments/{id}/assignments", Some("ExperimentCreateAssignment"),
         "ExperimentAccepted",
         202,
         false
     ),
-    r!(
-        "experimentListSubmissions",
-        "get",
-        "/api/v1/experiments/{id}/submissions",
-        None,
-        "ExperimentSubmissionPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentSubmit",
-        "post",
-        "/api/v1/experiments/{id}/submissions",
-        Some("ExperimentCreateSubmission"),
+    r!("experimentListSubmissions", "get", "/api/v1/experiments/{id}/submissions", None, "ExperimentSubmissionPage", 200, true),
+    r!("experimentSubmit", "post", "/api/v1/experiments/{id}/submissions", Some("ExperimentCreateSubmission"),
         "ExperimentAccepted",
         202,
         false
     ),
-    r!(
-        "experimentGradebook",
-        "get",
-        "/api/v1/experiments/{id}/gradebook",
-        None,
-        "ExperimentGradePage",
-        200,
-        true
-    ),
-    r!(
-        "experimentExportGradebook",
-        "get",
-        "/api/v1/experiments/{id}/gradebook/export",
-        None,
-        "ExperimentGradePage",
-        200,
-        true
-    ),
-    r!(
-        "experimentListEvaluations",
-        "get",
-        "/api/v1/evaluations",
-        None,
-        "ExperimentEvaluationPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentEvaluate",
-        "post",
-        "/api/v1/evaluations",
-        Some("ExperimentCreateEvaluation"),
+    r!("experimentGradebook", "get", "/api/v1/experiments/{id}/gradebook", None, "ExperimentGradePage", 200, true),
+    r!("experimentExportGradebook", "get", "/api/v1/experiments/{id}/gradebook/export", None, "ExperimentGradePage", 200, true),
+    r!("experimentListEvaluations", "get", "/api/v1/evaluations", None, "ExperimentEvaluationPage", 200, true),
+    r!("experimentEvaluate", "post", "/api/v1/evaluations", Some("ExperimentCreateEvaluation"),
         "ExperimentAccepted",
         202,
         false
     ),
-    r!(
-        "experimentGetEvaluation",
-        "get",
-        "/api/v1/evaluations/{id}",
-        None,
-        "ExperimentEvaluation",
-        200,
-        false
-    ),
-    r!(
-        "experimentCancelEvaluation",
-        "post",
-        "/api/v1/evaluations/{id}/cancel",
-        None,
+    r!("experimentGetEvaluation", "get", "/api/v1/evaluations/{id}", None, "ExperimentEvaluation", 200, false),
+    r!("experimentCancelEvaluation", "post", "/api/v1/evaluations/{id}/cancel", None, "ExperimentAccepted", 202, false),
+    r!("experimentRegrade", "post", "/api/v1/evaluations/{id}/regrade", Some("ExperimentRegrade"),
         "ExperimentAccepted",
         202,
         false
     ),
-    r!(
-        "experimentRegrade",
-        "post",
-        "/api/v1/evaluations/{id}/regrade",
-        Some("ExperimentRegrade"),
-        "ExperimentAccepted",
-        202,
-        false
-    ),
-    r!(
-        "experimentAdjustGrade",
-        "post",
-        "/api/v1/experiments/{id}/gradebook/{attemptId}",
-        Some("ExperimentAdjustGrade"),
+    r!("experimentAdjustGrade", "post", "/api/v1/experiments/{id}/gradebook/{attemptId}", Some("ExperimentAdjustGrade"),
         "ExperimentAdjustment",
         201,
         false
     ),
-    r!(
-        "experimentGetSubmission",
-        "get",
-        "/api/v1/submissions/{id}",
-        None,
-        "ExperimentSubmission",
-        200,
-        false
-    ),
-    r!(
-        "experimentListAppeals",
-        "get",
-        "/api/v1/submissions/{id}/appeals",
-        None,
-        "ExperimentAppealPage",
-        200,
-        true
-    ),
-    r!(
-        "experimentAppeal",
-        "post",
-        "/api/v1/submissions/{id}/appeals",
-        Some("ExperimentCreateAppeal"),
+    r!("experimentGetSubmission", "get", "/api/v1/submissions/{id}", None, "ExperimentSubmission", 200, false),
+    r!("experimentListAppeals", "get", "/api/v1/submissions/{id}/appeals", None, "ExperimentAppealPage", 200, true),
+    r!("experimentAppeal", "post", "/api/v1/submissions/{id}/appeals", Some("ExperimentCreateAppeal"),
         "ExperimentAppeal",
         201,
         false
     ),
-    r!(
-        "experimentResolveAppeal",
-        "post",
-        "/api/v1/appeals/{id}/resolve",
-        Some("ExperimentResolveAppeal"),
+    r!("experimentResolveAppeal", "post", "/api/v1/appeals/{id}/resolve", Some("ExperimentResolveAppeal"),
         "ExperimentAppeal",
         200,
         false
     ),
-    r!(
-        "experimentGetOperation",
-        "get",
-        "/api/v1/experiments/operations/{id}",
-        None,
-        "ExperimentOperation",
-        200,
-        false
-    ),
+    r!("experimentGetOperation", "get", "/api/v1/experiments/operations/{id}", None, "ExperimentOperation", 200, false),
 ];
-
 pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     if internal {
         register::<crate::platform::BillingBindings>(doc, "BillingBindings")?;

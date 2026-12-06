@@ -1,7 +1,6 @@
 <template>
   <section class="executions-panel" aria-labelledby="sandbox-exec-title">
     <h2 id="sandbox-exec-title">{{ writable ? '运行命令' : '命令执行' }}</h2>
-
     <form v-if="writable" class="run-form" @submit.prevent="submit">
       <fieldset class="mode">
         <legend class="field-label">方式</legend>
@@ -35,7 +34,6 @@
       </div>
       <DiagnosticBanner v-if="submitDiagnostic" :diagnostic="submitDiagnostic" />
     </form>
-
     <div class="list-header">
       <h3>执行记录</h3>
       <button type="button" class="text-button small" :disabled="executions.kind === 'loading'" @click="load">刷新</button>
@@ -56,7 +54,6 @@
         </div>
       </template>
     </AsyncStateView>
-
     <SandboxExecutionDetail
       v-if="selected"
       :key="selected.executionId"
@@ -68,7 +65,6 @@
     />
   </section>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { executeSandbox, listSandboxExecutions } from '@labweaver/client-sdk'
@@ -83,16 +79,13 @@ import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, shortId } from '@/utils/format'
 import { EXECUTION_STATE_LABEL } from '@/utils/sandbox'
 import { prepareSandboxExecution, settleSandboxExecution } from '@/utils/sandboxCommands'
-
 const props = defineProps<{
   sandboxId: string
   actorId: string
   writable: boolean
   maxTimeoutSeconds: number
 }>()
-
 const emit = defineEmits<{ activity: [] }>()
-
 const mode = ref<'argv' | 'shell'>('argv')
 const argvText = ref('')
 const shellText = ref('')
@@ -101,13 +94,11 @@ const timeoutText = ref('120')
 const formError = ref('')
 const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
-
 const executions = ref<AsyncState<SandboxExecution[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const selected = shallowRef<SandboxExecution | null>(null)
 let seen = new Set<string>()
 let generation = 0
-
 const columns: DataTableColumn[] = [
   { key: 'executionId', title: '执行' },
   { key: 'command', title: '命令', truncate: true },
@@ -115,14 +106,11 @@ const columns: DataTableColumn[] = [
   { key: 'exitCode', title: '退出码', align: 'end' },
   { key: 'createdAt', title: '提交时间' },
 ]
-
 const timeoutSeconds = computed(() => Number(timeoutText.value))
-
 function commandText(execution: SandboxExecution): string {
   if (execution.shell) return `bash -lc ${execution.shell}`
   return (execution.argv ?? []).join(' ')
 }
-
 async function load() {
   const current = ++generation
   seen = new Set<string>()
@@ -137,7 +125,6 @@ async function load() {
     executions.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_EXECUTIONS_LIST_FAILED', '加载执行记录失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = executions.value
@@ -152,17 +139,14 @@ async function loadMore() {
     if (current === generation) submitDiagnostic.value = diagnosticFromError(error, 'SANDBOX_EXECUTIONS_LIST_MORE_FAILED', '加载更多执行记录失败。')
   }
 }
-
 function select(execution: SandboxExecution) {
   selected.value = execution
 }
-
 function onExecutionChanged(execution: SandboxExecution) {
   if (executions.value.kind === 'success') {
     executions.value = { kind: 'success', data: executions.value.data.map((item) => (item.executionId === execution.executionId ? execution : item)) }
   }
 }
-
 async function submit() {
   formError.value = ''
   submitDiagnostic.value = null
@@ -209,85 +193,34 @@ async function submit() {
     submitting.value = false
   }
 }
-
 watch(() => props.sandboxId, () => {
   selected.value = null
   void load()
 }, { immediate: true })
 </script>
-
 <style scoped>
-.executions-panel {
-  display: grid;
-  gap: var(--space-4);
-}
-
-.executions-panel h2,
-.list-header h3 {
-  font: var(--md-sys-title-medium);
-}
-
-.run-form {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 760px;
-}
-
+.executions-panel { display: grid; gap: var(--space-4); }
+.executions-panel h2, .list-header h3 { font: var(--md-sys-title-medium); }
+.run-form { display: grid; gap: var(--space-3); max-width: 760px; }
 .mode {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-4);
   border: none;
 }
-
-.mode legend {
-  margin-bottom: var(--space-1);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-large);
-}
-
-.inline-fields {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: var(--space-3);
-}
-
-.mono,
-.command {
-  font-family: var(--md-sys-font-family-mono);
-}
-
-.form-error {
-  color: var(--md-sys-color-error);
-}
-
-.form-actions,
-.list-header {
+.mode legend { margin-bottom: var(--space-1); }
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-large); }
+.inline-fields { display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-3); }
+.mono, .command { font-family: var(--md-sys-font-family-mono); }
+.form-error { color: var(--md-sys-color-error); }
+.form-actions, .list-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
 }
-
-.list-header {
-  justify-content: space-between;
-}
-
-.form-note {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-2);
-}
+.list-header { justify-content: space-between; }
+.form-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-2); }
 </style>

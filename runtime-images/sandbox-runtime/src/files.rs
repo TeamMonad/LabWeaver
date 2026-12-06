@@ -1,4 +1,3 @@
-//! FD-relative file access, only executed after dropping to UID1000.
 use crate::protocol::{Request, Result, reply};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -1,4 +1,3 @@
-//! CLI SSH tunnels: Bearer-only WS relay authorized by a one-use Resource ticket.
 use crate::{Checked, Error, State as App, browser, relay, store};
 use axum::{
     extract::{Path, State, WebSocketUpgrade},
@@ -7,10 +6,6 @@ use axum::{
 };
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// `GET /connect/tunnels/{id}`: requires `Authorization: Bearer` (audience
-/// `labweaver-api`) and `X-Labweaver-Tunnel-Ticket`; browser sessions are refused.
-/// Resource consumes the ticket when the stream opens, so no prior authorize call.
 pub async fn connect(
     State(app): State<Arc<App>>,
     Checked(Path(id)): Checked<Path<Uuid>>,
@@ -29,7 +24,6 @@ pub async fn connect(
     let identity = browser::authenticate(&app, &headers, &Method::GET).await?;
     crate::supervisor::refuse_disabled(&app, &identity).await?;
     let context = store::TicketCredentials::new(identity.token.clone(), &headers)?.headers()?;
-    // The presented credential (a JWT or an `lwpat_` secret) is re-presented on each check.
     let mut reauthenticate = HeaderMap::new();
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let mut value = value.clone();

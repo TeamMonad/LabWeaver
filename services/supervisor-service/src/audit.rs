@@ -1,5 +1,3 @@
-//! Audit: monthly-partitioned events (Keycloak logins, gateway connections)
-//! merged with the user-operation projection, both retained for 365 days.
 use crate::{
     Error,
     accounts::page_cursor,
@@ -17,10 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
-
 const RETENTION_DAYS: i32 = 365;
 const EVENT_CURSOR: &str = "keycloak_events";
-
 fn event(row: &PgRow) -> Result<AuditEvent, Error> {
     Ok(AuditEvent {
         id: row.try_get("id")?,
@@ -38,7 +34,6 @@ fn event(row: &PgRow) -> Result<AuditEvent, Error> {
         detail: row.try_get("detail")?,
     })
 }
-
 async fn query(pool: &PgPool, project: Option<Uuid>, q: &AuditQuery) -> Result<AuditPage, Error> {
     let limit = ListQuery {
         cursor: None,
@@ -67,12 +62,10 @@ async fn query(pool: &PgPool, project: Option<Uuid>, q: &AuditQuery) -> Result<A
     let next_cursor = page_cursor(&mut items, limit, |e| (e.at, e.id))?;
     Ok(AuditPage { items, next_cursor })
 }
-
 pub async fn list_all(pool: &PgPool, actor: &Actor, q: &AuditQuery) -> Result<AuditPage, Error> {
     store::require_admin(actor)?;
     query(pool, None, q).await
 }
-/// Project owners (and platform administrators) see their project's events.
 pub async fn list_project(
     pool: &PgPool,
     actor: &Actor,
@@ -84,8 +77,6 @@ pub async fn list_project(
     tx.commit().await?;
     query(pool, Some(project), q).await
 }
-
-/// Stored form of an actor kind.
 const fn actor_kind(kind: AuditActorKind) -> &'static str {
     match kind {
         AuditActorKind::User => "user",
@@ -94,10 +85,6 @@ const fn actor_kind(kind: AuditActorKind) -> &'static str {
         AuditActorKind::Service => "service",
     }
 }
-
-/// Gateway connection events; `eventId` makes retries idempotent. Without a
-/// project the event's resource (or, for file access, sandbox) supplies it;
-/// without an `actorKind` the authority is derived for that project.
 pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Result<(), Error> {
     if e.event_id.get_version_num() != 7 {
         return Err(Error::invalid("eventId must be UUIDv7"));
@@ -159,8 +146,6 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
         .execute(pool).await?;
     Ok(())
 }
-
-/// Stable audit ID for a provider event, so overlapping pulls insert once.
 fn provider_event_id(event: &Value) -> Uuid {
     let identity = event["id"]
         .as_str()
@@ -170,9 +155,6 @@ fn provider_event_id(event: &Value) -> Uuid {
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
-
-/// Pulls `LOGIN`, `LOGIN_ERROR`, `LOGOUT` and `UPDATE_PASSWORD` events after the stored
-/// time cursor; LOGIN updates the account's `last_login_at`.
 pub async fn pull_login_events(
     pool: &PgPool,
     admin: &KeycloakAdmin,
@@ -219,7 +201,6 @@ pub async fn pull_login_events(
                 .bind(ip).bind(kind).bind(&detail).execute(pool).await;
             match inserted {
                 Ok(result) => stored += usize::try_from(result.rows_affected()).unwrap_or(0),
-                // Events older than the retained partitions are outside the audit window.
                 Err(error)
                     if error
                         .as_database_error()
@@ -244,8 +225,6 @@ pub async fn pull_login_events(
         .bind(EVENT_CURSOR).bind(newest).execute(pool).await?;
     Ok(stored)
 }
-
-/// Daily: future partitions, 365-day retention of audit partitions and user operations.
 pub async fn maintain(pool: &PgPool) -> Result<(), Error> {
     sqlx::query("SELECT platform.ensure_audit_partitions(2)")
         .execute(pool)
@@ -262,12 +241,10 @@ pub async fn maintain(pool: &PgPool) -> Result<(), Error> {
     .await?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::provider_event_id;
     use serde_json::json;
-
     #[test]
     fn provider_event_ids_are_stable() {
         let a = provider_event_id(&json!({"id":"e-1","time":1}));

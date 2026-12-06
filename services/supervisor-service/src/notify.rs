@@ -1,4 +1,3 @@
-//! In-portal notifications, the SMTP outbox and site announcements.
 use crate::{
     Error,
     accounts::page_cursor,
@@ -24,9 +23,7 @@ use persistence::mutation;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
-
 const MAX_EMAIL_ATTEMPTS: i32 = 10;
-
 pub struct NewNotification<'a> {
     pub issuer: &'a str,
     pub subject: &'a str,
@@ -63,8 +60,6 @@ fn validate(n: &NewNotification<'_>) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// Inserts once per `dedupe_key`; the outbox row is written only when SMTP is configured.
 pub(crate) async fn insert(
     tx: &mut Transaction<'_, Postgres>,
     n: &NewNotification<'_>,
@@ -80,6 +75,7 @@ pub(crate) async fn insert(
                 .bind(id)
                 .execute(&mut **tx)
                 .await?;
+            persistence::wake::notify_tx(tx, "lw_supervisor").await;
         }
         return Ok(NotificationReceipt { id, created: true });
     }
@@ -95,7 +91,6 @@ pub(crate) async fn insert(
     }
     Ok(NotificationReceipt { id, created: false })
 }
-
 pub async fn create_internal(
     pool: &PgPool,
     body: &CreateNotification,
@@ -120,7 +115,6 @@ pub async fn create_internal(
     tx.commit().await?;
     Ok(receipt)
 }
-
 fn notification(row: &PgRow) -> Result<Notification, Error> {
     Ok(Notification {
         id: row.try_get("id")?,
@@ -132,7 +126,6 @@ fn notification(row: &PgRow) -> Result<Notification, Error> {
         read_at: optional_timestamp(row.try_get("read_at")?)?,
     })
 }
-
 pub async fn list(
     pool: &PgPool,
     actor: &Actor,
@@ -167,7 +160,6 @@ pub async fn list(
         unread_count: u64::try_from(unread).unwrap_or(0),
     })
 }
-
 pub async fn mark_read(
     pool: &PgPool,
     actor: &Actor,
@@ -186,7 +178,6 @@ pub async fn mark_read(
         updated: updated.rows_affected(),
     })
 }
-
 fn announcement(row: &PgRow) -> Result<Announcement, Error> {
     Ok(Announcement {
         id: row.try_get("id")?,
@@ -201,9 +192,6 @@ fn announcement(row: &PgRow) -> Result<Announcement, Error> {
         withdrawn_at: optional_timestamp(row.try_get("withdrawn_at")?)?,
     })
 }
-
-/// Maintenance that stops or restarts environments must be announced 24 hours
-/// ahead unless an emergency reason is recorded. Every active account is notified.
 pub(crate) async fn create_announcement(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
@@ -257,7 +245,6 @@ pub(crate) async fn withdraw_announcement(
         .ok_or_else(Error::not_found)?;
     Ok(object_result(id, json!(announcement(&row)?), 200))
 }
-/// Banners currently in effect, or upcoming disruptive maintenance.
 pub async fn current_announcements(pool: &PgPool) -> Result<Vec<Announcement>, Error> {
     sqlx::query("SELECT * FROM platform.announcements WHERE withdrawn_at IS NULL AND ends_at>now() AND (starts_at<=now() OR disruptive) ORDER BY starts_at,id LIMIT 20")
         .fetch_all(pool)
@@ -288,19 +275,14 @@ pub async fn list_announcements(
     let next_cursor = page_cursor(&mut items, limit, |a| (a.created_at, a.id))?;
     Ok(Page { items, next_cursor })
 }
-
-/// Deployment SMTP settings; the password is read from a protected file.
 pub struct MailSettings {
     pub host: String,
     pub port: u16,
     pub from: String,
     pub username: Option<String>,
     pub password: Option<String>,
-    /// `true`: TLS from the first byte (SMTPS); `false`: mandatory STARTTLS.
     pub implicit_tls: bool,
-    /// Extra trusted root (the stage CA) in addition to the Mozilla roots.
     pub ca_pem: Option<Vec<u8>>,
-    /// Absolute links in emails are built from this portal origin.
     pub public_base: reqwest::Url,
 }
 #[derive(Clone)]
@@ -334,7 +316,6 @@ impl Mailer {
             public_base: settings.public_base,
         })
     }
-    /// Sends at most one due outbox message; failures back off exponentially (≤ 10 attempts).
     pub async fn tick(&self, pool: &PgPool) -> Result<bool, Error> {
         let token = Uuid::now_v7();
         let Some(row) = sqlx::query("WITH claimed AS (UPDATE platform.email_outbox SET lease_token=$1,lease_until=now()+interval '120 seconds' WHERE notification_id=(SELECT notification_id FROM platform.email_outbox WHERE status='pending' AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING notification_id,attempts) SELECT c.notification_id,c.attempts,n.title,n.body,n.link,a.email FROM claimed c JOIN platform.notifications n ON n.id=c.notification_id LEFT JOIN platform.accounts a ON a.issuer=n.issuer AND a.subject=n.subject")

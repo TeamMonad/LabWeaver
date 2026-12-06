@@ -77,7 +77,6 @@
     >
   </span>
 </template>
-
 <script setup lang="ts">
 import { computed, onMounted, ref, useAttrs, useId, watchEffect } from 'vue'
 import { CalendarDateTime, parseDateTime, type DateValue } from '@internationalized/date'
@@ -88,18 +87,10 @@ import {
   DatePickerRoot, DatePickerTrigger,
 } from 'reka-ui'
 import SvgIcon from '@/components/common/SvgIcon.vue'
-
 defineOptions({ inheritAttrs: false })
-
-/** v-model uses the same `YYYY-MM-DDTHH:mm` string as `<input type="datetime-local">`. */
 const props = defineProps<{ modelValue?: string | null; disabled?: boolean; required?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const attrs = useAttrs()
-
-// The visible control is a role=group, which an enclosing <label> does not
-// name; the native mirror is aria-hidden. Forward explicit naming attributes
-// to the group and, when none is given, label it by the caption of the
-// wrapping <label> (its first element child that is not this control).
 const fieldId = computed(() => attrs.id as string | undefined)
 const ariaLabel = computed(() => attrs['aria-label'] as string | undefined)
 const ariaDescribedby = computed(() => attrs['aria-describedby'] as string | undefined)
@@ -108,12 +99,9 @@ const captionId = ref<string | undefined>()
 const generatedCaptionId = `app-datetime-caption-${useId()}`
 const ariaLabelledby = computed(() => (attrs['aria-labelledby'] as string | undefined)
   ?? (ariaLabel.value ? undefined : captionId.value))
-
 onMounted(() => {
   const root = rootRef.value
   if (!root) return
-  // Reka consumes `id` for its own hidden input, so the caller's id is set on
-  // the visible group to keep `<label for>` and aria references working.
   watchEffect(() => {
     const group = root.querySelector('[data-app-datetime-field]')
     if (!group) return
@@ -127,17 +115,12 @@ onMounted(() => {
   if (!caption.id) caption.id = generatedCaptionId
   captionId.value = caption.id
 })
-
-// The mirror is aria-hidden, so naming attributes on it have no effect on
-// assistive tech; they stay for form/automation lookups. Only `id` moves to
-// the visible field so ids remain unique.
 const nativeAttrs = computed(() => {
   const rest: Record<string, unknown> = { ...attrs }
   delete rest.class
   delete rest.id
   return rest
 })
-
 const dateValue = computed<CalendarDateTime | undefined>(() => {
   if (!props.modelValue) return undefined
   try {
@@ -146,17 +129,14 @@ const dateValue = computed<CalendarDateTime | undefined>(() => {
     return undefined
   }
 })
-
 const pad = (n: number) => String(n).padStart(2, '0')
 function format(value: DateValue): string {
   const v = value as CalendarDateTime
   return `${v.year}-${pad(v.month)}-${pad(v.day)}T${pad(v.hour ?? 0)}:${pad(v.minute ?? 0)}`
 }
-
 function onPick(value: DateValue | undefined) {
   emit('update:modelValue', value ? format(value) : '')
 }
-
 function onNative(event: Event) {
   const target = event.target as HTMLInputElement
   if (!target.hasAttribute('data-app-datetime')) return
@@ -164,7 +144,6 @@ function onNative(event: Event) {
   if (raw !== (props.modelValue ?? '')) emit('update:modelValue', raw)
 }
 </script>
-
 <style>
 .app-datetime {
   display: flex;
@@ -181,21 +160,12 @@ function onNative(event: Event) {
   font-variant-numeric: tabular-nums;
   transition: border-color var(--motion-duration-fast) var(--motion-ease-out), box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.app-datetime:hover {
-  border-color: var(--md-sys-color-outline);
-}
-
-.app-datetime:focus-within {
-  border-color: var(--md-sys-color-primary);
-  box-shadow: 0 0 0 1px var(--md-sys-color-primary);
-}
-
+.app-datetime:hover { border-color: var(--md-sys-color-outline); }
+.app-datetime:focus-within { border-color: var(--md-sys-color-primary); box-shadow: 0 0 0 1px var(--md-sys-color-primary); }
 .app-datetime[data-disabled] {
   background: var(--md-sys-color-surface-container-low);
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
 }
-
 .app-datetime__segments {
   display: flex;
   flex: 1;
@@ -203,27 +173,18 @@ function onNative(event: Event) {
   min-width: 0;
   overflow: hidden;
 }
-
 .app-datetime__segment {
   padding: 0 2px;
   border-radius: var(--md-sys-shape-extra-small);
   outline: none;
   caret-color: transparent;
 }
-
 .app-datetime__segment:focus {
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
-
-.app-datetime__segment[data-placeholder] {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.app-datetime__literal {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
+.app-datetime__segment[data-placeholder] { color: var(--md-sys-color-on-surface-variant); }
+.app-datetime__literal { color: var(--md-sys-color-on-surface-variant); }
 .app-datetime__trigger {
   display: inline-flex;
   align-items: center;
@@ -235,11 +196,7 @@ function onNative(event: Event) {
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
 }
-
-.app-datetime__trigger:hover {
-  background: color-mix(in srgb, currentColor 8%, transparent);
-}
-
+.app-datetime__trigger:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 .app-datetime__content {
   z-index: 1000;
   padding: var(--space-3);
@@ -250,39 +207,22 @@ function onNative(event: Event) {
   transform-origin: var(--reka-popover-content-transform-origin);
   animation: app-datetime-in var(--motion-duration-base) var(--motion-ease-out);
 }
-
 .app-calendar__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-2);
 }
-
-.app-calendar__heading {
-  font: var(--md-sys-title-small);
-}
-
-.app-calendar__nav {
-  width: 32px;
-  height: 32px;
-}
-
-.app-calendar__grid {
-  border-collapse: collapse;
-}
-
-.app-calendar__row {
-  display: grid;
-  grid-template-columns: repeat(7, 36px);
-}
-
+.app-calendar__heading { font: var(--md-sys-title-small); }
+.app-calendar__nav { width: 32px; height: 32px; }
+.app-calendar__grid { border-collapse: collapse; }
+.app-calendar__row { display: grid; grid-template-columns: repeat(7, 36px); }
 .app-calendar__head-cell {
   padding-bottom: var(--space-1);
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-label-small);
   text-align: center;
 }
-
 .app-calendar__day {
   display: flex;
   align-items: center;
@@ -297,33 +237,13 @@ function onNative(event: Event) {
   outline: none;
   transition: background-color var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.app-calendar__day:hover,
-.app-calendar__day[data-highlighted],
-.app-calendar__day:focus-visible {
+.app-calendar__day:hover, .app-calendar__day[data-highlighted], .app-calendar__day:focus-visible {
   background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
 }
-
-.app-calendar__day[data-today] {
-  box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
-}
-
-.app-calendar__day[data-selected] {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-
-.app-calendar__day[data-outside-view] {
-  color: var(--md-sys-color-on-surface-variant);
-  opacity: 0.5;
-}
-
-.app-calendar__day[data-disabled],
-.app-calendar__day[data-unavailable] {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-
+.app-calendar__day[data-today] { box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); }
+.app-calendar__day[data-selected] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.app-calendar__day[data-outside-view] { color: var(--md-sys-color-on-surface-variant); opacity: 0.5; }
+.app-calendar__day[data-disabled], .app-calendar__day[data-unavailable] { opacity: 0.38; cursor: not-allowed; }
 .app-datetime__native {
   position: absolute;
   width: 1px;
@@ -333,16 +253,8 @@ function onNative(event: Event) {
   pointer-events: none;
   opacity: 0;
 }
-
-.app-datetime-root {
-  display: block;
-  position: relative;
-}
-
+.app-datetime-root { display: block; position: relative; }
 @keyframes app-datetime-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97) translateY(-2px);
-  }
+from { opacity: 0; transform: scale(0.97) translateY(-2px); }
 }
 </style>

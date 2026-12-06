@@ -1,4 +1,3 @@
-//! TLS-only service calls with independently verified caller propagation.
 use crate::Error;
 use auth::{
     ServiceTokenClient,
@@ -9,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Upstream {
     pub http: reqwest::Client,
@@ -41,8 +39,6 @@ impl Upstream {
         .map_err(|_| Error::forbidden())?;
         Ok(headers)
     }
-    /// Service-only credentials (no caller, no continuation), e.g. profile validation and
-    /// builtin image lookup on Resource's service-only internal routes.
     pub async fn service_headers(&self) -> Result<HeaderMap, Error> {
         let mut headers = HeaderMap::new();
         self.tokens
@@ -85,8 +81,6 @@ impl Upstream {
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
-            // A non-JSON or empty error body (e.g. a router 404) must not become a
-            // transport failure; the upstream status is the fact to relay.
             let body = response.json::<Value>().await.unwrap_or(Value::Null);
             return Err(problem(status, &body));
         }
@@ -97,7 +91,6 @@ impl Upstream {
         }
     }
 }
-/// Upstream problem relayed with its HTTP status, registered diagnostic code and detail.
 #[must_use]
 pub fn problem(status: http::StatusCode, body: &Value) -> Error {
     Error::new(
@@ -112,7 +105,6 @@ pub fn problem(status: http::StatusCode, body: &Value) -> Error {
 mod tests {
     use super::*;
     use serde_json::json;
-
     #[test]
     fn resource_profile_rejections_are_relayed_unchanged() {
         for (status, code) in [

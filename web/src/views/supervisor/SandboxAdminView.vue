@@ -4,7 +4,6 @@
       <h1>Sandbox 管理</h1>
       <p>全部项目中的 Sandbox 会话。CPU 与内存来自监控系统的实际观测；没有观测样本时显示“不可用”。</p>
     </header>
-
     <form class="filters" role="search" aria-label="筛选会话" @submit.prevent="load">
       <label class="field">
         <span class="field-label">用户标识（subject）</span>
@@ -26,7 +25,6 @@
       </label>
       <button type="button" class="text-button small" :disabled="rows.kind === 'loading'" @click="load">刷新</button>
     </form>
-
     <AsyncStateView :state="rows" empty-text="没有符合条件的会话。" @retry="load">
       <template #success="{ data }">
         <DataTable :columns="columns" :rows="data" aria-label="全部会话">
@@ -72,7 +70,6 @@
       </template>
     </AsyncStateView>
     <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
-
     <ConfirmDialog
       :open="pendingDelete !== null"
       title="删除会话？"
@@ -84,7 +81,6 @@
     />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -102,12 +98,10 @@ import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, metricsView, readSandboxMetrics, type MetricsView } from '@/utils/sandbox'
-
 interface AdminRow {
   sandbox: Sandbox
   metrics: MetricsView
 }
-
 const projects = useProjects()
 const rows = ref<AsyncState<AdminRow[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
@@ -117,7 +111,6 @@ const pendingDelete = shallowRef<Sandbox | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 let seen = new Set<string>()
 let generation = 0
-
 const columns: DataTableColumn[] = [
   { key: 'sandboxId', title: '会话' },
   { key: 'owner', title: '用户' },
@@ -128,20 +121,15 @@ const columns: DataTableColumn[] = [
   { key: 'expiry', title: '到期' },
   { key: 'actions', title: '操作' },
 ]
-
 const projectOptions = computed(() => (projects.projects.kind === 'success' ? projects.projects.data : []))
-
 function projectName(id: string) {
   return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
 }
-
 function enrich(sandbox: Sandbox): AdminRow {
   const row = reactive<AdminRow>({ sandbox, metrics: metricsView(null) })
   void readSandboxMetrics(sandbox).then((metrics) => { row.metrics = metrics })
   return row
 }
-
-/** Filters are applied by the server, so every page is complete for them. */
 async function readPage(cursor: string | undefined) {
   const query = {
     limit: 50,
@@ -151,7 +139,6 @@ async function readPage(cursor: string | undefined) {
   }
   return readCursorPage((next) => listSandboxes({ query: { ...query, ...(next ? { cursor: next } : {}) } }), cursor, seen)
 }
-
 async function load() {
   const current = ++generation
   seen = new Set<string>()
@@ -166,7 +153,6 @@ async function load() {
     rows.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_ADMIN_LIST_FAILED', '加载会话失败。') }
   }
 }
-
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = rows.value
@@ -181,13 +167,11 @@ async function loadMore() {
     if (current === generation) actionDiagnostic.value = diagnosticFromError(error, 'SANDBOX_ADMIN_LIST_MORE_FAILED', '加载更多会话失败。')
   }
 }
-
 async function reloadRow(sandboxId: string) {
   const result = await getSandbox({ path: { id: sandboxId } })
   if (result.error || rows.value.kind !== 'success') return
   rows.value = { kind: 'success', data: rows.value.data.map((row) => (row.sandbox.sandboxId === sandboxId ? enrich(result.data) : row)) }
 }
-
 async function removePending() {
   const sandbox = pendingDelete.value
   pendingDelete.value = null
@@ -201,10 +185,8 @@ async function removePending() {
   deletions[sandbox.sandboxId] = result.data.statusUrl
   void reloadRow(sandbox.sandboxId)
 }
-
 void load()
 </script>
-
 <style scoped>
 .sandbox-admin-view {
   display: grid;
@@ -212,51 +194,18 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-
-.page-header h1 {
-  font: var(--md-sys-headline-small);
-}
-
-.page-header p,
-.muted {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
+.page-header h1 { font: var(--md-sys-headline-small); }
+.page-header p, .muted { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .filters {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-3);
 }
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 200px;
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.owner {
-  display: grid;
-  gap: 2px;
-  word-break: break-all;
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
-
-.expiry {
-  font: var(--md-sys-body-small);
-}
-
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-3);
-}
+.field { display: grid; gap: var(--space-1); min-width: 200px; }
+.field-label { font: var(--md-sys-label-medium); }
+.owner { display: grid; gap: 2px; word-break: break-all; }
+.mono { font-family: var(--md-sys-font-family-mono); }
+.expiry { font: var(--md-sys-body-small); }
+.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

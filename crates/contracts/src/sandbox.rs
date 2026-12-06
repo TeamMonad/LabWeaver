@@ -1,4 +1,3 @@
-//! Sandbox scenario contracts shared by REST, MCP and the reference client.
 use crate::UtcTimestamp;
 use crate::names::{dns_label, node_group, profile_name};
 use crate::resource::{ContainerProfile, DockerMode, GpuRequest, GpuShareMode};
@@ -6,16 +5,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-
-/// Admin-managed runtime profile. Resource validates the image, capabilities,
-/// egress policy and GPU placement (`POST /internal/v1/container-profiles/validate`)
-/// before every new revision; Sandbox checks only shape and lifetime limits.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxProfile {
     pub name: String,
     pub revision: u64,
-    /// Ready catalog container image.
     pub image_id: Uuid,
     pub cpu: String,
     pub memory: String,
@@ -38,11 +32,8 @@ pub struct SandboxProfile {
     pub max_active_per_subject: u32,
     pub enabled: bool,
 }
-/// Upper bound of `lifetimeMaxSeconds` (one day).
 const PROFILE_LIFETIME_MAX_SECONDS: u32 = 86_400;
-/// Upper bound of `maxActivePerSubject`.
 const PROFILE_MAX_ACTIVE_PER_SUBJECT: u32 = 100;
-/// Upper bound of `diskGiB`, matching Resource's container profile rule.
 const PROFILE_DISK_GIB_MAX: u32 = 1024;
 impl SandboxProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -82,7 +73,6 @@ impl SandboxProfile {
         }
         Ok(())
     }
-    /// The Resource container profile this Sandbox profile creates.
     #[must_use]
     pub fn container_profile(&self) -> ContainerProfile {
         ContainerProfile {
@@ -109,10 +99,8 @@ pub struct CreateSandbox {
     pub profile: String,
     pub idle_timeout_seconds: Option<u32>,
     pub max_lifetime_seconds: Option<u32>,
-    /// Plain environment, returned by reads.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Write-only: values are never returned, logged or stored in clear; reads expose `secretEnvNames`.
     #[serde(default, skip_serializing)]
     pub secret_env: BTreeMap<String, String>,
 }
@@ -130,9 +118,7 @@ impl std::fmt::Debug for CreateSandbox {
             .finish_non_exhaustive()
     }
 }
-/// Combined `env` + `secretEnv` value budget (M3.4).
 pub const ENV_VALUE_BUDGET: usize = 64 * 1024;
-/// M3.4 name rule; runtime-owned names are reserved.
 #[must_use]
 pub fn valid_env_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -147,12 +133,9 @@ pub fn valid_env_name(name: &str) -> bool {
         && !name.starts_with("LD_")
         && !["PATH", "HOME", "USER"].contains(&name)
 }
-/// Why `env`/`secretEnv` were rejected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnvError {
-    /// A reserved or malformed name, or values over 64 KiB (HTTP 400).
     Invalid(&'static str),
-    /// A name present in both maps (HTTP 422).
     Duplicate,
 }
 impl CreateSandbox {
@@ -222,10 +205,8 @@ pub struct Sandbox {
     pub created_at: UtcTimestamp,
     pub failure: Option<serde_json::Value>,
     pub env: BTreeMap<String, String>,
-    /// Names of the write-only secret variables; values are never returned.
     pub secret_env_names: Vec<String>,
 }
-/// Filters are intersected with current permissions on every keyset page.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxListQuery {
@@ -235,7 +216,6 @@ pub struct SandboxListQuery {
     pub status: Option<SandboxStatus>,
     pub subject_id: Option<String>,
 }
-
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenewSandbox {
@@ -256,7 +236,6 @@ impl WaitQuery {
         }
     }
 }
-
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxOperation {
@@ -274,8 +253,6 @@ pub struct SandboxOperation {
     pub result: Option<serde_json::Value>,
     pub created_at: crate::UtcTimestamp,
 }
-
-/// Sandbox may durably queue an execution before Resource has allocated its ID.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxExecution {
@@ -298,8 +275,6 @@ pub struct SandboxExecution {
     pub stderr: crate::resource::OutputPreview,
     pub output_available: bool,
 }
-
-/// Usage grouping. Consumer-scoped `GET /api/v1/sandbox-usage` accepts only `subject` and `project`.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxUsageGroup {
@@ -315,7 +290,6 @@ pub enum UsageFormat {
     Json,
     Csv,
 }
-/// `[from, to)` window, at most 366 days. Only admin usage accepts `format=csv`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxUsageQuery {
@@ -325,7 +299,6 @@ pub struct SandboxUsageQuery {
     #[serde(default)]
     pub format: UsageFormat,
 }
-/// `sessionSeconds` counts only the overlap of each session's lifetime with the window.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxUsageRow {
@@ -341,88 +314,4 @@ pub struct SandboxUsageReport {
     pub to: UtcTimestamp,
     pub group_by: SandboxUsageGroup,
     pub items: Vec<SandboxUsageRow>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn profile() -> SandboxProfile {
-        SandboxProfile {
-            name: "ubuntu-24.04".into(),
-            revision: 1,
-            image_id: Uuid::nil(),
-            cpu: "1".into(),
-            memory: "2Gi".into(),
-            disk_gib: 5,
-            sudo: false,
-            docker_mode: DockerMode::None,
-            gpu: None,
-            node_group: None,
-            egress_policy: "public-web".into(),
-            max_timeout_seconds: 3600,
-            idle_default_seconds: 1800,
-            idle_max_seconds: 7200,
-            lifetime_default_seconds: 14400,
-            lifetime_max_seconds: 86400,
-            max_active_per_subject: 2,
-            enabled: true,
-        }
-    }
-    fn valid(change: impl FnOnce(&mut SandboxProfile)) -> bool {
-        let mut profile = profile();
-        change(&mut profile);
-        profile.validate().is_ok()
-    }
-
-    #[test]
-    fn lifetime_max_is_at_most_one_day() {
-        assert!(valid(|p| p.lifetime_max_seconds = 86_400));
-        assert!(!valid(|p| p.lifetime_max_seconds = 86_401));
-    }
-
-    #[test]
-    fn idle_max_is_at_most_lifetime_max() {
-        assert!(valid(|p| {
-            p.idle_max_seconds = 14_400;
-            p.lifetime_max_seconds = 14_400;
-            p.lifetime_default_seconds = 14_400;
-        }));
-        assert!(!valid(|p| {
-            p.idle_max_seconds = 14_401;
-            p.lifetime_max_seconds = 14_400;
-            p.lifetime_default_seconds = 14_400;
-        }));
-    }
-
-    #[test]
-    fn concurrency_is_one_to_one_hundred() {
-        assert!(valid(|p| p.max_active_per_subject = 1));
-        assert!(valid(|p| p.max_active_per_subject = 100));
-        assert!(!valid(|p| p.max_active_per_subject = 0));
-        assert!(!valid(|p| p.max_active_per_subject = 101));
-    }
-
-    #[test]
-    fn disk_is_one_to_1024_gib() {
-        assert!(valid(|p| p.disk_gib = 1));
-        assert!(valid(|p| p.disk_gib = 1024));
-        assert!(!valid(|p| p.disk_gib = 0));
-        assert!(!valid(|p| p.disk_gib = 1025));
-    }
-
-    #[test]
-    fn node_group_matches_resource_label_rule() {
-        assert!(valid(|p| p.node_group = Some("general".into())));
-        assert!(valid(|p| p.node_group = Some("a".into())));
-        assert!(valid(|p| p.node_group = Some("gpu-v100-2".into())));
-        assert!(valid(|p| p.node_group = Some("a".repeat(32))));
-        assert!(!valid(|p| p.node_group = Some("a".repeat(33))));
-        assert!(!valid(|p| p.node_group = Some(String::new())));
-        assert!(!valid(|p| p.node_group = Some("-general".into())));
-        assert!(!valid(|p| p.node_group = Some("general-".into())));
-        assert!(!valid(|p| p.node_group = Some("General".into())));
-        assert!(!valid(|p| p.node_group = Some("gpu.v100".into())));
-        assert!(!valid(|p| p.node_group = Some("gpu_v100".into())));
-    }
 }

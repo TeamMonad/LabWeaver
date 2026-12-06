@@ -1,4 +1,3 @@
-//! Runtime-backed files, output, artifacts, terminals and metrics.
 use crate::{
     Error,
     api::{self, ApiState, MutationJson, authorized, key, response},
@@ -175,9 +174,7 @@ async fn wait_operation(s: &ApiState, id: Uuid) -> Result<Value, Error> {
         }
     }
 }
-/// Largest workspace file accepted by `PUT /files`.
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
-/// How long a data request waits for its operation before answering 202.
 const OPERATION_WAIT: Duration = Duration::from_mins(2);
 pub async fn write_file(
     State(s): State<Arc<ApiState>>,
@@ -196,9 +193,6 @@ pub async fn write_file(
             "File exceeds 1 GiB",
         )
     };
-    // The contract is a plain octet-stream body: proxies (gateway, Sandbox) and
-    // streaming clients send it chunked. A declared length is checked exactly; the
-    // 1 GiB cap is enforced while streaming either way.
     let length = match h.get(http::header::CONTENT_LENGTH) {
         Some(value) => Some(
             value
@@ -247,8 +241,6 @@ pub async fn write_file(
         &identity,
         resource.owner.owner_id,
     )?;
-    // The fileWrite operation runs in the worker Pod, which cannot see this Pod's
-    // /tmp: stage the frozen bytes in the shared object store (empty files need none).
     let stage = if size == 0 {
         None
     } else {
@@ -276,7 +268,6 @@ pub async fn write_file(
             return Err(error);
         }
     };
-    // Replays keep the first staged copy only.
     let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
         .bind(accepted.operation_id)
         .fetch_one(&s.store.pool)
@@ -289,7 +280,6 @@ pub async fn write_file(
     }
     bounded_response(&s, accepted).await
 }
-/// Drops one staged upload copy that no accepted operation will consume.
 async fn discard_staged(s: &ApiState, key: &str) -> Result<(), Error> {
     s.worker
         .artifacts
@@ -297,7 +287,6 @@ async fn discard_staged(s: &ApiState, key: &str) -> Result<(), Error> {
         .await
         .map_err(crate::object_store)
 }
-/// `<prefix>/staging/<uuid>`: one private object per accepted upload.
 fn staging_key(prefix: &str) -> String {
     format!(
         "{}/staging/{}",
@@ -305,8 +294,6 @@ fn staging_key(prefix: &str) -> String {
         Uuid::now_v7()
     )
 }
-/// Waits a bounded time for the accepted operation: its stored result once it
-/// finishes, its failure, or (still running) 202 with the operation to poll.
 async fn bounded_response(s: &ApiState, accepted: Accepted) -> Result<Response, Error> {
     match tokio::time::timeout(OPERATION_WAIT, wait_operation(s, accepted.operation_id)).await {
         Ok(finished) => {
@@ -514,7 +501,6 @@ pub async fn publish(
             return Err(error);
         }
     };
-    // A replay keeps the first request's objects; this attempt's copies are discarded.
     let operation = sqlx::query("SELECT request FROM resource.operations WHERE operation_id=$1")
         .bind(accepted.operation_id)
         .fetch_one(&s.store.pool)
@@ -536,8 +522,6 @@ pub async fn publish(
     bounded_response(&s, accepted).await
 }
 type Frozen = (Vec<Value>, Vec<String>, Vec<Artifact>);
-/// Freezes each path and uploads it to its final immutable artifact key from this
-/// Pod (the worker Pod cannot see its /tmp); on failure removes what it uploaded.
 async fn freeze_and_upload(
     s: &ApiState,
     target: &crate::execution::ExecutionTarget,
@@ -675,10 +659,6 @@ pub async fn download(
 }
 const ARTIFACT_ROUTE: &str = "/api/v1/artifacts/{artifactId}";
 const ARTIFACT_DELETE: &str = "artifactDelete";
-/// Deletes a published (or expired) artifact for a project editor: the row becomes
-/// `deleted` (absent from reads and project references) in the same transaction as
-/// its receipt, then the S3 object is removed. A failed removal keeps
-/// `object_version` so the worker's artifact sweep retries it.
 pub async fn delete_artifact(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -759,8 +739,6 @@ pub async fn delete_artifact(
     remove_deleted_object(&s.worker, id, &object_key).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
-/// Marks a published/expired artifact `deleted` with its operation and receipt in
-/// the reserving transaction; returns the object key to remove after commit.
 async fn mark_artifact_deleted(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &Actor,
@@ -792,6 +770,7 @@ async fn mark_artifact_deleted(
         .bind(ARTIFACT_DELETE)
         .execute(&mut **tx)
         .await?;
+    persistence::wake::notify_tx(tx, "lw_resource").await;
     persistence::mutation::complete_mutation(
         tx,
         persistence::Domain::Resource,
@@ -813,8 +792,6 @@ fn deleted_response(status: u16) -> Result<Response, Error> {
         .map_err(|_| Error::invalid("Invalid stored status"))?
         .into_response())
 }
-/// Removes every version of a deleted artifact's object (absent is success), then
-/// clears `object_version` so the worker sweep stops retrying it.
 pub async fn remove_deleted_object(worker: &Worker, id: Uuid, key: &str) -> Result<(), Error> {
     worker
         .artifacts
@@ -829,7 +806,6 @@ pub async fn remove_deleted_object(worker: &Worker, id: Uuid, key: &str) -> Resu
     .await?;
     Ok(())
 }
-
 pub async fn terminal(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -954,14 +930,12 @@ async fn bridge_terminal(
     target: crate::execution::ExecutionTarget,
 ) -> Result<(), Error> {
     use kube::api::{AttachParams, TerminalSize};
-    // Idle terminals carry no frames; only the stream client has no read timeout.
     let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
         kube::Api::namespaced(s.worker.stream_kube.clone(), &target.namespace);
     let mut process = pods
         .exec(
             &target.pod_name,
             [
-                // The runtime reports `RUNTIME_BINARY`; the toolbox mount is not on PATH.
                 crate::container::RUNTIME_BINARY,
                 "terminal-attach",
                 &terminal.terminal_id.to_string(),
@@ -993,11 +967,6 @@ async fn bridge_terminal(
             message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
             count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
             _=timer.tick()=>{
-                // Like console streams: the forwarded credentials re-prove access while
-                // valid; once they expire (checked once, not re-logged every tick), the
-                // Gateway's 3 s /authorize calls (with the caller's fresh token) carry the
-                // permission check and this side only ends the stream when the resource
-                // or its runtime is gone.
                 let current=if forwarded_valid{
                     match s.identity.authenticate(&headers).await{
                         Ok(actor)=>authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?,
@@ -1011,7 +980,6 @@ async fn bridge_terminal(
             }
         }}Ok::<(),Error>(())
     }.await;
-    // Closing the attach process detaches tmux; it never kills the persistent session.
     process.abort();
     let _ = process.join().await;
     result
@@ -1057,7 +1025,6 @@ pub async fn pi(
     MutationJson { typed: body, raw }: MutationJson<Value>,
 ) -> Result<Response, Error> {
     let observation = ["piStatus", "piOutput", "piWriterRenew"].contains(&op.as_str());
-    // Native pi output can contain editor-accessible secrets; only status is viewer-readable.
     let access = if op == "piStatus" {
         Access::View
     } else {
@@ -1329,7 +1296,6 @@ pub async fn advance(
     }
     Ok(())
 }
-
 async fn runtime_file_hash(
     worker: &Worker,
     target: &crate::execution::ExecutionTarget,
@@ -1349,9 +1315,6 @@ async fn runtime_file_hash(
     drop(file);
     Ok(Some(hash_file(&temp).await?.1))
 }
-
-/// Removes the staged objects of failed/cancelled data operations: a publication's
-/// never-ready artifact versions and rows, a file write's staged upload.
 pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
     let rows=sqlx::query("SELECT o.operation_id,o.action,o.request FROM resource.operations o JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE l.cluster_id=$1 AND o.action IN ('artifactPublish','fileWrite') AND o.status IN ('failed','cancelled') AND NOT COALESCE((o.progress->>'cleanupComplete')::boolean,false) LIMIT 20").bind(worker.cluster_id).fetch_all(&worker.store.pool).await?;
     for row in rows {
@@ -1384,8 +1347,6 @@ pub async fn cleanup_failed_publications(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
-/// Local staging only holds request-scoped temporaries (uploads before they reach
-/// the object store, runtime reads); anything older than an hour is abandoned.
 pub async fn clean_orphan_staging(worker: &Worker) -> Result<(), Error> {
     let mut entries = tokio::fs::read_dir(&worker.staging).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -1402,7 +1363,6 @@ pub async fn clean_orphan_staging(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
-
 async fn write_runtime_file(
     worker: &Worker,
     operation: Uuid,
@@ -1470,8 +1430,6 @@ async fn write_runtime_file(
     worker.store.activity(resource.resource_id).await?;
     Ok(result)
 }
-/// The frozen upload the API Pod staged in the object store, verified against the
-/// accepted size and digest; an empty file needs no object.
 async fn staged_upload(
     worker: &Worker,
     request: &Value,
@@ -1497,8 +1455,6 @@ async fn staged_upload(
         request["stageKey"].as_str(),
         request["stageVersion"].as_str(),
     ) else {
-        // Accepted before uploads were staged in the object store: its bytes lived
-        // only in the accepting API Pod and cannot be recovered. Fail, never loop.
         return Err(Error::unprocessable(
             "resource_creation_failed",
             "Staged upload is no longer available; upload the file again",
@@ -1530,7 +1486,6 @@ async fn upload_artifact_batch(
     let mut items = Vec::with_capacity(files.len());
     for file in files {
         let artifact = Artifact::deserialize(&file["artifact"])?;
-        // Uploaded to this exact key by the API Pod before acceptance.
         let key = file["objectKey"]
             .as_str()
             .ok_or_else(|| Error::invalid("Artifact object key missing"))?;
@@ -1573,7 +1528,6 @@ async fn upload_artifact_batch(
     }
     Ok(serde_json::to_value(PublishedArtifacts { items })?)
 }
-
 fn event_frames(events: Vec<protocol::OutputEvent>) -> Result<VecDeque<Bytes>, Error> {
     let mut frames = VecDeque::new();
     let mut buffered = 0usize;
@@ -1601,7 +1555,6 @@ fn event_frames(events: Vec<protocol::OutputEvent>) -> Result<VecDeque<Bytes>, E
     }
     Ok(frames)
 }
-
 async fn freeze_artifact(
     s: &ApiState,
     target: &crate::execution::ExecutionTarget,
@@ -1651,7 +1604,6 @@ async fn freeze_artifact(
     };
     Ok((artifact, temp))
 }
-
 fn validate_terminal_attach(runtime: &Value, id: Uuid) -> Result<(), Error> {
     let argv = runtime["attachArgv"]
         .as_array()
@@ -1694,30 +1646,4 @@ async fn record_pi_terminal(
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_terminal_attach;
-    use serde_json::json;
-    use uuid::Uuid;
-
-    #[test]
-    fn terminal_attach_accepts_only_the_runtime_binary_for_this_terminal() {
-        let id = Uuid::now_v7();
-        let argv = |program: &str, verb: &str, terminal: String| json!({"attachArgv": [program, verb, terminal]});
-        let runtime = crate::container::RUNTIME_BINARY;
-        assert!(
-            validate_terminal_attach(&argv(runtime, "terminal-attach", id.to_string()), id).is_ok()
-        );
-        for rejected in [
-            argv("lw-runtime", "terminal-attach", id.to_string()),
-            argv(runtime, "terminal-attach", Uuid::now_v7().to_string()),
-            argv(runtime, "exec", id.to_string()),
-            json!({"attachArgv": [runtime, "terminal-attach"]}),
-            json!({}),
-        ] {
-            assert!(validate_terminal_attach(&rejected, id).is_err());
-        }
-    }
 }

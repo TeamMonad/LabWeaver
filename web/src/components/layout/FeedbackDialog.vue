@@ -28,7 +28,6 @@
     </template>
   </FormDialog>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -39,12 +38,9 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
-
 const CATEGORY_LABEL: Record<FeedbackCategory, string> = { feedback: '意见反馈', report: '违规举报', personal_info: '个人信息问题' }
-
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; sent: [] }>()
-
 const route = useRoute()
 const category = ref<FeedbackCategory>('feedback')
 const body = ref('')
@@ -52,16 +48,12 @@ const includePage = ref(true)
 const resourceRef = ref('')
 const sending = ref(false)
 const failure = ref<DiagnosticViewModel | null>(null)
-
 const page = computed(() => route.fullPath)
-
-/** The object the current detail page shows, if any. */
 function currentResource(): string {
   const { resourceId, sandboxId } = route.params
   const value = resourceId ?? sandboxId
   return typeof value === 'string' ? value : ''
 }
-
 watch(() => props.open, (open) => {
   if (!open) return
   category.value = 'feedback'
@@ -70,11 +62,9 @@ watch(() => props.open, (open) => {
   resourceRef.value = currentResource()
   failure.value = null
 })
-
 function close() {
   if (!sending.value) emit('close')
 }
-
 async function submit() {
   if (!body.value.trim()) return
   sending.value = true
@@ -99,7 +89,6 @@ async function submit() {
   }
 }
 </script>
-
 <style scoped>
 .feedback-check {
   display: flex;
@@ -107,9 +96,5 @@ async function submit() {
   gap: var(--space-2);
   font: var(--md-sys-body-medium);
 }
-
-.feedback-check code {
-  margin-inline-start: var(--space-2);
-  font: var(--md-sys-body-small);
-}
+.feedback-check code { margin-inline-start: var(--space-2); font: var(--md-sys-body-small); }
 </style>

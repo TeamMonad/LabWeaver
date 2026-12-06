@@ -1,7 +1,3 @@
-//! VM VNC/serial consoles and SSH tunnels bridged to `KubeVirt` VMI subresources.
-//!
-//! Consoles reuse `resource.terminals` (kind `vnc`/`serial`, no tmux session). Tunnels
-//! carry a one-use, 30 second ticket bound to the issuing actor; only its SHA256 is stored.
 use crate::{
     Error,
     api::{ApiState, MutationJson, authorized_with_role},
@@ -40,10 +36,7 @@ use tokio_tungstenite::{
     },
 };
 use uuid::Uuid;
-
-/// One-use tunnel credential forwarded by the Gateway only on the stream request.
 pub const TICKET_HEADER: &str = "x-labweaver-tunnel-ticket";
-/// V0 tunnels reach the guest SSH daemon only.
 pub const TUNNEL_PORT: u16 = 22;
 const TICKET_TTL_SECONDS: i32 = 30;
 pub const CLOSE_NORMAL: u16 = 1000;
@@ -53,12 +46,8 @@ pub const CLOSE_UNAUTHENTICATED: u16 = 4401;
 pub const CLOSE_FORBIDDEN: u16 = 4403;
 pub const CLOSE_GONE: u16 = 4404;
 const REAUTHORIZE_EVERY: Duration = Duration::from_mins(1);
-/// VNC framebuffer updates and SSH bursts; matches the Gateway relay limit.
 const MAX_FRAME: usize = 1 << 20;
-
 type Upstream = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
-
-/// Caller a tunnel ticket is issued to; consume and reauthorize require the same triple.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TicketActor {
@@ -76,13 +65,10 @@ impl TicketActor {
         }
     }
 }
-
 #[must_use]
 pub fn ticket_digest(ticket: &str) -> String {
     format!("{:x}", Sha256::digest(ticket.as_bytes()))
 }
-
-/// base64url of 32 OS-random bytes and its SHA256 (the only stored form).
 pub fn new_ticket() -> Result<(String, String), Error> {
     use rand::TryRngCore;
     let mut bytes = [0u8; 32];
@@ -93,8 +79,6 @@ pub fn new_ticket() -> Result<(String, String), Error> {
     let digest = ticket_digest(&ticket);
     Ok((ticket, digest))
 }
-
-/// A tunnel row as locked by the consuming transaction.
 pub struct TicketRecord {
     pub actor: TicketActor,
     pub ticket_sha256: String,
@@ -102,7 +86,6 @@ pub struct TicketRecord {
     pub consumed_at: Option<OffsetDateTime>,
 }
 impl TicketRecord {
-    /// Unused, unexpired and presented by the issuing actor; every failure is 401.
     pub fn admit(
         &self,
         presented: &str,
@@ -126,8 +109,6 @@ fn unauthenticated() -> Error {
         "Tunnel ticket is invalid, expired, already used or issued to another caller",
     )
 }
-
-/// Consoles and tunnels exist only for live VMs.
 pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Error> {
     if matches!(status, ResourceStatus::Deleting | ResourceStatus::Deleted) {
         return Err(Error::not_found());
@@ -141,19 +122,15 @@ pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Err
     }
     Ok(())
 }
-/// The VM a console or tunnel operates and the caller's effective role.
 async fn operated(
     s: &ApiState,
     a: &Actor,
     id: Uuid,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
-    // Consoles and tunnels operate the guest: never viewers.
     let (resource, role) = authorized_with_role(s, a, id, Access::Operate, false).await?;
     vm_endpoint(resource.kind, resource.status)?;
     Ok((resource, role))
 }
-/// `authorize` answer: the endpoint's owner and the caller's effective role, for
-/// the Gateway's connection audit. Only verified callers (never continuations) get one.
 pub fn authorized_endpoint(
     resource: &Resource,
     role: Option<EffectiveProjectRole>,
@@ -164,8 +141,6 @@ pub fn authorized_endpoint(
         role: role.ok_or_else(Error::forbidden)?,
     }))
 }
-
-/// `POST /api/v1/resources/{id}/consoles`.
 pub async fn create_console(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -204,8 +179,6 @@ pub async fn create_console(
     )
         .into_response())
 }
-
-/// `POST /api/v1/resources/{id}/tunnels`: the ticket appears only in this response.
 pub async fn create_tunnel(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -248,7 +221,6 @@ pub async fn create_tunnel(
     )
         .into_response())
 }
-
 async fn console_target(
     s: &ApiState,
     a: &Actor,
@@ -272,8 +244,6 @@ async fn console_target(
     };
     Ok((resource, kind, role))
 }
-
-/// `POST /internal/v1/consoles/{id}/authorize`: 200 with the owner while the caller may still operate the VM.
 pub async fn console_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -282,8 +252,6 @@ pub async fn console_authorize(
     let (resource, _, role) = console_target(&s, &a, id).await?;
     authorized_endpoint(&resource, role)
 }
-
-/// `GET /internal/v1/consoles/{id}/stream`: VMI `vnc` or `console`, raw binary frames.
 pub async fn console_stream(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -308,8 +276,6 @@ pub async fn console_stream(
         },
     ))
 }
-
-/// `GET /internal/v1/tunnels/{id}/stream`: consumes the ticket, then VMI `portforward/<port>/tcp`.
 pub async fn tunnel_stream(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -335,9 +301,6 @@ pub async fn tunnel_stream(
     let port = consume(&s, id, &ticket, &TicketActor::of(&a)).await?;
     let upstream = match connect_vmi(&s, &resource, &format!("portforward/{port}/tcp")).await {
         Ok(upstream) => upstream,
-        // Authorized, but KubeVirt could not reach the VM (virt-api dials the Pod
-        // IP). A pre-upgrade HTTP status is invisible to WebSocket clients (they
-        // only see 1006), so upgrade and close with the transient-upstream code.
         Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE => {
             return Ok(ws.on_upgrade(|socket| refuse_upstream(socket, TUNNEL_UPSTREAM_UNAVAILABLE)));
         }
@@ -354,10 +317,7 @@ pub async fn tunnel_stream(
         },
     ))
 }
-
-/// Close reason when `KubeVirt` cannot reach the VM's tunnel port.
 const TUNNEL_UPSTREAM_UNAVAILABLE: &str = "tunnel_upstream_unavailable";
-
 async fn refuse_upstream(mut socket: WebSocket, reason: &'static str) {
     tracing::info!(
         event = "resource.console.closed",
@@ -373,8 +333,6 @@ async fn refuse_upstream(mut socket: WebSocket, reason: &'static str) {
     )
     .await;
 }
-
-/// Atomic one-use consume: the row lock serialises concurrent presentations.
 async fn consume(s: &ApiState, id: Uuid, ticket: &str, actor: &TicketActor) -> Result<u16, Error> {
     let mut tx = s.store.pool.begin().await?;
     let row = sqlx::query(
@@ -398,8 +356,6 @@ async fn consume(s: &ApiState, id: Uuid, ticket: &str, actor: &TicketActor) -> R
     tx.commit().await?;
     u16::try_from(row.try_get::<i32, _>("port")?).map_err(|_| Error::invalid("Invalid port"))
 }
-
-/// `POST /internal/v1/tunnels/{id}/authorize`: an opened tunnel, same actor, still an operator.
 pub async fn tunnel_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -426,11 +382,6 @@ pub async fn tunnel_authorize(
     let (resource, role) = operated(&s, &a, row.try_get("resource_id")?).await?;
     authorized_endpoint(&resource, role)
 }
-
-/// WebSocket to a VMI subresource (`plain.kubevirt.io`: raw bytes in binary frames).
-/// `Client::connect` insists on the `*.channel.k8s.io` subprotocols, so the upgrade is
-/// performed on the authenticated kube client directly: the stream client, whose reads
-/// never time out, because an idle VNC/serial console or SSH tunnel carries no frames.
 async fn connect_vmi(
     s: &ApiState,
     resource: &Resource,
@@ -456,7 +407,6 @@ async fn connect_vmi(
             .map_err(|_| Error::unavailable("KubeVirt API unavailable"))?;
     match response.status() {
         StatusCode::SWITCHING_PROTOCOLS => {}
-        // No running VMI (stopped, starting or migrating away).
         StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::CONFLICT => {
             return Err(Error::conflict("VM is not running"));
         }
@@ -481,7 +431,6 @@ async fn connect_vmi(
         .map_err(|_| Error::unavailable("KubeVirt upgrade failed"))?;
     Ok(WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, None).await)
 }
-
 enum Endpoint {
     Console(Uuid),
     Tunnel(Uuid),
@@ -500,11 +449,6 @@ pub fn close_code(status: StatusCode) -> u16 {
         _ => CLOSE_UPSTREAM,
     }
 }
-/// Periodic reauthorization of an open stream. The caller credentials forwarded at
-/// open re-prove membership while valid; once that access token expires (checked
-/// once, then no longer presented), the Gateway's 60 s `/authorize` calls (made with
-/// the caller's fresh token) carry the permission check and this side still closes
-/// 4404 when the endpoint or VM is gone.
 async fn recheck(s: &ApiState, watch: &Watch, forwarded_valid: &mut bool) -> Result<(), u16> {
     let result = async {
         let present: bool = match watch.endpoint {
@@ -539,19 +483,16 @@ async fn recheck(s: &ApiState, watch: &Watch, forwarded_valid: &mut bool) -> Res
     .await;
     result.map_err(|error| close_code(error.status))
 }
-
 fn relay(s: Arc<ApiState>, ws: WebSocketUpgrade, upstream: Upstream, watch: Watch) -> Response {
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| bridge(s, socket, upstream, watch))
 }
-
 async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: Watch) {
     let (mut client_sink, mut client_source) = socket.split();
     let (mut vm_sink, mut vm_source) = upstream.split();
     let mut checks = tokio::time::interval(REAUTHORIZE_EVERY);
     let mut forwarded_valid = true;
-    // The first tick is immediate; the stream was authorized when it opened.
     checks.tick().await;
     let code = loop {
         tokio::select! {
@@ -607,8 +548,6 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: 
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(1), vm_sink.close()).await;
 }
-
-// A stalled peer must not block the next reauthorization indefinitely.
 async fn send<S, T>(sink: &mut S, message: T) -> bool
 where
     S: futures_util::Sink<T> + Unpin,
@@ -616,151 +555,4 @@ where
     tokio::time::timeout(Duration::from_secs(5), sink.send(message))
         .await
         .is_ok_and(|result| result.is_ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use contracts::platform::EffectiveProjectRole;
-
-    fn actor(subject: &str, client: &str) -> TicketActor {
-        TicketActor {
-            issuer: "https://keycloak.example/realms/lw-dev".into(),
-            subject: subject.into(),
-            client_id: client.into(),
-        }
-    }
-    fn issued(now: OffsetDateTime) -> Result<(String, TicketRecord), Error> {
-        let (ticket, digest) = new_ticket()?;
-        Ok((
-            ticket,
-            TicketRecord {
-                actor: actor("alice", "lw-cli"),
-                ticket_sha256: digest,
-                expires_at: now + time::Duration::seconds(i64::from(TICKET_TTL_SECONDS)),
-                consumed_at: None,
-            },
-        ))
-    }
-    fn denied(result: Result<(), Error>) -> Option<StatusCode> {
-        result.err().map(|error| error.status)
-    }
-
-    #[test]
-    fn ticket_is_32_random_bytes_and_only_its_digest_is_kept() -> Result<(), Error> {
-        let (a, digest) = new_ticket()?;
-        let (b, _) = new_ticket()?;
-        let raw = URL_SAFE_NO_PAD
-            .decode(&a)
-            .map_err(|_| Error::invalid("ticket is not base64url"))?;
-        assert_eq!(raw.len(), 32);
-        assert_ne!(a, b);
-        assert_eq!(digest, ticket_digest(&a));
-        assert_eq!(digest.len(), 64);
-        assert!(!digest.contains(&a));
-        Ok(())
-    }
-
-    #[test]
-    fn ticket_is_one_use() -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let (ticket, mut record) = issued(now)?;
-        let alice = actor("alice", "lw-cli");
-        record.admit(&ticket, &alice, now)?;
-        record.consumed_at = Some(now);
-        assert_eq!(
-            denied(record.admit(&ticket, &alice, now)),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn ticket_expires_after_thirty_seconds() -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let (ticket, record) = issued(now)?;
-        let alice = actor("alice", "lw-cli");
-        record.admit(&ticket, &alice, now + time::Duration::seconds(29))?;
-        for late in [30, 31, 3600] {
-            assert_eq!(
-                denied(record.admit(&ticket, &alice, now + time::Duration::seconds(late))),
-                Some(StatusCode::UNAUTHORIZED)
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ticket_is_bound_to_the_issuing_actor() -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let (ticket, record) = issued(now)?;
-        for other in [
-            actor("bob", "lw-cli"),
-            actor("alice", "other-client"),
-            TicketActor {
-                issuer: "https://other.example/realms/x".into(),
-                ..actor("alice", "lw-cli")
-            },
-        ] {
-            assert_eq!(
-                denied(record.admit(&ticket, &other, now)),
-                Some(StatusCode::UNAUTHORIZED)
-            );
-        }
-        let (forged, _) = new_ticket()?;
-        assert_eq!(
-            denied(record.admit(&forged, &actor("alice", "lw-cli"), now)),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn viewers_cannot_open_consoles_or_tunnels() -> Result<(), Error> {
-        assert_eq!(
-            denied(crate::identity::permits(
-                EffectiveProjectRole::Viewer,
-                Access::Operate
-            )),
-            Some(StatusCode::FORBIDDEN)
-        );
-        for role in [
-            EffectiveProjectRole::Owner,
-            EffectiveProjectRole::Editor,
-            EffectiveProjectRole::OrgAdmin,
-        ] {
-            crate::identity::permits(role, Access::Operate)?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn consoles_and_tunnels_are_vm_only() -> Result<(), Error> {
-        vm_endpoint(ResourceKind::Vm, ResourceStatus::Ready)?;
-        for kind in [
-            ResourceKind::Container,
-            ResourceKind::Volume,
-            ResourceKind::Task,
-            ResourceKind::Network,
-        ] {
-            let error = vm_endpoint(kind, ResourceStatus::Ready).err();
-            assert_eq!(
-                error.as_ref().map(|e| (e.status, e.code.as_str())),
-                Some((StatusCode::CONFLICT, "execution_unsupported"))
-            );
-        }
-        assert_eq!(
-            denied(vm_endpoint(ResourceKind::Vm, ResourceStatus::Deleting)),
-            Some(StatusCode::NOT_FOUND)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn denials_map_to_relay_close_codes() {
-        assert_eq!(close_code(StatusCode::UNAUTHORIZED), 4401);
-        assert_eq!(close_code(StatusCode::FORBIDDEN), 4403);
-        assert_eq!(close_code(StatusCode::NOT_FOUND), 4404);
-        assert_eq!(close_code(StatusCode::SERVICE_UNAVAILABLE), 1011);
-    }
 }

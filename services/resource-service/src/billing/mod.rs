@@ -1,6 +1,3 @@
-//! Resource-owned Credits ledger and allocation metering.
-//! HTTP authorization and projection normalization are supplied by Resource's API/worker.
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::too_many_lines)]
 
 mod bindings;
 mod ledger;
@@ -11,7 +8,6 @@ pub use metering::ProjectionObservation;
 pub use settings::{BillingSettings, RateVersion};
 mod queries;
 pub use queries::ProjectHistory;
-
 use persistence::{
     Domain, PersistenceError,
     mutation::{self, MutationDecision, MutationRequest, MutationResponse, MutationScope},
@@ -21,10 +17,8 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
-
 pub type Tx<'a> = Transaction<'a, Postgres>;
 pub const SAMPLE_SECONDS: u64 = 30;
-
 #[derive(Clone)]
 pub struct BillingStore {
     pool: PgPool,
@@ -35,8 +29,6 @@ impl BillingStore {
         Self { pool }
     }
 }
-
-/// Construct only after verifying the caller JWT and current platform role.
 pub struct BillingActor {
     pub scope: MutationScope,
     pub actor: String,
@@ -52,7 +44,6 @@ impl BillingActor {
         }
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum BillingError {
     #[error("invalid_argument")]
@@ -80,7 +71,6 @@ pub enum BillingError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -89,7 +79,6 @@ pub struct Account {
     pub spent: String,
     pub revision: i64,
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum CreditOperation {
@@ -114,8 +103,6 @@ pub enum CreditOperation {
         reason: String,
     },
 }
-
-/// Decimal input is syntax-checked without a floating-point or 96-bit intermediate.
 fn decimal(value: &str) -> Result<(), BillingError> {
     let value = value.strip_prefix('-').unwrap_or(value);
     let mut parts = value.split('.');
@@ -132,7 +119,6 @@ fn decimal(value: &str) -> Result<(), BillingError> {
     }
     Ok(())
 }
-
 async fn lock_account(tx: &mut Tx<'_>, project: Uuid) -> Result<(), BillingError> {
     sqlx::query(
         "INSERT INTO resource.credit_accounts(project_id) VALUES($1) ON CONFLICT DO NOTHING",
@@ -146,7 +132,6 @@ async fn lock_account(tx: &mut Tx<'_>, project: Uuid) -> Result<(), BillingError
         .await?;
     Ok(())
 }
-
 async fn reserve(
     tx: &mut Tx<'_>,
     actor: &BillingActor,
@@ -176,7 +161,6 @@ async fn reserve(
         MutationDecision::Conflict => Err(BillingError::IdempotencyConflict),
     }
 }
-
 async fn complete(
     tx: &mut Tx<'_>,
     actor: &BillingActor,
@@ -203,7 +187,6 @@ async fn complete(
     .await?;
     Ok(())
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterAllocation {
@@ -245,9 +228,6 @@ impl MeterAllocation {
         }
     }
 }
-
-/// Invoked in the SAME transaction as create/start acceptance and payer snapshot.
-/// Never invoke on stop/delete/read. No holds: existing allocations may incur debt.
 pub async fn admit(
     tx: &mut Tx<'_>,
     payer: Uuid,

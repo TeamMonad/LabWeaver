@@ -1,4 +1,3 @@
-//! Axum endpoints driven by the same operation catalog used for `OpenAPI`.
 use crate::{
     Error,
     client::Clients,
@@ -52,10 +51,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         authenticate,
     ))
     .route("/internal/v1/billing-bindings", get(billing_bindings))
-    .route(
-        "/healthz",
-        get(|| async { Json(serde_json::json!({"service":"experiment-service","status":"ok"})) }),
-    )
+    .route("/healthz", get(|| async { Json(serde_json::json!({"service":"experiment-service","status":"ok"})) }))
     .with_state(state)
 }
 async fn authenticate(
@@ -162,7 +158,6 @@ async fn dispatch(
             "experimentListAppeals" => ("appeals", None, id),
             _ => return Err(Error::not_found()),
         };
-        // An empty child collection must not reveal existence of an invisible parent.
         if let Some(parent) = parent {
             let parent_kind = if ["members", "groups"].contains(&kind) {
                 "courses"
@@ -233,7 +228,6 @@ async fn dispatch(
     if route.body.is_none() && !body.is_null() {
         return Err(Error::invalid("This operation accepts no body"));
     }
-    // Cross-service read checks happen before the short receipt transaction.
     if route.id == "experimentSubmit" {
         let b: contracts::experiment::CreateSubmission = serde_json::from_value(body.clone())?;
         let resource = s
@@ -280,7 +274,6 @@ async fn dispatch(
     )
         .into_response())
 }
-
 async fn billing_bindings(
     State(s): State<Arc<ApiState>>,
     headers: http::HeaderMap,

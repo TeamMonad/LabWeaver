@@ -11,23 +11,17 @@
     </section>
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { OIDC_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
-
 const props = defineProps<{
   reason?: string
 }>()
-
 const auth = useAuth()
 const router = useRouter()
-
-// A signed-in actor refused a page (role_denied) needs a way back, not another sign-in.
 const canLogin = computed(() => OIDC_ENABLED && !auth.isAuthenticated.value)
-
 const title = computed(() => {
   switch (props.reason) {
     case 'session_required':
@@ -42,7 +36,6 @@ const title = computed(() => {
       return '认证失败'
   }
 })
-
 const message = computed(() => {
   switch (props.reason) {
     case 'session_required':
@@ -57,18 +50,14 @@ const message = computed(() => {
       return '登录过程中发生错误，请返回首页重试。'
   }
 })
-
 async function login() {
   await auth.login()
 }
-
-/** Back to the page the user came from; the home page when this one was opened directly. */
 function goBack() {
   if (window.history.state?.back) router.back()
   else void router.push('/')
 }
 </script>
-
 <style scoped>
 .auth-error-view {
   display: flex;
@@ -76,7 +65,6 @@ function goBack() {
   justify-content: center;
   min-height: 60vh;
 }
-
 .error-card {
   display: flex;
   flex-direction: column;
@@ -86,25 +74,10 @@ function goBack() {
   padding: var(--space-10) var(--space-12);
   text-align: center;
 }
-
-.error-card h1 {
-  font: var(--md-sys-headline-small);
-  color: var(--md-sys-color-error);
-}
-
-.error-card p {
-  font: var(--md-sys-body-medium);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.error-actions {
-  display: flex;
-  gap: var(--space-3);
-  margin-top: var(--space-2);
-}
-
-.primary-button,
-.secondary-button {
+.error-card h1 { font: var(--md-sys-headline-small); color: var(--md-sys-color-error); }
+.error-card p { font: var(--md-sys-body-medium); color: var(--md-sys-color-on-surface-variant); }
+.error-actions { display: flex; gap: var(--space-3); margin-top: var(--space-2); }
+.primary-button, .secondary-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -115,16 +88,6 @@ function goBack() {
   text-decoration: none;
   cursor: pointer;
 }
-
-.primary-button {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-  border: none;
-}
-
-.secondary-button {
-  background: transparent;
-  color: var(--md-sys-color-primary);
-  border: 1px solid var(--md-sys-color-outline);
-}
+.primary-button { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); border: none; }
+.secondary-button { background: transparent; color: var(--md-sys-color-primary); border: 1px solid var(--md-sys-color-outline); }
 </style>

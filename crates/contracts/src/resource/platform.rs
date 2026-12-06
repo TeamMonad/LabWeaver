@@ -1,5 +1,3 @@
-//! General resource-platform wire types. Native specs are interpreted by kind;
-//! unsupported kinds must fail with capability_unavailable, never fake success.
 use crate::UtcTimestamp;
 pub use crate::platform::{AcceptedOperation, ListQuery, OperationStatus, Page};
 use schemars::JsonSchema;
@@ -8,7 +6,6 @@ use serde_json::Value;
 use uuid::Uuid;
 mod admin;
 pub use admin::*;
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
@@ -64,23 +61,19 @@ pub struct CreateResource {
     pub kind: ResourceKind,
     pub spec: Value,
 }
-/// Every profile is validated by Resource with the same rules regardless of owner.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerResourceSpec {
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// Write-only: accepted on create, never returned. Values are encrypted by Resource.
     #[serde(default, skip_serializing)]
     pub secret_env: std::collections::BTreeMap<String, String>,
-    /// Server-assigned names of the stored `secretEnv` values; rejected on create.
     #[serde(default)]
     pub secret_env_names: Vec<String>,
     #[serde(default)]
     pub ports: Vec<u16>,
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
-    /// Attached subnet interfaces (Multus); `networkId` must name a subnet network.
     #[serde(default)]
     pub interfaces: Vec<ContainerInterfaceRequest>,
     pub profile: ContainerProfile,
@@ -166,7 +159,6 @@ pub struct Resource {
     pub created_at: UtcTimestamp,
     pub revision: u64,
     pub diagnostic_code: Option<String>,
-    /// Live facts of the native objects: VMI phase/node/IPs, Task phase and queue reason.
     #[serde(default)]
     pub observation: Option<ResourceObservation>,
 }
@@ -212,8 +204,6 @@ pub struct VmSharedDirectory {
     pub resource_id: Uuid,
     pub mount_path: String,
 }
-/// `networkId` absent: the Pod network (masquerade, egress policy applies).
-/// Present: an attached `network` resource of the same project (bridge).
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VmInterfaceRequest {
@@ -227,12 +217,10 @@ pub struct NetworkRoute {
     pub destination: String,
     pub gateway: String,
 }
-/// Project subnet (Kube-OVN, isolated VPC). No NAT or egress in V0.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubnetSpec {
     pub cidr: String,
-    /// Defaults to the first usable address.
     #[serde(default)]
     pub gateway: Option<String>,
     #[serde(default)]
@@ -246,8 +234,6 @@ pub struct LinkEndpointRef {
     pub resource_id: Uuid,
     pub interface_name: String,
 }
-/// Point-to-point /29 between two existing containers/VMs of the project; the
-/// endpoints receive the new interface on their next (re)start.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkSpec {
@@ -259,8 +245,6 @@ pub enum NetworkResourceSpec {
     Subnet(SubnetSpec),
     Link(LinkSpec),
 }
-/// KubeVirt VM from a ready catalog `vm_disk` image. The system disk is cloned
-/// on the deployment VM-disk class; `local` volumes pin the VM to their node.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VmResourceSpec {
@@ -287,7 +271,6 @@ pub struct VmResourceSpec {
     #[serde(default)]
     pub start: bool,
 }
-/// Additional container interface on an attached subnet `network` resource.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerInterfaceRequest {
@@ -299,27 +282,19 @@ pub struct ContainerInterfaceRequest {
 pub enum TaskClass {
     #[default]
     Batch,
-    /// Builds a Containerfile from the input artifacts into a project image.
     Build,
 }
-/// A ready artifact of the same project, placed at `path` under `/workspace`.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskInputArtifact {
     pub artifact_id: Uuid,
     pub path: String,
 }
-/// Kueue-queued gVisor Job. GPU tasks are refused with `capability_unavailable`.
-/// `batch` runs `argv` in the ready container image `imageId`; `outputPaths`
-/// are published as artifacts. `build` runs the deployment's rootless `BuildKit`
-/// on the `Containerfile` among the inputs (no `imageId`, `argv` or `outputPaths`)
-/// and registers the result as project image `imageName`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskResourceSpec {
     #[serde(default)]
     pub image_id: Option<Uuid>,
-    /// `build` only: name of the registered project image.
     #[serde(default)]
     pub image_name: Option<String>,
     #[serde(default)]
@@ -330,7 +305,6 @@ pub struct TaskResourceSpec {
     pub memory: String,
     #[serde(default)]
     pub gpu: Option<GpuRequest>,
-    /// 1..=86400.
     pub timeout_seconds: u32,
     #[serde(default)]
     pub input_artifacts: Vec<TaskInputArtifact>,
@@ -353,7 +327,6 @@ pub enum ConsoleKind {
 pub struct CreateConsole {
     pub kind: ConsoleKind,
 }
-/// `connectUrl` is a Gateway path; the browser first calls `POST /api/v1/consoles/{id}/connect`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Console {
@@ -365,7 +338,6 @@ pub struct Console {
 pub struct CreateTunnel {
     pub port: u16,
 }
-/// `ticket` is shown once: valid 30 s, one use, bound to the requesting actor.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Tunnel {
@@ -576,9 +548,6 @@ pub struct Terminal {
     pub session: String,
     pub created_at: UtcTimestamp,
 }
-/// Answer of the internal terminal/console/tunnel `authorize` checks: the
-/// endpoint's owning resource and project and the caller's effective role in
-/// that project (Gateway connection audit events).
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthorizedEndpoint {
@@ -586,7 +555,6 @@ pub struct AuthorizedEndpoint {
     pub project_id: Uuid,
     pub role: crate::platform::EffectiveProjectRole,
 }
-/// Gateway-issued, cookie-bound one-use terminal connection location (never a credential URL).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminalHandoff {
@@ -600,8 +568,6 @@ pub struct ResourceMetrics {
     pub memory_bytes: Option<f64>,
     pub observed_at: Option<UtcTimestamp>,
 }
-
-/// Registered physical cluster identity; credential locators are never public.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Cluster {
@@ -611,11 +577,9 @@ pub struct Cluster {
     pub api_server: String,
     pub access_base_url: String,
     pub labels: std::collections::BTreeMap<String, String>,
-    /// Last worker observation of the cluster's API reachability.
     pub status: ClusterStatus,
     pub created_at: UtcTimestamp,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClusterStatus {

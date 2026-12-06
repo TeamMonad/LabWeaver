@@ -7,8 +7,6 @@ import {
   navigationScenariosFor,
   type NavigationReader,
 } from '@/utils/navigation'
-
-/** Scenario navigation for the signed-in actor and the deployed features; empty while signed out. */
 export function useNavigation() {
   const auth = useAuth()
   const reader = computed<NavigationReader | null>(() => {

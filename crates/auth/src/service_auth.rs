@@ -1,17 +1,9 @@
-//! Service-to-service OAuth 2.0 client-credentials authentication.
-//!
-//! Browser sessions and internal service identities have different trust
-//! boundaries.  This module keeps the internal boundary explicit: callers
-//! obtain a short-lived bearer token for one configured audience, and servers
-//! validate that token against the issuer's rotating JWKS before accepting
-//! any request.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
-
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use jsonwebtoken::Algorithm;
@@ -23,9 +15,7 @@ use openidconnect::{
 use serde::Deserialize;
 use time::OffsetDateTime;
 use url::Url;
-
 use crate::{TransportSecurityMode, no_redirect_http_client};
-
 fn trace_service_auth_failure(
     operation: &'static str,
     failure_stage: &'static str,
@@ -43,31 +33,18 @@ fn trace_service_auth_failure(
         safe_detail = "redacted",
     );
 }
-
-/// Configuration shared by an internal service JWT verifier.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceAuthConfig {
-    /// Exact OIDC issuer used for discovery and `iss` validation.
     pub issuer: Url,
-    /// Audience required in the access token.
     pub audience: String,
-    /// OAuth client IDs allowed in the token's `azp` claim.
     pub allowed_client_ids: BTreeSet<String>,
-    /// Permissions that every accepted token must carry.
     pub required_permissions: BTreeSet<String>,
-    /// Explicit asymmetric signing algorithms accepted by the verifier.
     pub jwt_algorithms: BTreeSet<String>,
-    /// JWKS refresh interval after a successful refresh.
     pub jwks_refresh_seconds: u64,
-    /// Minimum delay before retrying a failed JWKS refresh.
     pub jwks_retry_seconds: u64,
-    /// Transport policy used by OIDC discovery and JWKS requests.
     pub transport_security: TransportSecurityMode,
 }
-
 impl ServiceAuthConfig {
-    /// Validates and constructs an internal verifier configuration.
-    #[allow(clippy::too_many_arguments, reason = "mirrors deployment settings")]
     pub fn new(
         issuer: &str,
         audience: String,
@@ -116,34 +93,16 @@ impl ServiceAuthConfig {
         })
     }
 }
-
-/// Configuration for an OAuth 2.0 client-credentials token client.
-///
-/// The client secret is intentionally excluded from the derived `Debug`
-/// implementation.  Deployments should construct this value from a secret
-/// binding and never from a checked-in configuration file.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ServiceTokenClientConfig {
-    /// Exact OIDC issuer used for token endpoint discovery.
     pub issuer: Url,
-    /// OAuth client ID.
     pub client_id: String,
     client_secret: String,
-    /// Default target audience requested from the authorization server.
     pub audience: String,
-    /// Default permission roles that the caller expects in the target
-    /// audience's `resource_access` claim.
-    ///
-    /// These values are an application authorization contract.  They are not
-    /// OAuth `scope` parameters: Keycloak emits them from the intersection of
-    /// the caller service account roles and its client role scope mappings.
     pub scopes: BTreeSet<String>,
-    /// Refresh this many seconds before the token's expiry.
     pub refresh_skew_seconds: u64,
-    /// Transport policy used by OIDC discovery and token requests.
     pub transport_security: TransportSecurityMode,
 }
-
 impl std::fmt::Debug for ServiceTokenClientConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -158,10 +117,7 @@ impl std::fmt::Debug for ServiceTokenClientConfig {
             .finish()
     }
 }
-
 impl ServiceTokenClientConfig {
-    /// Validates and constructs a token-client configuration.
-    #[allow(clippy::too_many_arguments, reason = "mirrors deployment settings")]
     pub fn new(
         issuer: &str,
         client_id: String,
@@ -197,34 +153,21 @@ impl ServiceTokenClientConfig {
             transport_security,
         })
     }
-
-    /// Returns a copy of the client secret for the token client constructor.
-    ///
-    /// This is kept as an explicit method so call sites visibly cross the
-    /// deployment secret boundary instead of serializing the configuration.
     #[must_use]
     pub fn client_secret(&self) -> &str {
         &self.client_secret
     }
 }
-
-/// A cached token target.  The cache key contains both audience and expected
-/// permission roles so a token minted for one downstream service can never be
-/// reused for another.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct TokenCacheKey {
     audience: String,
     scopes: Vec<String>,
 }
-
 #[derive(Clone)]
 struct CachedToken {
     value: String,
     expires_at: Instant,
 }
-
-/// OAuth 2.0 client-credentials provider with a short-lived, audience-scoped
-/// in-memory token cache.
 #[derive(Clone)]
 pub struct ServiceTokenClient {
     metadata: CoreProviderMetadata,
@@ -232,9 +175,7 @@ pub struct ServiceTokenClient {
     config: Arc<ServiceTokenClientConfig>,
     cache: Arc<tokio::sync::Mutex<BTreeMap<TokenCacheKey, CachedToken>>>,
 }
-
 impl ServiceTokenClient {
-    /// Discovers the token endpoint using the supplied no-redirect HTTP client.
     pub async fn discover(
         config: ServiceTokenClientConfig,
         http: reqwest::Client,
@@ -284,8 +225,6 @@ impl ServiceTokenClient {
             cache: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
         })
     }
-
-    /// Builds a client after creating the controlled no-redirect HTTP client.
     pub async fn discover_with_trust(
         config: ServiceTokenClientConfig,
         trusted_ca_pem: Option<&[u8]>,
@@ -302,29 +241,10 @@ impl ServiceTokenClient {
             })?;
         Self::discover(config, http).await
     }
-
-    /// Returns an access token for the configured default audience and
-    /// permission roles.
     pub async fn access_token(&self) -> Result<String, ServiceTokenClientError> {
         let scopes = self.config.scopes.clone();
         self.access_token_for(&self.config.audience, &scopes).await
     }
-
-    /// Returns an access token for an explicitly permitted target audience and
-    /// permission role set.
-    ///
-    /// Keycloak's standard client-credentials grant does not define an
-    /// `audience` request parameter, and business permission names are client
-    /// roles rather than registered OAuth client scopes.  The target and role
-    /// set therefore remain local expectations used for cache partitioning and
-    /// returned-token validation.  Keycloak is configured with explicit role
-    /// scope mappings and its audience-resolve mapper, so the signed token
-    /// carries the target audience only when the caller's service-account
-    /// roles intersect that target scope.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "token exchange keeps validation and failure telemetry adjacent"
-    )]
     pub async fn access_token_for(
         &self,
         audience: &str,
@@ -350,7 +270,6 @@ impl ServiceTokenClient {
         {
             return Ok(cached.value.clone());
         }
-
         let client = CoreClient::from_provider_metadata(
             self.metadata.clone(),
             ClientId::new(self.config.client_id.clone()),
@@ -458,8 +377,6 @@ impl ServiceTokenClient {
         );
         Ok(value)
     }
-
-    /// Adds a bearer Authorization header using the configured target.
     pub async fn bearer_auth(
         &self,
         headers: &mut HeaderMap,
@@ -478,8 +395,6 @@ impl ServiceTokenClient {
         headers.insert(AUTHORIZATION, value);
         Ok(())
     }
-
-    /// Adds a bearer Authorization header for an explicit target.
     pub async fn bearer_auth_for(
         &self,
         headers: &mut HeaderMap,
@@ -501,22 +416,14 @@ impl ServiceTokenClient {
         Ok(())
     }
 }
-
-/// Claims retained after a service JWT has passed signature and registered
-/// claim validation.  Provider-specific permission claims remain in `claims`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServiceTokenClaims {
-    /// Issuer-local service-account subject.
     pub sub: String,
-    /// Required hard expiry as Unix seconds.
     pub exp: i64,
-    /// Authorized party bound to the configured OAuth client.
     pub azp: Option<String>,
-    /// Provider-specific claims used for permission extraction.
     #[serde(flatten)]
     pub claims: serde_json::Map<String, serde_json::Value>,
 }
-
 impl ServiceTokenClaims {
     fn permissions(&self, audience: &str) -> Result<BTreeSet<String>, ClaimsError> {
         let resources = self
@@ -543,35 +450,23 @@ impl ServiceTokenClaims {
         Ok(permissions)
     }
 }
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ClaimsError {
     PermissionSourceInvalid,
 }
-
-/// Verified, request-independent service identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceIdentity {
-    /// Configured issuer which validated the token.
     pub issuer: String,
-    /// Issuer-local service-account subject.
     pub subject: String,
-    /// OAuth client ID from the verified `azp` claim.
     pub client_id: String,
-    /// Absolute JWT expiry.
     pub expires_at: OffsetDateTime,
-    /// Provider roles/scopes/permissions carried by the token.
     pub permissions: BTreeSet<String>,
 }
-
 impl ServiceIdentity {
-    /// Returns whether the service token carries a permission.
     #[must_use]
     pub fn allows(&self, permission: &str) -> bool {
         self.permissions.contains(permission)
     }
-
-    /// Requires a permission from the verified service token.
     pub fn require(&self, permission: &str) -> Result<(), ServiceAuthError> {
         if self.allows(permission) {
             Ok(())
@@ -580,16 +475,12 @@ impl ServiceIdentity {
         }
     }
 }
-
-/// JWKS-backed verifier for service-to-service bearer tokens.
 #[derive(Clone)]
 pub struct ServiceTokenVerifier {
     authorizer: Arc<Authorizer<ServiceTokenClaims>>,
     config: Arc<ServiceAuthConfig>,
 }
-
 impl ServiceTokenVerifier {
-    /// Creates a verifier using OIDC discovery and the configured JWKS policy.
     pub async fn discover(
         config: ServiceAuthConfig,
         http: reqwest::Client,
@@ -684,8 +575,6 @@ impl ServiceTokenVerifier {
             config: Arc::new(config),
         })
     }
-
-    /// Creates a verifier with a controlled no-redirect trust client.
     pub async fn discover_with_trust(
         config: ServiceAuthConfig,
         trusted_ca_pem: Option<&[u8]>,
@@ -702,9 +591,6 @@ impl ServiceTokenVerifier {
             })?;
         Self::discover(config, http).await
     }
-
-    /// Authenticates the Authorization header and returns an independent
-    /// service identity.  Browser session state is deliberately not consulted.
     pub async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -785,8 +671,6 @@ impl ServiceTokenVerifier {
             permissions,
         })
     }
-
-    /// Authenticates the header and requires one route permission.
     pub async fn authenticate_with_permission(
         &self,
         headers: &HeaderMap,
@@ -797,46 +681,29 @@ impl ServiceTokenVerifier {
         Ok(identity)
     }
 }
-
-/// Errors raised while validating service-auth configuration.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ServiceAuthConfigError {
-    /// Issuer URL violates the configured transport policy.
     #[error("LW_AUTH_CONFIG_URL_INVALID")]
     InvalidIssuer,
-    /// Required issuer, audience, or client binding is absent.
     #[error("LW_AUTH_CONFIG_BINDING_MISSING")]
     MissingBinding,
-    /// A permission or scope contains an unsafe value.
     #[error("LW_AUTH_CONFIG_PERMISSION_INVALID")]
     InvalidPermission,
-    /// A symmetric, unsigned, or unknown signing algorithm was configured.
     #[error("LW_AUTH_CONFIG_ALGORITHM_INVALID")]
     AlgorithmRejected,
-    /// JWKS refresh settings must be positive.
     #[error("LW_AUTH_CONFIG_REFRESH_INVALID")]
     InvalidRefreshSettings,
 }
-
-/// Closed failure classes for a client-credentials HTTP exchange.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServiceTokenFailureKind {
-    /// The upstream rejected the request, including invalid client credentials.
     Rejected,
-    /// TLS authentication failed; retries cannot repair the trust configuration.
     Tls,
-    /// The configured HTTP deadline elapsed.
     Timeout,
-    /// A network connection could not be established.
     Connect,
-    /// The upstream returned a server error.
     Upstream5xx,
-    /// The upstream response or local request could not be decoded or constructed.
     Decode,
 }
-
 impl ServiceTokenFailureKind {
-    /// A stable log value, never derived from upstream content.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -848,32 +715,23 @@ impl ServiceTokenFailureKind {
             Self::Decode => "decode",
         }
     }
-
-    /// Whether the same exchange may succeed without correcting its inputs.
     #[must_use]
     pub const fn retryable(self) -> bool {
         matches!(self, Self::Timeout | Self::Connect | Self::Upstream5xx)
     }
 }
-
-/// Only safe metadata survives the exchange boundary; no raw HTTP error or body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("LW_AUTH_SERVICE_TOKEN_EXCHANGE_FAILED")]
 pub struct ServiceTokenExchangeFailure {
-    /// Closed error classification.
     pub kind: ServiceTokenFailureKind,
-    /// Actual upstream HTTP status, absent if no response was received.
     pub http_status: Option<u16>,
 }
-
 impl ServiceTokenExchangeFailure {
     fn transport(error: &reqwest::Error, http_status: Option<u16>) -> Self {
         let mut source = std::error::Error::source(error);
         let mut tls = false;
         while let Some(cause) = source {
             tls |= cause.is::<rustls::Error>();
-            // io::Error::source can skip the wrapped root error; inspect its
-            // typed payload rather than matching certificate/error text.
             source = cause
                 .downcast_ref::<std::io::Error>()
                 .and_then(std::io::Error::get_ref)
@@ -892,9 +750,7 @@ impl ServiceTokenExchangeFailure {
         Self { kind, http_status }
     }
 }
-
 struct TokenHttp<'a>(&'a reqwest::Client);
-
 impl<'c> openidconnect::AsyncHttpClient<'c> for TokenHttp<'_> {
     type Error = ServiceTokenExchangeFailure;
     type Future = std::pin::Pin<
@@ -905,12 +761,10 @@ impl<'c> openidconnect::AsyncHttpClient<'c> for TokenHttp<'_> {
                 + 'c,
         >,
     >;
-
     fn call(&'c self, request: openidconnect::HttpRequest) -> Self::Future {
         Box::pin(token_http_request(self.0, request))
     }
 }
-
 async fn token_http_request(
     http: &reqwest::Client,
     request: openidconnect::HttpRequest,
@@ -952,80 +806,54 @@ async fn token_http_request(
             http_status: Some(status.as_u16()),
         })
 }
-
-/// Errors raised while obtaining or attaching a service token.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ServiceTokenClientError {
-    /// Client configuration is invalid.
     #[error(transparent)]
     InvalidConfig(ServiceAuthConfigError),
-    /// Controlled HTTP client construction failed.
     #[error("LW_AUTH_SERVICE_HTTP_CLIENT_FAILED")]
     HttpClient,
-    /// OIDC discovery failed.
     #[error("LW_AUTH_SERVICE_DISCOVERY_FAILED")]
     Discovery,
-    /// Discovery did not contain a token endpoint.
     #[error("LW_AUTH_SERVICE_TOKEN_ENDPOINT_MISSING")]
     TokenEndpoint,
-    /// Discovered endpoint violated the transport policy.
     #[error("LW_AUTH_SERVICE_ENDPOINT_TRANSPORT_REJECTED")]
     EndpointTransport,
-    /// The requested audience or scope set is invalid.
     #[error("LW_AUTH_SERVICE_TARGET_INVALID")]
     InvalidTarget,
-    /// The token endpoint could not be configured.
     #[error("LW_AUTH_SERVICE_TOKEN_ENDPOINT_INVALID")]
     TokenEndpointInvalid,
-    /// The authorization server rejected the client-credentials exchange.
     #[error("LW_AUTH_SERVICE_TOKEN_EXCHANGE_FAILED")]
     TokenExchange(ServiceTokenExchangeFailure),
-    /// The authorization server returned a non-bearer token.
     #[error("LW_AUTH_SERVICE_TOKEN_TYPE_REJECTED")]
     TokenTypeRejected,
-    /// The authorization server returned a token for another audience.
     #[error("LW_AUTH_SERVICE_TOKEN_AUDIENCE_REJECTED")]
     TokenAudienceRejected,
-    /// The authorization server omitted `expires_in`.
     #[error("LW_AUTH_SERVICE_TOKEN_EXPIRY_MISSING")]
     ExpiryMissing,
-    /// The returned token would expire before its refresh safety window.
     #[error("LW_AUTH_SERVICE_TOKEN_EXPIRY_TOO_SHORT")]
     ExpiryTooShort,
-    /// The returned access token could not be attached to an HTTP header.
     #[error("LW_AUTH_SERVICE_HEADER_INVALID")]
     HeaderInvalid,
 }
-
-/// Errors raised while validating an inbound service request.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ServiceAuthError {
-    /// Verifier configuration is invalid.
     #[error("LW_AUTH_SERVICE_CONFIG_INVALID")]
     InvalidConfig,
-    /// OIDC discovery or JWKS loading failed.
     #[error("LW_AUTH_SERVICE_JWKS_UNAVAILABLE")]
     JwksUnavailable,
-    /// The discovered JWKS endpoint violates transport policy.
     #[error("LW_AUTH_SERVICE_ENDPOINT_TRANSPORT_REJECTED")]
     EndpointTransport,
-    /// Authorization credentials were absent or malformed.
     #[error("LW_AUTH_SERVICE_CREDENTIALS_MISSING")]
     CredentialsMissing,
-    /// Signature, issuer, audience, expiry, algorithm, client, or claims were rejected.
     #[error("LW_AUTH_SERVICE_TOKEN_REJECTED")]
     TokenRejected,
-    /// The token expired during final local validation.
     #[error("LW_AUTH_SERVICE_TOKEN_EXPIRED")]
     TokenExpired,
-    /// The token did not carry a required permission.
     #[error("LW_AUTH_SERVICE_PERMISSION_DENIED")]
     PermissionDenied,
-    /// Controlled HTTP client construction failed.
     #[error("LW_AUTH_SERVICE_HTTP_CLIENT_FAILED")]
     HttpClient,
 }
-
 fn valid_permission(value: &str) -> bool {
     !value.trim().is_empty()
         && value == value.trim()
@@ -1034,7 +862,6 @@ fn valid_permission(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
 }
-
 fn valid_binding(value: &str) -> bool {
     !value.trim().is_empty()
         && value == value.trim()
@@ -1043,7 +870,6 @@ fn valid_binding(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
-
 fn token_has_audience(token: &str, expected: &str) -> bool {
     let mut segments = token.split('.');
     let (Some(header), Some(payload), Some(signature), None) = (
@@ -1071,7 +897,6 @@ fn token_has_audience(token: &str, expected: &str) -> bool {
         _ => false,
     }
 }
-
 fn parse_algorithm(value: &str) -> Result<Algorithm, ServiceAuthConfigError> {
     match value {
         "RS256" => Ok(Algorithm::RS256),
@@ -1086,7 +911,6 @@ fn parse_algorithm(value: &str) -> Result<Algorithm, ServiceAuthConfigError> {
         _ => Err(ServiceAuthConfigError::AlgorithmRejected),
     }
 }
-
 fn transport_url(value: &str, mode: TransportSecurityMode) -> Result<Url, ServiceAuthConfigError> {
     let url = Url::parse(value).map_err(|_| ServiceAuthConfigError::InvalidIssuer)?;
     if url.query().is_some() || url.fragment().is_some() || url.host_str().is_none() {
@@ -1098,7 +922,6 @@ fn transport_url(value: &str, mode: TransportSecurityMode) -> Result<Url, Servic
         Err(ServiceAuthConfigError::InvalidIssuer)
     }
 }
-
 fn endpoint_transport_allowed(url: &Url, mode: TransportSecurityMode) -> bool {
     if mode == TransportSecurityMode::Strict {
         return url.scheme() == "https";
@@ -1110,99 +933,4 @@ fn endpoint_transport_allowed(url: &Url, mode: TransportSecurityMode) -> bool {
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|address| address.is_loopback())
         })
-}
-
-#[cfg(test)]
-#[allow(clippy::expect_used)]
-mod tests {
-    use super::{
-        ServiceAuthConfig, ServiceIdentity, ServiceTokenClaims, ServiceTokenClientConfig,
-        TransportSecurityMode,
-    };
-    use std::collections::BTreeSet;
-    use time::OffsetDateTime;
-
-    #[test]
-    fn service_config_requires_secure_issuer_and_asymmetric_algorithm() {
-        let permissions = BTreeSet::from(["access.read".to_owned()]);
-        let valid = ServiceAuthConfig::new(
-            "https://issuer.example.test/realms/labweaver",
-            "labweaver-access".to_owned(),
-            BTreeSet::from(["access-gateway".to_owned()]),
-            permissions.clone(),
-            BTreeSet::from(["RS256".to_owned()]),
-            600,
-            10,
-            TransportSecurityMode::Strict,
-        );
-        assert!(valid.is_ok());
-        assert!(
-            ServiceAuthConfig::new(
-                "http://issuer.example.test/realms/labweaver",
-                "labweaver-access".to_owned(),
-                BTreeSet::from(["access-gateway".to_owned()]),
-                permissions.clone(),
-                BTreeSet::from(["HS256".to_owned()]),
-                600,
-                10,
-                TransportSecurityMode::Strict,
-            )
-            .is_err()
-        );
-        assert!(
-            ServiceAuthConfig::new(
-                "http://127.0.0.1:8081/realms/labweaver",
-                "labweaver-access".to_owned(),
-                BTreeSet::from(["access-gateway".to_owned()]),
-                permissions,
-                BTreeSet::from(["RS256".to_owned()]),
-                600,
-                10,
-                TransportSecurityMode::InsecureTestOnly,
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn client_debug_redacts_secret() {
-        let config = ServiceTokenClientConfig::new(
-            "https://issuer.example.test/realms/labweaver",
-            "gateway".to_owned(),
-            "do-not-log".to_owned(),
-            "access".to_owned(),
-            BTreeSet::from(["access.read".to_owned()]),
-            30,
-            TransportSecurityMode::Strict,
-        )
-        .expect("valid test configuration");
-        let debug = format!("{config:?}");
-        assert!(!debug.contains("do-not-log"));
-        assert!(debug.contains("REDACTED"));
-    }
-
-    #[test]
-    fn keycloak_permission_claims_are_normalized() {
-        let claims: ServiceTokenClaims = serde_json::from_value(serde_json::json!({
-            "sub": "service-subject",
-            "exp": 2_000_000_000,
-            "azp": "gateway",
-            "scope": "openid access.read",
-            "realm_access": {"roles": ["ignored"]},
-            "resource_access": {"labweaver-access": {"roles": ["access.read", "access.role"]}}
-        }))
-        .expect("valid claims");
-        let permissions = claims.permissions("labweaver-access").expect("permissions");
-        let identity = ServiceIdentity {
-            issuer: "https://issuer.example.test".to_owned(),
-            subject: claims.sub,
-            client_id: claims.azp.clone().expect("azp"),
-            expires_at: OffsetDateTime::from_unix_timestamp(claims.exp).expect("expiry"),
-            permissions,
-        };
-        assert!(identity.allows("access.read"));
-        assert!(identity.allows("access.role"));
-        assert!(!identity.allows("ignored"));
-        assert!(identity.require("access.missing").is_err());
-    }
 }

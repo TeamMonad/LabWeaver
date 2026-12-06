@@ -1,22 +1,11 @@
 import type { CreateResource, LinkSpec, NetworkResourceSpec, Resource, SubnetSpec } from '@labweaver/client-sdk'
 import { ipv4Number, maskOf } from '@/utils/egress'
-
-/**
- * Ranges a project subnet may never use: loopback, link-local and the cluster
- * Pod/Service pools (`10.0.0.0/8` covers both), plus the pool links draw their
- * /29 from. Node networks are deployment configuration known only to the
- * server, which answers `invalid_argument` for protected ranges and
- * `conflict` for overlaps.
- */
 const PROTECTED_CIDRS = ['0.0.0.0/8', '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '192.168.252.0/22', '224.0.0.0/4', '240.0.0.0/4']
-
 export const SUBNET_PLACEHOLDER = '192.168.100.0/24'
-
 interface Ipv4Cidr {
   first: number
   last: number
 }
-
 function parseCidr(text: string): Ipv4Cidr | null {
   const [ip, prefixText, ...rest] = text.split('/')
   const address = ipv4Number(ip ?? '')
@@ -26,12 +15,9 @@ function parseCidr(text: string): Ipv4Cidr | null {
   if (((address & mask) >>> 0) !== address) return null
   return { first: address, last: (address | (~mask >>> 0)) >>> 0 }
 }
-
 function overlaps(a: Ipv4Cidr, b: Ipv4Cidr): boolean {
   return a.first <= b.last && b.first <= a.last
 }
-
-/** Error text for a subnet CIDR, or null when it is a usable IPv4 network outside protected ranges. */
 export function subnetCidrError(text: string): string | null {
   const [ip, prefixText] = text.split('/')
   if (ipv4Number(ip ?? '') === null || !/^\d{1,2}$/.test(prefixText ?? '') || Number(prefixText) > 32) return `网段格式为 IPv4 CIDR，例如 ${SUBNET_PLACEHOLDER}。`
@@ -41,48 +27,36 @@ export function subnetCidrError(text: string): string | null {
   if (PROTECTED_CIDRS.some((reserved) => overlaps(cidr, parseCidr(reserved) as Ipv4Cidr))) return '该网段与集群、节点、链路或保留地址重叠，请改用 192.168.0.0/16 中的其他网段（192.168.252.0/22 留给链路）或 172.16.0.0/12。'
   return null
 }
-
-/** Error text for an address that must be a usable host address of `cidr`; null when it is. */
 function hostError(ip: string, cidr: Ipv4Cidr | null, label: string): string | null {
   const address = ipv4Number(ip)
   if (address === null) return `${label}为 IPv4 地址，例如 192.168.100.1。`
   if (cidr && (address <= cidr.first || address >= cidr.last)) return `${label}必须是该网段内可用的主机地址（不能是网络号或广播地址）。`
   return null
 }
-
 export interface RouteRow {
-  /** Stable key for list rendering; never sent. */
   key: number
   destination: string
   gateway: string
 }
-
 export interface SubnetForm {
   cidr: string
   gateway: string
-  /** Comma, space or newline separated DNS server addresses. */
   dns: string
   routes: RouteRow[]
 }
-
 export interface SubnetErrors {
   cidr?: string
   gateway?: string
   dns?: string
   routes?: Record<number, string>
 }
-
 let nextRouteKey = 1
-
 export function routeRow(destination = '', gateway = ''): RouteRow {
   return { key: nextRouteKey++, destination, gateway }
 }
-
 export function emptySubnetForm(): SubnetForm {
   return { cidr: '', gateway: '', dns: '', routes: [] }
 }
-
-/** The checks `attached_network::compile` applies to one subnet; overlaps with other networks are the server's. */
 export function validateSubnetForm(form: SubnetForm): { spec: { subnet: SubnetSpec } } | { errors: SubnetErrors } {
   const errors: SubnetErrors = {}
   const cidrError = subnetCidrError(form.cidr)
@@ -117,8 +91,6 @@ export function validateSubnetForm(form: SubnetForm): { spec: { subnet: SubnetSp
     .map((row) => ({ destination: row.destination.trim(), gateway: row.gateway.trim() }))
   return { spec: { subnet: { cidr: form.cidr, ...(gateway ? { gateway } : {}), dns, routes } } }
 }
-
-/** The form field a Resource subnet rejection is about, from its code and fixed detail texts. */
 export function subnetProblemField(code: string, detail: string): keyof SubnetErrors | null {
   if (code === 'conflict') return /overlap/i.test(detail) ? 'cidr' : null
   if (code !== 'invalid_argument') return null
@@ -127,44 +99,30 @@ export function subnetProblemField(code: string, detail: string): keyof SubnetEr
   if (/IP address/i.test(detail)) return 'dns'
   return /subnet|CIDR|prefix/i.test(detail) ? 'cidr' : null
 }
-
-/** Same rule as `networks::valid_interface_name`. */
 export function interfaceNameError(name: string): string | null {
   if (name === 'eth0') return 'eth0 是 Pod 网络的网卡名，不能使用。'
   return /^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$/.test(name) ? null : '网卡名为 1–15 个小写字母、数字或连字符，不能以连字符开头或结尾。'
 }
-
-/** A project-owned network create request in `clusterId`. */
 export function networkCreateBody(projectId: string, clusterId: string, spec: NetworkResourceSpec): CreateResource {
   return { projectId, clusterId, kind: 'network', owner: { projectId, ownerService: 'project', ownerId: projectId }, spec: { ...spec } }
 }
-
 export function subnetOf(resource: Resource): SubnetSpec | null {
   const spec = resource.spec as Partial<{ subnet: SubnetSpec }> | null
   return spec && typeof spec === 'object' && !Array.isArray(spec) && spec.subnet && typeof spec.subnet.cidr === 'string' ? spec.subnet : null
 }
-
 export function linkOf(resource: Resource): LinkSpec | null {
   const spec = resource.spec as Partial<{ link: LinkSpec }> | null
   return spec && typeof spec === 'object' && !Array.isArray(spec) && Array.isArray(spec.link?.endpoints) && spec.link.endpoints.length === 2 ? spec.link : null
 }
-
-/** Ready subnet networks a container or VM may attach to; links attach their endpoints themselves. */
 export function attachableSubnets(networks: readonly Resource[]): Resource[] {
   return networks.filter((network) => network.status === 'ready' && subnetOf(network) !== null)
 }
-
-/** A network being or already deleted offers no delete. */
 export function networkDeletable(network: Pick<Resource, 'status'>): boolean {
   return network.status !== 'deleting' && network.status !== 'deleted'
 }
-
-/** Resource IDs a `network_in_use` detail names (“Stop or delete the attached resources first: <id>, <id>”). */
 export function networkInUseIds(detail: string): string[] {
   return detail.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? []
 }
-
-/** Interface names already taken on a compute resource: its spec interfaces, `eth0`, `default` for a VM without interfaces, and its links. */
 export function interfacesInUse(resource: Resource, links: readonly Resource[]): Set<string> {
   const spec = resource.spec as { interfaces?: { name?: unknown }[] } | null
   const names = new Set<string>(['eth0'])
@@ -176,33 +134,24 @@ export function interfacesInUse(resource: Resource, links: readonly Resource[]):
   }
   return names
 }
-
-/** The first free `link<N>` name on a resource. */
 export function suggestInterfaceName(taken: ReadonlySet<string>): string {
   for (let index = 1; ; index += 1) if (!taken.has(`link${index}`)) return `link${index}`
 }
-
 export interface LinkDraft {
   endpoints: [{ resourceId: string; interfaceName: string }, { resourceId: string; interfaceName: string }]
 }
-
 export interface LinkDiffEntry {
   resourceId: string
   kind: Resource['kind']
   interfaceName: string
-  /** The endpoint runs now: the interface appears only after stopping and starting it. */
   running: boolean
 }
-
-/** What a new link changes: one new interface per endpoint, each applied on that resource's next start. */
 export function linkDiff(draft: LinkDraft, compute: readonly Resource[]): LinkDiffEntry[] {
   return draft.endpoints.map((endpoint) => {
     const resource = compute.find((candidate) => candidate.resourceId === endpoint.resourceId)
     return { resourceId: endpoint.resourceId, kind: resource?.kind ?? 'container', interfaceName: endpoint.interfaceName, running: resource?.status === 'ready' || resource?.status === 'creating' }
   })
 }
-
-/** Error texts for the two interface names of a link draft, by endpoint index. */
 export function linkDraftErrors(draft: LinkDraft, compute: readonly Resource[], links: readonly Resource[]): [string | null, string | null] {
   return draft.endpoints.map((endpoint) => {
     const shape = interfaceNameError(endpoint.interfaceName)
@@ -211,9 +160,7 @@ export function linkDraftErrors(draft: LinkDraft, compute: readonly Resource[], 
     return resource && interfacesInUse(resource, links).has(endpoint.interfaceName) ? `该资源上已有网卡 ${endpoint.interfaceName}，请换一个名字。` : null
   }) as [string | null, string | null]
 }
-
 export type TopologyNodeKind = 'container' | 'vm' | 'subnet'
-
 export interface TopologyNode {
   id: string
   kind: TopologyNodeKind
@@ -221,27 +168,20 @@ export interface TopologyNode {
   status: Resource['status']
   position: { x: number; y: number }
 }
-
 export interface TopologyEdge {
-  /** Link network resource ID, or `attach:<compute>:<subnet>` for a subnet attachment. */
   id: string
   source: string
   target: string
   kind: 'link' | 'attachment'
   label: string
-  /** The link network resource; absent for attachments, which belong to the compute spec. */
   networkId?: string
 }
-
 export interface Topology {
   nodes: TopologyNode[]
   edges: TopologyEdge[]
 }
-
 const COLUMN_WIDTH = 220
 const ROW_HEIGHT = 180
-
-/** Compute resources on the first row, subnets on the second; links and subnet attachments as edges. */
 export function buildTopology(compute: readonly Resource[], networks: readonly Resource[], shortId: (id: string) => string): Topology {
   const live = (resource: Resource) => resource.status !== 'deleted'
   const machines = compute.filter(live)
@@ -280,8 +220,6 @@ export function buildTopology(compute: readonly Resource[], networks: readonly R
   }
   return { nodes, edges }
 }
-
-/** Only two different containers/VMs can be joined by drawing: subnets are attached in the container or VM form. */
 export function connectableEndpoints(topology: Topology, source: string, target: string): boolean {
   const kind = (id: string) => topology.nodes.find((node) => node.id === id)?.kind
   const a = kind(source)

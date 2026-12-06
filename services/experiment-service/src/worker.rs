@@ -1,4 +1,3 @@
-//! Durable, fenced continuations of accepted work; never replay a user token.
 use crate::{Error, client::Clients, store::Store, validation};
 use contracts::{
     experiment::{EvaluationResult, PublishRelease},
@@ -9,7 +8,6 @@ use resource_client::Authorization;
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
-
 pub fn task_request(
     attempt: Uuid,
     project: Uuid,
@@ -426,7 +424,6 @@ impl Store {
             .await
             .map_err(|_| crate::downstream())?;
         let _: Value = resource_client::ResourceClient::decode(response).await?;
-        // Only observed disappearance/terminal Job ends the attempt; cancellation request alone does not.
         let original_op = c
             .resources
             .operation(op, Authorization::Continuation(w.op))

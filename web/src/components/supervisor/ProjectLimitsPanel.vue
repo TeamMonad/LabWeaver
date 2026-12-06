@@ -48,7 +48,6 @@
     </AsyncStateView>
   </div>
 </template>
-
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { getAdminProjectLimits, putAdminProjectLimits } from '@labweaver/client-sdk'
@@ -58,21 +57,17 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { limitsToForm, validateLimitsForm, type LimitsErrors, type LimitsForm } from '@/utils/projectLimits'
-
 const props = defineProps<{ projectId: string }>()
-
 const limits = ref<AsyncState<ProjectLimits>>({ kind: 'idle' })
 const form = ref<LimitsForm>({ cpu: '', memory: '', storageGiB: '', gpu: '', vmCount: '' })
 const errors = ref<LimitsErrors>({})
 const saving = ref(false)
 const saved = ref(false)
 const failure = ref<DiagnosticViewModel | null>(null)
-
 function show(data: ProjectLimits) {
   limits.value = { kind: 'success', data }
   form.value = limitsToForm(data)
 }
-
 async function load() {
   const projectId = props.projectId
   limits.value = { kind: 'loading', message: '加载配额…' }
@@ -87,7 +82,6 @@ async function load() {
   }
   show(result.data)
 }
-
 async function save(current: ProjectLimits) {
   failure.value = null
   saved.value = false
@@ -99,7 +93,6 @@ async function save(current: ProjectLimits) {
   errors.value = {}
   saving.value = true
   try {
-    // Revision 0 means "still on deployment defaults"; the server answers 409 when it is stale.
     const answer = await putAdminProjectLimits({ path: { projectId: current.projectId }, headers: { 'If-Match': `"${current.revision}"` }, body: result.body })
     if (answer.error) {
       failure.value = adminFailure(answer.error, 'PROJECT_LIMITS_SAVE_FAILED', '保存配额失败；表单内容已保留。').diagnostic
@@ -111,55 +104,21 @@ async function save(current: ProjectLimits) {
     saving.value = false
   }
 }
-
 watch(() => props.projectId, () => void load(), { immediate: true })
 </script>
-
 <style scoped>
-.project-limits-panel,
-.limits-form {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-3);
-}
-
-.field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.field-label {
-  font: var(--md-sys-label-medium);
-}
-
-.field-error {
-  color: var(--md-sys-color-error);
-  font: var(--md-sys-body-small);
-}
-
-.hint {
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-small);
-}
-
-.checkbox,
-.actions {
+.project-limits-panel, .limits-form { display: grid; gap: var(--space-3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
+.field { display: grid; gap: var(--space-1); }
+.field-label { font: var(--md-sys-label-medium); }
+.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.checkbox, .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.checkbox.disabled {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.mono {
-  font-family: var(--md-sys-font-family-mono);
-}
+.checkbox.disabled { color: var(--md-sys-color-on-surface-variant); }
+.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

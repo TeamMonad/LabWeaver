@@ -55,7 +55,6 @@
     <option v-for="option in options" :key="option.key" :value="nativeKey(option.value)" :disabled="option.disabled">{{ option.label }}</option>
   </select>
 </template>
-
 <script setup lang="ts">
 import { computed, Comment, Fragment, Text, useAttrs, useSlots, type VNode } from 'vue'
 import {
@@ -63,11 +62,8 @@ import {
   SelectPortal, SelectRoot, SelectTrigger, SelectValue, SelectViewport,
 } from 'reka-ui'
 import SvgIcon from '@/components/common/SvgIcon.vue'
-
 defineOptions({ inheritAttrs: false })
-
 type Value = string | number | null | undefined
-
 const props = defineProps<{
   modelValue?: Value
   disabled?: boolean
@@ -77,12 +73,9 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: Value]; change: [value: Value] }>()
 const attrs = useAttrs()
 const slots = useSlots()
-
 const EMPTY = '__app_select_empty__'
 const keyOf = (value: Value) => (value === '' || value == null ? EMPTY : String(value))
-
 interface Option { key: string; value: Value; label: string; disabled: boolean }
-
 function textOf(nodes: unknown): string {
   if (typeof nodes === 'string') return nodes
   if (Array.isArray(nodes)) return nodes.map(textOf).join('')
@@ -93,7 +86,6 @@ function textOf(nodes: unknown): string {
   if (node.children && typeof node.children === 'object' && 'default' in node.children) return textOf((node.children as { default: () => unknown }).default())
   return textOf(node.children)
 }
-
 function collect(nodes: VNode[], out: Option[]) {
   for (const node of nodes) {
     if (node.type === Fragment && Array.isArray(node.children)) collect(node.children as VNode[], out)
@@ -105,18 +97,15 @@ function collect(nodes: VNode[], out: Option[]) {
     }
   }
 }
-
 const options = computed<Option[]>(() => {
   const out: Option[] = []
   collect(slots.default?.() ?? [], out)
   return out
 })
-
 /* A disabled empty option is a placeholder prompt, not a choice. */
 const placeholderOption = computed(() => options.value.find((o) => o.key === EMPTY && o.disabled))
 const itemOptions = computed(() => options.value.filter((o) => o !== placeholderOption.value))
 const placeholder = computed(() => props.placeholder ?? placeholderOption.value?.label ?? '请选择')
-
 const internalValue = computed(() => {
   const key = keyOf(props.modelValue)
   return itemOptions.value.some((o) => o.key === key) ? key : undefined
@@ -124,7 +113,6 @@ const internalValue = computed(() => {
 const nativeKey = (value: Value) => (value == null ? '' : String(value))
 const nativeValue = computed(() => nativeKey(props.modelValue))
 const selectedLabel = computed(() => itemOptions.value.find((o) => o.key === internalValue.value)?.label)
-
 const triggerId = computed(() => attrs.id as string | undefined)
 const ariaLabel = computed(() => attrs['aria-label'] as string | undefined)
 const ariaDescribedby = computed(() => attrs['aria-describedby'] as string | undefined)
@@ -134,25 +122,21 @@ const nativeAttrs = computed(() => {
   delete rest.id
   return rest
 })
-
 function commit(key: string) {
   const option = options.value.find((o) => o.key === key)
   const value = option ? option.value : key === EMPTY ? '' : key
   emit('update:modelValue', value)
   emit('change', value)
 }
-
 function onSelect(key: unknown) {
   if (typeof key === 'string') commit(key)
 }
-
 function onNativeChange(event: Event) {
   const raw = (event.target as HTMLSelectElement).value
   const option = options.value.find((o) => nativeKey(o.value) === raw)
   commit(option ? option.key : keyOf(raw))
 }
 </script>
-
 <style>
 .app-select {
   display: inline-flex;
@@ -172,47 +156,25 @@ function onNativeChange(event: Event) {
   cursor: pointer;
   transition: border-color var(--motion-duration-fast) var(--motion-ease-out), box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.app-select:not(:disabled):active {
-  transform: none;
-}
-
-.app-select:hover:not(:disabled) {
-  border-color: var(--md-sys-color-outline);
-}
-
-.app-select[data-state='open'],
-.app-select:focus-visible {
+.app-select:not(:disabled):active { transform: none; }
+.app-select:hover:not(:disabled) { border-color: var(--md-sys-color-outline); }
+.app-select[data-state='open'], .app-select:focus-visible {
   border-color: var(--md-sys-color-primary);
   box-shadow: 0 0 0 1px var(--md-sys-color-primary);
   outline: none;
 }
-
 .app-select:disabled {
   background: var(--md-sys-color-surface-container-low);
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
 }
-
-.app-select[data-placeholder] .app-select__value {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.app-select__value {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+.app-select[data-placeholder] .app-select__value { color: var(--md-sys-color-on-surface-variant); }
+.app-select__value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-select__icon {
   flex-shrink: 0;
   color: var(--md-sys-color-on-surface-variant);
   transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
-
-.app-select[data-state='open'] .app-select__icon {
-  transform: rotate(180deg);
-}
-
+.app-select[data-state='open'] .app-select__icon { transform: rotate(180deg); }
 .app-select__content {
   z-index: 1000;
   min-width: var(--reka-select-trigger-width);
@@ -225,11 +187,7 @@ function onNativeChange(event: Event) {
   transform-origin: var(--reka-select-content-transform-origin);
   animation: app-select-in var(--motion-duration-fast) var(--motion-ease-out);
 }
-
-.app-select__viewport {
-  padding: var(--space-1);
-}
-
+.app-select__viewport { padding: var(--space-1); }
 .app-select__item {
   position: relative;
   display: flex;
@@ -245,25 +203,13 @@ function onNativeChange(event: Event) {
   user-select: none;
   outline: none;
 }
-
-.app-select__item[data-highlighted] {
-  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
-}
-
-.app-select__item[data-state='checked'] {
-  color: var(--md-sys-color-primary);
-  font-weight: 500;
-}
-
+.app-select__item[data-highlighted] { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.app-select__item[data-state='checked'] { color: var(--md-sys-color-primary); font-weight: 500; }
 .app-select__item[data-disabled] {
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
   cursor: not-allowed;
 }
-
-.app-select__check {
-  display: inline-flex;
-}
-
+.app-select__check { display: inline-flex; }
 .app-select__native {
   position: absolute;
   width: 1px;
@@ -274,11 +220,7 @@ function onNativeChange(event: Event) {
   pointer-events: none;
   opacity: 0;
 }
-
 @keyframes app-select-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97) translateY(-2px);
-  }
+from { opacity: 0; transform: scale(0.97) translateY(-2px); }
 }
 </style>

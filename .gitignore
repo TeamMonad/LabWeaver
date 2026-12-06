@@ -73,3 +73,9 @@ containers/alpine-3.21-pkgs/
 containers/debian-bookworm-pkgs/
 # Vendored web frontend build (dist built on the packaging host)
 containers/web-dist/
+
+# Generated OpenAPI, schemas, and client SDK (regenerate via `cargo xtask contracts generate && pnpm --dir web contracts:generate`)
+schemas/openapi/
+schemas/contracts/v1/experiment-result.schema.json
+schemas/results/migration-report.schema.json
+packages/client-sdk/src/generated/

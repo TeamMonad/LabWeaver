@@ -1,4 +1,3 @@
-//! Current caller and consumer enablement checks.
 use crate::Error;
 use auth::ServiceTokenVerifier;
 use auth::caller::{CallerTokenVerifier, VerifiedCaller, delegation_headers};
@@ -6,14 +5,12 @@ use http::{HeaderMap, StatusCode};
 use persistence::mutation::MutationScope;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
-
 #[derive(Clone)]
 pub struct Actor {
     pub issuer: String,
     pub subject: String,
     pub client_id: String,
     pub admin: bool,
-    /// Signed realm role `teacher`.
     pub teacher: bool,
     pub scope: MutationScope,
     pub consumer_id: Option<Uuid>,
@@ -21,8 +18,6 @@ pub struct Actor {
     pub mapped_project: Option<Uuid>,
 }
 impl Actor {
-    /// Interactive realm users own personal data (SSH keys, notifications,
-    /// consent); delegated consumer subjects never do.
     pub fn require_person(&self) -> Result<(), Error> {
         if self.consumer_id.is_some() {
             Err(Error::forbidden())
@@ -31,7 +26,6 @@ impl Actor {
         }
     }
 }
-
 pub async fn authenticate(
     pool: &PgPool,
     verifier: &CallerTokenVerifier,
@@ -60,7 +54,6 @@ pub async fn authenticate(
     };
     resolve(pool, interactive_clients, headers, &caller).await
 }
-
 async fn resolve(
     pool: &PgPool,
     interactive: &std::collections::BTreeSet<String>,

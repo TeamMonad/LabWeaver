@@ -1,8 +1,6 @@
-//! Deployment-controlled route and identity configuration.
 use crate::Error;
 use serde::Deserialize;
 use std::{collections::BTreeSet, path::PathBuf};
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
@@ -21,7 +19,6 @@ impl Route {
                 .any(|p| path == p || path.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
     }
 }
-/// Static-only origin; never receives platform credentials or service tokens.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Web {
@@ -64,12 +61,8 @@ pub struct Config {
     pub web: Web,
     #[serde(default)]
     pub web_upstream_plain_http_in_cluster: bool,
-    /// Supervisor origin of the internal consent and audit endpoints; a route with this
-    /// `baseUrl` supplies the service-token audience.
     pub supervisor_base: url::Url,
-    /// Seconds a Supervisor consent answer is reused per subject.
     pub consent_cache_seconds: u32,
-    /// Public Keycloak client (PKCE S256, `offline_access`) backing personal access tokens.
     pub pat_client_id: String,
 }
 impl Config {
@@ -132,7 +125,6 @@ impl Config {
         }
         Ok(())
     }
-    /// The Supervisor upstream used for internal consent and audit calls.
     pub fn supervisor(&self) -> Result<&Route, Error> {
         self.routes
             .iter()
@@ -140,8 +132,6 @@ impl Config {
             .find(|r| r.base_url == self.supervisor_base)
             .ok_or_else(crate::unavailable)
     }
-    /// Interactive user clients: the configured allowlist and the PAT client. Service
-    /// clients (consumers, including their delegated end users) are not interactive.
     #[must_use]
     pub fn interactive(&self, client_id: &str) -> bool {
         self.allowed_client_ids.contains(client_id) || client_id == self.pat_client_id

@@ -8,14 +8,12 @@
       :drawer-open="drawerOpen"
       @toggle-drawer="handleToggleDrawer"
     />
-
     <NavigationDrawer
       :open="drawerOpen"
       :rail="drawerRail"
       @close="drawerOpen = false"
       @toggle-rail="drawerRail = !drawerRail"
     />
-
     <main ref="appMain" class="app-main">
       <AnnouncementBanner v-if="auth.isAuthenticated.value && !accountDisabled" :key="`announcements:${sessionEpoch}`" />
       <section
@@ -108,7 +106,6 @@
     <ConsentDialog />
   </div>
 </template>
-
 <script setup lang="ts">
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -125,18 +122,9 @@ import { useProjectContextSync } from '@/composables/useProjectContext'
 import { sessionEpoch } from '@/api/session'
 import { accountDisabled } from '@/api/accountDisabled'
 import { useThemeStore } from '@/stores/theme'
-
 const themeStore = useThemeStore()
 const route = useRoute()
-// Public pages (home, manual) stay readable for a disabled account; the others show the refusal.
 const protectedRoute = computed(() => Boolean(route.meta.requiresAuth || route.meta.requiresPlatformAdmin))
-/**
- * The refusal comes before every other branch of the main area. The gateway
- * revokes the browser session with its first `account_disabled` answer, so
- * the project context then reports `signed-out` (and may briefly report
- * `loading` while the identity is read again): neither may replace the
- * refusal, which is the only state a disabled account can act on.
- */
 const refusalShown = computed(() => Boolean(accountDisabled.value) && protectedRoute.value)
 const appMain = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
@@ -147,22 +135,17 @@ const viewKey = computed(() => {
   const state = context.state.value
   return `${sessionEpoch.value}:${state.kind === 'ready' ? `project:${state.project.id}` : 'global'}`
 })
-
-// Feedback of the recovery controls while the identity is unknown; nothing is retried on its own.
 const recoveryMessage = ref('')
-
 async function recheckIdentity() {
   recoveryMessage.value = ''
   await auth.loadUser()
   if (auth.identityUnknown.value) recoveryMessage.value = '仍然无法确认当前登录账号。请稍后再点“重新确认账号”，或刷新页面。'
 }
-
 async function endBrowserSession() {
   recoveryMessage.value = ''
   await auth.endBrowserSession()
   if (auth.error.value) recoveryMessage.value = auth.error.value.message
 }
-
 function handleToggleDrawer() {
   if (typeof window !== 'undefined' && window.innerWidth >= 840) {
     drawerRail.value = !drawerRail.value
@@ -170,7 +153,6 @@ function handleToggleDrawer() {
     drawerOpen.value = !drawerOpen.value
   }
 }
-
 watch(
   () => route.fullPath,
   async () => {
@@ -186,12 +168,10 @@ watch(
     }
   },
 )
-
 onMounted(() => {
   themeStore.listenToSystemTheme()
 })
 </script>
-
 <style scoped>
 .app-shell {
   display: grid;
@@ -201,12 +181,7 @@ onMounted(() => {
   overflow-anchor: none;
   background: var(--md-sys-color-background);
 }
-
-.top-app-bar {
-  grid-row: 2;
-  grid-column: 1 / -1;
-}
-
+.top-app-bar { grid-row: 2; grid-column: 1 / -1; }
 .app-main {
   grid-row: 3;
   grid-column: 1;
@@ -214,7 +189,6 @@ onMounted(() => {
   padding: var(--space-6) var(--space-4) var(--space-12);
   min-width: 0;
 }
-
 .project-context-loading {
   display: flex;
   align-items: center;
@@ -224,36 +198,16 @@ onMounted(() => {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-medium);
 }
-
 .project-context-error {
   display: grid;
   gap: var(--space-3);
   max-width: 720px;
   margin: var(--space-6) auto;
 }
-
-.project-context-error h1 {
-  margin: 0;
-  color: var(--md-sys-color-on-surface);
-  font: var(--md-sys-headline-small);
-}
-
-.project-context-error p {
-  margin: 0;
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-body-medium);
-}
-
-.project-context-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
-.project-context-error .project-context-feedback {
-  color: var(--md-sys-color-error);
-}
-
+.project-context-error h1 { margin: 0; color: var(--md-sys-color-on-surface); font: var(--md-sys-headline-small); }
+.project-context-error p { margin: 0; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-medium); }
+.project-context-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.project-context-error .project-context-feedback { color: var(--md-sys-color-error); }
 .spinner {
   width: 20px;
   height: 20px;
@@ -262,30 +216,15 @@ onMounted(() => {
   border-radius: 50%;
   animation: shell-spin 0.8s linear infinite;
 }
-
 @keyframes shell-spin {
   to { transform: rotate(360deg); }
 }
-
 @media (min-width: 840px) {
-  .app-shell {
-    grid-template-columns: var(--nav-drawer-expanded) 1fr;
-  }
-
-  .app-shell.is-rail {
-    grid-template-columns: var(--nav-drawer-collapsed) 1fr;
-  }
-
-  .app-main {
-    grid-column: 2;
-    padding: var(--space-6) var(--space-8) var(--space-12);
-  }
+.app-shell { grid-template-columns: var(--nav-drawer-expanded) 1fr; }
+.app-shell.is-rail { grid-template-columns: var(--nav-drawer-collapsed) 1fr; }
+.app-main { grid-column: 2; padding: var(--space-6) var(--space-8) var(--space-12); }
 }
-
 @media (min-width: 1200px) {
-  .app-main {
-    padding: var(--space-8) var(--space-12) var(--space-16);
-  }
+.app-main { padding: var(--space-8) var(--space-12) var(--space-16); }
 }
-
 </style>
