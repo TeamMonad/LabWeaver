@@ -58,6 +58,57 @@ export DOCKER_CONFIG=/home/wzh/.local/share/labweaver/rebuild-inputs/v3/docker
   服务的 Rust 启动契约，不由 xtask 猜测或生成另一份业务配置模型。文件写入服务专属
   Secret 并挂载为 `/etc/labweaver/config.yaml`。缺任何必需文件时 apply 拒绝部署。
 
+### 镜像源
+
+在受保护 `v3-bootstrap.yaml` 的现有 `site:` 下追加所需项；两项独立，缺省均不启用：
+
+```yaml
+site:
+  registryMirrors:
+    docker.io: [https://docker.1ms.run]
+    ghcr.io: [https://ghcr.1ms.run]
+  harborProxyCache:
+    docker.io: true
+    gcr.io: true
+    mcr.microsoft.com: true
+    ghcr.io: false
+```
+
+- `registryMirrors`：按上游 DNS 名指定有序的 HTTPS origin 列表（可指定端口，不含路径、
+  凭据或查询参数）。只使用信任的镜像站；具备 `resolve` 能力的镜像可解析 tag，业务镜像
+  仍应按 digest 引用。完整 bootstrap 写 containerd 的
+  `/etc/containerd/certs.d/<host>/hosts.toml`（`docker.io` 的直连回退为
+  `https://registry-1.docker.io`），以及 CRI-O 的
+  `/etc/containers/registries.conf.d/99-labweaver-v3-mirrors.conf`（`location` 不带 scheme）。
+  已声明的上游配置由 bootstrap 接管；移除条目仅清理 LabWeaver 写入的镜像设置。
+  Harbor 自有条目不改动，变更沿用现有 CRI 串行激活门。stage-only 只核对并记录镜像文件摘要，
+  不写入节点配置。
+- `harborProxyCache`：Harbor 2.15.1 的 chart 1.19.1 不提供创建缓存项目的 values。
+  完整 bootstrap 使用现有管理员凭据，通过 Harbor API 创建匿名上游 endpoint 及其私有
+  缓存项目；每个 upstream 一个 Harbor 项目（`harbor-proxy-<upstream>`，Harbor 项目名不能含 `/`）。
+  现有 bootstrap robot 的用户名和密码不变，只增加所启用缓存项目的 pull 权限。
+  停用全部缓存时将该项设为 `{}`，再执行完整 bootstrap 撤销缓存权限；不删除已有缓存数据。
+  首次创建 endpoint 和冷缓存拉取要求 Harbor Core 能访问上游及其认证/CDN 服务；
+  此设置不会把 CRI 镜像站用于 Harbor 上游，也不替代工作负载用的 `docker-mirror`。
+- `cluster build` 为新 builder 生成 BuildKit 配置，镜像路径为
+  `<site.registry>/harbor-proxy-<upstream>`，构建输出仍推往 `<site.registry>/labweaver`。
+  站点键变更后，复用 `LABWEAVER_BUILDX_BUILDER` 前须用 `--keep-state` 保留缓存，
+  并以按新配置生成的 `--buildkitd-config` 重建 builder。BuildKit 首先尝试对应的 Harbor
+  镜像，再按余下的镜像顺序尝试，最后回退到上游；`cluster build` 会核对启用的 Harbor
+  镜像排在首位。停用时也须移除旧的 Harbor 镜像条目。
+  为 `docker.io` 启用 `harborProxyCache` 后，BuildKit 拉取 `docker.io/...` 时先经 Harbor，
+  因此每台执行这类拉取的节点都必须能访问 Harbor。节点 CRI 的拉取仍由 `registryMirrors`
+  独立控制；直接拉取 Harbor 路径的节点同样必须能访问 Harbor。
+
+在任一 stage 启用 Harbor 缓存前，先在获准的维护窗口验证：
+
+1. 创建各启用的 endpoint 时，确认 Harbor Core 可访问对应上游（包括所需的认证及 CDN 服务）。
+2. 用配置好的 BuildKit 构建含 `FROM <upstream>/<image>@sha256:<digest>` 的镜像，确认
+   每个启用的上游都实际通过对应的 `harbor-proxy-<upstream>` 项目拉取，而非回退到上游。
+
+在 dev 还应核对 stage-only 文件摘要、两种 CRI 的 digest 拉取、业务镜像推送、rollout
+和 contracts suite。
+
 服务私钥及服务端证书由各 stage 的独立 CA 签发，SAN 为对应 Service DNS；内部
 调用必须校验 CA/SAN，Caller token 不因跨进程而降成明文 HTTP。内部 Keycloak
 服务 client 使用目标 audience、显式调用边和 `invoke` client role；Supervisor

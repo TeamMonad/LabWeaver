@@ -59,7 +59,7 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import ARTIFACT_STORE, Site
+from cluster_site import ARTIFACT_STORE, HARBOR_PROXY_UPSTREAMS, Site
 import cluster_identity
 from cluster_identity import bind_default_scopes
 from cluster_bootstrap_checks import wait_forwarded_port
@@ -614,12 +614,65 @@ elif args.action == 'harbor':
             if time.monotonic() >= until:
                 raise
             time.sleep(3)
-    projects = http('https://' + REGISTRY + '/api/v2.0/projects?name=labweaver', basic=('admin', shared['harborAdmin']))
+    # The pinned chart enables the supported adapters in Core; it has no values
+    # to create registry endpoints/projects. Harbor API v2.0 owns those objects.
+    admin = ('admin', shared['harborAdmin'])
+    api = 'https://' + REGISTRY + '/api/v2.0/'
+    projects = http(api + 'projects?name=labweaver', basic=admin) or []
     if not any(p['name'] == 'labweaver' for p in projects):
-        http('https://' + REGISTRY + '/api/v2.0/projects', 'POST', {'project_name': 'labweaver', 'metadata': {'public': 'false'}}, basic=('admin', shared['harborAdmin']))
-    if not (private / 'v3-registry-robot.json').exists():
-        robot = http('https://' + REGISTRY + '/api/v2.0/robots', 'POST', {'name': 'v3-bootstrap', 'description': 'LabWeaver v3 node and local build access', 'level': 'system', 'duration': -1, 'permissions': [{'kind': 'project', 'namespace': 'labweaver', 'access': [{'resource': 'repository', 'action': 'pull'}, {'resource': 'repository', 'action': 'push'}]}]}, basic=('admin', shared['harborAdmin']))
-        save(private / 'v3-registry-robot.json', {'username': robot['name'], 'password': robot['secret']})
+        http(api + 'projects', 'POST', {'project_name': 'labweaver', 'metadata': {'public': 'false'}}, basic=admin)
+
+    def find_record(path, name):
+        return next((item for item in http(path + '?name=' + name, basic=admin) or [] if item['name'] == name), None)
+
+    for upstream, project in sorted(SITE.harbor_proxy_projects.items()):
+        provider, url = HARBOR_PROXY_UPSTREAMS[upstream]
+        endpoint_name = 'labweaver-' + project
+        endpoint = find_record(api + 'registries', endpoint_name)
+        if endpoint is None:
+            http(api + 'registries', 'POST', {'name': endpoint_name, 'type': provider, 'url': url, 'insecure': False}, basic=admin)
+            endpoint = find_record(api + 'registries', endpoint_name)
+        if (endpoint is None or endpoint['type'] != provider or endpoint['url'].rstrip('/') != url
+                or endpoint.get('insecure') or endpoint.get('ca_certificate')
+                or any((endpoint.get('credential') or {}).get(key) for key in ('access_key', 'access_secret'))):
+            raise ValueError('Harbor proxy endpoint identity or trust differs: ' + endpoint_name)
+        existing = find_record(api + 'projects', project)
+        if existing is None:
+            http(api + 'projects', 'POST', {'project_name': project, 'registry_id': endpoint['id'], 'metadata': {'public': 'false'}}, basic=admin)
+        elif existing.get('registry_id') != endpoint['id'] or (existing.get('metadata') or {}).get('public') != 'false':
+            raise ValueError('Harbor proxy project is not private or is bound to another endpoint: ' + project)
+    robot_file = private / 'v3-registry-robot.json'
+    business_access = {'kind': 'project', 'namespace': 'labweaver', 'access': [{'resource': 'repository', 'action': 'pull'}, {'resource': 'repository', 'action': 'push'}]}
+    mirror_names = {'harbor-proxy-' + upstream for upstream in HARBOR_PROXY_UPSTREAMS}
+    mirror_access = [{'kind': 'project', 'namespace': project, 'access': [{'resource': 'repository', 'action': 'pull'}]}
+                     for project in sorted(SITE.harbor_proxy_projects.values())]
+    if not robot_file.exists():
+        robot = http(api + 'robots', 'POST', {'name': 'v3-bootstrap', 'description': 'LabWeaver v3 node and local build access', 'level': 'system', 'duration': -1, 'permissions': [business_access, *mirror_access]}, basic=admin)
+        save(robot_file, {'username': robot['name'], 'password': robot['secret']})
+    elif 'harborProxyCache' in config['site']:
+        # Retain the existing credentials and non-mirror scopes. The reserved
+        # mirror project scopes are pull-only and follow the enabled set.
+        username = json.loads(private_file(robot_file).read_text())['username']
+        page = 1
+        while True:
+            accounts = http(api + f'robots?page_size=100&page={page}', basic=admin) or []
+            robot = next((r for r in accounts if r['name'] == username), None)
+            if robot is not None or len(accounts) < 100:
+                break
+            page += 1
+        if robot is None:
+            raise ValueError('Harbor bootstrap robot not found; credentials not rotated')
+        existing_access = robot['permissions']
+        def mirror_scope(permission):
+            return permission['kind'] == 'project' and permission['namespace'] in mirror_names
+
+        old_scopes = {p['namespace']: {(a['resource'], a['action']) for a in p['access']}
+                      for p in existing_access if mirror_scope(p)}
+        desired_scopes = {p['namespace']: {('repository', 'pull')} for p in mirror_access}
+        if old_scopes != desired_scopes:
+            keep = [p for p in existing_access if not mirror_scope(p)]
+            http(api + 'robots/' + str(robot['id']), 'PUT', {**{key: robot[key] for key in ('name', 'level', 'disable', 'duration')},
+                 'description': robot.get('description', ''), 'permissions': keep + mirror_access}, basic=admin)
     # Public CA chain is reused verbatim on all CRIs, never insecure_skip_verify.
     chain = base64.b64decode(get('secret', 'harbor-public-tls', 'lw-registry')['data']['tls.crt'])
     path = private / 'harbor-ca.crt'

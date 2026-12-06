@@ -35,6 +35,12 @@ site:
   nodeCidrs: [203.0.113.0/24]                         # node LAN; protected from attached networks and sandbox egress
   egressProbeUrl: https://pypi.org/simple/pip/        # proxy-free probe deciding labweaver.io/egress-direct
   egressProxy: {host: 192.0.2.95, port: 3128}         # optional upstream HTTP proxy for docker-mirror; omit for direct 443 egress
+  # Optional. Select only trusted HTTPS mirrors; order is significant.
+  # registryMirrors:
+  #   docker.io: [https://docker.1ms.run]
+  #   ghcr.io: [https://ghcr.1ms.run]
+  # Optional, independent of registryMirrors. Enable only with Harbor upstream egress.
+  # harborProxyCache: {docker.io: true, gcr.io: true, mcr.microsoft.com: true, ghcr.io: false}
 
 # Every Kubernetes node. Roles: control-plane (exactly one; bootstrap runs there without SSH),
 # worker, gpu (host-driver GPU), vfio-gpu (at most one; V100 passthrough), data-disk (exactly

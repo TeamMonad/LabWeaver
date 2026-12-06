@@ -432,7 +432,72 @@ struct Site {
     portal_url: String,
     issuer: String,
     chart_values: Value,
+    harbor_proxy_projects: BTreeMap<String, String>,
 }
+impl Site {
+    fn buildkit_mirrors(&self) -> BTreeMap<&str, String> {
+        self.harbor_proxy_projects
+            .iter()
+            .map(|(upstream, project)| (upstream.as_str(), format!("{}/{project}", self.registry)))
+            .collect()
+    }
+}
+
+fn buildkit_mirror_config(mirrors: &BTreeMap<&str, String>) -> String {
+    let mut config = String::new();
+    for (upstream, mirror) in mirrors {
+        // Site export allows only known upstreams plus a validated Harbor DNS name.
+        config.push_str(&format!(
+            "[registry.\"{upstream}\"]\n  mirrors = [\"{mirror}\"]\n"
+        ));
+    }
+    config
+}
+
+fn verify_builder_mirrors(
+    root: &Path,
+    builder: &str,
+    container: &str,
+    mirrors: &BTreeMap<&str, String>,
+) -> Result<(), AppError> {
+    if mirrors.is_empty() {
+        return Ok(());
+    }
+    run_command(command(root, "docker").args(["buildx", "inspect", "--bootstrap", builder]))?;
+    let config = run_command(command(root, "docker").args([
+        "exec",
+        container,
+        "cat",
+        "/etc/buildkit/buildkitd.toml",
+    ]))?;
+    // Do not put the daemon configuration in a subprocess argument.
+    let mut file = tempfile::NamedTempFile::new().map_err(io)?;
+    file.write_all(config.as_bytes()).map_err(io)?;
+    let parsed = run_command(
+        command(root, "python3")
+            .args([
+                "-I",
+                "-c",
+                "import json,sys\ntry:\n import tomllib as toml\nexcept ModuleNotFoundError:\n import toml\nprint(json.dumps({k: v.get('mirrors', []) for k, v in toml.loads(sys.stdin.read()).get('registry', {}).items()}))",
+            ])
+            .stdin(file.reopen().map_err(io)?),
+    )?;
+    let registries: Value = serde_json::from_str(&parsed).map_err(io)?;
+    for (upstream, mirror) in mirrors {
+        if registries
+            .get(upstream)
+            .and_then(|mirrors| mirrors.get(0))
+            .and_then(Value::as_str)
+            != Some(mirror.as_str())
+        {
+            return Err(invalid(format!(
+                "reused builder {builder} must list {mirror} first for {upstream}; recreate it with --keep-state and --buildkitd-config or unset LABWEAVER_BUILDX_BUILDER"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn site(root: &Path, stage: Stage) -> Result<Site, AppError> {
     let output = command(root, "python3")
         .args([
@@ -523,13 +588,15 @@ fn build(
     let builder = existing_builder
         .clone()
         .unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
+    let mirrors = site.buildkit_mirrors();
     if existing_builder.is_some() {
         if !builder.starts_with(&format!("lw-v3-{}-", stage.name())) {
             return Err(invalid("reused builder must belong to this stage"));
         }
+        let container = format!("buildx_buildkit_{builder}0");
         let image = run_command(command(root, "docker").args([
             "inspect",
-            &format!("buildx_buildkit_{builder}0"),
+            &container,
             "--format",
             "{{.Config.Image}} ",
         ]))?;
@@ -538,6 +605,7 @@ fn build(
                 "reused builder does not use the locked BuildKit image",
             ));
         }
+        verify_builder_mirrors(root, &builder, &container, &mirrors)?;
     } else {
         let mut create = command(root, "docker");
         create.args([
@@ -555,6 +623,15 @@ fn build(
             "--driver-opt",
             "network=host",
         ]);
+        let config_file = if mirrors.is_empty() {
+            None
+        } else {
+            let mut file = tempfile::NamedTempFile::new().map_err(io)?;
+            file.write_all(buildkit_mirror_config(&mirrors).as_bytes())
+                .map_err(io)?;
+            create.arg("--buildkitd-config").arg(file.path());
+            Some(file)
+        };
         for name in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -571,6 +648,7 @@ fn build(
             }
         }
         run_command(&mut create)?;
+        drop(config_file);
     }
     let result = (|| {
         let mut images = BTreeMap::new();
@@ -1136,6 +1214,27 @@ mod tests {
     use super::*;
     /// Placeholder registry; the deployment registry comes from the site file.
     const TEST_REGISTRY: &str = "harbor.example.test";
+
+    #[test]
+    fn harbor_mirrors_use_distinct_projects_without_changing_the_registry() {
+        let site: Site = serde_json::from_value(json!({
+            "registry": TEST_REGISTRY,
+            "portalUrl": "https://dev.example.test",
+            "issuer": "https://identity.example.test/realms/lw-dev",
+            "chartValues": {},
+            "harborProxyProjects": {"docker.io": "harbor-proxy-docker.io", "gcr.io": "harbor-proxy-gcr.io"},
+        })).unwrap();
+        let config = buildkit_mirror_config(&site.buildkit_mirrors());
+        assert_eq!(
+            config,
+            concat!(
+                "[registry.\"docker.io\"]\n  mirrors = [\"harbor.example.test/harbor-proxy-docker.io\"]\n",
+                "[registry.\"gcr.io\"]\n  mirrors = [\"harbor.example.test/harbor-proxy-gcr.io\"]\n"
+            )
+        );
+        assert!(manifest().validate(&site.registry).is_ok());
+    }
+
     fn manifest() -> DigestManifest {
         DigestManifest {
             schema_version: 1,
