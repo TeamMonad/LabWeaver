@@ -88,6 +88,17 @@ def validate(config):
         value = _value(config, path)
         if value is not None and not _ip(value):
             invalid.append(path + ' (IP address)')
+    # M12 public entry VIPs and backup node (optional here; the ingress and
+    # backup actions require their own keys and fail with a precise message).
+    gateways = config.get('accessGatewayVip') if isinstance(config, dict) else None
+    if gateways is not None and (not isinstance(gateways, dict) or any(not _ip(gateways.get(stage)) for stage in STAGES)):
+        invalid.append('accessGatewayVip (map of stage to IP address)')
+    keycloak_vip = config.get('keycloakVip') if isinstance(config, dict) else None
+    if keycloak_vip is not None and not _ip(keycloak_vip):
+        invalid.append('keycloakVip (IP address)')
+    backup_node = config.get('backupNodeAddress') if isinstance(config, dict) else None
+    if backup_node is not None and not _ip(backup_node):
+        invalid.append('backupNodeAddress (IP address)')
     cidrs = _value(config, 'site.nodeCidrs')
     if cidrs is not None:
         try:

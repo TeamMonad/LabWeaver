@@ -491,6 +491,39 @@ def alertmanager_configuration():
                       'repeat_interval': '12h', 'receiver': receivers[0]['name'], 'routes': routes},
             'receivers': receivers}
 
+def entry_vips():
+    """M12 public-entry VIPs (plan 4.3): the fixed MetalLB addresses the haproxy
+    public entry SNI-dispatches portal and Keycloak traffic to. Deployment
+    inputs; validated here so a typo fails before any object is written."""
+    gateways = config.get('accessGatewayVip')
+    keycloak = config.get('keycloakVip')
+    if not isinstance(gateways, dict) or keycloak is None:
+        raise ValueError('the ingress action requires accessGatewayVip (map of stage to IP) and keycloakVip (IP)')
+    vips = {}
+    for stage in ('dev', 'test', 'prod'):
+        try:
+            vips[stage] = str(ipaddress.IPv4Address(str(gateways[stage])))
+        except (KeyError, ValueError):
+            raise ValueError('accessGatewayVip.' + stage + ' must be an IPv4 address')
+    try:
+        vips['keycloak'] = str(ipaddress.IPv4Address(str(keycloak)))
+    except ValueError:
+        raise ValueError('keycloakVip must be an IPv4 address')
+    values = list(vips.values())
+    if len(set(values)) != len(values) or config['gatewayVip'] in values:
+        raise ValueError('entry VIPs must be distinct from each other and from gatewayVip')
+    # MetalLB refuses to hand one address to two Services; fail early naming
+    # the current owner instead of fighting the controller at apply time.
+    services = json.loads(kubectl('get', 'svc', '-A', '-o', 'json'))['items']
+    for service in services:
+        external = {str(item.get('ip')) for item in service['spec'].get('externalIPs', [])}
+        external |= {str(ingress.get('ip')) for ingress in (service.get('status', {}).get('loadBalancer', {}).get('ingress') or [])}
+        clash = external & set(values)
+        if clash:
+            meta = service['metadata']
+            raise ValueError('service ' + str(meta.get('namespace', '')) + '/' + meta['name'] + ' already uses entry VIP ' + ', '.join(sorted(clash)))
+    return vips
+
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
     restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node), SITE.registry)
@@ -659,18 +692,28 @@ elif args.action == 'ingress':
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})
+    # M12 real client IP (plan 4.3): portal and Keycloak SNI now land on
+    # dedicated MetalLB LoadBalancers whose backends speak PROXY v2, so the
+    # access-gateway and Keycloak record the real client address. Everything
+    # else keeps the shared Gateway TLS-passthrough path without PROXY headers.
+    vips = entry_vips()
+    for stage in ('dev', 'test', 'prod'):
+        apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-gateway-public', 'namespace': 'lw-' + stage, 'annotations': {'metallb.io/loadBalancerIPs': vips[stage]}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'access-gateway'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8444, 'protocol': 'TCP'}]}})
+    apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'keycloak-public', 'namespace': 'lw-identity', 'annotations': {'metallb.io/loadBalancerIPs': vips['keycloak']}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'keycloak'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8443, 'protocol': 'TCP'}]}})
     # Reuse the existing hostNetwork listener and its exact UID, never delete/recreate it.
     entry = get('configmap', 'labweaver-public-entry', 'labweaver-public-entry')
     if not entry:
         raise ValueError('preserved public-entry ConfigMap is required')
     adoptable(entry, entry)
-    config_text = entry['data']['haproxy.cfg']
-    import re
-    for backend, port in (('gateway_http', 80), ('gateway_https', 443)):
-        pattern = r'(backend ' + backend + r'\n\s+server gateway )[^\s]+'
-        config_text, count = re.subn(pattern, lambda m: m[1] + config['gatewayVip'] + ':' + str(port), config_text)
-        if count != 1:
-            raise ValueError('preserved public-entry config layout differs from reviewed template')
+    # The complete haproxy.cfg renders from the reviewed template instead of
+    # patching the preserved ConfigMap in place, so the live object can never
+    # drift away from what this repository reviews.
+    from jinja2 import Environment, StrictUndefined
+    template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
+    config_text = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(template).render(
+        gateway_vip=config['gatewayVip'],
+        sni_routes=[(SITE.portal(stage), 'portal_' + stage) for stage in ('dev', 'test', 'prod')] + [(SITE.keycloak, 'keycloak')],
+        proxied_backends=[('portal_' + stage, vips[stage] + ':443') for stage in ('dev', 'test', 'prod')] + [('keycloak', vips['keycloak'] + ':443')])
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'labweaver-public-entry', 'namespace': 'labweaver-public-entry'}, 'data': {'haproxy.cfg': config_text}})
     daemon = get('daemonset', 'labweaver-public-entry', 'labweaver-public-entry')
     if not daemon:
