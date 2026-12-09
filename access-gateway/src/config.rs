@@ -40,7 +40,6 @@ impl Web {
 pub struct Config {
     pub bind_address: String,
     pub portal_origin: url::Url,
-    pub runtime_base_domain: String,
     pub issuer: String,
     pub browser_client_id: String,
     pub browser_client_secret_ref: PathBuf,
@@ -67,19 +66,13 @@ pub struct Config {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let portal = self
-            .portal_origin
-            .host_str()
-            .ok_or("portal hostname missing")?;
-        if self.portal_origin.scheme() != "https"
+        if self.portal_origin.host_str().is_none()
+            || self.portal_origin.scheme() != "https"
             || self.portal_origin.path() != "/"
             || self.portal_origin.query().is_some()
             || self.portal_origin.fragment().is_some()
             || !self.portal_origin.username().is_empty()
             || self.portal_origin.password().is_some()
-            || !matches!(url::Host::parse(&self.runtime_base_domain), Ok(url::Host::Domain(host)) if host == self.runtime_base_domain && host.contains('.'))
-            || portal == self.runtime_base_domain
-            || portal.ends_with(&format!(".{}", self.runtime_base_domain))
             || self.session_ttl_seconds == 0
             || self.session_idle_seconds == 0
             || self.session_idle_seconds > self.session_ttl_seconds

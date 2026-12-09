@@ -561,10 +561,7 @@ async fn runtime_hosts_never_accept_portal_sessions_or_set_platform_cookies() ->
         let app = fixture(pool).await?;
         let routes = router(app.clone());
         let (cookie, _) = session(&app, secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?).await?;
-        for host in [
-            format!("app.{}", app.config.runtime_base_domain),
-            "attacker.invalid".into(),
-        ] {
+        for host in ["app.unknown.invalid", "attacker.invalid"] {
             let response = routes
                 .clone()
                 .oneshot(
