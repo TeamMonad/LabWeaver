@@ -73,6 +73,12 @@ pub fn from_config(
     access_key: String,
     secret_key: String,
 ) -> Result<Option<Backup>, String> {
+    if platform.restic_image.is_empty()
+        && platform.backup_s3.is_none()
+        && config.restic_password_secret_ref.is_none()
+    {
+        return Ok(None);
+    }
     let password = config
         .restic_password_secret_ref
         .as_ref()
