@@ -14,7 +14,7 @@ from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
 from cluster_site import ARTIFACT_STORE, Site
 
 
-def render(root, stage, private, config, get, kubectl, save):
+def render(root, stage, private, config, get, kubectl, save, features='sandbox'):
     ns = 'lw-' + stage
     site = Site(config)
     profile = site.stage_values(yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text()), stage)
@@ -100,13 +100,16 @@ def render(root, stage, private, config, get, kubectl, save):
         'users': [{'name': 'worker', 'user': {'tokenFile': '/run/kubernetes/token'}}],
     }
     sources = {}
-    for service, domain in [
+    services = [
         ('resource-service', 'resource'),
         ('resource-worker', 'resource'),
         ('sandbox-service', 'sandbox'),
         ('supervisor-service', 'platform'),
         ('access-gateway', 'access'),
-    ]:
+    ]
+    if features == 'full':
+        services.append(('workspace-service', 'workspace'))
+    for service, domain in services:
         name = service.removesuffix('-service') if service != 'resource-worker' else 'resource'
         outgoing = 'labweaver-' + name
         database = (
@@ -248,6 +251,24 @@ def render(root, stage, private, config, get, kubectl, save):
                 'credentialKeyringSecretRef': base + 'credential-keyring',
                 'activeCredentialKeyId': 'v1',
             })
+        elif domain == 'workspace':
+            # The Agent image profile is a protected deployment input: Resource owns
+            # the image id that a ContainerProfile must reference.
+            pi_profile = json.loads((private / ('workspace-pi-profile-' + stage + '.json')).read_text())
+            settings.update({
+                'clientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'allowedServiceClientIds': [
+                    'labweaver-experiment', 'labweaver-resource',
+                    'labweaver-supervisor', 'labweaver-access-gateway',
+                ],
+                'resourceClientId': outgoing,
+                'continuationSources': {'labweaver-experiment': service_url('experiment-service')},
+                'supervisorBase': service_url('supervisor-service'),
+                'resourceBase': service_url('resource-service'),
+                'apiBase': portal,
+                'piProfile': pi_profile,
+            })
         else:
             files.update({'browser-client-secret': clients['labweaver-web'], 'session-keyring': identity['sessionKey']})
             # /api/v1/terminals: the gateway's terminal handoff resolves its Resource upstream by this prefix.
@@ -281,6 +302,26 @@ def render(root, stage, private, config, get, kubectl, save):
                 '/api/v1/feedback', '/api/v1/admin/feedback',
                 '/api/v1/organizations',
             ]
+            # The gateway selects the longest matching prefix, so the workspace and
+            # experiment trees never shadow the supervisor's `/api/v1/admin/...`.
+            workspace_prefixes = [
+                '/api/v1/workspaces', '/api/v1/templates',
+                '/api/v1/pi-sessions', '/mcp/workspaces',
+            ]
+            experiment_prefixes = [
+                '/api/v1/courses', '/api/v1/experiments', '/api/v1/assignments',
+                '/api/v1/submissions', '/api/v1/gradebook',
+            ]
+            routes = [
+                ('supervisor-service', 'labweaver-supervisor', supervisor_prefixes),
+                ('resource-service', 'labweaver-resource', resource_prefixes),
+                ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes),
+            ]
+            if features == 'full':
+                routes += [
+                    ('workspace-service', 'labweaver-workspace', workspace_prefixes),
+                    ('experiment-service', 'labweaver-experiment', experiment_prefixes),
+                ]
             settings.update({
                 'portalOrigin': portal,
                 'runtimeBaseDomain': profile['runtimeBaseHostname'],
@@ -294,11 +335,7 @@ def render(root, stage, private, config, get, kubectl, save):
                 'sessionIdleSeconds': 1800,
                 'routes': [
                     {'prefixes': prefixes, 'baseUrl': service_url(upstream), 'audience': audience, 'enabled': True}
-                    for upstream, audience, prefixes in [
-                        ('supervisor-service', 'labweaver-supervisor', supervisor_prefixes),
-                        ('resource-service', 'labweaver-resource', resource_prefixes),
-                        ('sandbox-service', 'labweaver-sandbox', sandbox_prefixes),
-                    ]
+                    for upstream, audience, prefixes in routes
                 ],
             })
             # Personal access tokens (code + PKCE client) and the cached Supervisor consent check.
