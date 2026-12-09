@@ -110,6 +110,9 @@ pub fn first_usable(cidr: &str) -> Result<IpAddr, CoreError> {
     }
     address(parsed.v4, parsed.first + 1)
 }
+pub fn contains(cidr: &str, ip: IpAddr) -> bool {
+    Cidr::parse(cidr).is_ok_and(|cidr| cidr.contains(ip))
+}
 pub const LINK_POOL: &str = "192.168.252.0/22";
 pub fn allocate_link(taken: &[String]) -> Result<Option<String>, CoreError> {
     let pool = Cidr::parse(LINK_POOL)?;

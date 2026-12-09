@@ -1,4 +1,5 @@
 pub mod access_sync;
+pub mod access_audit;
 pub mod api;
 pub mod attached_network;
 pub mod billing;
@@ -16,6 +17,7 @@ pub mod execution;
 pub mod gpu;
 pub mod identity;
 pub mod images;
+pub mod tailnet;
 pub mod kubevirt;
 pub mod limits;
 pub mod network;

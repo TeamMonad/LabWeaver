@@ -46,15 +46,17 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
                 organization_id: None,
                 deleted: true,
                 members: Vec::new(),
+                dns_label: None,
             },
         );
     }
-    for row in sqlx::query("SELECT id,organization_id,deleted_at IS NOT NULL AS deleted FROM platform.projects WHERE id=ANY($1)")
+    for row in sqlx::query("SELECT id,organization_id,dns_label,deleted_at IS NOT NULL AS deleted FROM platform.projects WHERE id=ANY($1)")
         .bind(&projects).fetch_all(&mut *tx).await?
     {
         if let Some(state) = project_states.get_mut(&row.try_get::<Uuid, _>("id")?) {
             state.organization_id = row.try_get("organization_id")?;
             state.deleted = row.try_get("deleted")?;
+            state.dns_label = row.try_get("dns_label")?;
         }
     }
     for row in sqlx::query("SELECT project_id,issuer,subject_id,role FROM platform.memberships WHERE project_id=ANY($1) ORDER BY project_id,issuer,subject_id")
@@ -116,15 +118,17 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
                     subject_id: subject.clone(),
                     account_status: None,
                     ssh_keys: Vec::new(),
+                    username: None,
                 },
             )
         })
         .collect();
-    for row in sqlx::query("SELECT a.issuer,a.subject,a.status FROM platform.accounts a JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON a.issuer=s.issuer AND a.subject=s.subject")
+    for row in sqlx::query("SELECT a.issuer,a.subject,a.status,a.username FROM platform.accounts a JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON a.issuer=s.issuer AND a.subject=s.subject")
         .bind(&issuers).bind(&subject_ids).fetch_all(&mut *tx).await?
     {
         if let Some(state) = subject_states.get_mut(&(row.try_get("issuer")?, row.try_get("subject")?)) {
             state.account_status = Some(serde_json::from_value(json!(row.try_get::<String, _>("status")?))?);
+            state.username = row.try_get("username")?;
         }
     }
     for row in sqlx::query("SELECT k.id,k.issuer,k.subject,k.public_key,k.fingerprint FROM platform.ssh_keys k JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON k.issuer=s.issuer AND k.subject=s.subject ORDER BY k.created_at,k.id")
@@ -138,6 +142,17 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
             });
         }
     }
+    let platform_admins: Vec<AccessSubjectRef> = sqlx::query("SELECT issuer,subject FROM platform.accounts WHERE platform_admin AND status='active' AND subject IS NOT NULL ORDER BY issuer,subject")
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(AccessSubjectRef {
+                issuer: row.try_get("issuer")?,
+                subject_id: row.try_get("subject")?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
     tx.commit().await?;
     Ok(AccessSnapshot {
         revision: u64::try_from(revision).map_err(|_| Error::invalid("Invalid access revision"))?,
@@ -145,5 +160,6 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
         projects: project_states.into_values().collect(),
         organizations: org_states.into_values().collect(),
         subjects: subject_states.into_values().collect(),
+        platform_admins,
     })
 }

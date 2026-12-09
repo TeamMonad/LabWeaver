@@ -262,6 +262,14 @@ impl Worker {
                 diagnostic_code = e.code
             );
         }
+        if self.project_scope.is_none()
+            && let Err(e) = crate::tailnet::tick(self).await
+        {
+            tracing::warn!(
+                event = "resource.tailnet.failed",
+                diagnostic_code = e.code
+            );
+        }
     }
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
