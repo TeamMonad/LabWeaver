@@ -1,0 +1,1527 @@
+//! Workspace public and service-authenticated REST endpoints.
+use crate::{
+    Error,
+    store::{Actor, Step, Store, accepted},
+    template,
+    upstream::Supervisor,
+};
+use crate::{pi_api::*, templates_api::*};
+use auth::{
+    ServiceTokenVerifier,
+    caller::{CallerTokenVerifier, VerifiedCaller},
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use contracts::{
+    platform::{ListQuery, Page},
+    resource::{CreateResource, OwnerService, ResourceKind, ResourceOwner, VolumeBacking},
+    workspace::*,
+};
+use http::{HeaderMap, StatusCode};
+use persistence::mutation::{MutationResponse, MutationScope};
+use resource_client::{Authorization, ResourceClient};
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::{collections::BTreeMap, sync::Arc};
+use uuid::Uuid;
+#[derive(Clone)]
+pub struct ApiState {
+    pub store: Store,
+    pub supervisor: Supervisor,
+    pub resource: ResourceClient,
+    pub callers: CallerTokenVerifier,
+    pub services: ServiceTokenVerifier,
+    pub continuation_sources: BTreeMap<String, url::Url>,
+    pub resource_client_id: String,
+    pub pi_profile: contracts::resource::ContainerProfile,
+    pub public_base: url::Url,
+    pub issuer: String,
+}
+#[derive(Clone)]
+pub struct Context {
+    pub actor: Actor,
+    pub caller: Option<VerifiedCaller>,
+    pub continuation_project: Option<Uuid>,
+    pub admin: bool,
+    pub continuation: Value,
+    pub source_client: Option<String>,
+    pub source_operation: Option<Uuid>,
+}
+pub struct MutationJson(pub Value);
+impl<S: Send + Sync> axum::extract::FromRequest<S> for MutationJson {
+    type Rejection = Error;
+    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|_| Error::invalid("JSON body is unavailable or exceeds the limit"))?;
+        Ok(Self(contracts::parse_strict_json(&bytes).map_err(
+            |_| Error::invalid("Invalid or duplicate-key JSON body"),
+        )?))
+    }
+}
+pub struct EmptyMutation;
+impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
+    type Rejection = Error;
+    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|_| Error::invalid("Unexpected mutation body"))?;
+        if !bytes.is_empty()
+            && contracts::parse_strict_json::<Value>(&bytes)
+                .map_err(|_| Error::invalid("Invalid mutation body"))?
+                != Value::Null
+        {
+            return Err(Error::invalid("This mutation does not accept a body"));
+        }
+        Ok(Self)
+    }
+}
+pub fn router(state: Arc<ApiState>) -> Router {
+    let rest = rest_router(state.clone());
+    let resource = format!(
+        "{}/mcp/workspaces",
+        state.public_base.as_str().trim_end_matches('/')
+    );
+    let issuer = state.issuer.clone();
+    rest.clone().nest("/mcp/workspaces",crate::mcp::service(rest,state.clone(),&state.public_base))
+        .route("/.well-known/oauth-protected-resource/mcp/workspaces",get(move||{let resource=resource.clone();let issuer=issuer.clone();async move{Json(json!({"resource":resource,"authorization_servers":[issuer],"bearer_methods_supported":["header"]}))}}))
+}
+fn rest_router(state: Arc<ApiState>) -> Router {
+    let public = Router::new()
+        .route(
+            "/api/v1/workspaces",
+            get(list_workspaces).post(create_workspace),
+        )
+        .route(
+            "/api/v1/workspaces/{id}",
+            get(get_workspace)
+                .patch(update_workspace)
+                .delete(delete_workspace),
+        )
+        .route("/api/v1/workspaces/{id}/start", post(start_workspace))
+        .route("/api/v1/workspaces/{id}/stop", post(stop_workspace))
+        .route("/api/v1/workspaces/{id}/resources", post(add_resource))
+        .route(
+            "/api/v1/workspaces/{id}/resources/{resourceId}",
+            axum::routing::patch(patch_resource).delete(delete_resource),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/resources/{resourceId}/manifest",
+            get(get_manifest).put(put_manifest),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/resources/{resourceId}/start",
+            post(start_resource),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/resources/{resourceId}/stop",
+            post(stop_resource),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/resources/{resourceId}/cancel",
+            post(cancel_task),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/upgrade-preview",
+            post(preview_upgrade),
+        )
+        .route("/api/v1/workspaces/{id}/upgrade", post(upgrade))
+        .route("/api/v1/workspaces/operations/{id}", get(get_operation))
+        .route(
+            "/api/v1/workspaces/operations/{id}/retry",
+            post(retry_operation),
+        )
+        .route(
+            "/api/v1/templates",
+            get(list_templates).post(create_template),
+        )
+        .route(
+            "/api/v1/templates/{id}/versions",
+            post(create_template_version),
+        )
+        .route(
+            "/api/v1/templates/{id}/versions/{version}",
+            get(get_template_version),
+        )
+        .route(
+            "/api/v1/templates/{id}/versions/{version}/export",
+            get(export_template),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/pi-sessions",
+            get(list_pi_sessions).post(create_pi_session),
+        )
+        .route(
+            "/api/v1/pi-sessions/{id}",
+            get(get_pi_session).delete(delete_pi_session),
+        )
+        .route("/api/v1/pi-sessions/{id}/resume", post(resume_pi_session))
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+    public
+        .route(
+            "/internal/v1/workspaces/operations/{id}",
+            get(internal_operation),
+        )
+        .route(
+            "/healthz",
+            get(|| async { Json(json!({"service":"workspace-service","status":"ok"})) }),
+        )
+        .with_state(state)
+}
+async fn authenticate(
+    State(state): State<Arc<ApiState>>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Error> {
+    let headers = request.headers();
+    let context = if let Some(operation) = headers.get("x-labweaver-on-behalf-of-operation") {
+        let identity = state
+            .services
+            .authenticate_with_permission(headers, "invoke")
+            .await
+            .map_err(|_| unauthenticated())?;
+        let base = state
+            .continuation_sources
+            .get(&identity.client_id)
+            .ok_or_else(Error::forbidden)?;
+        let operation: Uuid = operation
+            .to_str()
+            .map_err(|_| Error::invalid("Invalid continuation ID"))?
+            .parse()
+            .map_err(|_| Error::invalid("Invalid continuation ID"))?;
+        let url = base
+            .join(&format!("/api/v1/experiments/operations/{operation}"))
+            .map_err(|_| Error::invalid("Invalid continuation source"))?;
+        if url.scheme() != "https" {
+            return Err(Error::invalid("Continuation source requires TLS"));
+        }
+        let mut outgoing = HeaderMap::new();
+        state
+            .supervisor
+            .tokens
+            .bearer_auth_for(
+                &mut outgoing,
+                "labweaver-experiment",
+                &std::collections::BTreeSet::from(["invoke".into()]),
+            )
+            .await
+            .map_err(|_| Error::unavailable("Continuation authentication failed"))?;
+        let response = state
+            .supervisor
+            .http
+            .get(url)
+            .headers(outgoing)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable("Continuation operation lookup failed"))?;
+        if !response.status().is_success() {
+            return Err(Error::forbidden());
+        }
+        let value: Value = response.json().await.map_err(|_| Error::forbidden())?;
+        if value["operationId"] != json!(operation)
+            || !matches!(value["status"].as_str(), Some("accepted" | "running"))
+        {
+            return Err(Error::forbidden());
+        }
+        if request.method() != http::Method::GET
+            && !(request.method() == http::Method::POST
+                && request.uri().path() == "/api/v1/workspaces")
+            && !(request.method() == http::Method::DELETE
+                && request.uri().path().split('/').count() == 5)
+        {
+            return Err(Error::forbidden());
+        }
+        let text = |name: &str| {
+            value[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(Error::forbidden)
+        };
+        let project = serde_json::from_value(value["projectId"].clone())?;
+        let issuer = text("actorIssuer")?;
+        let subject = text("actor")?;
+        let client_id = text("clientId")?;
+        Context {
+            actor: Actor {
+                scope: serde_json::from_value(value["scope"].clone())?,
+                issuer,
+                subject,
+                client_id,
+            },
+            caller: None,
+            continuation_project: Some(project),
+            admin: false,
+            continuation: value,
+            source_client: Some(identity.client_id),
+            source_operation: Some(operation),
+        }
+    } else {
+        let caller = if headers.contains_key(auth::caller::CALLER_TOKEN) {
+            state
+                .callers
+                .authenticate_forwarded(&state.services, headers)
+                .await
+                .map_err(|_| unauthenticated())?
+                .1
+        } else {
+            state
+                .callers
+                .authenticate(headers)
+                .await
+                .map_err(|_| unauthenticated())?
+        };
+        auth::caller::delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
+        let policy: contracts::platform::CallerAuthorization = state
+            .supervisor
+            .call::<(), _>(
+                http::Method::GET,
+                "/internal/v1/authorization",
+                None,
+                Some(&caller),
+            )
+            .await?;
+        let actor = Actor {
+            issuer: caller.issuer.clone(),
+            subject: caller.claims.sub.clone(),
+            client_id: caller.client_id().to_owned(),
+            scope: MutationScope::User {
+                issuer: caller.issuer.clone(),
+                subject: caller.claims.sub.clone(),
+                client_id: caller.client_id().to_owned(),
+            },
+        };
+        Context {
+            actor,
+            caller: Some(caller),
+            continuation_project: None,
+            admin: policy.platform_admin,
+            continuation: Value::Null,
+            source_client: None,
+            source_operation: None,
+        }
+    };
+    request.extensions_mut().insert(context);
+    Ok(next.run(request).await)
+}
+fn unauthenticated() -> Error {
+    Error::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "A valid caller and service identity are required",
+    )
+}
+pub(crate) fn caller(context: &Context) -> Result<&VerifiedCaller, Error> {
+    context.caller.as_ref().ok_or_else(Error::forbidden)
+}
+async fn authorize(
+    state: &ApiState,
+    context: &Context,
+    project: Uuid,
+    write: bool,
+) -> Result<(), Error> {
+    if let Some(caller) = &context.caller {
+        state.supervisor.authorize(caller, project, write).await
+    } else if context.continuation_project == Some(project) {
+        Ok(())
+    } else {
+        Err(Error::not_found())
+    }
+}
+pub(crate) async fn workspace(
+    state: &ApiState,
+    context: &Context,
+    id: Uuid,
+    write: bool,
+) -> Result<Workspace, Error> {
+    let workspace = state.store.workspace(id).await?;
+    authorize(state, context, workspace.project_id, write).await?;
+    if let Some(caller) = &context.caller {
+        let access: Value = state
+            .supervisor
+            .call::<(), _>(
+                http::Method::GET,
+                &format!(
+                    "/internal/v1/projects/{}/authorization",
+                    workspace.project_id
+                ),
+                None,
+                Some(caller),
+            )
+            .await?;
+        if !access["workspaceId"].is_null() && access["workspaceId"] != json!(id) {
+            return Err(Error::not_found());
+        }
+    } else if context.continuation["intent"]["workspaceId"] != json!(id) {
+        let matches:bool=sqlx::query_scalar("SELECT COALESCE(origin_service_client=$2 AND origin_operation_id=$3,false) FROM workspace.workspaces WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).fetch_one(&state.store.pool).await?;
+        if !matches {
+            return Err(Error::not_found());
+        }
+    }
+    Ok(workspace)
+}
+pub(crate) async fn billing(
+    state: &ApiState,
+    context: &Context,
+    project: Uuid,
+) -> Result<Uuid, Error> {
+    if let Some(caller) = &context.caller {
+        let access: Value = state
+            .supervisor
+            .call::<(), _>(
+                http::Method::GET,
+                &format!("/internal/v1/projects/{project}/authorization"),
+                None,
+                Some(caller),
+            )
+            .await?;
+        Ok(serde_json::from_value(access["billingProjectId"].clone())?)
+    } else {
+        Ok(serde_json::from_value(
+            context.continuation["billingProjectId"].clone(),
+        )?)
+    }
+}
+pub(crate) fn key(headers: &HeaderMap) -> Result<&str, Error> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::invalid("Idempotency-Key is required"))
+}
+fn revision(headers: &HeaderMap) -> Result<u64, Error> {
+    headers
+        .get("if-match")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim_matches('"').parse().ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| Error::invalid("If-Match business revision is required"))
+}
+pub(crate) fn response(response: MutationResponse) -> Result<Response, Error> {
+    Ok((
+        StatusCode::from_u16(response.status)
+            .map_err(|_| Error::invalid("Invalid stored response"))?,
+        Json(response.body),
+    )
+        .into_response())
+}
+async fn list_workspaces(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Page<Workspace>>, Error> {
+    let projects = state.supervisor.projects(caller(&context)?).await?;
+    let mut only = None;
+    for project in &projects {
+        let access: Value = state
+            .supervisor
+            .call::<(), _>(
+                http::Method::GET,
+                &format!("/internal/v1/projects/{project}/authorization"),
+                None,
+                Some(caller(&context)?),
+            )
+            .await?;
+        if !access["workspaceId"].is_null() {
+            only = Some(serde_json::from_value(access["workspaceId"].clone())?);
+        }
+    }
+    Ok(Json(state.store.list(&projects, only, &query).await?))
+}
+async fn get_workspace(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Workspace>, Error> {
+    Ok(Json(workspace(&state, &context, id, false).await?))
+}
+fn resource_kind(kind: ResourceKind) -> contracts::resource::ResourceKind {
+    match kind {
+        ResourceKind::Container => contracts::resource::ResourceKind::Container,
+        ResourceKind::Vm => contracts::resource::ResourceKind::Vm,
+        ResourceKind::Task => contracts::resource::ResourceKind::Task,
+        ResourceKind::Volume => contracts::resource::ResourceKind::Volume,
+        ResourceKind::Network => contracts::resource::ResourceKind::Network,
+    }
+}
+pub(crate) fn create_step(
+    workspace: Uuid,
+    project: Uuid,
+    cluster: Uuid,
+    resource: &TemplateResource,
+) -> Result<Step, Error> {
+    Ok(Step {
+        name: resource.name.clone(),
+        action: "create".into(),
+        resource_id: None,
+        before: None,
+        request: json!({"resource":CreateResource{project_id:project,cluster_id:cluster,owner:ResourceOwner{project_id:project,owner_service:OwnerService::Workspace,owner_id:workspace},kind:resource_kind(resource.kind),spec:resource.spec.clone()},"dependsOn":resource.depends_on,"deletePolicy":resource.delete_policy,"guestSupportsVirtiofs":resource.guest_supports_virtiofs}),
+    })
+}
+async fn create_workspace(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    headers: HeaderMap,
+    MutationJson(raw): MutationJson,
+) -> Result<Response, Error> {
+    let body: CreateWorkspace = serde_json::from_value(raw.clone())?;
+    authorize(&state, &context, body.project_id, true).await?;
+    let payer = billing(&state, &context, body.project_id).await?;
+    if let Some(caller) = &context.caller {
+        let access: Value = state
+            .supervisor
+            .call::<(), _>(
+                http::Method::GET,
+                &format!("/internal/v1/projects/{}/authorization", body.project_id),
+                None,
+                Some(caller),
+            )
+            .await?;
+        if !access["workspaceId"].is_null() {
+            return Err(Error::forbidden());
+        }
+    } else if context.continuation["intent"]["workspaceRequest"] != raw {
+        return Err(Error::forbidden());
+    }
+    validate_name(&body.name)?;
+    verify_ssh(&body.ssh_endpoints).await?;
+    let (resources, directory) = if let Some(id) = body.template_version_id {
+        let version = state.store.template(id).await?;
+        (
+            template::instantiate(&version.template, &body.parameters)?,
+            version.template.shared_directory,
+        )
+    } else {
+        if !body.parameters.is_empty() {
+            return Err(Error::invalid("Parameters require a template version"));
+        }
+        (Vec::new(), None)
+    };
+    let size = directory.as_ref().map_or(5, |directory| directory.size_gi_b);
+    let backing = directory.as_ref().map_or(VolumeBacking::Local, |directory| directory.backing);
+    check_placement(&resources, backing)?;
+    if let Some(caller) = &context.caller {
+        let response = state
+            .resource
+            .request(
+                http::Method::GET,
+                &format!("/api/v1/clusters/{}", body.cluster_id),
+                Authorization::Caller(caller),
+            )
+            .await?
+            .send()
+            .await
+            .map_err(resource_client::Error::from)?;
+        let cluster: Value = ResourceClient::decode(response).await?;
+        if cluster["id"] != json!(body.cluster_id) {
+            return Err(Error::not_found());
+        }
+    }
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "POST",
+            "/api/v1/workspaces",
+            &json!({}),
+            &raw,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,shared_directory_backing) VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).bind(json!(backing)).execute(&mut *tx).await?;
+    sqlx::query("UPDATE workspace.workspaces SET origin_service_client=$2,origin_operation_id=$3 WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).execute(&mut *tx).await?;
+    let mut steps = vec![Step {
+        name: "$cluster".into(),
+        action: "validateCluster".into(),
+        resource_id: None,
+        request: json!({}),
+        before: None,
+    }];
+    steps.push(Step {
+        name: "project-work".into(),
+        action: "sharedVolume".into(),
+        resource_id: None,
+        before: None,
+        request: json!({"sizeGiB":size,"backing":backing}),
+    });
+    for resource in resources {
+        steps.push(create_step(
+            id,
+            body.project_id,
+            body.cluster_id,
+            &resource,
+        )?);
+    }
+    let operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        id,
+        Some(body.project_id),
+        Some(payer),
+        "create",
+        &steps,
+    )
+    .await?;
+    let result = accepted(id, operation)?;
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(&headers)?,
+        "POST",
+        "/api/v1/workspaces",
+        id,
+        operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}
+fn validate_name(name: &str) -> Result<(), Error> {
+    if name.trim().is_empty() || name.len() > 120 {
+        Err(Error::invalid("Name must contain 1..120 bytes"))
+    } else {
+        Ok(())
+    }
+}
+fn member_node_group(resource: &TemplateResource) -> Option<&str> {
+    match resource.kind {
+        ResourceKind::Container => resource
+            .spec
+            .pointer("/profile/nodeGroup")
+            .and_then(Value::as_str),
+        ResourceKind::Vm => resource.spec.get("nodeGroup").and_then(Value::as_str),
+        _ => None,
+    }
+}
+/// Local directories pin every member to the first member's node; declared
+/// constraints that can never share one node fail before any resource is created.
+pub(crate) fn check_placement(resources: &[TemplateResource], backing: VolumeBacking) -> Result<(), Error> {
+    if backing == VolumeBacking::Network {
+        let containers = resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::Container)
+            .map(|resource| resource.name.clone())
+            .collect::<Vec<_>>();
+        if !containers.is_empty() {
+            return Err(Error::placement_conflict(
+                format!(
+                    "A network shared directory requires every member to be a virtual machine, but {} is a container",
+                    containers.join(", ")
+                ),
+                &containers,
+            ));
+        }
+        return Ok(());
+    }
+    let mut groups = BTreeMap::<&str, Vec<String>>::new();
+    for resource in resources
+        .iter()
+        .filter(|resource| matches!(resource.kind, ResourceKind::Container | ResourceKind::Vm))
+    {
+        if let Some(group) = member_node_group(resource) {
+            groups.entry(group).or_default().push(resource.name.clone());
+        }
+    }
+    if groups.len() > 1 {
+        let members = groups
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<String>>();
+        return Err(Error::placement_conflict(
+            format!(
+                "A local shared directory requires every member on one node, but members declare different node groups: {}",
+                members.join(", ")
+            ),
+            &members,
+        ));
+    }
+    Ok(())
+}
+async fn verify_ssh(endpoints: &[SshEndpoint]) -> Result<(), Error> {
+    let mut names = std::collections::BTreeSet::new();
+    for endpoint in endpoints {
+        if !names.insert(&endpoint.name)
+            || endpoint.port == 0
+            || endpoint.user.is_empty()
+            || endpoint.credential_secret_ref.is_empty()
+            || endpoint.host.is_empty()
+            || endpoint.host.starts_with('-')
+            || !endpoint
+                .host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+        {
+            return Err(Error::invalid("Invalid or duplicate SSH endpoint"));
+        }
+        let key = ssh_key::PublicKey::from_openssh(&endpoint.host_key)
+            .map_err(|_| Error::invalid("Invalid SSH host key"))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            tokio::process::Command::new("ssh-keyscan")
+                .args(["-T", "10", "-p", &endpoint.port.to_string(), &endpoint.host])
+                .output(),
+        )
+        .await
+        .map_err(|_| Error::unavailable("SSH host key verification timed out"))?
+        .map_err(|_| Error::unavailable("ssh-keyscan is unavailable"))?;
+        let matched = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once(' ').map(|(_, key)| key))
+            .filter_map(|line| ssh_key::PublicKey::from_openssh(line).ok())
+            .any(|observed| observed.key_data() == key.key_data());
+        if !output.status.success() || !matched {
+            return Err(Error::conflict(
+                "Remote SSH host key does not match the pinned key",
+            ));
+        }
+    }
+    Ok(())
+}
+async fn update_workspace(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    MutationJson(raw): MutationJson,
+) -> Result<Response, Error> {
+    let previous = workspace(&state, &context, id, true).await?;
+    let body: UpdateWorkspace = serde_json::from_value(raw.clone())?;
+    validate_name(&body.name)?;
+    verify_ssh(&body.ssh_endpoints).await?;
+    let payer = billing(&state, &context, previous.project_id).await?;
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "PATCH",
+            "/api/v1/workspaces/{id}",
+            &json!({"id":id}),
+            &raw,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let updated=sqlx::query("UPDATE workspace.workspaces SET name=$2,ssh_endpoints=$3,revision=revision+1 WHERE id=$1 AND revision=$4").bind(id).bind(&body.name).bind(json!(body.ssh_endpoints)).bind(i64::try_from(revision(&headers)?).map_err(|_|Error::invalid("Invalid revision"))?).execute(&mut *tx).await?.rows_affected();
+    if updated != 1 {
+        return Err(Error::conflict("Workspace revision changed"));
+    }
+    let operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        id,
+        Some(previous.project_id),
+        Some(payer),
+        "update",
+        &[],
+    )
+    .await?;
+    sqlx::query("UPDATE workspace.operations SET status='succeeded' WHERE operation_id=$1")
+        .bind(operation)
+        .execute(&mut *tx)
+        .await?;
+    let mut updated = previous;
+    updated.name = body.name;
+    updated.ssh_endpoints = body.ssh_endpoints;
+    updated.revision += 1;
+    let result = MutationResponse {
+        status: 200,
+        body: json!(updated),
+    };
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(&headers)?,
+        "PATCH",
+        "/api/v1/workspaces/{id}",
+        id,
+        operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}
+async fn batch(
+    state: &ApiState,
+    context: &Context,
+    id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+    only: Option<Uuid>,
+    body: Value,
+    method: &str,
+    route: &str,
+) -> Result<Response, Error> {
+    let current = workspace(state, context, id, true).await?;
+    let payer = billing(state, context, current.project_id).await?;
+    if let Some(resource) = only {
+        let binding = current
+            .resources
+            .iter()
+            .find(|binding| binding.resource_id == resource)
+            .ok_or_else(Error::not_found)?;
+        if action == "delete" && binding.shared {
+            let in_use:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace.resource_bindings b JOIN workspace.workspaces w ON w.id=b.workspace_id WHERE b.resource_id=$1 AND w.status<>'deleted')").bind(resource).fetch_one(&state.store.pool).await?;
+            if in_use {
+                return Err(Error::conflict(
+                    "Delete all attached Workspaces before explicitly reclaiming the retained project directory",
+                ));
+            }
+        }
+        if action == "delete"
+            && current
+                .resources
+                .iter()
+                .any(|other| other.depends_on.contains(&binding.logical_name))
+        {
+            return Err(Error::conflict(
+                "Remove dependent resources before deleting this binding",
+            ));
+        }
+    }
+    let graph = TemplateInput {
+        name: "bindings".into(),
+        version: "1".into(),
+        parameters: BTreeMap::new(),
+        shared_directory: None,
+        resources: current
+            .resources
+            .iter()
+            .filter(|binding| !binding.shared)
+            .map(|binding| TemplateResource {
+                name: binding.logical_name.clone(),
+                kind: ResourceKind::Container,
+                spec: json!({}),
+                depends_on: binding.depends_on.clone(),
+                delete_policy: binding.delete_policy,
+                guest_supports_virtiofs: true,
+            })
+            .collect(),
+    };
+    let mut order = template::validate(&graph)?;
+    if matches!(action, "delete" | "stop") {
+        order.reverse();
+    }
+    let mut steps = Vec::new();
+    let mut step_request = if action == "manifest" {
+        json!({"body":body})
+    } else {
+        body.clone()
+    };
+    if let Some(version) = headers
+        .get("if-match")
+        .and_then(|value| value.to_str().ok())
+    {
+        step_request["ifMatch"] = json!(version);
+    }
+    if let Some(resource) = only
+        && let Some(binding) = current
+            .resources
+            .iter()
+            .find(|binding| binding.resource_id == resource && binding.shared)
+    {
+        steps.push(Step {
+            name: binding.logical_name.clone(),
+            action: action.into(),
+            resource_id: Some(resource),
+            request: step_request.clone(),
+            before: None,
+        });
+    }
+    for index in order {
+        let name = &graph.resources[index].name;
+        let binding = current
+            .resources
+            .iter()
+            .find(|binding| &binding.logical_name == name)
+            .ok_or_else(Error::not_found)?;
+        if only.is_some_and(|resource| resource != binding.resource_id) {
+            continue;
+        }
+        if matches!(action, "start" | "stop") {
+            let resource = state
+                .resource
+                .get(binding.resource_id, Authorization::Caller(caller(context)?))
+                .await?;
+            if matches!(
+                resource.kind,
+                contracts::resource::ResourceKind::Volume
+                    | contracts::resource::ResourceKind::Network
+            ) {
+                continue;
+            }
+        }
+        if only.is_none() && action == "delete" && binding.delete_policy == DeletePolicy::Retain {
+            continue;
+        }
+        steps.push(Step {
+            name: binding.logical_name.clone(),
+            action: action.into(),
+            resource_id: Some(binding.resource_id),
+            request: step_request.clone(),
+            before: None,
+        });
+    }
+    if only.is_none() {
+        let agent=sqlx::query("SELECT resource_id,private_volume_id,client_id FROM workspace.agent_bindings WHERE workspace_id=$1").bind(id).fetch_optional(&state.store.pool).await?;
+        if let Some(agent) = agent {
+            if action == "delete" {
+                let sessions=sqlx::query("SELECT id,mode FROM workspace.pi_sessions WHERE workspace_id=$1 AND status NOT IN ('stopped','deleted') ORDER BY created_at,id").bind(id).fetch_all(&state.store.pool).await?;
+                let mut cleanup = Vec::new();
+                for session in sessions {
+                    let session_id: Uuid = session.try_get("id")?;
+                    cleanup.push(Step {
+                        name: format!("$pi-{session_id}"),
+                        action: "piStop".into(),
+                        resource_id: None,
+                        request: json!({"sessionId":session_id}),
+                        before: None,
+                    });
+                }
+                cleanup.push(Step {
+                    name: "$agent-disable".into(),
+                    action: "clientDisable".into(),
+                    resource_id: None,
+                    request: json!({}),
+                    before: None,
+                });
+                for (field, name, step_action) in [
+                    ("resource_id", "$agent-delete", "agentDelete"),
+                    (
+                        "private_volume_id",
+                        "$agent-volume-delete",
+                        "agentVolumeDelete",
+                    ),
+                ] {
+                    if let Some(resource) = agent.try_get::<Option<Uuid>, _>(field)? {
+                        cleanup.push(Step {
+                            name: name.into(),
+                            action: step_action.into(),
+                            resource_id: Some(resource),
+                            request: json!({}),
+                            before: None,
+                        });
+                    }
+                }
+                cleanup.extend(steps);
+                steps = cleanup;
+            } else if let Some(resource) = agent.try_get::<Option<Uuid>, _>("resource_id")? {
+                steps.push(Step {
+                    name: "$agent".into(),
+                    action: action.into(),
+                    resource_id: Some(resource),
+                    request: json!({}),
+                    before: None,
+                });
+            }
+        }
+    }
+    if action == "delete" && only.is_none() {
+        steps.push(Step {
+            name: "$discover-delete".into(),
+            action: "discoverDelete".into(),
+            resource_id: None,
+            request: json!({}),
+            before: None,
+        });
+    }
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(headers)?,
+            method,
+            route,
+            &json!({"id":id,"resourceId":only}),
+            &body,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM workspace.workspaces WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if matches!(status.as_str(), "creating" | "upgrading" | "deleting") {
+        return Err(Error::conflict("Another Workspace operation is active"));
+    }
+    let operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        id,
+        Some(current.project_id),
+        Some(payer),
+        if only.is_none() {
+            action
+        } else {
+            "resource_action"
+        },
+        &steps,
+    )
+    .await?;
+    if only.is_none() {
+        sqlx::query("UPDATE workspace.workspaces SET status=$2 WHERE id=$1")
+            .bind(id)
+            .bind(if action == "delete" {
+                "deleting"
+            } else {
+                "updating"
+            })
+            .execute(&mut *tx)
+            .await?;
+    }
+    let result = accepted(id, operation)?;
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(headers)?,
+        method,
+        route,
+        id,
+        operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}
+macro_rules! batch_handler {
+    ($name:ident,$action:literal,$method:literal,$route:literal) => {
+        async fn $name(
+            State(state): State<Arc<ApiState>>,
+            Extension(context): Extension<Context>,
+            Path(id): Path<Uuid>,
+            headers: HeaderMap,
+            _body: EmptyMutation,
+        ) -> Result<Response, Error> {
+            batch(
+                &state,
+                &context,
+                id,
+                &headers,
+                $action,
+                None,
+                Value::Null,
+                $method,
+                $route,
+            )
+            .await
+        }
+    };
+}
+batch_handler!(
+    start_workspace,
+    "start",
+    "POST",
+    "/api/v1/workspaces/{id}/start"
+);
+batch_handler!(
+    stop_workspace,
+    "stop",
+    "POST",
+    "/api/v1/workspaces/{id}/stop"
+);
+#[derive(serde::Deserialize)]
+struct DeleteWorkspaceQuery {
+    #[serde(rename = "confirmName")]
+    confirm_name: Option<String>,
+}
+async fn delete_workspace(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DeleteWorkspaceQuery>,
+    headers: HeaderMap,
+    _body: EmptyMutation,
+) -> Result<Response, Error> {
+    let current = workspace(&state, &context, id, true).await?;
+    if query.confirm_name.as_deref() != Some(current.name.as_str()) {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_argument",
+            format!(
+                "Deleting a Workspace requires ?confirmName={}",
+                current.name
+            ),
+        ));
+    }
+    batch(
+        &state,
+        &context,
+        id,
+        &headers,
+        "delete",
+        None,
+        Value::Null,
+        "DELETE",
+        "/api/v1/workspaces/{id}",
+    )
+    .await
+}
+macro_rules! resource_handler {
+    ($name:ident,$action:literal,$method:literal,$route:literal) => {
+        async fn $name(
+            State(state): State<Arc<ApiState>>,
+            Extension(context): Extension<Context>,
+            Path((id, resource)): Path<(Uuid, Uuid)>,
+            headers: HeaderMap,
+            _body: EmptyMutation,
+        ) -> Result<Response, Error> {
+            batch(
+                &state,
+                &context,
+                id,
+                &headers,
+                $action,
+                Some(resource),
+                Value::Null,
+                $method,
+                $route,
+            )
+            .await
+        }
+    };
+}
+resource_handler!(
+    start_resource,
+    "start",
+    "POST",
+    "/api/v1/workspaces/{id}/resources/{resourceId}/start"
+);
+resource_handler!(
+    stop_resource,
+    "stop",
+    "POST",
+    "/api/v1/workspaces/{id}/resources/{resourceId}/stop"
+);
+resource_handler!(
+    delete_resource,
+    "delete",
+    "DELETE",
+    "/api/v1/workspaces/{id}/resources/{resourceId}"
+);
+async fn patch_resource(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path((id, resource)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    MutationJson(body): MutationJson,
+) -> Result<Response, Error> {
+    let _: contracts::resource::UpdateResource = serde_json::from_value(body.clone())?;
+    revision(&headers)?;
+    batch(
+        &state,
+        &context,
+        id,
+        &headers,
+        "patch",
+        Some(resource),
+        body,
+        "PATCH",
+        "/api/v1/workspaces/{id}/resources/{resourceId}",
+    )
+    .await
+}
+async fn get_manifest(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path((id, resource)): Path<(Uuid, Uuid)>,
+) -> Result<Json<contracts::resource::ResourceManifest>, Error> {
+    let workspace = workspace(&state, &context, id, false).await?;
+    if !workspace
+        .resources
+        .iter()
+        .any(|binding| binding.resource_id == resource)
+    {
+        return Err(Error::not_found());
+    }
+    Ok(Json(
+        state
+            .resource
+            .manifest(resource, Authorization::Caller(caller(&context)?))
+            .await?,
+    ))
+}
+async fn put_manifest(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path((id, resource)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    MutationJson(body): MutationJson,
+) -> Result<Response, Error> {
+    let _: contracts::resource::ResourceManifest = serde_json::from_value(body.clone())?;
+    let _version = headers
+        .get("if-match")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| Error::invalid("If-Match resourceVersion is required"))?;
+    batch(
+        &state,
+        &context,
+        id,
+        &headers,
+        "manifest",
+        Some(resource),
+        body,
+        "PUT",
+        "/api/v1/workspaces/{id}/resources/{resourceId}/manifest",
+    )
+    .await
+}
+async fn add_resource(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    MutationJson(raw): MutationJson,
+) -> Result<Response, Error> {
+    let workspace = workspace(&state, &context, id, true).await?;
+    let body: TemplateResource = serde_json::from_value(raw.clone())?;
+    if !matches!(workspace.status.as_str(), "ready" | "stopped") {
+        return Err(Error::conflict(
+            "Workspace must be ready or stopped before adding resources",
+        ));
+    }
+    let payer = billing(&state, &context, workspace.project_id).await?;
+    let all = workspace
+        .resources
+        .iter()
+        .filter(|binding| !binding.shared)
+        .map(|binding| TemplateResource {
+            name: binding.logical_name.clone(),
+            kind: ResourceKind::Container,
+            spec: json!({}),
+            depends_on: binding.depends_on.clone(),
+            delete_policy: binding.delete_policy,
+            guest_supports_virtiofs: true,
+        })
+        .chain(std::iter::once(body.clone()))
+        .collect();
+    template::validate(&TemplateInput {
+        name: "binding-validation".into(),
+        version: "1".into(),
+        parameters: BTreeMap::new(),
+        shared_directory: None,
+        resources: all,
+    })?;
+    if let Some(backing) = workspace.shared_directory_backing {
+        if backing == VolumeBacking::Network && body.kind == ResourceKind::Container {
+            return Err(Error::placement_conflict(
+                format!(
+                    "A network shared directory requires every member to be a virtual machine, but {} is a container",
+                    body.name
+                ),
+                &[body.name.clone()],
+            ));
+        }
+        if backing == VolumeBacking::Local
+            && let Some(group) = member_node_group(&body)
+        {
+            let mut conflicts = Vec::new();
+            for binding in workspace
+                .resources
+                .iter()
+                .filter(|binding| !binding.shared)
+            {
+                let existing = state
+                    .resource
+                    .get(
+                        binding.resource_id,
+                        Authorization::Caller(caller(&context)?),
+                    )
+                    .await?;
+                let existing_group = match existing.kind {
+                    ResourceKind::Container => existing
+                        .spec
+                        .pointer("/profile/nodeGroup")
+                        .and_then(Value::as_str),
+                    ResourceKind::Vm => existing.spec.get("nodeGroup").and_then(Value::as_str),
+                    _ => None,
+                };
+                if existing_group.is_some_and(|existing_group| existing_group != group) {
+                    conflicts.push(binding.logical_name.clone());
+                }
+            }
+            if !conflicts.is_empty() {
+                conflicts.push(body.name.clone());
+                return Err(Error::placement_conflict(
+                    format!(
+                        "A local shared directory requires every member on one node, but members declare different node groups: {}",
+                        conflicts.join(", ")
+                    ),
+                    &conflicts,
+                ));
+            }
+        }
+    }
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "POST",
+            "/api/v1/workspaces/{id}/resources",
+            &json!({"id":id}),
+            &raw,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        id,
+        Some(workspace.project_id),
+        Some(payer),
+        "add_resource",
+        &[create_step(
+            id,
+            workspace.project_id,
+            workspace.cluster_id,
+            &body,
+        )?],
+    )
+    .await?;
+    let result = accepted(id, operation)?;
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(&headers)?,
+        "POST",
+        "/api/v1/workspaces/{id}/resources",
+        id,
+        operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}
+async fn get_operation(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<WorkspaceOperation>, Error> {
+    let (authorization, operation) = state.store.operation(id).await?;
+    workspace(&state, &context, authorization.workspace_id, false).await?;
+    Ok(Json(operation))
+}
+async fn internal_operation(
+    State(state): State<Arc<ApiState>>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Error> {
+    let identity = state
+        .services
+        .authenticate_with_permission(&headers, "invoke")
+        .await
+        .map_err(|_| unauthenticated())?;
+    if identity.client_id != state.resource_client_id {
+        return Err(Error::forbidden());
+    }
+    let (authorization, _) = state.store.operation(id).await?;
+    let mut result = serde_json::to_value(authorization)?;
+    let rows = sqlx::query("SELECT request FROM workspace.operation_steps WHERE operation_id=$1")
+        .bind(id)
+        .fetch_all(&state.store.pool)
+        .await?;
+    let requests = rows
+        .iter()
+        .filter_map(|row| row.try_get::<Value, _>("request").ok())
+        .filter_map(|request| request.get("resourceRequest").cloned())
+        .collect::<Vec<_>>();
+    result["intent"] = json!({"resourceRequests":requests});
+    Ok(Json(result))
+}
+async fn retry_operation(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    _body: EmptyMutation,
+) -> Result<Response, Error> {
+    let (authorization, _) = state.store.operation(id).await?;
+    workspace(&state, &context, authorization.workspace_id, true).await?;
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "POST",
+            "/api/v1/workspaces/operations/{id}/retry",
+            &json!({"id":id}),
+            &Value::Null,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM workspace.operations WHERE operation_id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if status != "failed" {
+        return Err(Error::conflict("Only a failed operation can be retried"));
+    }
+    let steps=sqlx::query("SELECT resource_id,before_fingerprint FROM workspace.operation_steps WHERE operation_id=$1 AND status='failed' AND resource_operation_id IS NULL").bind(id).fetch_all(&mut *tx).await?;
+    // Read-only native observations happen without business row locks.
+    tx.rollback().await?;
+    for step in steps {
+        if let (Some(resource), Some(before)) = (
+            step.try_get::<Option<Uuid>, _>("resource_id")?,
+            step.try_get::<Option<Value>, _>("before_fingerprint")?,
+        ) {
+            let manifest = state
+                .resource
+                .manifest(resource, Authorization::Caller(caller(&context)?))
+                .await?;
+            if json!(template::fingerprint(&manifest.manifest).map_err(|error| vec![error])?)
+                != before
+            {
+                return Err(Error::conflict(
+                    "Failed resource spec changed; create a new upgrade preview",
+                ));
+            }
+        }
+    }
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "POST",
+            "/api/v1/workspaces/operations/{id}/retry",
+            &json!({"id":id}),
+            &Value::Null,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    sqlx::query("UPDATE workspace.operation_steps SET status='pending',diagnostic=NULL,request=jsonb_set(jsonb_set(request,'{retryResource}','true'),'{retryAttempt}',to_jsonb(COALESCE((request->>'retryAttempt')::bigint,0)+1)) WHERE operation_id=$1 AND status='failed'").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE workspace.operations SET status='accepted',lease_token=NULL,lease_until=NULL WHERE operation_id=$1 AND status='failed'").bind(id).execute(&mut *tx).await?;
+    let receipt_operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        authorization.workspace_id,
+        Some(authorization.project_id),
+        Some(authorization.billing_project_id),
+        "retry",
+        &[],
+    )
+    .await?;
+    sqlx::query("UPDATE workspace.operations SET status='succeeded' WHERE operation_id=$1")
+        .bind(receipt_operation)
+        .execute(&mut *tx)
+        .await?;
+    let result = accepted(authorization.workspace_id, id)?;
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(&headers)?,
+        "POST",
+        "/api/v1/workspaces/operations/{id}/retry",
+        authorization.workspace_id,
+        receipt_operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}
+
+async fn cancel_task(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path((id, resource)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    _body: EmptyMutation,
+) -> Result<Response, Error> {
+    let current = workspace(&state, &context, id, true).await?;
+    if !current
+        .resources
+        .iter()
+        .any(|binding| binding.resource_id == resource)
+    {
+        return Err(Error::not_found());
+    }
+    let observed = state
+        .resource
+        .get(resource, Authorization::Caller(caller(&context)?))
+        .await?;
+    if observed.kind != contracts::resource::ResourceKind::Task {
+        return Err(Error::invalid(
+            "Only Task resources have a cancellation operation; use start/stop for containers and VMs",
+        ));
+    }
+    let target:Uuid=sqlx::query_scalar("SELECT resource_operation_id FROM workspace.operation_steps WHERE resource_id=$1 AND action='create' AND resource_operation_id IS NOT NULL ORDER BY operation_id DESC LIMIT 1").bind(resource).fetch_one(&state.store.pool).await?;
+    let payer = billing(&state, &context, current.project_id).await?;
+    let route = "/api/v1/workspaces/{id}/resources/{resourceId}/cancel";
+    let (mut tx, replay) = state
+        .store
+        .begin(
+            &context.actor,
+            key(&headers)?,
+            "POST",
+            route,
+            &json!({"id":id,"resourceId":resource}),
+            &Value::Null,
+        )
+        .await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let step = Step {
+        name: current
+            .resources
+            .iter()
+            .find(|binding| binding.resource_id == resource)
+            .ok_or_else(Error::not_found)?
+            .logical_name
+            .clone(),
+        action: "cancelTask".into(),
+        resource_id: Some(resource),
+        request: json!({"taskOperationId":target}),
+        before: None,
+    };
+    let operation = Store::accept(
+        &mut tx,
+        &context.actor,
+        id,
+        Some(current.project_id),
+        Some(payer),
+        "cancel_task",
+        &[step],
+    )
+    .await?;
+    let result = accepted(id, operation)?;
+    Store::receipt(
+        &mut tx,
+        &context.actor,
+        key(&headers)?,
+        "POST",
+        route,
+        id,
+        operation,
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    response(result)
+}

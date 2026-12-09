@@ -38,6 +38,8 @@ pub struct TemplateResource {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedDirectory {
     pub size_gi_b: u32,
+    #[serde(default)]
+    pub backing: crate::resource::VolumeBacking,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,12 +51,23 @@ pub struct TemplateInput {
     pub shared_directory: Option<SharedDirectory>,
     pub resources: Vec<TemplateResource>,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateVisibility {
+    Platform,
+    Project,
+    Course,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemplateVersion {
     pub id: Uuid,
     #[serde(flatten)]
     pub template: TemplateInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<TemplateVisibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Uuid>,
     pub created_at: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -102,6 +115,8 @@ pub struct Workspace {
     pub cluster_id: Uuid,
     pub name: String,
     pub template_version_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_directory_backing: Option<crate::resource::VolumeBacking>,
     pub parameters: BTreeMap<String, Value>,
     pub status: String,
     pub revision: u64,
@@ -185,4 +200,28 @@ pub struct PiSession {
     pub terminal_id: Option<Uuid>,
     pub status: String,
     pub created_at: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptedWorkspaceOperation {
+    pub workspace_id: Uuid,
+    pub operation_id: Uuid,
+    pub status: crate::platform::AcceptedStatus,
+    pub status_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pi_session_id: Option<Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationAuthorization {
+    pub operation_id: Uuid,
+    pub workspace_id: Uuid,
+    pub project_id: Uuid,
+    pub billing_project_id: Uuid,
+    pub scope: Value,
+    pub actor: String,
+    pub actor_issuer: String,
+    pub client_id: String,
+    pub action: String,
+    pub status: crate::platform::OperationStatus,
 }

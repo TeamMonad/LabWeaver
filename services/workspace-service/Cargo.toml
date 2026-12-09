@@ -1,0 +1,42 @@
+[package]
+name = "workspace-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+auth = { path = "../../crates/auth" }
+contracts = { path = "../../crates/contracts" }
+persistence = { path = "../../crates/persistence" }
+resource-client = { path = "../../crates/resource-client" }
+telemetry = { path = "../../crates/telemetry" }
+axum.workspace = true
+base64.workspace = true
+http.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_jcs.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+ssh-key.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+url.workspace = true
+rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
+schemars.workspace = true
+tower.workspace = true
+futures-util.workspace = true
+
+
+[lints]
+workspace = true

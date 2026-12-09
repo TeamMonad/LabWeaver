@@ -1,0 +1,328 @@
+//! Real TLS/OIDC/Resource journeys, executed by the Workspace cluster suite.
+use futures_util::FutureExt as _;
+use http::{Method, StatusCode};
+use serde_json::{Value, json};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+struct Fixture {
+    http: reqwest::Client,
+    base: url::Url,
+    user: String,
+    viewer: String,
+    admin: String,
+    issuer: String,
+    viewer_sub: String,
+    cluster: Uuid,
+    workspaces: Mutex<Vec<Uuid>>,
+    project: Uuid,
+}
+fn secret(name: &str) -> Result<String> {
+    Ok(std::fs::read_to_string(std::env::var(name)?)?
+        .trim()
+        .to_owned())
+}
+impl Fixture {
+    async fn new() -> Result<Arc<Self>> {
+        let ca = std::fs::read(std::env::var("LABWEAVER_TEST_CA_FILE")?)?;
+        let http = auth::no_redirect_http_client(Some(&ca), auth::TransportSecurityMode::Strict)?;
+        let issuer = std::env::var("LABWEAVER_TEST_OIDC_ISSUER")?;
+        let user = secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+        let viewer = secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?;
+        let admin = secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+        let verifier = auth::caller::CallerTokenVerifier::discover(
+            &auth::ServiceAuthConfig::new(
+                &issuer,
+                "labweaver-api".into(),
+                std::env::var("LABWEAVER_TEST_ALLOWED_CLIENT_IDS")?
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect(),
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::from(["RS256".into()]),
+                600,
+                5,
+                auth::TransportSecurityMode::Strict,
+            )?,
+            http.clone(),
+        )
+        .await?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_str(&format!("Bearer {viewer}"))?,
+        );
+        let viewer_sub = verifier.authenticate(&headers).await?.claims.sub;
+        let base = url::Url::parse(&std::env::var("LABWEAVER_TEST_BASE_URL")?)?;
+        let response = http
+            .post(base.join("/api/v1/projects")?)
+            .bearer_auth(&user)
+            .header("Idempotency-Key", Uuid::now_v7().to_string())
+            .json(&json!({"name":format!("workspace-verification-{}",Uuid::now_v7())}))
+            .send()
+            .await?;
+        if response.status() != StatusCode::CREATED {
+            return Err(format!("Project creation failed: {}", response.status()).into());
+        }
+        let project: Value = response.json().await?;
+        let project = serde_json::from_value(project["id"].clone())?;
+        Ok(Arc::new(Self {
+            http,
+            base,
+            user,
+            viewer,
+            admin,
+            issuer,
+            viewer_sub,
+            cluster: std::env::var("LABWEAVER_TEST_CLUSTER_ID")?.parse()?,
+            workspaces: Mutex::new(Vec::new()),
+            project,
+        }))
+    }
+    async fn request(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Value,
+        revision: Option<String>,
+    ) -> Result<(StatusCode, Value)> {
+        let mut request = self
+            .http
+            .request(method, self.base.join(path)?)
+            .bearer_auth(token)
+            .header("Idempotency-Key", Uuid::now_v7().to_string())
+            .timeout(Duration::from_secs(45));
+        if !body.is_null() {
+            request = request.json(&body);
+        }
+        if let Some(revision) = revision {
+            request = request.header("If-Match", revision);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        Ok((status, response.json().await?))
+    }
+    async fn expect(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Value,
+        expected: StatusCode,
+    ) -> Result<Value> {
+        let (status, value) = self.request(token, method, path, body, None).await?;
+        if status != expected {
+            return Err(format!("{path}: expected {expected}, got {status}: {value}").into());
+        }
+        Ok(value)
+    }
+    async fn wait(&self, url: &str) -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(240);
+        loop {
+            let value = self
+                .expect(&self.user, Method::GET, url, Value::Null, StatusCode::OK)
+                .await?;
+            if matches!(
+                value["status"].as_str(),
+                Some("succeeded" | "failed" | "cancelled")
+            ) {
+                return Ok(value);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("Operation timed out: {url}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    async fn create(&self, template: Option<Uuid>) -> Result<(Uuid, Value)> {
+        let value=self.expect(&self.user,Method::POST,"/api/v1/workspaces",json!({"projectId":self.project,"clusterId":self.cluster,"name":"verification","templateVersionId":template,"parameters":{}}),StatusCode::ACCEPTED).await?;
+        let id = serde_json::from_value(value["workspaceId"].clone())?;
+        self.workspaces
+            .lock()
+            .map_err(|_| "fixture lock poisoned")?
+            .push(id);
+        let operation = self
+            .wait(value["statusUrl"].as_str().ok_or("missing statusUrl")?)
+            .await?;
+        Ok((id, operation))
+    }
+    async fn publish(
+        &self,
+        name: &str,
+        version: &str,
+        resources: Value,
+        family: Option<Uuid>,
+    ) -> Result<Uuid> {
+        let path = family.map_or_else(
+            || "/api/v1/templates".to_owned(),
+            |id| format!("/api/v1/templates/{id}/versions"),
+        );
+        let value=self.expect(&self.admin,Method::POST,&path,json!({"name":name,"version":version,"parameters":{},"sharedDirectory":null,"resources":resources}),StatusCode::CREATED).await?;
+        Ok(serde_json::from_value(value["id"].clone())?)
+    }
+    async fn cleanup(&self) -> Result {
+        let ids = self
+            .workspaces
+            .lock()
+            .map_err(|_| "fixture lock poisoned")?
+            .clone();
+        for id in ids {
+            let value = self
+                .expect(
+                    &self.user,
+                    Method::DELETE,
+                    &format!("/api/v1/workspaces/{id}"),
+                    Value::Null,
+                    StatusCode::ACCEPTED,
+                )
+                .await?;
+            let operation = self
+                .wait(
+                    value["statusUrl"]
+                        .as_str()
+                        .ok_or("missing cleanup statusUrl")?,
+                )
+                .await?;
+            if operation["status"] != "succeeded" {
+                return Err(format!("Workspace cleanup failed: {operation}").into());
+            }
+        }
+        let project = self
+            .expect(
+                &self.user,
+                Method::GET,
+                &format!("/api/v1/projects/{}", self.project),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await?;
+        let (status, value) = self
+            .request(
+                &self.user,
+                Method::DELETE,
+                &format!("/api/v1/projects/{}", self.project),
+                Value::Null,
+                Some(project["revision"].to_string()),
+            )
+            .await?;
+        if status != StatusCode::OK {
+            return Err(format!("Project cleanup failed: {value}").into());
+        }
+        Ok(())
+    }
+}
+async fn run<F, Fut>(body: F) -> Result
+where
+    F: FnOnce(Arc<Fixture>) -> Fut,
+    Fut: std::future::Future<Output = Result>,
+{
+    let fixture = Fixture::new().await?;
+    let result = AssertUnwindSafe(body(fixture.clone())).catch_unwind().await;
+    let cleanup = fixture.cleanup().await;
+    match result {
+        Ok(result) => {
+            result?;
+            cleanup?;
+            Ok(())
+        }
+        Err(error) => {
+            cleanup?;
+            std::panic::resume_unwind(error)
+        }
+    }
+}
+fn container(name: &str, spec: Value) -> Value {
+    json!({"name":name,"kind":"container","spec":spec,"dependsOn":[],"deletePolicy":"delete","guestSupportsVirtiofs":false})
+}
+#[tokio::test]
+async fn template_errors_are_422_with_paths_and_viewer_pi_start_is_403() -> Result {
+    run(|fixture|async move{
+    let invalid=json!({"name":format!("invalid-{}",Uuid::now_v7()),"version":"1","parameters":{},"sharedDirectory":null,"resources":[{"name":"worker","kind":"container","spec":{},"dependsOn":["missing"],"deletePolicy":"delete","guestSupportsVirtiofs":false}]});
+    let error=fixture.expect(&fixture.admin,Method::POST,"/api/v1/templates",invalid,StatusCode::UNPROCESSABLE_ENTITY).await?;assert_eq!(error["violations"][0]["path"],"/resources/0/dependsOn/0");
+    fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/projects/{}/members",fixture.project),json!({"issuer":fixture.issuer,"subjectId":fixture.viewer_sub,"role":"viewer"}),StatusCode::OK).await?;
+    let (id,operation)=fixture.create(None).await?;assert_eq!(operation["status"],"succeeded");fixture.expect(&fixture.viewer,Method::POST,&format!("/api/v1/workspaces/{id}/pi-sessions"),json!({"mode":"rpc"}),StatusCode::FORBIDDEN).await?;Ok(())}).await
+}
+#[tokio::test]
+async fn failed_only_retry_preserves_successful_resource_ids() -> Result {
+    run(|fixture| async move {
+        let spec: Value = serde_json::from_slice(&std::fs::read(std::env::var(
+            "LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE",
+        )?)?)?;
+        let mut invalid = spec.clone();
+        invalid["profile"]["cpu"] = json!("invalid-cpu-quantity");
+        let template = fixture
+            .publish(
+                &format!("partial-{}", Uuid::now_v7()),
+                "1",
+                json!([container("successful", spec), container("failed", invalid)]),
+                None,
+            )
+            .await?;
+        let (id, operation) = fixture.create(Some(template)).await?;
+        assert_eq!(operation["status"], "failed");
+        let successful = operation["results"]
+            .as_array()
+            .ok_or("missing results")?
+            .iter()
+            .find(|result| result["logicalName"] == "successful")
+            .ok_or("missing successful resource")?;
+        assert_eq!(successful["status"], "succeeded");
+        let resource = successful["resourceId"].clone();
+        assert!(resource.is_string());
+        let accepted = fixture
+            .expect(
+                &fixture.user,
+                Method::POST,
+                &format!(
+                    "/api/v1/workspaces/operations/{}/retry",
+                    operation["operationId"]
+                        .as_str()
+                        .ok_or("missing operationId")?
+                ),
+                Value::Null,
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let retry = fixture
+            .wait(accepted["statusUrl"].as_str().ok_or("missing retry URL")?)
+            .await?;
+        assert_eq!(retry["status"], "failed");
+        let successful = retry["results"]
+            .as_array()
+            .ok_or("missing retry results")?
+            .iter()
+            .find(|result| result["logicalName"] == "successful")
+            .ok_or("missing successful retry result")?;
+        assert_eq!(successful["resourceId"], resource);
+        assert_eq!(successful["status"], "succeeded");
+        let workspace = fixture
+            .expect(
+                &fixture.user,
+                Method::GET,
+                &format!("/api/v1/workspaces/{id}"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await?;
+        assert_eq!(
+            workspace["resources"]
+                .as_array()
+                .ok_or("missing bindings")?
+                .len(),
+            1
+        );
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
+async fn native_spec_change_invalidates_upgrade_preview_with_409() -> Result {
+    run(|fixture|async move{
+    let spec:Value=serde_json::from_slice(&std::fs::read(std::env::var("LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE")?)?)?;let name=format!("upgrade-{}",Uuid::now_v7());let first=fixture.publish(&name,"1",json!([container("worker",spec.clone())]),None).await?;let mut changed=spec;changed["env"]["WORKSPACE_UPGRADE_TEST"]=json!("2");let second=fixture.publish(&name,"2",json!([container("worker",changed)]),Some(first)).await?;let (id,operation)=fixture.create(Some(first)).await?;assert_eq!(operation["status"],"succeeded");let workspace=fixture.expect(&fixture.user,Method::GET,&format!("/api/v1/workspaces/{id}"),Value::Null,StatusCode::OK).await?;let revision=workspace["revision"].clone();let resource=workspace["resources"][0]["resourceId"].as_str().ok_or("missing binding")?;let preview=fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade-preview"),json!({"targetTemplateVersionId":second,"expectedRevision":revision}),StatusCode::OK).await?;
+    let path=format!("/api/v1/workspaces/{id}/resources/{resource}/manifest");let mut manifest=fixture.expect(&fixture.user,Method::GET,&path,Value::Null,StatusCode::OK).await?;let version=manifest["resourceVersion"].as_str().ok_or("missing resourceVersion")?.to_owned();manifest["manifest"]["spec"]["template"]["metadata"]["annotations"]["labweaver.io/verification-change"]=json!(Uuid::now_v7().to_string());let (status,accepted)=fixture.request(&fixture.user,Method::PUT,&path,manifest,Some(version)).await?;assert_eq!(status,StatusCode::ACCEPTED);let applied=fixture.wait(accepted["statusUrl"].as_str().ok_or("missing manifest operation URL")?).await?;assert_eq!(applied["status"],"succeeded");fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade"),json!({"previewId":preview["previewId"],"expectedRevision":revision}),StatusCode::CONFLICT).await?;Ok(())}).await
+}

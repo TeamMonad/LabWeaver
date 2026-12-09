@@ -40,6 +40,9 @@ domains:
       - id: 11
         file: platform/0011_site_settings_read.sql
         sha256: 47860f6cec34b8ab5ec5c7b3f362b6e780cf17a4a9522c1a8de74e729ec5dccd
+      - id: 12
+        file: platform/0012_workspace_clients.sql
+        sha256: d86aec46a2cedd58abef305514b15ae608da80312a48d8c7ce99be71f76a180a
   - name: resource
     migrations:
       - id: 1
@@ -121,6 +124,9 @@ domains:
       - id: 2
         file: workspace/0002_resource_reads.sql
         sha256: b7dfc9b73d4a0f3874871730a68a8ac5c22caa5ad1608a2c8f5ebef5d0589215
+      - id: 3
+        file: workspace/0003_v1.sql
+        sha256: 78379360e03b5d5f3d82d5f5fecbb9265eb33614b5a27ef48844e115dc601b63
   - name: experiment
     migrations:
       - id: 1

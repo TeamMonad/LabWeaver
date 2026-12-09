@@ -14,6 +14,7 @@ use supervisor_service::{
     keycloak::KeycloakAdmin,
     notify::{MailSettings, Mailer},
     store::Store,
+    workspace_clients::{self, ClientState},
 };
 #[path = "../../http_transport.rs"]
 mod http_transport;
@@ -76,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (credential_keys, directory, admin) = keycloak_dependencies(&config, http.clone()).await?;
-    let workers = workers(&config, http.clone(), &ca, admin, credential_keys.clone()).await?;
+    let workers = workers(&config, http.clone(), &ca, admin.clone(), credential_keys.clone()).await?;
     let caller_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-api".into(),
@@ -90,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let internal_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-supervisor".into(),
-        config.allowed_service_client_ids,
+        config.allowed_service_client_ids.clone(),
         BTreeSet::from(["invoke".into()]),
         config.jwt_algorithms,
         600,
@@ -145,8 +146,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             base: resource_base,
         },
     });
+    // Workspace credential delivery is service-only: workspace-service presents
+    // its own service token without a forwarded caller, so this router keeps its
+    // own authentication outside the caller-token middleware.
+    let workspace_client_router = workspace_clients::router(Arc::new(ClientState {
+        pool: pool.clone(),
+        services: state.services.clone(),
+        allowed_clients: config.allowed_service_client_ids,
+        admin: admin.clone(),
+    }));
     let ready_pool = pool.clone();
-    let application = router(state).route(
+    let application = router(state).merge(workspace_client_router).route(
         "/readyz",
         axum::routing::get(move || {
             let pool = ready_pool.clone();

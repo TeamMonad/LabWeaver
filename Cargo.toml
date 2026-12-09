@@ -16,6 +16,7 @@ members = [
   "services/resource-service",
   "services/sandbox-service",
   "services/supervisor-service",
+  "services/workspace-service",
 ]
 
 [workspace.package]

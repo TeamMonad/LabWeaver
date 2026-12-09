@@ -211,6 +211,53 @@ pub const fn scope_status(visible: bool, action_allowed: bool) -> u16 {
         200
     }
 }
+/// Restricted machine identity, not an external consumer or subject mapping.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceClientRequest {
+    pub project_id: uuid::Uuid,
+    pub workspace_id: uuid::Uuid,
+    pub operation_id: uuid::Uuid,
+    pub action: WorkspaceClientAction,
+}
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceClientAction {
+    Create,
+    Rotate,
+    Disable,
+}
+/// Returned once over service TLS, never recorded in operation results/receipts.
+#[derive(Clone, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceClientCredential {
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub project_id: uuid::Uuid,
+    pub workspace_id: uuid::Uuid,
+    pub revision: u64,
+    pub enabled: bool,
+}
+/// Current local policy, in addition to the independently verified caller JWT.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallerAuthorization {
+    pub platform_admin: bool,
+    pub project_id: Option<uuid::Uuid>,
+    pub workspace_id: Option<uuid::Uuid>,
+}
+/// The caller's local role on one project, plus the Workspace identity and payer
+/// bound to it. workspace-service reads this on every workspace, billing and
+/// create call; `role` uses the same vocabulary as a Workspace action check
+/// (`owner` may administer, `editor` may start and stop, `viewer` may only read).
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectAuthorization {
+    pub project_id: ProjectId,
+    pub role: String,
+    pub workspace_id: Option<uuid::Uuid>,
+    pub billing_project_id: ProjectId,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BillingBinding {

@@ -17,6 +17,7 @@ pub mod profile;
 mod sshkeys;
 pub mod store;
 mod svg;
+pub mod workspace_clients;
 pub use persistence::HttpError as Error;
 pub(crate) fn still_referenced(
     code: &'static str,

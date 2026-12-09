@@ -26,7 +26,9 @@ const COMPONENTS: &[&str] = &[
     "cuda-check",
     "task-io",
     "buildkit",
+    "workspace-service",
 ];
+
 const RUNTIME_COMPONENTS: &[&str] = &[
     "toolbox",
     "ubuntu-24.04",
@@ -34,6 +36,7 @@ const RUNTIME_COMPONENTS: &[&str] = &[
     "cuda-check",
     "task-io",
     "buildkit",
+    "pi",
 ];
 fn is_false(value: &bool) -> bool {
     !*value
@@ -41,7 +44,7 @@ fn is_false(value: &bool) -> bool {
 fn known_components(features: Features) -> Vec<&'static str> {
     let mut all = COMPONENTS.to_vec();
     if matches!(features, Features::Full) {
-        all.extend(["workspace-service", "experiment-service"]);
+        all.push("experiment-service");
     }
     all
 }
@@ -159,6 +162,7 @@ fn runtime_image(
             "BUILDKIT_ROOTLESS",
             lock(&["platform_foundation", "buildkit_rootless"])?,
         )],
+        "pi" => Vec::new(),
         _ => return Ok(None),
     };
     Ok(Some((

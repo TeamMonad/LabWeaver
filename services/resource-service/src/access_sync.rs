@@ -26,6 +26,14 @@ pub async fn sync(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    // The Secret is idempotent and cheap to reconcile; a failure here must not
+    // undo or block the membership sync above.
+    if let Err(error) = crate::keys::sync_bound_project_secrets(pool).await {
+        tracing::warn!(
+            event = "resource.ssh_keys.failed",
+            diagnostic_code = %error.code
+        );
+    }
     u64::try_from(revision).map_err(|_| Error::invalid("Invalid stored access revision"))
 }
 async fn fetch(feed: &Feed<'_>, since: u64) -> Result<AccessSnapshot, Error> {

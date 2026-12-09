@@ -376,6 +376,10 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
         json!({"name":"data","mountPath":"/workspace","subPath":"workspace"}),
         json!({"name":"data","mountPath":"/var/lib/lw-runtime","subPath":".lw-runtime"}),
         json!({"name":"env","mountPath":"/run/labweaver/env","readOnly":true}),
+        // Public keys of the project's owners and editors; lw-runtime copies them
+        // into the root-owned sshd state. World-readable (0444) because the Pod
+        // sets no fsGroup, and an fsGroup would recursively chown the workspace PVC.
+        json!({"name":"ssh-keys","mountPath":"/var/lib/lw-runtime/ssh-keys","readOnly":true}),
     ];
     if profile.docker_mode != DockerMode::None {
         mounts.push(json!({"name":"data","mountPath":"/var/lib/lw-docker","subPath":".docker"}));
@@ -404,7 +408,8 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                     "hostUsers":false,"automountServiceAccountToken":false,"enableServiceLinks":false,
                     "priorityClassName":priority_class(plan.stage, plan.in_course_window),
                     "securityContext":{"seccompProfile":{"type":"RuntimeDefault"},
-                        "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 65535"}]},
+                        "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 65535"},
+                            {"name":"net.ipv4.ip_unprivileged_port_start","value":"0"}]},
                     "initContainers":[{"name":"toolbox","image":profile.toolbox_image,
                         "command":[RUNTIME_BINARY,"install-toolbox","/toolbox"],
                         "securityContext":init_security(&["CHOWN","DAC_OVERRIDE","FOWNER"]),
@@ -413,6 +418,8 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                     "containers":[runtime],
                     "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":plan.name()}},
                         {"name":"toolbox","emptyDir":{}},
+                        {"name":"ssh-keys","secret":{"secretName":crate::keys::SECRET_NAME,
+                            "optional":true,"defaultMode":292}},
                         {"name":"env","secret":{"secretName":plan.env_secret_name(),"defaultMode":256}}]
                 }}}
         }),

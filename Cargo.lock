@@ -6791,6 +6791,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "workspace-service"
+version = "0.1.0"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "base64 0.22.1",
+ "contracts",
+ "futures-util",
+ "http 1.4.2",
+ "hyper-util",
+ "persistence",
+ "reqwest",
+ "resource-client",
+ "rmcp",
+ "rustls 0.23.42",
+ "rustls-pemfile 2.2.0",
+ "schemars 1.2.1",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "sqlx",
+ "ssh-key",
+ "telemetry",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tokio-rustls 0.26.4",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
