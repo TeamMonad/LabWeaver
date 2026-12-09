@@ -1261,6 +1261,7 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
+
     /// Start queued course environments FIFO once their course has capacity. Each
     /// start becomes a real operation, exactly like a user start; an environment
     /// that is already running is dropped from the queue.
@@ -1342,6 +1343,7 @@ impl Worker {
         }
         Ok(())
     }
+
     /// Stop a course student environment that has had no interactive use and no
     /// experiment-network flow for the configured window, and whose average CPU over
     /// that window stayed under 5%. Missing monitoring data never stops anything.
