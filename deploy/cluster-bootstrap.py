@@ -745,10 +745,15 @@ elif args.action == 'ingress':
     # drift away from what this repository reviews.
     from jinja2 import Environment, StrictUndefined
     template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
-    config_text = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(template).render(
+    config_text = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True,
+                              keep_trailing_newline=True).from_string(template).render(
         gateway_vip=config['gatewayVip'],
         sni_routes=[(SITE.portal(stage), 'portal_' + stage) for stage in ('dev', 'test', 'prod')] + [(SITE.keycloak, 'keycloak')],
         proxied_backends=[('portal_' + stage, vips[stage] + ':443') for stage in ('dev', 'test', 'prod')] + [('keycloak', vips['keycloak'] + ':443')])
+    # haproxy refuses a config whose last line has no LF, and Jinja's default
+    # trims the template's final newline.
+    if not config_text.endswith('\n'):
+        config_text += '\n'
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'labweaver-public-entry', 'namespace': 'labweaver-public-entry'}, 'data': {'haproxy.cfg': config_text}})
     daemon = get('daemonset', 'labweaver-public-entry', 'labweaver-public-entry')
     if not daemon:
