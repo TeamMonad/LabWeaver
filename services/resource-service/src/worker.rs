@@ -254,6 +254,14 @@ impl Worker {
                 diagnostic_code = e.code
             );
         }
+        if self.project_scope.is_none()
+            && let Err(e) = crate::networks::reconcile_access(self).await
+        {
+            tracing::warn!(
+                event = "resource.access_network.reconcile_failed",
+                diagnostic_code = e.code
+            );
+        }
     }
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
@@ -816,6 +824,7 @@ impl Worker {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        crate::attached_network::release_access(&mut tx, id).await?;
         sqlx::query("UPDATE resource.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
         finish(&mut tx, operation, &json!({"resourceId":id,"deleted":true})).await?;
         tx.commit().await?;

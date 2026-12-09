@@ -673,12 +673,125 @@ pub async fn container_annotations(
     if !subnets_ready(worker, &plan.interfaces).await? {
         return Ok(None);
     }
+    an::ensure_access(worker, plan.owner.project_id).await?;
     let mut all = plan.interfaces.clone();
     all.extend(link_attachments(worker, plan.resource_id).await?);
-    Ok(Some(an::endpoint_annotations(
+    let mut annotations = an::endpoint_annotations(
         plan.stage,
         plan.owner.project_id,
         &all,
         true,
-    )))
+    );
+    if let Some((ip, prefix)) = an::access_binding(&worker.store.pool, plan.resource_id).await? {
+        an::add_access_network(
+            &mut annotations,
+            plan.stage,
+            plan.owner.project_id,
+            &ip,
+            &prefix,
+        );
+    }
+    Ok(Some(annotations))
+}
+pub async fn apply_vm_access(
+    worker: &Worker,
+    id: Uuid,
+    plan: &mut crate::kubevirt::VmPlan,
+) -> Result<(), Error> {
+    let Some((ip, prefix)) = an::access_binding(&worker.store.pool, id).await? else {
+        return Ok(());
+    };
+    let project_id = plan.context.owner.project_id;
+    an::ensure_access(worker, project_id).await?;
+    an::add_access_network(
+        &mut plan.bindings.template_annotations,
+        plan.context.stage,
+        project_id,
+        &ip,
+        &prefix,
+    );
+    plan.bindings.access = Some(crate::kubevirt::VmAccess {
+        network_name: format!(
+            "{}/access",
+            network::namespace_name(plan.context.stage, project_id)
+        ),
+    });
+    Ok(())
+}
+static ACCESS_RECONCILE_NEXT: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+/// Create missing access Subnets/NADs and remove the objects of projects that
+/// released their /27. New resources apply their own objects before their Pod is
+/// created; this runs at most once a minute to converge the rest.
+pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
+    let Some(access) = &worker.platform.access else {
+        return Ok(());
+    };
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    if now
+        < ACCESS_RECONCILE_NEXT
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Ok(());
+    }
+    ACCESS_RECONCILE_NEXT.store(now + 60, std::sync::atomic::Ordering::Relaxed);
+    let rows = sqlx::query("SELECT project_id,cidr::text FROM resource.access_subnets ORDER BY project_id")
+        .fetch_all(&worker.store.pool)
+        .await?;
+    let expected: BTreeMap<Uuid, String> = rows
+        .iter()
+        .map(|row| Ok((row.try_get("project_id")?, row.try_get("cidr")?)))
+        .collect::<Result<_, sqlx::Error>>()?;
+    let selector = format!(
+        "labweaver.io/access-network=true,labweaver.io/stage={}",
+        worker.stage.as_str()
+    );
+    let subnets: Api<DynamicObject> = Api::all_with(
+        worker.kube.clone(),
+        &network::api_resource("kubeovn.io/v1", "Subnet"),
+    );
+    let nads: Api<DynamicObject> = Api::all_with(
+        worker.kube.clone(),
+        &network::api_resource("k8s.cni.cncf.io/v1", "NetworkAttachmentDefinition"),
+    );
+    let existing_subnets = subnets
+        .list(&kube::api::ListParams::default().labels(&selector))
+        .await
+        .map_err(CoreError::from)?;
+    let existing_nads = nads
+        .list(&kube::api::ListParams::default().labels(&selector))
+        .await
+        .map_err(CoreError::from)?;
+    for (project_id, cidr) in &expected {
+        let name = an::access_subnet_name(worker.stage, *project_id);
+        let namespace = network::namespace_name(worker.stage, *project_id);
+        let subnet_missing = !existing_subnets
+            .items
+            .iter()
+            .any(|object| object.name_any() == name && object.data["spec"]["cidrBlock"] == json!(cidr));
+        let nad_missing = !existing_nads
+            .items
+            .iter()
+            .any(|object| object.name_any() == "access" && object.namespace().as_deref() == Some(namespace.as_str()));
+        if subnet_missing || nad_missing {
+            for object in an::compile_access(worker.stage, *project_id, &access.network, cidr)? {
+                if object.types.as_ref().is_some_and(|types| {
+                    (types.kind == "Subnet" && subnet_missing)
+                        || (types.kind == "NetworkAttachmentDefinition" && nad_missing)
+                }) {
+                    an::apply_step(worker.kube.clone(), object, None).await?;
+                }
+            }
+        }
+    }
+    for object in existing_subnets.items.iter().chain(existing_nads.items.iter()) {
+        let project = object
+            .labels()
+            .get("labweaver.io/project-id")
+            .and_then(|value| value.parse::<Uuid>().ok());
+        if project.is_none_or(|project| !expected.contains_key(&project)) {
+            an::delete_observed(worker.kube.clone(), object).await?;
+        }
+    }
+    Ok(())
 }

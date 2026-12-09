@@ -687,6 +687,327 @@ pub async fn lock_project(
         .await?;
     Ok(())
 }
+
+/// The stage access block's routing subnet (its first /27), the gateway of that
+/// subnet and every remaining /27 a project may receive.
+pub struct AccessLayout {
+    pub route_subnet: String,
+    pub route_gateway: IpAddr,
+    pub candidates: Vec<String>,
+}
+pub fn access_layout(block: &str) -> Result<AccessLayout, CoreError> {
+    let block = Cidr::parse(block)?;
+    if !block.v4 || block.last - block.first + 1 < 64 {
+        return Err(CoreError::Invalid(
+            "access network must be an IPv4 block larger than one /27",
+        ));
+    }
+    let route = Cidr {
+        first: block.first,
+        last: block.first + 31,
+        v4: true,
+    };
+    let route_subnet = format!("{}/27", address(true, route.first)?);
+    let route_gateway = first_usable(&route_subnet)?;
+    let mut candidates = Vec::new();
+    let mut first = block.first + 32;
+    while first + 31 <= block.last {
+        candidates.push(format!("{}/27", address(true, first)?));
+        first += 32;
+    }
+    Ok(AccessLayout {
+        route_subnet,
+        route_gateway,
+        candidates,
+    })
+}
+#[must_use]
+pub fn access_subnet_name(stage: Stage, project_id: Uuid) -> String {
+    format!("lw-{}-access-{}", stage.as_str(), project_id.simple())
+}
+/// Allocate the project's /27 and this resource's address in the same
+/// transaction as the resource rows. The subnet row lock serializes concurrent
+/// creators, and `ON CONFLICT DO NOTHING` plus a re-read keeps concurrent
+/// allocation of the same project's first subnet single.
+pub async fn allocate_access(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    resource_id: Uuid,
+    project_id: Uuid,
+    block: &str,
+) -> Result<(), crate::Error> {
+    use sqlx::Row;
+    let layout = access_layout(block)?;
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT cidr::text FROM resource.access_subnets WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let cidr = match existing {
+        Some(cidr) => cidr,
+        None => {
+            let taken: Vec<String> =
+                sqlx::query_scalar("SELECT cidr::text FROM resource.access_subnets")
+                    .fetch_all(&mut **tx)
+                    .await?;
+            let mut chosen = None;
+            for candidate in &layout.candidates {
+                if taken.contains(candidate) {
+                    continue;
+                }
+                let inserted: Option<String> = sqlx::query_scalar(
+                    "INSERT INTO resource.access_subnets(project_id,cidr) VALUES($1,$2::text::cidr) ON CONFLICT DO NOTHING RETURNING cidr::text",
+                )
+                .bind(project_id)
+                .bind(candidate)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if inserted.is_some() {
+                    chosen = inserted;
+                    break;
+                }
+                if let Some(cidr) = sqlx::query_scalar(
+                    "SELECT cidr::text FROM resource.access_subnets WHERE project_id=$1 FOR UPDATE",
+                )
+                .bind(project_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                {
+                    chosen = Some(cidr);
+                    break;
+                }
+            }
+            chosen.ok_or_else(|| {
+                crate::Error::new(
+                    http::StatusCode::CONFLICT,
+                    "access_subnet_full",
+                    "The stage access address block has no free /27 subnet",
+                )
+            })?
+        }
+    };
+    let allocated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resource.access_addresses WHERE resource_id=$1)",
+    )
+    .bind(resource_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if allocated {
+        return Ok(());
+    }
+    let subnet = Cidr::parse(&cidr)?;
+    let gateway = first_usable(&cidr)?;
+    let taken: Vec<IpAddr> =
+        sqlx::query_scalar::<_, String>("SELECT host(ip) FROM resource.access_addresses WHERE project_id=$1")
+            .bind(project_id)
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .filter_map(|ip| ip.parse().ok())
+            .collect();
+    let mut chosen = None;
+    for number in (subnet.first + 1)..subnet.last {
+        let ip = address(true, number)?;
+        if ip == gateway || taken.contains(&ip) {
+            continue;
+        }
+        chosen = Some(ip);
+        break;
+    }
+    let ip = chosen.ok_or_else(|| {
+        crate::Error::new(
+            http::StatusCode::CONFLICT,
+            "access_subnet_full",
+            format!("The project access subnet {cidr} has no free address"),
+        )
+    })?;
+    let row = sqlx::query("SELECT dns_label FROM resource.access_projects WHERE project_id=$1")
+        .bind(project_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let project_label = row
+        .and_then(|row| row.try_get::<Option<String>, _>("dns_label").ok().flatten())
+        .unwrap_or_else(|| format!("p-{}", project_id.simple()));
+    let dns_name = format!("r-{}.{project_label}", resource_id.simple());
+    sqlx::query(
+        "INSERT INTO resource.access_addresses(resource_id,project_id,ip,dns_name) VALUES($1,$2,$3::text::inet,$4)",
+    )
+    .bind(resource_id)
+    .bind(project_id)
+    .bind(ip.to_string())
+    .bind(dns_name)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+/// Delete the resource's address and release the project's /27 once it holds no
+/// address at all. Returns the released subnet so the caller can remove the
+/// Kube-OVN objects outside the transaction.
+pub async fn release_access(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    resource_id: Uuid,
+) -> Result<Option<String>, crate::Error> {
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM resource.access_addresses WHERE resource_id=$1")
+            .bind(resource_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let cidr: Option<String> = sqlx::query_scalar(
+        "SELECT cidr::text FROM resource.access_subnets WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM resource.access_addresses WHERE resource_id=$1")
+        .bind(resource_id)
+        .execute(&mut **tx)
+        .await?;
+    let Some(cidr) = cidr else {
+        return Ok(None);
+    };
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM resource.access_addresses WHERE project_id=$1)",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?;
+    if empty {
+        sqlx::query("DELETE FROM resource.access_subnets WHERE project_id=$1")
+            .bind(project)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(Some(cidr));
+    }
+    Ok(None)
+}
+/// The Kube-OVN Subnet and the project namespace's `access` NAD.
+pub fn compile_access(
+    stage: Stage,
+    project_id: Uuid,
+    block: &str,
+    cidr: &str,
+) -> Result<Vec<DynamicObject>, CoreError> {
+    let layout = access_layout(block)?;
+    let block = Cidr::parse(block)?;
+    let subnet = Cidr::parse(cidr)?;
+    if !subnet.v4
+        || subnet.last - subnet.first != 31
+        || subnet.first < block.first + 32
+        || subnet.last > block.last
+    {
+        return Err(CoreError::Invalid(
+            "access subnet must be a non-routing /27 inside the stage block",
+        ));
+    }
+    let namespace = namespace_name(stage, project_id);
+    let name = access_subnet_name(stage, project_id);
+    let gateway = first_usable(cidr)?;
+    let provider = format!("{name}.{namespace}.ovn");
+    let mut labels = project_labels(stage, project_id);
+    labels.insert("labweaver.io/access-network".into(), "true".into());
+    let dhcp = format!(
+        "lease_time=3600,server_id={gateway},server_mac=00:00:00:00:00:01,classless_static_route={{{},{}}}",
+        layout.route_subnet, layout.route_gateway
+    );
+    let subnet_object = dynamic(
+        "kubeovn.io/v1",
+        "Subnet",
+        json!({"metadata":{"name":name,"labels":labels},"spec":{
+            "vpc":format!("lw-{}-access", stage.as_str()),
+            "cidrBlock":cidr,
+            "gateway":gateway,
+            "provider":provider,
+            "protocol":"IPv4",
+            "default":false,
+            "private":true,
+            "allowSubnets":[layout.route_subnet],
+            "enableDHCP":true,
+            "dhcpV4Options":dhcp,
+            "natOutgoing":false,
+            "excludeIps":[gateway]
+        }}),
+    )?;
+    let nad = dynamic(
+        "k8s.cni.cncf.io/v1",
+        "NetworkAttachmentDefinition",
+        json!({"metadata":{"name":"access","namespace":namespace,"labels":labels},"spec":{
+            "config":json!({"cniVersion":"0.3.1","type":"kube-ovn","server_socket":"/run/openvswitch/kube-ovn-daemon.sock","provider":provider}).to_string()
+        }}),
+    )?;
+    Ok(vec![subnet_object, nad])
+}
+/// The address/prefix of a resource on the project's access subnet.
+pub async fn access_binding(
+    pool: &sqlx::PgPool,
+    resource_id: Uuid,
+) -> Result<Option<(String, String)>, crate::Error> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT host(a.ip) AS ip,s.cidr::text AS cidr FROM resource.access_addresses a JOIN resource.access_subnets s USING(project_id) WHERE a.resource_id=$1",
+    )
+    .bind(resource_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let ip: String = row.try_get("ip")?;
+    let cidr: String = row.try_get("cidr")?;
+    let prefix = cidr
+        .split_once('/')
+        .map(|(_, prefix)| prefix.to_owned())
+        .ok_or_else(|| crate::Error::invalid("Stored access subnet is invalid"))?;
+    Ok(Some((ip, prefix)))
+}
+pub async fn ensure_access(
+    worker: &crate::worker::Worker,
+    project_id: Uuid,
+) -> Result<(), crate::Error> {
+    let Some(access) = &worker.platform.access else {
+        return Ok(());
+    };
+    let cidr: Option<String> =
+        sqlx::query_scalar("SELECT cidr::text FROM resource.access_subnets WHERE project_id=$1")
+            .bind(project_id)
+            .fetch_optional(&worker.store.pool)
+            .await?;
+    let Some(cidr) = cidr else {
+        return Ok(());
+    };
+    for object in compile_access(worker.stage, project_id, &access.network, &cidr)? {
+        apply_step(worker.kube.clone(), object, None).await?;
+    }
+    Ok(())
+}
+/// Merge the access interface into an existing Multus networks annotation.
+pub fn add_access_network(
+    annotations: &mut BTreeMap<String, String>,
+    stage: Stage,
+    project_id: Uuid,
+    ip: &str,
+    prefix: &str,
+) {
+    let namespace = namespace_name(stage, project_id);
+    let entry = json!({"name":"access","namespace":namespace,"ips":[format!("{ip}/{prefix}")]});
+    let mut networks = annotations
+        .get("k8s.v1.cni.cncf.io/networks")
+        .and_then(|value| serde_json::from_str::<Vec<Value>>(value).ok())
+        .unwrap_or_default();
+    if networks
+        .iter()
+        .any(|network| network["name"] == "access" && network["namespace"] == namespace.as_str())
+    {
+        return;
+    }
+    networks.push(entry);
+    annotations.insert(
+        "k8s.v1.cni.cncf.io/networks".into(),
+        Value::Array(networks).to_string(),
+    );
+}
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkStoreError {
     #[error(transparent)]

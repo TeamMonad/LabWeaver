@@ -126,6 +126,10 @@ pub struct VmSpec {
     pub shared_directories: Vec<SharedDirectory>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VmAccess {
+    pub network_name: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmBindings {
     pub data_source_name: String,
     pub data_source_namespace: String,
@@ -138,6 +142,9 @@ pub struct VmBindings {
     pub node_selector: BTreeMap<String, String>,
     #[serde(default)]
     pub template_annotations: BTreeMap<String, String>,
+    /// The project's experiment access network, when the VM has an address on it.
+    #[serde(default)]
+    pub access: Option<VmAccess>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmPlan {
@@ -306,6 +313,13 @@ impl VmPlan {
             }
         }
         devices["interfaces"] = json!(interfaces);
+        if let Some(access) = &self.bindings.access {
+            networks.push(json!({"name":"access","multus":{"networkName":access.network_name}}));
+            devices["interfaces"]
+                .as_array_mut()
+                .ok_or(CoreError::Invalid("interfaces missing"))?
+                .push(json!({"name":"access","model":"virtio","bridge":{}}));
+        }
         let bootloader = match self.spec.firmware {
             Firmware::Bios => json!({"bios":{}}),
             Firmware::Uefi => json!({"efi":{"secureBoot":false}}),

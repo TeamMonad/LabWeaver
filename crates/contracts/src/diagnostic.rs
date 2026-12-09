@@ -113,6 +113,7 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "course_pool_full",
     "request_not_pending",
     "reservation_window_invalid",
+    "access_subnet_full",
 ];
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {
