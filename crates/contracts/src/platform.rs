@@ -293,6 +293,73 @@ pub struct DirectoryUser {
 pub struct DirectoryQuery {
     pub query: String,
 }
+/// The membership a course student project is created with. `owner` may
+/// administer the project; `editor` may start and stop its resources.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CourseProjectMember {
+    pub issuer: String,
+    pub subject_id: String,
+    pub role: CourseProjectRole,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CourseProjectRole {
+    Owner,
+    Editor,
+}
+/// `POST /internal/v1/courses/payer-project` — the hidden project that pays for
+/// one course, placed in the teacher's organization. The caller's idempotency
+/// key decides whether a retry replays the project already created.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(rename = "CoursePayerProjectRequest")]
+pub struct CreateCoursePayerProject {
+    pub organization_id: uuid::Uuid,
+    pub name: String,
+}
+/// `POST /internal/v1/courses/student-project` — the hidden project one student
+/// or group runs a course's experiments in. `dnsLabel` is derived from the
+/// course and the student/group, so a retry resolves to the same project.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(rename = "CourseStudentProjectRequest")]
+pub struct CreateCourseStudentProject {
+    pub course_id: uuid::Uuid,
+    pub organization_id: Option<uuid::Uuid>,
+    pub billing_project_id: ProjectId,
+    pub name: String,
+    pub dns_label: String,
+    pub members: Vec<CourseProjectMember>,
+}
+/// The hidden project a course operation created or replayed.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InternalProject {
+    pub project_id: ProjectId,
+}
+/// `GET /internal/v1/organizations/{id}/members` — whether one identity belongs
+/// to an organization. `role` is `admin` for an administrator of the
+/// organization or its parent, `member` for direct membership, and null
+/// otherwise.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationMembership {
+    pub member: bool,
+    pub role: Option<String>,
+}
+/// `POST /internal/v1/directory/resolve` — resolve roster usernames in one call
+/// instead of one directory search per student.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveDirectoryUsers {
+    pub usernames: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolvedDirectoryUsers {
+    pub users: Vec<DirectoryUser>,
+}
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountStatus {

@@ -3,9 +3,9 @@ use contracts::{
     OperationId, ProjectId, Revision, UtcTimestamp,
     platform::{
         AcceptedOperation, AcceptedStatus, Consumer, ConsumerSettings, CreateConsumer,
-        CreateProject, EffectiveProjectRole, ListQuery, Page, PagePosition, PlatformOperation,
-        Project, ProjectAccess, ProjectMember, ProjectReference, ProjectRole, SetProjectMember,
-        UpdateProject, UserOperationEvent,
+        CreateCourseStudentProject, CreateProject, EffectiveProjectRole, ListQuery, Page,
+        PagePosition, PlatformOperation, Project, ProjectAccess, ProjectMember, ProjectReference,
+        ProjectRole, SetProjectMember, UpdateProject, UserOperationEvent,
     },
 };
 use persistence::{
@@ -78,6 +78,15 @@ pub enum Change {
     DisableClient {
         id: Uuid,
     },
+    /// M11: the hidden project that pays for one course, created for
+    /// experiment-service with a caller-supplied idempotency key.
+    CreateCoursePayerProject {
+        organization: Uuid,
+        name: String,
+    },
+    /// M11: the hidden project one student or group runs a course's experiments
+    /// in, idempotent by course and student/group.
+    CreateCourseStudentProject(CreateCourseStudentProject),
     Foundation(crate::foundation::FoundationChange),
 }
 impl Change {
@@ -154,6 +163,18 @@ impl Change {
                 "DELETE",
                 "/api/v1/admin/clients/{id}",
                 json!({"id":id}),
+            ),
+            Self::CreateCoursePayerProject { .. } => (
+                "createCoursePayerProject",
+                "POST",
+                "/internal/v1/courses/payer-project",
+                json!({}),
+            ),
+            Self::CreateCourseStudentProject(_) => (
+                "createCourseStudentProject",
+                "POST",
+                "/internal/v1/courses/student-project",
+                json!({}),
             ),
             Self::Foundation(change) => change.identity(),
         }

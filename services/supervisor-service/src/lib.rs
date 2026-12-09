@@ -4,6 +4,7 @@ pub mod api;
 pub mod audit;
 mod csv;
 pub mod directory;
+mod courses;
 pub mod foundation;
 mod foundation_api;
 pub mod identity;

@@ -85,7 +85,29 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .route("/internal/v1/user-operations", post(project_operation))
                 // M12 4.2: Alertmanager webhook; the handler verifies the
                 // service identity itself (no caller-token header on it).
-                .route("/internal/v1/alerts", post(crate::m9::platform_alerts)),
+                .route("/internal/v1/alerts", post(crate::m9::platform_alerts))
+                // M11 teaching: experiment-service calls these with its own
+                // service identity; each handler verifies it itself.
+                .route(
+                    "/internal/v1/organizations/{id}/members",
+                    get(crate::courses::organization_member),
+                )
+                .route(
+                    "/internal/v1/courses/payer-project",
+                    post(crate::courses::create_payer_project),
+                )
+                .route(
+                    "/internal/v1/courses/student-project",
+                    post(crate::courses::create_student_project),
+                )
+                .route(
+                    "/internal/v1/directory/resolve",
+                    post(crate::courses::resolve_directory),
+                )
+                .route(
+                    "/internal/v1/projects/{id}/purge",
+                    post(crate::courses::purge_project),
+                ),
         )
         .merge(crate::foundation_api::unauthenticated())
         .route("/internal/v1/billing-bindings/readiness", get(billing_bindings))

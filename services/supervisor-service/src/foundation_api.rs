@@ -722,7 +722,7 @@ async fn site_logo(State(s): S) -> Result<Response, Error> {
     );
     Ok(response)
 }
-async fn service(s: &ApiState, h: &HeaderMap) -> Result<auth::ServiceIdentity, Error> {
+pub(crate) async fn service(s: &ApiState, h: &HeaderMap) -> Result<auth::ServiceIdentity, Error> {
     s.services
         .authenticate_with_permission(h, "invoke")
         .await

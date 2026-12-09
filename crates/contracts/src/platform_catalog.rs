@@ -1,7 +1,9 @@
 use crate::platform::{
-    AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CreateConsumer,
-    CreateProject, Page, Project, ProjectAuthorization, ProjectMember,
-    SetBillingProject, SetProjectMember, UpdateProject, UserOperationEvent,
+    AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CourseProjectMember,
+    CreateConsumer, CreateCoursePayerProject, CreateCourseStudentProject, CreateProject,
+    InternalProject, OrganizationMembership, Page, Project, ProjectAuthorization, ProjectMember,
+    ResolveDirectoryUsers, ResolvedDirectoryUsers, SetBillingProject, SetProjectMember,
+    UpdateProject, UserOperationEvent,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
@@ -288,6 +290,35 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    // M11 teaching: experiment-service owns courses and asks Supervisor for the
+    // organization verdict, the hidden payer/student projects and roster names.
+    route!("getOrganizationMember", "get", "/internal/v1/organizations/{id}/members", None, "OrganizationMembership", 200, false, false, true),
+    route!("createCoursePayerProject", "post", "/internal/v1/courses/payer-project", Some("CoursePayerProjectRequest"),
+        "InternalProject",
+        201,
+        false,
+        false,
+        true
+    ),
+    route!("createCourseStudentProject", "post", "/internal/v1/courses/student-project", Some("CourseStudentProjectRequest"),
+        "InternalProject",
+        201,
+        false,
+        false,
+        true
+    ),
+    route!("resolveDirectoryUsers", "post", "/internal/v1/directory/resolve", Some("DirectoryResolveRequest"),
+        "DirectoryResolveResult",
+        200,
+        false,
+        false,
+        true
+    ),
+    // The same path and method exist on Resource's internal API (Supervisor
+    // calls it to reclaim a project's environments). The shared internal
+    // document can hold only one of them; Resource's registration runs later,
+    // so this entry documents the Supervisor half in source only.
+    route!("purgeInternalProject", "post", "/internal/v1/projects/{id}/purge", None, "InternalProject", 202, false, false, true),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! register {
@@ -315,6 +346,13 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("BillingBindings", crate::platform::BillingBindings);
     register!("DirectoryUser", crate::platform::DirectoryUser);
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
+    register!("CoursePayerProjectRequest", CreateCoursePayerProject);
+    register!("CourseStudentProjectRequest", CreateCourseStudentProject);
+    register!("CourseProjectMember", CourseProjectMember);
+    register!("InternalProject", InternalProject);
+    register!("OrganizationMembership", OrganizationMembership);
+    register!("DirectoryResolveRequest", ResolveDirectoryUsers);
+    register!("DirectoryResolveResult", ResolvedDirectoryUsers);
     register!("OrganizationUsagePage", Page<crate::resource::UsageExportRow>);
     register!("AlertmanagerWebhook", crate::platform::AlertmanagerWebhook);
     register!("PlatformAlertsAccepted", crate::platform::PlatformAlertsAccepted);
@@ -343,7 +381,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             parameters.push(json!({"name":"query","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":200},"description":"Realm user search; platform administrators or owners of a current project only. At most 50 results."}));
         }
         parameters.extend(query_parameters(route.id));
-        if route.method != "get" && !service_only(route.id) {
+        if route.method != "get" && (requires_idempotency(route.id) || !service_only(route.id)) {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }
         if route.if_match {
@@ -387,12 +425,34 @@ fn service_only(id: &str) -> bool {
             | "getConsent"
             | "recordConnectionAudit"
             | "platformAlerts"
+            | "getOrganizationMember"
+            | "createCoursePayerProject"
+            | "createCourseStudentProject"
+            | "resolveDirectoryUsers"
+            | "purgeInternalProject"
     )
+}
+/// Course project creation is idempotent by the caller's key even though it is
+/// service-only, so its documented contract keeps the header requirement.
+fn requires_idempotency(id: &str) -> bool {
+    id == "createCoursePayerProject"
 }
 fn query_parameters(id: &str) -> Vec<Value> {
     let optional = |name: &str, schema: Value, description: &str| json!({"name":name,"in":"query","required":false,"schema":schema,"description":description});
     let required = |name: &str, schema: Value, description: &str| json!({"name":name,"in":"query","required":true,"schema":schema,"description":description});
     match id {
+        "getOrganizationMember" => vec![
+            required(
+                "issuer",
+                json!({"type":"string","format":"uri"}),
+                "Identity issuer to test",
+            ),
+            required(
+                "subjectId",
+                json!({"type":"string"}),
+                "Identity subject to test",
+            ),
+        ],
         "listAccounts" => vec![
             optional(
                 "inactiveDays",

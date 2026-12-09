@@ -6,14 +6,25 @@ use crate::{
 use contracts::{
     OperationId, ProjectId,
     platform::{
-        ConsumerSettings, CreateConsumer, CreateProject, ProjectRole, SetProjectMember,
-        UpdateProject,
+        ConsumerSettings, CreateConsumer, CreateCourseStudentProject, CreateProject, ProjectRole,
+        SetProjectMember, UpdateProject,
     },
 };
 use persistence::mutation::MutationResponse;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
+
+/// The M11 course project mutations are service-only: experiment-service
+/// presents its own service identity, and the synthetic actor it builds carries
+/// `service`.
+fn require_service(actor: &Actor) -> Result<(), Error> {
+    if actor.service.is_some() {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
 pub(crate) struct ChangeResult {
     pub status: u16,
     pub project_id: Option<Uuid>,
@@ -69,6 +80,9 @@ pub(crate) async fn authorize_replay(
             }
         }
         Change::ResolveExternal => {}
+        Change::CreateCoursePayerProject { .. } | Change::CreateCourseStudentProject(_) => {
+            require_service(actor)?;
+        }
         Change::Foundation(change) => crate::foundation::authorize_replay(actor, change)?,
     }
     Ok(())
@@ -153,6 +167,12 @@ pub(crate) async fn apply(
         } => update_client(tx, actor, id, revision, settings, operation).await,
         Change::RotateClient { id } => change_client_status(tx, actor, id, false, operation).await,
         Change::DisableClient { id } => change_client_status(tx, actor, id, true, operation).await,
+        Change::CreateCoursePayerProject { organization, name } => {
+            create_course_payer_project(tx, actor, organization, name).await
+        }
+        Change::CreateCourseStudentProject(body) => {
+            create_course_student_project(tx, actor, body).await
+        }
         Change::Foundation(change) => {
             crate::foundation::apply(tx, actor, change, operation, smtp).await
         }
@@ -178,6 +198,136 @@ async fn create_project(
         json!(store::project(&row, owner_access(actor))?),
         201,
     ))
+}
+/// The hidden project that pays for one course, placed in the course's
+/// organization and billed to itself. No membership is recorded: no person
+/// operates the payer directly, and the course pool holds its Credits.
+async fn create_course_payer_project(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    organization: Uuid,
+    name: String,
+) -> Result<ChangeResult, Error> {
+    require_service(actor)?;
+    store::validate_project(&name, None)?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.organizations WHERE id=$1)")
+            .bind(organization)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !exists {
+        return Err(Error::invalid(
+            "organizationId must be an existing organization",
+        ));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id,organization_id,hidden) VALUES($1,$2,$1,$3,true)")
+        .bind(id)
+        .bind(name)
+        .bind(organization)
+        .execute(&mut **tx)
+        .await?;
+    Ok(project_result(id, json!({"projectId": id}), 201))
+}
+/// The hidden project one student or group runs a course's experiments in.
+/// First creation is serialized on the course's payer project; a repeated
+/// request for the same course and student/group resolves to the same project
+/// by its receipt or by its project name (the caller's DNS label may change
+/// when a course has several students).
+async fn create_course_student_project(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    body: CreateCourseStudentProject,
+) -> Result<ChangeResult, Error> {
+    require_service(actor)?;
+    store::validate_project(&body.name, None)?;
+    if !contracts::names::dns_label(&body.dns_label) {
+        return Err(Error::invalid(
+            "dnsLabel must be a lowercase DNS label of at most 63 bytes",
+        ));
+    }
+    // Every student project of one course shares the payer, so locking it
+    // serializes first creation and its DNS label choice within a course.
+    let billing: Option<Option<time::OffsetDateTime>> =
+        sqlx::query_scalar("SELECT deleted_at FROM platform.projects WHERE id=$1 FOR UPDATE")
+            .bind(body.billing_project_id.as_uuid())
+            .fetch_optional(&mut **tx)
+            .await?;
+    match billing {
+        Some(None) => {}
+        _ => return Err(Error::invalid("billingProjectId must be a live project")),
+    }
+    if let Some(organization) = body.organization_id {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.organizations WHERE id=$1)")
+                .bind(organization)
+                .fetch_one(&mut **tx)
+                .await?;
+        if !exists {
+            return Err(Error::invalid(
+                "organizationId must be an existing organization",
+            ));
+        }
+    }
+    let mut dns_label = body.dns_label.clone();
+    if let Some(row) = sqlx::query(
+        "SELECT id,name,hidden,billing_project_id,deleted_at FROM platform.projects WHERE dns_label=$1",
+    )
+    .bind(&body.dns_label)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        let id: Uuid = row.try_get("id")?;
+        let deleted = row
+            .try_get::<Option<time::OffsetDateTime>, _>("deleted_at")?
+            .is_some();
+        if !deleted
+            && row.try_get::<bool, _>("hidden")?
+            && row.try_get::<Uuid, _>("billing_project_id")? == body.billing_project_id.as_uuid()
+            && row.try_get::<String, _>("name")? == body.name
+        {
+            return Ok(project_result(id, json!({"projectId": id}), 200));
+        }
+        // Another student (or a purged project) holds the requested label.
+        dns_label = crate::courses::derived_dns_label(&body.dns_label, body.course_id, &body.name)?;
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE dns_label=$1)",
+        )
+        .bind(&dns_label)
+        .fetch_one(&mut **tx)
+        .await?;
+        if taken {
+            return Err(Error::conflict(
+                "The derived course project DNS label is already taken",
+            ));
+        }
+    }
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id,organization_id,hidden,dns_label) VALUES($1,$2,$3,$4,true,$5)")
+        .bind(id)
+        .bind(&body.name)
+        .bind(body.billing_project_id.as_uuid())
+        .bind(body.organization_id)
+        .bind(&dns_label)
+        .execute(&mut **tx)
+        .await?;
+    for member in &body.members {
+        sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,$5) ON CONFLICT (project_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role")
+            .bind(Uuid::now_v7())
+            .bind(id)
+            .bind(&member.issuer)
+            .bind(&member.subject_id)
+            .bind(course_role(member.role))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(project_result(id, json!({"projectId": id}), 201))
+}
+fn course_role(role: contracts::platform::CourseProjectRole) -> &'static str {
+    match role {
+        contracts::platform::CourseProjectRole::Owner => "owner",
+        contracts::platform::CourseProjectRole::Editor => "editor",
+    }
 }
 async fn update_project(
     tx: &mut Transaction<'_, Postgres>,
