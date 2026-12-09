@@ -813,9 +813,15 @@ async fn course_concurrency_cap(
     if !table {
         return Ok(COURSE_CONCURRENCY_CAP);
     }
+    // pg_catalog is visible without a grant on the table, so a missing SELECT
+    // privilege surfaces at the query below instead of silently hiding the column.
     let column: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-         WHERE table_schema='experiment' AND table_name='courses' AND column_name='concurrency_cap')",
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_attribute a \
+           JOIN pg_catalog.pg_class c ON c.oid=a.attrelid \
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+           WHERE n.nspname='experiment' AND c.relname='courses' \
+             AND a.attname='concurrency_cap' AND a.attnum>0 AND NOT a.attisdropped)",
     )
     .fetch_one(&mut **tx)
     .await?;
