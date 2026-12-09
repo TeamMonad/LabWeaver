@@ -684,6 +684,48 @@ fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
     })
 }
 
+/// Whether the course exists. The experiment schema is deployed after resource;
+/// when its table is absent, the course does not exist for reservation purposes.
+async fn course_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    course: Uuid,
+) -> Result<bool, Error> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('experiment.courses') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.courses WHERE id=$1)")
+            .bind(course)
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+/// Whether the template version exists; the workspace schema may be absent for the
+/// same reason as the experiment schema.
+async fn template_version_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    template: Uuid,
+) -> Result<bool, Error> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('workspace.template_versions') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workspace.template_versions WHERE id=$1)",
+    )
+    .bind(template)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 pub async fn create_reservation(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -701,6 +743,29 @@ pub async fn create_reservation(
             StatusCode::UNPROCESSABLE_ENTITY,
             "reservation_window_invalid",
             "count must be between 1 and 1000",
+        ));
+    }
+    // A reservation claims real classroom capacity, so it must name an existing
+    // course and template version. A missing relation (a partial installation or a
+    // unit-test database) fails closed: a reservation without a real template would
+    // be accepted now and fail when the classroom window starts.
+    let mut tx = s.store.pool.begin().await?;
+    if !course_exists(&mut tx, body.course_id).await? {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!(
+                "courseId {} does not name an existing course",
+                body.course_id
+            ),
+        ));
+    }
+    if !template_version_exists(&mut tx, body.template_version_id).await? {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!(
+                "templateVersionId {} does not name an existing template version",
+                body.template_version_id
+            ),
         ));
     }
     // Only a platform administrator approves a classroom reservation.
@@ -721,7 +786,7 @@ pub async fn create_reservation(
     .bind(body.count)
     .bind(&body.node_group)
     .bind(status)
-    .fetch_one(&s.store.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
         if error
@@ -737,5 +802,6 @@ pub async fn create_reservation(
             Error::from(error)
         }
     })?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(reservation_from(&row)?)))
 }
