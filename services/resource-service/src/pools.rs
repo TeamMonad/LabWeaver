@@ -713,6 +713,95 @@ pub async fn running_in_course(
     })
 }
 
+/// The result of asking a course's pool whether another environment may start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Admit {
+    Started,
+    Queued,
+}
+
+/// Admit one course start or queue it when the course already has its cap of
+/// running environments. Admission serializes on the course pool row, and the
+/// queue row is written in the same transaction so a refusal is visible to the
+/// worker immediately.
+pub async fn admit_course_start(
+    pool: &PgPool,
+    course_id: Uuid,
+    resource_id: Uuid,
+) -> Result<Admit, Error> {
+    let mut tx = pool.begin().await?;
+    let course_pool: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resource.pools WHERE kind='course' AND owner_id=$1",
+    )
+    .bind(course_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(course_pool) = course_pool {
+        lock_pools(&mut tx, &[course_pool]).await?;
+    }
+    let running = running_in_course(pool, Some(course_id)).await?;
+    let cap = course_concurrency_cap(&mut tx, course_id).await?;
+    if running.vm_count >= i64::from(cap) {
+        sqlx::query(
+            "INSERT INTO resource.start_queue(resource_id,reason,actor) \
+             VALUES($1,'course_pool_full','{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
+        )
+        .bind(resource_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(Admit::Queued);
+    }
+    sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
+        .bind(resource_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Admit::Started)
+}
+
+/// The course's concurrency cap. The teaching schema belongs to Experiment; until
+/// it exists (or grants Resource access to the column) the platform default applies.
+async fn course_concurrency_cap(
+    tx: &mut Transaction<'_, Postgres>,
+    course: Uuid,
+) -> Result<i32, Error> {
+    let table: bool =
+        sqlx::query_scalar("SELECT to_regclass('experiment.courses') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if !table {
+        return Ok(COURSE_CONCURRENCY_CAP);
+    }
+    let column: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+         WHERE table_schema='experiment' AND table_name='courses' AND column_name='concurrency_cap')",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !column {
+        return Ok(COURSE_CONCURRENCY_CAP);
+    }
+    match sqlx::query_scalar::<_, i32>("SELECT concurrency_cap FROM experiment.courses WHERE id=$1")
+        .bind(course)
+        .fetch_optional(&mut **tx)
+        .await
+    {
+        Ok(Some(cap)) if cap >= 0 => Ok(cap),
+        Ok(_) => Ok(COURSE_CONCURRENCY_CAP),
+        Err(error) => {
+            // The table may exist without granting Resource SELECT on it yet; a
+            // missing grant must not block every course start.
+            tracing::warn!(
+                event = "resource.course.cap_unavailable",
+                course_id = %course,
+                detail = %error
+            );
+            Ok(COURSE_CONCURRENCY_CAP)
+        }
+    }
+}
+
 /// Create a pool with a zero ceiling. Supervisor calls this for a new organization
 /// and Experiment for a new course; only an internal caller may create one.
 pub async fn create_internal(

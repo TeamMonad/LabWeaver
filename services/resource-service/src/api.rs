@@ -649,6 +649,27 @@ async fn change(
             "Action not available for this resource kind",
         ));
     }
+    if action == "start"
+        && r.owner.owner_service == OwnerService::Experiment
+        && matches!(r.kind, ResourceKind::Container | ResourceKind::Vm)
+        && r.status != ResourceStatus::Ready
+        && crate::pools::admit_course_start(&s.store.pool, r.owner.owner_id, id).await?
+            == crate::pools::Admit::Queued
+    {
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"queued":true,"reason":"course_pool_full","resourceId":id})),
+        )
+            .into_response());
+    }
+    if action == "stop" {
+        // Stopping a queued start cancels it; the worker starts only what is still
+        // queued and not running.
+        sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
+            .bind(id)
+            .execute(&s.store.pool)
+            .await?;
+    }
     if r.kind == ResourceKind::Task && action == "delete" {
         crate::tasks::ensure_outputs_settled(&s.store.pool, id).await?;
     }
