@@ -66,7 +66,7 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import ARTIFACT_STORE, HARBOR_PROXY_UPSTREAMS, Site
+from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, Site
 import cluster_identity
 from cluster_identity import bind_default_scopes
 from cluster_bootstrap_checks import wait_forwarded_port
@@ -997,8 +997,18 @@ elif args.action == 'vpn':
         patch = [{'op': 'test', 'path': '/metadata/uid', 'value': gateway['metadata']['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': gateway['metadata']['resourceVersion']}, {'op': 'add', 'path': '/spec/listeners/-', 'value': listener}]
         kubectl('-n', 'lw-ingress', 'patch', 'gateway', 'labweaver-public', '--type=json', '-p', json.dumps(patch))
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
-    # Image fence for the namespace, applied before any VPN workload exists.
-    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': 'variables.containers.all(c, c.image in [' + json.dumps(headscale_image) + ', ' + json.dumps(tailscale_image) + '])', 'message': 'VPN namespace Pods may only run the pinned Headscale and Tailscale images.'}]}})
+    # The image fence admits the pinned Headscale and Tailscale images for
+    # every VPN pod, and additionally the locked restic/SQLite images for
+    # the labelled backup CronJob Pod (headscale SQLite + object store
+    # upload). Any other image is still refused.
+    restic_image = lock['platform_container_images']['restic']
+    sqlite_image = lock['platform_container_images']['pi_base']
+    vpn_images = [headscale_image, tailscale_image]
+    vpn_fence = ('variables.containers.all(c, c.image in ' + json.dumps(vpn_images) + ') || '
+                 "(has(object.metadata.labels) && 'labweaver.io/backup' in object.metadata.labels && "
+                 "object.metadata.labels['labweaver.io/backup'] == 'true' && "
+                 'variables.containers.all(c, c.image in ' + json.dumps([*vpn_images, restic_image, sqlite_image]) + '))')
+    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': vpn_fence, 'message': 'VPN namespace Pods may only run the pinned Headscale and Tailscale images.'}]}})
     apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'policyName': NS + '-vpn-pods', 'validationActions': ['Deny'], 'matchResources': {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': [vpn_ns]}]}}}})
     # Kube-OVN access Vpc for the stage. A divergent existing object is an
     # error, never silently rewritten (the same contract as priorityclasses).
@@ -1048,6 +1058,13 @@ elif args.action == 'vpn':
     apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'headscale'}}, 'spec': {'nodeSelector': {'kubernetes.io/hostname': control['name']}, 'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}], 'initContainers': [{'name': 'shared-init', 'image': headscale_image, 'command': ['sh', '-c', 'test -f /var/lib/headscale/shared/extra-records.json || printf "[]" > /var/lib/headscale/shared/extra-records.json'], 'volumeMounts': [{'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}]}], 'containers': [{'name': 'headscale', 'image': headscale_image, 'args': ['serve'], 'ports': [{'name': 'https', 'containerPort': 8443}, {'name': 'stun', 'containerPort': stun_port, 'hostPort': stun_port, 'protocol': 'UDP'}], 'volumeMounts': [{'name': 'config', 'mountPath': '/etc/headscale', 'readOnly': True}, {'name': 'tls', 'mountPath': '/etc/headscale/tls', 'readOnly': True}, {'name': 'oidc', 'mountPath': '/etc/headscale/oidc', 'readOnly': True}, {'name': 'data', 'mountPath': '/var/lib/headscale'}, {'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}, {'name': 'tmp', 'mountPath': '/tmp'}], 'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}}}], 'volumes': [{'name': 'config', 'configMap': {'name': 'headscale'}}, {'name': 'tls', 'secret': {'secretName': 'headscale-public-tls'}}, {'name': 'oidc', 'secret': {'secretName': 'headscale-oidc', 'defaultMode': 0o400}}, {'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}}, {'name': 'shared', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]}}}})
     apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'clusterIP': 'None', 'selector': {'app': 'access-router'}}})
     apply({'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'serviceName': 'access-router', 'replicas': 2, 'selector': {'matchLabels': {'app': 'access-router'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'access-router'}, 'annotations': {'k8s.v1.cni.cncf.io/networks': json.dumps([{'name': 'access', 'namespace': vpn_ns, 'interface': 'access0'}]), route_provider + '.kubernetes.io/logical_switch': route_name}}, 'spec': {'affinity': {'podAntiAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{'labelSelector': {'matchLabels': {'app': 'access-router'}}, 'topologyKey': 'kubernetes.io/hostname'}]}}, 'initContainers': [{'name': 'sysctl', 'image': tailscale_image, 'command': ['sh', '-c', 'echo 1 > /proc/sys/net/ipv4/ip_forward'], 'securityContext': {'privileged': True}}], 'containers': [{'name': 'tailscale', 'image': tailscale_image, 'env': [{'name': 'TS_AUTHKEY', 'valueFrom': {'secretKeyRef': {'name': 'lw-tailnet-router-key', 'key': 'authkey'}}}, {'name': 'TS_STATE_DIR', 'value': '/var/lib/tailscale'}, {'name': 'TS_USERSPACE', 'value': 'false'}, {'name': 'TS_EXTRA_ARGS', 'value': '--advertise-routes=' + SITE.access_network(STAGE) + ' --advertise-tags=tag:lw-router --snat-subnet-routes=true'}], 'securityContext': {'capabilities': {'add': ['NET_ADMIN']}}, 'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/tailscale'}, {'name': 'tun', 'mountPath': '/dev/net/tun'}]}], 'volumes': [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}]}}, 'volumeClaimTemplates': [{'metadata': {'name': 'state'}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '1Gi'}}}}]}})
+
+    # M12 backup: consistent Headscale SQLite copy on the control-plane node,
+    # uploaded to the stage object store (the VPN namespace cannot reach
+    # the backup node's local-path repository).
+    from cluster_backup import headscale_backup
+    headscale_backup(apply, secret, lock, STAGE, vpn_ns, NS, control['name'],
+                     credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'], get)
 
 elif args.action == 'stage':
     stage_authorization()
@@ -1121,14 +1138,24 @@ elif args.action == 'stage':
                     raise
                 time.sleep(1)
         bucket = ARTIFACT_STORE['bucket']
+        backup_bucket = BACKUP_STORE['bucket']
         run([*mc_args, 'mb', '--ignore-existing', 'stage/' + bucket])
         run([*mc_args, 'version', 'enable', 'stage/' + bucket])
         save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + bucket])))
+        run([*mc_args, 'mb', '--ignore-existing', 'stage/' + backup_bucket])
+        save(private / ('s3-backup-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + backup_bucket])))
         run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
         policy_path = private / ('s3-policy-' + STAGE + '.json')
         save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + bucket + '/*']}]})
         run([*mc_args, 'admin', 'policy', 'create', 'stage', 'artifacts-only', str(policy_path)])
         run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'artifacts-only', '--user', account['s3Access']])
+        # M12: the same runtime user writes the encrypted restic repositories for
+        # per-Volume and Headscale backups; the artifact policy above stays
+        # untouched so a rerun never narrows access an older stage still needs.
+        backup_policy_path = private / ('s3-backup-policy-' + STAGE + '.json')
+        save(backup_policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + backup_bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + backup_bucket + '/*']}]})
+        run([*mc_args, 'admin', 'policy', 'create', 'stage', 'backups-only', str(backup_policy_path)])
+        run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'backups-only', '--user', account['s3Access']])
     finally:
         forward.terminate()
         forward.wait(timeout=10)
@@ -1324,7 +1351,7 @@ elif args.action == 'service-configs':
         # receipt; requiring per-stage copies for a full deployment would make
         # the same values maintainable in two places.
         from cluster_service_configs import render
-        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, args.features).items():
+        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, credentials, args.features).items():
             secret(service + '-configuration', NS, values)
 
 elif args.action in ('template-open', 'template-seal'):

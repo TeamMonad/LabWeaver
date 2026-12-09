@@ -135,6 +135,11 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Per-Volume backup CronJobs resolve the bound node from the PV's node
+  # affinity when the scheduler annotation is absent. Read-only metadata.
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list]
   # Kube-OVN objects are cluster-scoped (vpcs, subnets, ips); NADs are namespaced and live
   # in lw-resource-project. worker-boundary limits writes to lw-<stage>- names with the stage label.
   - apiGroups: [kubeovn.io]
@@ -171,7 +176,7 @@ rules:
     resources: [statefulsets, deployments]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [batch]
-    resources: [jobs]
+    resources: [jobs, cronjobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io, cilium.io, k8s.cni.cncf.io, kueue.x-k8s.io, kubevirt.io, cdi.kubevirt.io]
     resources: [networkpolicies, ciliumnetworkpolicies, network-attachment-definitions, localqueues, workloads, virtualmachines, virtualmachineinstances, datavolumes, datasources]

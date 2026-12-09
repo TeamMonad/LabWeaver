@@ -53,12 +53,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let clients = selected_cluster(&config).await?;
     let artifact_prefix = config.s3.object_prefix.clone();
     let (platform, secrets) = (config.platform()?, config.secret_keys()?);
+    let s3_access_key = secret(&config.s3_access_key_secret_ref)?;
+    let s3_secret_key = secret(&config.s3_secret_key_secret_ref)?;
+    let backup = resource_service::backup::from_config(
+        &config,
+        &platform,
+        s3_access_key.clone(),
+        s3_secret_key.clone(),
+    )?;
     let artifacts = Arc::new(
         artifact_store::S3ImmutableObjectStore::new(
             config.s3,
             artifact_store::S3Credential {
-                access_key_id: secret(&config.s3_access_key_secret_ref)?,
-                secret_access_key: secret(&config.s3_secret_key_secret_ref)?,
+                access_key_id: s3_access_key,
+                secret_access_key: s3_secret_key,
                 session_token: None,
             },
         )
@@ -89,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         outbound_tokens: tokens.clone(),
         supervisor_base: config.supervisor_base.clone(),
         secrets,
+        backup,
         prometheus: config.prometheus_base.clone(),
     };
     resource_service::keys::bind_cluster(worker.kube.clone(), worker.stage);
