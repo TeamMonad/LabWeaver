@@ -674,6 +674,22 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
         "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
     )
     .await?;
+    // The directory client only has the realm-management audience; the sandbox
+    // client's secret is mounted in the verification configuration and its tokens
+    // carry the labweaver-resource audience. This is the Resource caller identity the
+    // fixture can authenticate as, and it is a real Keycloak service token.
+    let sandbox_secret =
+        std::path::Path::new(&test_support::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
+            .with_file_name("sandbox-client-secret");
+    let resource_tokens = oidc
+        .tokens(
+            "labweaver-sandbox".into(),
+            &sandbox_secret,
+            "labweaver-resource",
+            BTreeSet::new(),
+        )
+        .await?;
+    let (resource_base, resource_http) = resource_stub().await?;
     Ok(supervisor_service::api::router(std::sync::Arc::new(
         supervisor_service::api::ApiState {
             store: supervisor_service::store::Store {
@@ -698,9 +714,9 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
             operation_sources: std::collections::BTreeMap::new(),
             resource_service_client_id: "labweaver-resource".into(),
             resource: supervisor_service::accounts::ResourceClient {
-                http: oidc.http.clone(),
-                tokens: directory.clone(),
-                base: "https://resource.invalid/".parse()?,
+                http: resource_http,
+                tokens: resource_tokens,
+                base: resource_base,
             },
         },
     )))
@@ -1013,4 +1029,62 @@ async fn organization_admin_operates_but_never_mutates_sessions() -> TestResult 
         Ok(())
     })
     .await
+}
+
+/// A Resource stand-in for the internal calls Supervisor makes while creating an
+/// organization and a project in the organization access test. The real client
+/// requires TLS and a live Resource service; these tests exercise sandbox
+/// authorization, so a loopback HTTP server answers the pool lookups and
+/// reservations.
+async fn resource_stub() -> TestResult<(reqwest::Url, reqwest::Client)> {
+    let app = axum::Router::new().fallback(resource_stub_answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok((reqwest::Url::parse(&format!("http://{address}/"))?, http))
+}
+
+async fn resource_stub_answer(
+    method: http::Method,
+    uri: http::Uri,
+    _: axum::body::Bytes,
+) -> (http::StatusCode, axum::Json<Value>) {
+    let answer = |status: http::StatusCode, body: Value| (status, axum::Json(body));
+    if method == http::Method::GET && uri.path() == "/internal/v1/pools" {
+        if uri
+            .query()
+            .is_some_and(|query| query.split('&').any(|pair| pair == "kind=platform"))
+        {
+            return answer(
+                http::StatusCode::OK,
+                json!({
+                    "items": [{"id": "00000000-0000-0000-0000-000000000001", "kind": "platform"}],
+                    "nextCursor": null
+                }),
+            );
+        }
+        return answer(
+            http::StatusCode::OK,
+            json!({"items": [], "nextCursor": null}),
+        );
+    }
+    if method == http::Method::POST && uri.path() == "/internal/v1/pools" {
+        return answer(
+            http::StatusCode::CREATED,
+            json!({"id": Uuid::now_v7(), "kind": "organization"}),
+        );
+    }
+    if method == http::Method::POST && uri.path() == "/internal/v1/pools/reserve-project" {
+        return answer(http::StatusCode::OK, json!({"reserved": {}}));
+    }
+    answer(
+        http::StatusCode::NOT_FOUND,
+        json!({"title": "not_found"}),
+    )
 }
