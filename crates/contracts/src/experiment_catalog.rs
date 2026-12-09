@@ -1,9 +1,11 @@
 use crate::experiment::{
-    Accepted, AdjustGrade, Appeal, Assignment, Course, CourseMember, CreateAppeal,
-    CreateAssignment, CreateCourse, CreateEvaluation, CreateExperiment, CreateGroup,
-    CreateSubmission, Evaluation, EvaluationResult, Experiment, Grade, GradeAdjustment, Group,
-    Operation, PreviewExperiment, PublishRelease, Regrade, Release, ResolveAppeal, SetCourseMember,
-    Submission,
+    Accepted, AdjustGrade, Appeal, Assignment, CopyCourse, Course, CourseMember, CreateAppeal,
+    CreateAssignment, CreateCourse, CreateEvaluation, CreateExtension, CreateExperiment, CreateGroup,
+    CreateSection, CreateSubmission, Evaluation, EvaluationResult, Experiment, Extension,
+    ForceUpgrade, ForceUpgradeResult, Grade, GradeAdjustment, GradeRelease, Group, InviteState,
+    Operation, PreviewExperiment, PublishRelease, Regrade, Release, ResetAssignment, ResolveAppeal,
+    RosterImport, RosterImportResult, RubricScore, RubricScoreSet, Section, SetCourseMember,
+    SetInvite, SetRubricScores, Submission,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
@@ -112,6 +114,53 @@ pub const EXPERIMENT_ROUTES: &[Route] = &[
         false
     ),
     r!("experimentGetOperation", "get", "/api/v1/experiments/operations/{id}", None, "ExperimentOperation", 200, false),
+    r!("experimentGetCourse", "get", "/api/v1/courses/{id}", None, "ExperimentCourse", 200, false),
+    r!("experimentCopyCourse", "post", "/api/v1/courses/{id}/copy", Some("ExperimentCopyCourse"),
+        "ExperimentCourse",
+        201,
+        false
+    ),
+    r!("experimentArchiveCourse", "post", "/api/v1/courses/{id}/archive", None, "ExperimentCourse", 200, false),
+    r!("experimentImportRoster", "post", "/api/v1/courses/{id}/roster/import", Some("ExperimentRosterImport"),
+        "ExperimentRosterImportResult",
+        200,
+        false
+    ),
+    r!("experimentGetInvite", "get", "/api/v1/courses/{id}/invite", None, "ExperimentInvite", 200, false),
+    r!("experimentSetInvite", "post", "/api/v1/courses/{id}/invite", Some("ExperimentSetInvite"),
+        "ExperimentInvite",
+        200,
+        false
+    ),
+    r!("experimentListSections", "get", "/api/v1/courses/{id}/sections", None, "ExperimentSectionPage", 200, true),
+    r!("experimentCreateSection", "post", "/api/v1/courses/{id}/sections", Some("ExperimentCreateSection"),
+        "ExperimentSection",
+        201,
+        false
+    ),
+    r!("experimentForceUpgrade", "post", "/api/v1/courses/{id}/force-upgrade", Some("ExperimentForceUpgrade"),
+        "ExperimentForceUpgradeResult",
+        202,
+        false
+    ),
+    r!("experimentReleaseGrades", "post", "/api/v1/experiments/{id}/grades/release", None, "ExperimentGradeRelease", 200, false),
+    r!("experimentSetRubricScores", "post", "/api/v1/experiments/{id}/rubric-scores", Some("ExperimentSetRubricScores"),
+        "ExperimentRubricScores",
+        200,
+        false
+    ),
+    r!("experimentListExtensions", "get", "/api/v1/experiments/{id}/extensions", None, "ExperimentExtensionPage", 200, true),
+    r!("experimentGrantExtension", "post", "/api/v1/experiments/{id}/extensions", Some("ExperimentCreateExtension"),
+        "ExperimentExtension",
+        201,
+        false
+    ),
+    r!("experimentGetAssignment", "get", "/api/v1/assignments/{id}", None, "ExperimentAssignment", 200, false),
+    r!("experimentResetAssignment", "post", "/api/v1/assignments/{id}/reset", Some("ExperimentResetAssignment"),
+        "ExperimentAccepted",
+        202,
+        false
+    ),
 ];
 pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     if internal {
@@ -170,6 +219,24 @@ pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     reg!("ExperimentMemberPage", crate::platform::Page<CourseMember>);
     reg!("ExperimentGroupPage", crate::platform::Page<Group>);
     reg!("ExperimentAppealPage", crate::platform::Page<Appeal>);
+    reg!("ExperimentCopyCourse", CopyCourse);
+    reg!("ExperimentRosterImport", RosterImport);
+    reg!("ExperimentRosterImportResult", RosterImportResult);
+    reg!("ExperimentSetInvite", SetInvite);
+    reg!("ExperimentInvite", InviteState);
+    reg!("ExperimentCreateSection", CreateSection);
+    reg!("ExperimentSection", Section);
+    reg!("ExperimentSectionPage", crate::platform::Page<Section>);
+    reg!("ExperimentGradeRelease", GradeRelease);
+    reg!("ExperimentSetRubricScores", SetRubricScores);
+    reg!("ExperimentRubricScore", RubricScore);
+    reg!("ExperimentRubricScores", RubricScoreSet);
+    reg!("ExperimentCreateExtension", CreateExtension);
+    reg!("ExperimentExtension", Extension);
+    reg!("ExperimentExtensionPage", crate::platform::Page<Extension>);
+    reg!("ExperimentResetAssignment", ResetAssignment);
+    reg!("ExperimentForceUpgrade", ForceUpgrade);
+    reg!("ExperimentForceUpgradeResult", ForceUpgradeResult);
     for r in EXPERIMENT_ROUTES {
         let mut parameters = Vec::new();
         for segment in r.path.split('/') {

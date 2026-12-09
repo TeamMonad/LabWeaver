@@ -93,6 +93,21 @@ pub fn release(r: &PublishRelease) -> Result<(), Error> {
             text(val, 200)?;
         }
     }
+    if r.eval_limit < 0 || r.eval_limit > 1000 {
+        return Err(Error::invalid("evalLimit must be 0..1000"));
+    }
+    if r.rubric.len() > 100 {
+        return Err(Error::invalid("At most 100 rubric items"));
+    }
+    let mut rubric_ids = std::collections::BTreeSet::new();
+    for item in &r.rubric {
+        text(&item.id, 128)?;
+        text(&item.label, 200)?;
+        if !rubric_ids.insert(item.id.as_str()) {
+            return Err(Error::invalid("Duplicate rubric item id"));
+        }
+        decimal(&item.max)?;
+    }
     Ok(())
 }
 pub fn decimal(value: &str) -> Result<Decimal, Error> {

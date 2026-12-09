@@ -26,7 +26,15 @@ pub struct Subject {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateCourse {
     pub name: String,
-    pub billing_project_id: Uuid,
+    /// A pre-existing billing project. Ignored when `organizationId` is set: the
+    /// payer project is then created for the course inside that organization.
+    pub billing_project_id: Option<Uuid>,
+    pub organization_id: Option<Uuid>,
+    pub term: Option<String>,
+    pub concurrency_cap: Option<i32>,
+    pub group_min: Option<i32>,
+    pub group_max: Option<i32>,
+    pub group_lock_at: Option<UtcTimestamp>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +42,14 @@ pub struct Course {
     pub id: Uuid,
     pub name: String,
     pub billing_project_id: Uuid,
+    pub organization_id: Option<Uuid>,
+    pub term: Option<String>,
+    pub archived_at: Option<UtcTimestamp>,
+    pub concurrency_cap: i32,
+    pub invite_enabled: bool,
+    pub group_min: Option<i32>,
+    pub group_max: Option<i32>,
+    pub group_lock_at: Option<UtcTimestamp>,
     pub created_at: UtcTimestamp,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -42,6 +58,8 @@ pub struct SetCourseMember {
     pub issuer: String,
     pub subject_id: String,
     pub role: CourseRole,
+    /// A student may join the course themselves with an enabled invite code.
+    pub invite_code: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +98,29 @@ pub struct TaskResources {
     pub memory: String,
     pub gpu: Option<String>,
 }
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GradeVisibility {
+    #[default]
+    AfterRelease,
+    Immediate,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GraderTemplate {
+    IoCases,
+    ScriptTests,
+    VmProbe,
+    #[default]
+    Custom,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RubricItem {
+    pub id: String,
+    pub label: String,
+    pub max: String,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Grader {
@@ -104,6 +145,17 @@ pub struct PublishRelease {
     pub pi_enabled: bool,
     pub pi_model_settings: Option<PiModelSettings>,
     pub grader: Grader,
+    /// Manual grading items. The automatic score and the rubric sum are added.
+    #[serde(default)]
+    pub rubric: Vec<RubricItem>,
+    /// `after_release` hides a student's score until the teacher publishes grades.
+    #[serde(default)]
+    pub grade_visibility: GradeVisibility,
+    /// 0 means unlimited. Only automatic and student-triggered attempts count.
+    #[serde(default)]
+    pub eval_limit: i32,
+    #[serde(default)]
+    pub grader_template: GraderTemplate,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +170,9 @@ pub struct Release {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateAssignment {
     pub release_id: Uuid,
-    pub project_id: Uuid,
+    /// Omitted inside a course: Experiment then asks Supervisor for the student's
+    /// hidden project on first use.
+    pub project_id: Option<Uuid>,
     pub cluster_id: Uuid,
     pub subject: Option<Subject>,
     pub group_id: Option<Uuid>,
@@ -270,6 +324,10 @@ pub struct Grade {
     pub adjustment_id: Option<Uuid>,
     pub superseded_adjustment_ids: Vec<Uuid>,
     pub pending: bool,
+    /// Whether the score is visible to the student under the release policy.
+    pub released: bool,
+    /// Sum of manual rubric scores on the graded attempt, when any.
+    pub manual: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -343,4 +401,139 @@ pub struct Operation {
     pub result: Option<serde_json::Value>,
     pub intent: Option<serde_json::Value>,
     pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyCourse {
+    pub name: Option<String>,
+    pub term: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RosterImport {
+    /// `studentNumber,name,section,role` rows. A header row is optional.
+    pub csv: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterImportResult {
+    pub imported: u32,
+    pub pending: u32,
+    pub sections: u32,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetInvite {
+    pub enabled: bool,
+    #[serde(default)]
+    pub reset: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteState {
+    pub enabled: bool,
+    pub has_code: bool,
+    /// Present only in the response that generated a new code; only its SHA-256
+    /// is stored, so it can never be read back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateSection {
+    pub name: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub name: String,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeRelease {
+    pub experiment_id: Uuid,
+    pub released_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RubricScoreInput {
+    pub rubric_item_id: String,
+    pub score: String,
+    pub comment: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetRubricScores {
+    pub attempt_id: Uuid,
+    pub items: Vec<RubricScoreInput>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RubricScore {
+    pub id: Uuid,
+    pub attempt_id: Uuid,
+    pub rubric_item_id: String,
+    pub score: String,
+    pub comment: Option<String>,
+    pub grader: String,
+    pub grader_issuer: String,
+    pub at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RubricScoreSet {
+    pub attempt_id: Uuid,
+    pub items: Vec<RubricScore>,
+    /// Sum of the manual items as a canonical decimal string.
+    pub manual: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateExtension {
+    /// Defaults to the experiment's newest release.
+    pub release_id: Option<Uuid>,
+    pub issuer: Option<String>,
+    pub subject_id: Option<String>,
+    pub group_id: Option<Uuid>,
+    pub due_at: UtcTimestamp,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Extension {
+    pub id: Uuid,
+    pub release_id: Uuid,
+    pub issuer: String,
+    pub subject_id: Option<String>,
+    pub group_id: Option<Uuid>,
+    pub due_at: UtcTimestamp,
+    pub reason: String,
+    pub granted_by: String,
+    pub granted_by_issuer: String,
+    pub created_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResetAssignment {
+    /// The teacher-facing double confirmation; a false value is refused.
+    pub confirm: bool,
+    pub release_id: Option<Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForceUpgrade {
+    pub release_id: Uuid,
+    /// Must be at least 24 hours from now so students can be warned.
+    pub execute_at: UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForceUpgradeResult {
+    pub course_id: Uuid,
+    pub release_id: Uuid,
+    pub execute_at: UtcTimestamp,
+    pub assignments: u32,
 }

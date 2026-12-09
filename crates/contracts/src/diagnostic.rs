@@ -114,6 +114,9 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "request_not_pending",
     "reservation_window_invalid",
     "access_subnet_full",
+    "eval_limit_reached",
+    "late_submission",
+    "invalid_evidence",
 ];
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {

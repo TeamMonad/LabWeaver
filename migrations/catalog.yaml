@@ -141,6 +141,9 @@ domains:
       - id: 3
         file: experiment/0003_resource_reads.sql
         sha256: bcca5c394c1eafb1bb6649c3d2a2aa793cd46dfb07df4e4e0b4587a523dc1dbf
+      - id: 4
+        file: experiment/0004_teaching_v1.sql
+        sha256: 54ed62ff18c2fc95948a6d777ccdbc5be1b25a59875f6ebe1ee0fc22c9e63ea9
   - name: access
     migrations:
       - id: 1
