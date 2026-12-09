@@ -579,9 +579,10 @@ pub async fn list(State(s): State<Arc<ApiState>>, Extension(a): Extension<Actor>
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
 }
 
-/// The one pool an owner holds. Supervisor and Experiment look a pool up by its
-/// owner through this handler, which only an internal caller reaches: the public
-/// `list` stays caller-scoped.
+/// The one pool an owner holds, or the platform root pool. Supervisor and
+/// Experiment look a pool up by its owner through this handler, which only an
+/// internal caller reaches: the public `list` stays caller-scoped. The platform
+/// root has no owner, so it is looked up by kind alone.
 pub async fn list_internal(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -590,8 +591,14 @@ pub async fn list_internal(
     if a.service.is_none() {
         return Err(Error::forbidden());
     }
+    if query.kind != PoolKind::Platform && query.owner_id.is_none() {
+        return Err(Error::invalid(
+            "ownerId is required to look up organization and course pools",
+        ));
+    }
     let rows = sqlx::query(sqlx::AssertSqlSafe(&*format!(
-        "SELECT {POOL_COLUMNS} FROM resource.pools WHERE owner_id=$1 AND kind=$2"
+        "SELECT {POOL_COLUMNS} FROM resource.pools \
+         WHERE kind=$2 AND ($1::uuid IS NULL OR owner_id=$1)"
     )))
     .bind(query.owner_id)
     .bind(match query.kind {
@@ -611,7 +618,7 @@ pub async fn list_internal(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoolLookup {
-    owner_id: Uuid,
+    owner_id: Option<Uuid>,
     kind: PoolKind,
 }
 

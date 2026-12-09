@@ -211,29 +211,112 @@ async fn create_organization(
     h: HeaderMap,
     MutationJson { typed, raw }: MutationJson<CreateOrganization>,
 ) -> Result<Response, Error> {
-    let name = typed.name.trim().to_owned();
     let parent = typed.parent_id;
-    let created = change(&s, &a, &h, F::CreateOrganization(typed), &raw).await?;
-    // The pool is created after the organization row commits; its ceiling starts at
-    // zero until an administrator or an approved request raises it. The new row is
-    // identified by its unique name within the same parent.
-    let id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM platform.organizations WHERE name=$1 AND parent_id IS NOT DISTINCT FROM $2 \
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(&name)
-    .bind(parent)
-    .fetch_optional(&s.store.pool)
-    .await?
-    .ok_or_else(|| Error::unavailable("The created organization cannot be read back"))?;
+    // The pool is created after the organization row commits, so resolve its parent
+    // first: the pools table requires every organization pool to have a parent, a
+    // top-level organization hangs from the platform root pool, and a group from its
+    // parent organization's pool. A missing parent pool therefore fails before the
+    // organization row exists.
     let parent_pool = match parent {
-        Some(parent) => s.resource.organization_pool(parent).await?,
-        None => None,
+        Some(parent) => s.resource.organization_pool(parent).await?.ok_or_else(|| {
+            Error::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "The parent organization has no resource pool",
+            )
+        })?,
+        None => s.resource.platform_pool().await?,
     };
-    s.resource
-        .create_organization_pool(id, parent_pool, None)
+    let result = s
+        .store
+        .change(
+            &a,
+            key(&h)?,
+            Change::Foundation(F::CreateOrganization(typed)),
+            &raw,
+        )
         .await?;
-    Ok(created)
+    let id = result.body["id"]
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            Error::unavailable("Organization creation response lost its identifier")
+        })?;
+    // A mutation receipt can replay a create whose row was rolled back after a
+    // failed pool creation. Creating the pool for that id would leave a pool whose
+    // organization does not exist, and returning the stored 201 would lie. The
+    // caller retries under a new idempotency key.
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform.organizations WHERE id=$1)")
+            .bind(id)
+            .fetch_one(&s.store.pool)
+            .await?;
+    if !exists {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "idempotency_conflict",
+            "The organization was rolled back after a failed pool creation; retry with a new key",
+        ));
+    }
+    // A replayed create already has its pool; creating it again would answer a
+    // conflict, so look first and keep the handler idempotent. Its ceiling starts at
+    // zero until an administrator or an approved request raises it. A failed lookup
+    // still attempts the create: an unreachable Resource is about to refuse it, and
+    // a bounded duplicate check is safer than leaving the organization unpooled.
+    let pooled = s.resource.organization_pool(id).await.ok().flatten();
+    if pooled.is_none()
+        && let Err(error) = s
+            .resource
+            .create_organization_pool(id, Some(parent_pool), None)
+            .await
+    {
+        // The organization row is already committed. Remove it so a failed pool does
+        // not leave an organization without one; the caller sees the pool refusal.
+        if let Err(cleanup) = compensate_organization(&s, &a, id).await {
+            tracing::warn!(
+                event = "supervisor.organization.pool_compensation_failed",
+                organization = %id,
+                diagnostic_code = cleanup.code,
+                detail = %cleanup.detail
+            );
+        }
+        return Err(error);
+    }
+    response(result)
+}
+
+/// Undo an organization whose pool could not be created. The pool is removed first
+/// (it is empty by construction), then the row goes through the same store path as
+/// the public delete. A pool cleanup failure is logged instead of keeping an
+/// organization that the caller was told did not exist.
+async fn compensate_organization(s: &ApiState, a: &Actor, id: Uuid) -> Result<(), Error> {
+    if let Err(error) = crate::m9::delete_organization_pool(&s.resource, id).await {
+        tracing::warn!(
+            event = "supervisor.organization.pool_rollback_failed",
+            organization = %id,
+            diagnostic_code = error.code,
+            detail = %error.detail
+        );
+    }
+    let revision: Option<i64> =
+        sqlx::query_scalar("SELECT revision FROM platform.organizations WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&s.store.pool)
+            .await?;
+    let Some(revision) = revision else {
+        return Ok(());
+    };
+    let revision =
+        u64::try_from(revision).map_err(|_| Error::invalid("Invalid organization revision"))?;
+    s.store
+        .change(
+            a,
+            &format!("organization-pool-compensation:{id}"),
+            Change::Foundation(F::DeleteOrganization { id, revision }),
+            NULL,
+        )
+        .await?;
+    Ok(())
 }
 async fn get_organization(
     State(s): S,

@@ -60,6 +60,48 @@ impl ResourceClient {
             .and_then(|id| id.parse::<Uuid>().ok()))
     }
 
+    /// The platform root pool, creating the singleton with a zero ceiling when a
+    /// fresh installation does not have one yet. A top-level organization's pool
+    /// hangs from it and the first-run wizard fills in the ceiling; a missing row
+    /// would otherwise make every organization impossible to create.
+    pub async fn platform_pool(&self) -> Result<Uuid, Error> {
+        if let Some(id) = self.lookup_platform_pool().await? {
+            return Ok(id);
+        }
+        match self
+            .post_json(
+                "internal/v1/pools",
+                Some(&json!({"kind": "platform"})),
+                "platform pool create",
+            )
+            .await
+        {
+            Ok(pool) => pool["id"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .ok_or_else(|| {
+                    Error::unavailable("Platform pool creation lost its identifier")
+                }),
+            // Two concurrent first creates race on the singleton index; the loser
+            // finds the winner's row.
+            Err(error) if error.status == StatusCode::CONFLICT => {
+                self.lookup_platform_pool().await?.ok_or(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn lookup_platform_pool(&self) -> Result<Option<Uuid>, Error> {
+        let page: Value = self
+            .get_json("internal/v1/pools?kind=platform", "platform pool lookup")
+            .await?;
+        Ok(page["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|pool| pool["id"].as_str())
+            .and_then(|id| id.parse::<Uuid>().ok()))
+    }
+
     pub async fn pool_allocation(&self, pool: Uuid) -> Result<Value, Error> {
         self.get_json(
             &format!("internal/v1/pools/{pool}/allocation"),
