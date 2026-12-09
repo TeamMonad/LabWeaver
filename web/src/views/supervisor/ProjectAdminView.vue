@@ -68,8 +68,10 @@
           <button type="button" role="tab" class="tab" :class="{ active: detailTab === 'members' }" :aria-selected="detailTab === 'members'" @click="detailTab = 'members'">成员</button>
           <button v-if="canAudit" type="button" role="tab" class="tab" :class="{ active: detailTab === 'audit' }" :aria-selected="detailTab === 'audit'" data-testid="project-tab-audit" @click="detailTab = 'audit'">审计</button>
           <button v-if="selected.effectiveRole === 'platform_admin'" type="button" role="tab" class="tab" :class="{ active: detailTab === 'limits' }" :aria-selected="detailTab === 'limits'" data-testid="project-tab-limits" @click="detailTab = 'limits'">配额</button>
+          <button v-if="canManage" type="button" role="tab" class="tab" :class="{ active: detailTab === 'billing' }" :aria-selected="detailTab === 'billing'" data-testid="project-tab-billing" @click="detailTab = 'billing'">计费</button>
         </div>
-        <ProjectLimitsPanel v-if="detailTab === 'limits' && selected.effectiveRole === 'platform_admin'" :project-id="selected.id" />
+        <ProjectBillingPanel v-if="detailTab === 'billing' && canManage" :key="`billing:${selected.id}`" :project-id="selected.id" />
+        <ProjectLimitsPanel v-else-if="detailTab === 'limits' && selected.effectiveRole === 'platform_admin'" :project-id="selected.id" />
         <AuditEventsTable
           v-else-if="detailTab === 'audit' && canAudit"
           :key="`audit:${selected.id}`"
@@ -157,6 +159,7 @@ import DataTable, { type DataTableColumn } from '@/components/common/DataTable.v
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import AuditEventsTable from '@/components/supervisor/AuditEventsTable.vue'
+import ProjectBillingPanel from '@/components/supervisor/ProjectBillingPanel.vue'
 import ProjectLimitsPanel from '@/components/supervisor/ProjectLimitsPanel.vue'
 import { useMe } from '@/composables/useAccount'
 import { useDirectoryUsers, useProjectMemberships, useProjects } from '@/composables/useProjects'
@@ -177,7 +180,7 @@ const directory = useDirectoryUsers()
 const searchText = ref('')
 const newMemberRole = ref<ProjectRole>('viewer')
 const confirmDelete = ref(false)
-const detailTab = ref<'members' | 'limits' | 'audit'>('members')
+const detailTab = ref<'members' | 'limits' | 'audit' | 'billing'>('members')
 const myOrganizations = computed(() => (me.value.kind === 'success' ? me.value.data.organizations : []))
 const selected = computed<PlatformProject | null>(() => projects.projects.kind === 'success'
   ? projects.projects.data.find((project) => project.id === selectedId.value) ?? null

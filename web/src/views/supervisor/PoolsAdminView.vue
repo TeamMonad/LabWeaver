@@ -1,0 +1,452 @@
+<template>
+  <div class="lw-page">
+    <header class="lw-page-header">
+      <h1>资源池</h1>
+      <p>平台根池、组织池和课程池按“已分配不超过上限”记账：子池上限与池内项目上限之和不能超过本池上限。把上限调到已分配量以下是允许的——该池会被标记为超配，只拒绝新的分配，已经分配的不收回。</p>
+    </header>
+
+    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" />
+
+    <section class="md-card lw-card" aria-labelledby="pool-list-title">
+      <div class="pool-list-header">
+        <h2 id="pool-list-title">资源池</h2>
+        <button type="button" class="text-button small" :disabled="loading" @click="load">刷新</button>
+      </div>
+      <AsyncStateView :state="pools" empty-text="还没有资源池。" @retry="load">
+        <template #success="{ data }">
+          <DataTable :columns="poolColumns" :rows="data" interactive aria-label="资源池" @row-click="select">
+            <template #kind="{ row }"><span class="lw-badge">{{ KIND_LABEL[row.kind as PoolKind] }}</span></template>
+            <template #owner="{ row }">{{ ownerLabel(row) }}</template>
+            <template #cpu="{ row }">{{ row.cpu }}</template>
+            <template #memory="{ row }">{{ row.memory }}</template>
+            <template #storageGib="{ row }">{{ row.storageGib }}</template>
+            <template #gpu="{ row }">{{ row.gpu }}</template>
+            <template #vmCount="{ row }">{{ row.vmCount }}</template>
+            <template #overcommitted="{ row }">
+              <GcpStatusPill :state="row.overcommitted ? 'failed' : 'ready'" :label="row.overcommitted ? '超配' : '正常'" size="sm" />
+            </template>
+          </DataTable>
+        </template>
+      </AsyncStateView>
+    </section>
+
+    <section v-if="selected" class="md-card lw-card" aria-labelledby="pool-detail-title">
+      <h2 id="pool-detail-title">{{ KIND_LABEL[selected.kind] }} · {{ ownerLabel(selected) }}</h2>
+      <p class="lw-hint">
+        池 ID <code class="lw-mono">{{ selected.id }}</code> · 版本 {{ selected.revision }} · 更新于 {{ formatTimestamp(selected.updatedAt) }}
+      </p>
+      <p v-if="selected.parentPoolId" class="lw-hint">上级池 <code class="lw-mono">{{ selected.parentPoolId }}</code></p>
+      <section aria-labelledby="pool-allocation-title">
+        <h3 id="pool-allocation-title">已分配与上限</h3>
+        <AsyncStateView :state="allocation" empty-text="这个池还没有分配记录。" @retry="loadAllocation">
+          <template #success="{ data }">
+            <div class="pool-allocations">
+              <UsageBar
+                v-for="row in allocationRows(data)"
+                :key="row.label"
+                :label="row.label"
+                :usage="row.usage"
+                :format="row.format"
+              />
+            </div>
+            <p class="lw-hint">
+              已分配量 = 子池上限 + 池内项目上限。
+              <template v-if="data.concurrencyCap != null">课程并发上限 {{ data.concurrencyCap }}，等待启动 {{ data.waiting ?? 0 }} 个。</template>
+              <template v-if="data.running">正在运行：CPU {{ data.running.cpu ?? '0' }}、内存 {{ data.running.memory ?? '0' }}、VM {{ data.running.vmCount ?? 0 }}。</template>
+            </p>
+          </template>
+        </AsyncStateView>
+      </section>
+      <form class="lw-form" novalidate @submit.prevent="save">
+        <div class="lw-form-row">
+          <label class="lw-field">
+            <span class="lw-field-label">CPU 上限（核，或带 m 的毫核）</span>
+            <input v-model.trim="form.cpu" class="text-input lw-mono" data-testid="pool-cpu" />
+            <span v-if="errors.cpu" class="lw-form-error">{{ errors.cpu }}</span>
+          </label>
+          <label class="lw-field">
+            <span class="lw-field-label">内存上限（如 64Gi）</span>
+            <input v-model.trim="form.memory" class="text-input lw-mono" data-testid="pool-memory" />
+            <span v-if="errors.memory" class="lw-form-error">{{ errors.memory }}</span>
+          </label>
+          <label class="lw-field">
+            <span class="lw-field-label">存储上限（GiB）</span>
+            <input v-model.trim="form.storageGib" class="text-input" inputmode="numeric" data-testid="pool-storage" />
+            <span v-if="errors.storageGib" class="lw-form-error">{{ errors.storageGib }}</span>
+          </label>
+          <label class="lw-field">
+            <span class="lw-field-label">GPU 上限（块）</span>
+            <input v-model.trim="form.gpu" class="text-input" inputmode="numeric" data-testid="pool-gpu" />
+            <span v-if="errors.gpu" class="lw-form-error">{{ errors.gpu }}</span>
+          </label>
+          <label class="lw-field">
+            <span class="lw-field-label">VM 数量上限</span>
+            <input v-model.trim="form.vmCount" class="text-input" inputmode="numeric" data-testid="pool-vm-count" />
+            <span v-if="errors.vmCount" class="lw-form-error">{{ errors.vmCount }}</span>
+          </label>
+        </div>
+        <p class="lw-hint">保存时带上当前版本号；其他管理员先一步修改过这个池时，保存会被拒绝，请刷新后重试。</p>
+        <div class="lw-actions">
+          <button type="submit" class="filled-button" :disabled="saving" data-testid="pool-save">保存上限</button>
+          <button type="button" class="text-button" :disabled="saving" @click="fillForm(selected)">还原</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="md-card lw-card" aria-labelledby="pool-usage-title">
+      <h2 id="pool-usage-title">组织用量</h2>
+      <p class="lw-hint">按组织统计资源小时与 Credits 花费；时间范围为空时统计全部已结算的用量。</p>
+      <form class="lw-form-row" novalidate @submit.prevent="loadUsage">
+        <label class="lw-field">
+          <span class="lw-field-label">组织</span>
+          <AppSelect v-model="usageForm.organizationId" aria-label="组织" data-testid="pool-usage-organization">
+            <option value="">选择组织</option>
+            <option v-for="organization in organizations" :key="organization.id" :value="organization.id">{{ organization.name }}</option>
+          </AppSelect>
+        </label>
+        <label class="lw-field">
+          <span class="lw-field-label">分组</span>
+          <AppSelect v-model="usageForm.groupBy" aria-label="用量分组" data-testid="pool-usage-group">
+            <option value="project">项目</option>
+            <option value="course">课程</option>
+            <option value="user">用户</option>
+          </AppSelect>
+        </label>
+        <label class="lw-field">
+          <span class="lw-field-label">开始日期</span>
+          <input v-model="usageForm.fromDay" type="date" class="text-input" data-testid="pool-usage-from" />
+        </label>
+        <label class="lw-field">
+          <span class="lw-field-label">结束日期（含当天）</span>
+          <input v-model="usageForm.toDay" type="date" class="text-input" data-testid="pool-usage-to" />
+        </label>
+        <button type="submit" class="filled-button small" :disabled="usageLoading" data-testid="pool-usage-query">查询</button>
+      </form>
+      <p v-if="usageError" class="lw-form-error" role="alert">{{ usageError }}</p>
+      <AsyncStateView :state="usage" empty-text="所选范围内没有用量。" @retry="loadUsage">
+        <template #success="{ data }">
+          <DataTable :columns="usageColumns" :rows="data" aria-label="组织用量">
+            <template #groupId="{ row }"><code class="lw-mono">{{ row.groupId || '（无）' }}</code></template>
+          </DataTable>
+        </template>
+      </AsyncStateView>
+    </section>
+
+    <section class="md-card lw-card" aria-labelledby="pool-credits-title">
+      <h2 id="pool-credits-title">组织 Credits 账户</h2>
+      <p class="lw-hint">每个组织池可以绑定一个 Credits 账户项目；该账户的余额用于支付本组织项目的用量。账户余额在“计费”页发放、转移和冲正。</p>
+      <AsyncStateView :state="accounts" empty-text="没有绑定 Credits 账户的资源池。" @retry="loadAccounts">
+        <template #success="{ data }">
+          <DataTable :columns="accountColumns" :rows="data" aria-label="组织 Credits 账户">
+            <template #pool="{ row }">{{ row.poolLabel }}</template>
+            <template #projectId="{ row }"><code class="lw-mono">{{ row.projectId }}</code></template>
+            <template #balance="{ row }">{{ row.balance }}</template>
+            <template #spent="{ row }">{{ row.spent }}</template>
+          </DataTable>
+        </template>
+      </AsyncStateView>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { getOrganizationUsage, getPoolAllocation, getProjectCreditAccount, listOrganizations, listPools, updatePool } from '@labweaver/client-sdk'
+import type { CreditAccount, Organization, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool, UsageExportRow } from '@labweaver/client-sdk'
+import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
+import UsageBar from '@/components/common/UsageBar.vue'
+import AppSelect from '@/components/form/AppSelect.vue'
+import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { adminFailure } from '@/utils/adminDiagnostics'
+import { collectCursorPages } from '@/utils/cursorPagination'
+import { formatTimestamp, idempotencyKey, ifMatch, shortId } from '@/utils/format'
+import { formatBytes } from '@/utils/format'
+import { parseQuantity, validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
+import { localDate, usageWindow } from '@/utils/usage'
+
+const KIND_LABEL: Record<PoolKind, string> = { platform: '平台根池', organization: '组织池', course: '课程池' }
+
+interface PoolForm {
+  cpu: string
+  memory: string
+  storageGib: string
+  gpu: string
+  vmCount: string
+}
+type PoolErrors = Partial<Record<keyof PoolForm, string>>
+interface AccountRow {
+  id: string
+  poolLabel: string
+  projectId: string
+  balance: string
+  spent: string
+}
+
+const pools = ref<AsyncState<Pool[]>>({ kind: 'idle' })
+const allocation = ref<AsyncState<PoolAllocation>>({ kind: 'idle' })
+const organizations = ref<Organization[]>([])
+const accounts = ref<AsyncState<AccountRow[]>>({ kind: 'idle' })
+const selectedId = ref<string | null>(null)
+const form = reactive<PoolForm>({ cpu: '', memory: '', storageGib: '', gpu: '', vmCount: '' })
+const errors = ref<PoolErrors>({})
+const loading = ref(false)
+const saving = ref(false)
+const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
+
+const poolColumns: DataTableColumn[] = [
+  { key: 'kind', title: '类型' },
+  { key: 'owner', title: '所属' },
+  { key: 'cpu', title: 'CPU 上限', align: 'end' },
+  { key: 'memory', title: '内存上限', align: 'end' },
+  { key: 'storageGib', title: '存储（GiB）', align: 'end' },
+  { key: 'gpu', title: 'GPU', align: 'end' },
+  { key: 'vmCount', title: 'VM', align: 'end' },
+  { key: 'overcommitted', title: '状态' },
+]
+const usageColumns: DataTableColumn[] = [
+  { key: 'groupId', title: '分组键' },
+  { key: 'vcpuHours', title: 'CPU 小时', align: 'end' },
+  { key: 'gibMemoryHours', title: '内存 GiB·小时', align: 'end' },
+  { key: 'gibStorageHours', title: '存储 GiB·小时', align: 'end' },
+  { key: 'gpuHours', title: 'GPU 小时', align: 'end' },
+  { key: 'credits', title: 'Credits', align: 'end' },
+]
+const usage = ref<AsyncState<UsageExportRow[]>>({ kind: 'idle' })
+const usageLoading = ref(false)
+const usageError = ref('')
+const today = new Date()
+const usageForm = reactive({ organizationId: '', groupBy: 'project' as 'project' | 'course' | 'user', fromDay: localDate(today), toDay: localDate(today) })
+const accountColumns: DataTableColumn[] = [
+  { key: 'pool', title: '资源池' },
+  { key: 'projectId', title: '账户项目' },
+  { key: 'balance', title: '余额', align: 'end' },
+  { key: 'spent', title: '已花费', align: 'end' },
+]
+
+const selected = computed<Pool | null>(() => (pools.value.kind === 'success'
+  ? pools.value.data.find((pool) => pool.id === selectedId.value) ?? null
+  : null))
+
+function boundedCount(value: string, max: number): number | null {
+  if (!/^\d+$/.test(value)) return null
+  const parsed = Number(value)
+  return parsed <= max ? parsed : null
+}
+
+function usageRow(label: string, allocated: string | null | undefined, ceiling: string | null | undefined, format: (value: number) => string) {
+  const requested = parseQuantity(allocated ?? null)
+  const allocatable = parseQuantity(ceiling ?? null)
+  return {
+    label,
+    format,
+    usage: {
+      requested,
+      allocatable,
+      fraction: requested !== null && allocatable ? Math.min(requested / allocatable, 1) : null,
+    },
+  }
+}
+
+function allocationRows(data: PoolAllocation) {
+  const allocated: RequestedResources = data.allocated
+  return [
+    usageRow('CPU', allocated.cpu, selected.value?.cpu, (value) => `${Number((value / 1000).toFixed(2))} 核`),
+    usageRow('内存', allocated.memory, selected.value?.memory, formatBytes),
+    usageRow('存储', String(allocated.storageGib ?? 0), String(selected.value?.storageGib ?? 0), (value) => `${value} GiB`),
+    usageRow('GPU', allocated.gpu, selected.value?.gpu, (value) => `${value} 块`),
+    usageRow('VM', String(allocated.vmCount ?? 0), String(selected.value?.vmCount ?? 0), (value) => `${value} 台`),
+  ]
+}
+
+async function loadAllocation() {
+  const pool = selected.value
+  if (!pool) {
+    allocation.value = { kind: 'idle' }
+    return
+  }
+  const id = pool.id
+  allocation.value = { kind: 'loading', message: '加载分配情况…' }
+  const result = await getPoolAllocation({ path: { id } })
+  if (id !== selectedId.value) return
+  if (result.error) {
+    allocation.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'POOL_ALLOCATION_LOAD_FAILED', '加载分配情况失败。') }
+    return
+  }
+  allocation.value = { kind: 'success', data: result.data }
+}
+
+function ownerLabel(pool: Pool): string {
+  if (pool.kind === 'platform') return '全平台'
+  if (!pool.ownerId) return '—'
+  return organizations.value.find((organization) => organization.id === pool.ownerId)?.name ?? shortId(pool.ownerId)
+}
+
+function fillForm(pool: Pool) {
+  form.cpu = pool.cpu
+  form.memory = pool.memory
+  form.storageGib = String(pool.storageGib)
+  form.gpu = pool.gpu
+  form.vmCount = String(pool.vmCount)
+  errors.value = {}
+}
+
+function select(row: unknown) {
+  const pool = row as Pool
+  selectedId.value = pool.id
+  fillForm(pool)
+  void loadAllocation()
+}
+
+function validate(): { body: UpdatePool } | { errors: PoolErrors } {
+  const next: PoolErrors = {}
+  if (!validCpuQuantity(form.cpu)) next.cpu = 'CPU 上限为正整数核或毫核，例如 16 或 500m。'
+  if (!validMemoryQuantity(form.memory)) next.memory = '内存上限为正整数，可带 Ki/Mi/Gi/Ti，例如 64Gi。'
+  const storageGib = boundedCount(form.storageGib, 1_048_576)
+  if (storageGib === null) next.storageGib = '存储上限为 0–1048576 的整数 GiB。'
+  if (boundedCount(form.gpu, 64) === null) next.gpu = 'GPU 上限为 0–64 的整数。'
+  const vmCount = boundedCount(form.vmCount, 1024)
+  if (vmCount === null) next.vmCount = 'VM 数量上限为 0–1024 的整数。'
+  if (Object.keys(next).length > 0 || storageGib === null || vmCount === null) return { errors: next }
+  return { body: { cpu: form.cpu, memory: form.memory, storageGib, gpu: form.gpu, vmCount } }
+}
+
+async function load() {
+  loading.value = true
+  outcome.value = null
+  pools.value = { kind: 'loading', message: '加载资源池…' }
+  try {
+    const page = await collectCursorPages((cursor) => listPools({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
+    pools.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
+    if (!page.items.some((pool) => pool.id === selectedId.value)) selectedId.value = page.items[0]?.id ?? null
+    await loadAllocation()
+  } catch (error) {
+    pools.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOLS_LOAD_FAILED', '加载资源池失败。') }
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadOrganizations() {
+  try {
+    const page = await collectCursorPages((cursor) => listOrganizations({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
+    organizations.value = page.items
+  } catch {
+    // Names are decoration: a failure only leaves the raw identifiers in the table.
+    organizations.value = []
+  }
+}
+
+async function loadUsage() {
+  const organizationId = usageForm.organizationId
+  if (!organizationId) {
+    usageError.value = '请选择组织。'
+    return
+  }
+  const range = usageWindow(usageForm.fromDay, usageForm.toDay)
+  if ('error' in range) {
+    usageError.value = range.error
+    return
+  }
+  usageError.value = ''
+  usageLoading.value = true
+  usage.value = { kind: 'loading', message: '统计用量…' }
+  try {
+    const result = await getOrganizationUsage({
+      path: { id: organizationId },
+      query: { groupBy: usageForm.groupBy, from: range.from, to: range.to, limit: 200 },
+    })
+    if (result.error) {
+      usage.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'ORG_USAGE_LOAD_FAILED', '统计组织用量失败。') }
+      return
+    }
+    usage.value = result.data.items.length ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
+  } finally {
+    usageLoading.value = false
+  }
+}
+
+async function loadAccounts() {
+  if (pools.value.kind !== 'success') {
+    accounts.value = { kind: 'empty' }
+    return
+  }
+  const bound = pools.value.data.filter((pool) => pool.creditsAccountProjectId)
+  if (bound.length === 0) {
+    accounts.value = { kind: 'empty' }
+    return
+  }
+  accounts.value = { kind: 'loading', message: '加载 Credits 账户…' }
+  try {
+    const rows = await Promise.all(bound.map(async (pool): Promise<AccountRow | null> => {
+      const projectId = pool.creditsAccountProjectId as string
+      const result = await getProjectCreditAccount({ path: { projectId } })
+      if (result.error) return null
+      const account: CreditAccount = result.data
+      return { id: pool.id, poolLabel: `${KIND_LABEL[pool.kind]} · ${ownerLabel(pool)}`, projectId, balance: account.balance, spent: account.spent }
+    }))
+    const found = rows.filter((row): row is AccountRow => row !== null)
+    accounts.value = found.length ? { kind: 'success', data: found } : { kind: 'empty' }
+  } catch (error) {
+    accounts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOL_ACCOUNTS_LOAD_FAILED', '加载 Credits 账户失败。') }
+  }
+}
+
+async function save() {
+  const pool = selected.value
+  if (!pool) return
+  const checked = validate()
+  if ('errors' in checked) {
+    errors.value = checked.errors
+    return
+  }
+  errors.value = {}
+  saving.value = true
+  outcome.value = null
+  try {
+    const result = await updatePool({
+      path: { id: pool.id },
+      headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(pool.revision) },
+      body: checked.body,
+    })
+    if (result.error) {
+      outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'POOL_UPDATE_FAILED', '保存上限失败；表单内容已保留。').diagnostic }
+      return
+    }
+    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('POOL_UPDATED', `${KIND_LABEL[result.data.kind]}上限已保存。`) }
+    await load()
+    fillForm(result.data)
+    await loadAllocation()
+    await loadAccounts()
+  } finally {
+    saving.value = false
+  }
+}
+
+watch(selected, (pool) => {
+  if (pool) {
+    fillForm(pool)
+    void loadAllocation()
+  }
+})
+
+onMounted(async () => {
+  await Promise.all([load(), loadOrganizations()])
+  await loadAccounts()
+})
+</script>
+
+<style scoped>
+.pool-list-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.pool-allocations {
+  display: grid;
+  gap: var(--space-3);
+}
+</style>
