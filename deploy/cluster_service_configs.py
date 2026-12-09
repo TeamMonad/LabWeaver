@@ -139,6 +139,25 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'harbor-username': robot['username'],
                 'harbor-password': robot['password'],
             })
+            if features == 'full':
+                # M10 experiment network: the tailnet loop needs the stage
+                # access block, the Headscale API and the router key Secret.
+                api_key = json.loads((private / ('headscale-api-key-' + stage + '.json')).read_text())['key']
+                files['headscale-api-key'] = api_key
+                settings['access'] = {
+                    'network': site.access_network(stage),
+                    'headscaleApi': 'https://' + site.vpn(stage) + '/api/v1/',
+                    'headscaleApiKeySecretRef': base + 'headscale-api-key',
+                    'apiKeySecretNamespace': ns,
+                    'apiKeySecretName': 'resource-service-configuration',
+                    'apiKeySecretKey': 'headscale-api-key',
+                    'vpnNamespace': ns + '-vpn',
+                    'routerSecret': 'lw-tailnet-router-key',
+                    'routerSecretKey': 'authkey',
+                    'baseDomain': 'labweaver.internal' if stage == 'prod' else stage + '.labweaver.internal',
+                    'dnsRecordsPath': '/var/lib/headscale/shared/extra-records.json',
+                    'internalBase': service_url('resource-service'),
+                }
             settings.update({
                 'serviceClientId': outgoing,
                 'serviceClientSecretRef': base + 'service-client-secret',

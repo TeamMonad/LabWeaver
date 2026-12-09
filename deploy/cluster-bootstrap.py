@@ -1025,6 +1025,22 @@ elif args.action == 'vpn':
     # loop generates; an already-filled Secret is never rewritten here.
     if get('secret', 'lw-tailnet-router-key', vpn_ns) is None:
         secret('lw-tailnet-router-key', vpn_ns, {'authkey': 'pending-resource-tailnet-loop'})
+    # The tailnet loop reads the Headscale API key from the Resource
+    # configuration file. Create it once; the loop rotates it every 60 days
+    # through the same Secret the file is mounted from.
+    key_path = private / ('headscale-api-key-' + STAGE + '.json')
+    if not key_path.exists():
+        wait('deployment', 'headscale', vpn_ns, 'Available')
+        output = kubectl('-n', vpn_ns, 'exec', 'deploy/headscale', '--',
+                         'headscale', 'apikeys', 'create', '--expiration', '2160h')
+        key = output.strip()
+        try:
+            key = json.loads(key)['key']
+        except (ValueError, KeyError, TypeError):
+            key = key.splitlines()[-1].strip()
+        if not key or key.startswith('pending-'):
+            raise ValueError('Headscale did not return an API key')
+        save(key_path, {'key': key})
     secret('headscale-oidc', vpn_ns, {'client-secret': clients['headscale']})
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': labels}, 'data': {'config.yaml': yaml.safe_dump({'server_url': 'https://' + vpn_hostname, 'listen_addr': '0.0.0.0:8443', 'noise': {'private_key_path': '/var/lib/headscale/noise_private.key'}, 'prefixes': {'v4': '100.64.0.0/10'}, 'derp': {'server': {'enabled': True, 'region_id': 999, 'region_code': 'labweaver', 'region_name': 'LabWeaver DERP', 'stun_listen_addr': '0.0.0.0:' + str(stun_port), 'ipv4': control['address'], 'private_key_path': '/var/lib/headscale/derp_server_private.key'}}, 'node': {'expiry': '90d'}, 'database': {'type': 'sqlite', 'sqlite': {'path': '/var/lib/headscale/db.sqlite', 'write_ahead_log': True}}, 'policy': {'mode': 'database'}, 'dns': {'magic_dns': True, 'base_domain': base_domain, 'extra_records_path': '/var/lib/headscale/shared/extra-records.json'}, 'tls_cert_path': '/etc/headscale/tls/tls.crt', 'tls_key_path': '/etc/headscale/tls/tls.key', 'unix_socket': '/var/lib/headscale/headscale.sock', 'oidc': {'only_start_if_oidc_is_available': False, 'issuer': SITE.issuer(STAGE), 'client_id': 'headscale', 'client_secret_path': '/etc/headscale/oidc/client-secret'}}, sort_keys=False)}})
     apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'headscale-data', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '2Gi'}}}})
