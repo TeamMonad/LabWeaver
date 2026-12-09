@@ -274,6 +274,9 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("createPool", "post", "/internal/v1/pools", Some("CreatePool"), "Pool", 201, false, false, true),
     route!("deletePool", "delete", "/internal/v1/pools/{id}", None, "Pool", 200, false, false, true),
     route!("getInternalPoolAllocation", "get", "/internal/v1/pools/{id}/allocation", None, "PoolAllocation", 200, false, false, true),
+    route!("listMyDevices", "get", "/api/v1/me/devices", None, "TailnetDeviceList", 200, false, false, false),
+    route!("deleteMyDevice", "delete", "/api/v1/me/devices/{deviceId}", None, "TailnetDevice", 204, false, false, false),
+    route!("listAdminDevices", "get", "/api/v1/admin/devices", None, "TailnetDeviceList", 200, false, false, false),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -338,6 +341,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("UpdatePool", crate::resource::UpdatePool);
     schema!("CreatePool", crate::resource::CreatePool);
     schema!("PoolAllocation", crate::resource::PoolAllocation);
+    schema!("TailnetDevice", crate::resource::TailnetDevice);
+    schema!("TailnetDeviceList", crate::resource::TailnetDeviceList);
     schema!("ResourceRequest", crate::resource::ResourceRequest);
     schema!("ResourceRequestPage", Page<crate::resource::ResourceRequest>);
     schema!("CreateResourceRequest", crate::resource::CreateResourceRequest);
@@ -527,6 +532,7 @@ fn path_schema(name: &str) -> Value {
         "builtinName" => {
             json!({"type":"string","pattern":"^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$"})
         }
+        "deviceId" => json!({"type":"string","pattern":"^[0-9]+$"}),
         _ => json!({"type":"string","format":"uuid"}),
     }
 }

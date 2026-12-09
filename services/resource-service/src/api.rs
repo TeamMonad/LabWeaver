@@ -131,6 +131,17 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
         .route("/internal/v1/subjects/offboard", post(crate::offboard::offboard))
         .route("/internal/v1/projects/{id}/purge", get(crate::purge::status).post(crate::purge::request))
+        .route("/api/v1/me/devices", get(crate::tailnet::my_devices))
+        .route(
+            "/api/v1/me/devices/{deviceId}",
+            axum::routing::delete(crate::tailnet::delete_my_device),
+        )
+        .route("/api/v1/admin/devices", get(crate::tailnet::admin_devices))
+        .route(
+            "/internal/v1/tailnet/dns-records",
+            get(crate::tailnet::internal_dns_records),
+        )
+        .route("/internal/v1/tailnet/flows", post(crate::tailnet::internal_flows))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -139,7 +150,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 7] = [
+const SERVICE_ONLY: [&str; 8] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
@@ -147,6 +158,7 @@ const SERVICE_ONLY: [&str; 7] = [
     "/internal/v1/pools",
     "/internal/v1/resources/",
     "/internal/v1/usage",
+    "/internal/v1/tailnet",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
@@ -509,6 +521,7 @@ async fn create(
             202,
             Value::Null,
             sealed.as_ref(),
+            s.platform.access.as_ref().map(|access| access.network.as_str()),
         )
         .await?;
     response(accepted)

@@ -828,6 +828,10 @@ pub struct ProjectAccessState {
     pub organization_id: Option<uuid::Uuid>,
     pub deleted: bool,
     pub members: Vec<AccessMember>,
+    /// The project's DNS label for tailnet machine names; absent in snapshots
+    /// produced before M10.
+    #[serde(default)]
+    pub dns_label: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -857,6 +861,9 @@ pub struct SubjectAccessState {
     pub subject_id: String,
     pub account_status: Option<AccountStatus>,
     pub ssh_keys: Vec<AccessSshKey>,
+    /// Keycloak's username, which Headscale uses as its OIDC user name.
+    #[serde(default)]
+    pub username: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -866,4 +873,8 @@ pub struct AccessSnapshot {
     pub projects: Vec<ProjectAccessState>,
     pub organizations: Vec<OrganizationAccessState>,
     pub subjects: Vec<SubjectAccessState>,
+    /// Every active platform administrator, present in full and incremental
+    /// snapshots alike.
+    #[serde(default)]
+    pub platform_admins: Vec<AccessSubjectRef>,
 }

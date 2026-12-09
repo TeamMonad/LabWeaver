@@ -345,7 +345,6 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
             })
             settings.update({
                 'portalOrigin': portal,
-                'runtimeBaseDomain': profile['runtimeBaseHostname'],
                 'browserClientId': 'labweaver-web',
                 'browserClientSecretRef': base + 'browser-client-secret',
                 'serviceClientId': outgoing,

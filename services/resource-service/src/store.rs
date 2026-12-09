@@ -233,6 +233,7 @@ impl Store {
             status,
             response,
             None,
+            None,
         )
         .await
     }
@@ -251,6 +252,7 @@ impl Store {
         status: u16,
         response: Value,
         secret: Option<&auth::EncryptedValue>,
+        access_block: Option<&str>,
     ) -> Result<Accepted, Error> {
         let digest = MutationRequest {
             method,
@@ -298,6 +300,22 @@ impl Store {
             sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,spec,plan,actor,max_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
                 .bind(resource_id).bind(project_id).bind(request["billingProjectId"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(||Error::invalid("Billing identity absent"))?).bind(create.cluster_id).bind(enum_text(&create.owner.owner_service)?).bind(create.owner.owner_id).bind(enum_text(&create.kind)?).bind(create.spec).bind(request.get("plan")).bind(serde_json::to_value(actor)?).bind(request["maxExpiresAt"].as_str().map(crate::parse_time).transpose()?.map(UtcTimestamp::get)).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO resource.resource_projection(resource_id,status) VALUES($1,'creating')").bind(resource_id).execute(&mut *tx).await?;
+            if let Some(block) = access_block
+                && matches!(create.kind, ResourceKind::Container | ResourceKind::Vm)
+                && matches!(
+                    create.owner.owner_service,
+                    contracts::resource::OwnerService::Workspace
+                        | contracts::resource::OwnerService::Experiment
+                )
+            {
+                crate::attached_network::allocate_access(
+                    &mut tx,
+                    resource_id,
+                    project_id,
+                    block,
+                )
+                .await?;
+            }
             if let Some(policy) = request["egressPolicy"].as_str() {
                 sqlx::query("UPDATE resource.resource_locations SET egress_policy=$2,egress_policy_revision=$3 WHERE resource_id=$1")
                     .bind(resource_id)

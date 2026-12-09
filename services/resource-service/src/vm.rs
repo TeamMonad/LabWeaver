@@ -622,6 +622,7 @@ pub async fn authorize_create(
             device: device.map(|d| (VmDeviceKind::HostDevice, d)),
             node_selector,
             template_annotations: BTreeMap::new(),
+            access: None,
         },
     };
     plan.validate()?;
@@ -801,7 +802,8 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
             save_record(worker, id, &record).await?;
         }
     }
-    let applied = effective(&record);
+    let mut applied = effective(&record);
+    crate::networks::apply_vm_access(worker, id, &mut applied).await?;
     let plan = &applied;
     let (egress, revision) =
         crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
@@ -868,12 +870,9 @@ pub async fn run_state(
             let links = crate::networks::link_attachments(worker, id).await?;
             if links != record.links {
                 record.links = links;
-                reapply_owned(
-                    worker,
-                    &record.plan.context,
-                    effective(&record).render_vm()?,
-                )
-                .await?;
+                let mut plan = effective(&record);
+                crate::networks::apply_vm_access(worker, id, &mut plan).await?;
+                reapply_owned(worker, &record.plan.context, plan.render_vm()?).await?;
                 save_record(worker, id, &record).await?;
             }
         }

@@ -475,3 +475,43 @@ pub struct RequestedResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<String>,
 }
+
+/// A device registered on the stage tailnet. `id` is Headscale's node id.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetDevice {
+    pub id: String,
+    pub hostname: String,
+    pub ip: String,
+    pub issuer: String,
+    pub subject: String,
+    pub first_seen: crate::UtcTimestamp,
+    pub last_seen: crate::UtcTimestamp,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetDeviceList {
+    pub items: Vec<TailnetDevice>,
+}
+/// One name the `--mode tailnet-dns` sidecar turns into a Headscale A record.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetDnsRecord {
+    pub name: String,
+    pub ip: String,
+}
+/// One NEW conntrack entry observed by the `--mode access-audit` sidecar.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetFlow {
+    pub at: crate::UtcTimestamp,
+    pub src_ip: String,
+    pub dst_ip: String,
+    pub dst_port: u16,
+    pub proto: String,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetFlowBatch {
+    pub flows: Vec<TailnetFlow>,
+}

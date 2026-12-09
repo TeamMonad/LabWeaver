@@ -8,11 +8,13 @@ use auth::{
 };
 use persistence::{Domain, MigrationCatalog, SchemaVerifier};
 use resource_service::{
+    access_audit,
     api::{ApiState, router},
     execution::ExecutionTransport,
     identity::Identity,
     settings::Config,
     store::Store,
+    tailnet,
     worker::{ClusterClients, Worker},
 };
 use service_runtime::read_secret as secret;
@@ -21,7 +23,16 @@ use uuid::Uuid;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
-    let (worker_mode, mut config) = load_options()?;
+    let (mode, mut config) = load_options()?;
+    if mode == Mode::TailnetDns {
+        tailnet::run_dns(config).await?;
+        return Ok(());
+    }
+    if mode == Mode::AccessAudit {
+        access_audit::run(config).await?;
+        return Ok(());
+    }
+    let worker_mode = mode == Mode::Worker;
     let staging = prepare_staging(&config)?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
@@ -172,6 +183,9 @@ async fn load_authentication(
         5,
         TransportSecurityMode::Strict,
     )?;
+    config
+        .allowed_service_client_ids
+        .insert(config.service_client_id.clone());
     let service_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-resource".into(),
@@ -237,18 +251,32 @@ fn with_readiness(
         }),
     )
 }
-fn load_options() -> Result<(bool, Config), Box<dyn std::error::Error>> {
+fn load_options() -> Result<(Mode, Config), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--mode") {
-        return Err("Usage: resource-service --mode api|worker".into());
+        return Err("Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into());
     }
-    let mode = args.next().ok_or("Process mode is required")?;
-    if args.next().is_some() || !["api", "worker"].contains(&mode.as_str()) {
-        return Err("Usage: resource-service --mode api|worker".into());
+    let mode = match args.next().as_deref() {
+        Some("api") => Mode::Api,
+        Some("worker") => Mode::Worker,
+        Some("tailnet-dns") => Mode::TailnetDns,
+        Some("access-audit") => Mode::AccessAudit,
+        _ => {
+            return Err(
+                "Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into(),
+            );
+        }
+    };
+    if args.next().is_some() {
+        return Err("Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into());
     }
     let path = std::env::var("LABWEAVER_RESOURCE_CONFIG")?;
-    Ok((
-        mode == "worker",
-        serde_yaml::from_slice(&std::fs::read(path)?)?,
-    ))
+    Ok((mode, serde_yaml::from_slice(&std::fs::read(path)?)?))
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Api,
+    Worker,
+    TailnetDns,
+    AccessAudit,
 }

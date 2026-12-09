@@ -68,6 +68,36 @@ pub struct Config {
     pub s3: artifact_store::S3StoreConfig,
     pub s3_access_key_secret_ref: PathBuf,
     pub s3_secret_key_secret_ref: PathBuf,
+    #[serde(default)]
+    pub access: Option<AccessSettings>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessSettings {
+    /// Stage access block; its first /27 is the bootstrap-created routing subnet.
+    pub network: String,
+    /// Headscale API base including the /api/v1 suffix.
+    pub headscale_api: url::Url,
+    /// Protected file holding the Headscale API key.
+    pub headscale_api_key_secret_ref: PathBuf,
+    /// Where the key lives in Kubernetes so the 60-day rotation can rewrite it.
+    pub api_key_secret_namespace: String,
+    pub api_key_secret_name: String,
+    pub api_key_secret_key: String,
+    #[serde(default = "default_api_key_rotation_days")]
+    pub api_key_rotation_days: u64,
+    /// Namespace and Secret the access-router reads its preauth key from.
+    pub vpn_namespace: String,
+    pub router_secret: String,
+    pub router_secret_key: String,
+    /// Headscale MagicDNS suffix: `<machine>.<project>.<base_domain>`.
+    pub base_domain: String,
+    /// File the `--mode tailnet-dns` sidecar rewrites.
+    #[serde(default)]
+    pub dns_records_path: Option<PathBuf>,
+    /// Resource API base used by the tailnet-dns and access-audit sidecars.
+    #[serde(default)]
+    pub internal_base: Option<url::Url>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -102,6 +132,7 @@ pub struct Platform {
     pub prometheus_base: url::Url,
     pub transfer_ca_file: Option<PathBuf>,
     pub transfer_endpoint: url::Url,
+    pub access: Option<AccessSettings>,
 }
 pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|_| "secret reference unreadable".to_owned())?;
@@ -154,6 +185,47 @@ impl Config {
         {
             return Err("storage classes and docker mirror are required".into());
         }
+        let access = self.access.clone();
+        if let Some(access) = &access {
+            crate::attached_network::access_layout(&access.network).map_err(|_| {
+                "access.network must be an IPv4 stage block larger than a /27".to_owned()
+            })?;
+            if access.headscale_api.scheme() != "https"
+                || access.headscale_api.cannot_be_a_base()
+                || access.headscale_api.query().is_some()
+                || access.headscale_api.fragment().is_some()
+            {
+                return Err("headscaleApi must be an HTTPS API base".into());
+            }
+            if access.headscale_api_key_secret_ref.as_os_str().is_empty()
+                || !contracts::names::dns_label(&access.vpn_namespace)
+                || !contracts::names::dns_label(&access.router_secret)
+                || !contracts::names::dns_label(&access.router_secret_key)
+                || !contracts::names::dns_label(&access.api_key_secret_namespace)
+                || !contracts::names::dns_label(&access.api_key_secret_name)
+                || !contracts::names::dns_label(&access.api_key_secret_key)
+                || !access.base_domain.split('.').all(contracts::names::dns_label)
+            {
+                return Err("access network names and the base domain must be DNS labels".into());
+            }
+            if !(30..=365).contains(&access.api_key_rotation_days) {
+                return Err("access.apiKeyRotationDays must be between 30 and 365".into());
+            }
+            if access
+                .internal_base
+                .as_ref()
+                .is_some_and(|url| url.scheme() != "https")
+            {
+                return Err("access.internalBase must be HTTPS".into());
+            }
+            if access
+                .dns_records_path
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute())
+            {
+                return Err("access.dnsRecordsPath must be absolute".into());
+            }
+        }
         Ok(Platform {
             workspace_storage_class: self.workspace_storage_class.clone(),
             network_volume_storage_class: self.network_volume_storage_class.clone(),
@@ -171,6 +243,7 @@ impl Config {
             prometheus_base: self.prometheus_base.clone(),
             transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),
             transfer_endpoint: self.s3.endpoint.clone(),
+            access,
         })
     }
     pub fn secret_keys(&self) -> Result<crate::secret::SecretKeys, String> {
@@ -183,4 +256,7 @@ impl Config {
 }
 fn default_worker_service_account() -> String {
     "resource-worker".into()
+}
+fn default_api_key_rotation_days() -> u64 {
+    60
 }
