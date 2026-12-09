@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -44,11 +44,17 @@ args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
-if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal'):
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses'):
     raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
 # Isolated Python deliberately excludes the script directory; only repository
 # helper modules, never a download/cache directory, enter its import path.
 sys.path.insert(0, str(ROOT / 'deploy'))
+
+# M9 classroom reservations: contract-fixed PriorityClasses; Resource writes exactly
+# these priorityClassName values, and preemptionPolicy is Never everywhere so holds
+# and course windows never preempt running environments. Values are part of the
+# service contract: the priorityclasses action refuses to rewrite divergent objects.
+PRIORITY_CLASSES = {'lw-user': 1000, 'lw-user-nonprod': 900, 'lw-course-window': 1200, 'lw-reservation-hold': 1100}
 
 def private_file(path):
     path = Path(path)
@@ -148,7 +154,7 @@ def adoptable(existing, desired):
 def apply(obj):
     obj = copy.deepcopy(obj)
     meta = obj['metadata']
-    stage_owned = meta.get('namespace') in (NS, NS + '-images') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-')))
+    stage_owned = meta.get('namespace') in (NS, NS + '-images') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-') or (obj['kind'] == 'PriorityClass' and meta['name'] in PRIORITY_CLASSES)))
     # Shared cluster objects carry the digest of their desired definition, so a
     # stage-only run can prove it would not change them.
     digest = None if stage_owned else hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
@@ -756,6 +762,20 @@ elif args.action == 's3-cors':
 elif args.action == 'stage-template':
     from cluster_stage_bootstrap import migrate_template
     migrate_template(kubectl, get, apply, save, private, ROOT, receipt, STAGE, args.config)
+
+elif args.action == 'priorityclasses':
+    # M9 classroom reservations: the four contract-fixed PriorityClasses (all
+    # preemptionPolicy Never) and the stage reservations namespace. A divergent
+    # existing PriorityClass is an error, never silently rewritten: changing a
+    # value would alter preemption semantics for Pods already scheduled.
+    for name, value in PRIORITY_CLASSES.items():
+        existing = get('priorityclass', name)
+        if existing:
+            if existing.get('value') != value or existing.get('preemptionPolicy') != 'Never':
+                raise ValueError('existing PriorityClass ' + name + ' diverges from the platform contract; refusing to change it')
+            continue
+        apply({'apiVersion': 'scheduling.k8s.io/v1', 'kind': 'PriorityClass', 'metadata': {'name': name}, 'value': value, 'preemptionPolicy': 'Never'})
+    namespace(NS + '-reservations', STAGE)
 
 elif args.action == 'stage':
     stage_authorization()
