@@ -2,6 +2,7 @@ pub mod browser;
 pub mod config;
 pub mod console;
 pub mod proxy;
+pub mod proxy_protocol;
 pub mod relay;
 pub mod store;
 pub mod supervisor;

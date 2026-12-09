@@ -1,6 +1,6 @@
 use crate::Error;
 use serde::Deserialize;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, net::{IpAddr, SocketAddr}, path::PathBuf};
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
@@ -35,6 +35,77 @@ impl Web {
         Ok(builder.build()?)
     }
 }
+
+/// A trusted network for the public PROXY v2 listener (M12 4.3): a base
+/// address plus a prefix length, written as CIDR ("49.52.27.63/32"). Only a
+/// PROXY v2 source address inside one of these belongs to a haproxy
+/// public-entry node; everything else is closed without a response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrustedCidr {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl TrustedCidr {
+    #[must_use]
+    pub fn contains(&self, address: IpAddr) -> bool {
+        match (self.network, address) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => {
+                if self.prefix > 32 {
+                    return false;
+                }
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - self.prefix)
+                };
+                u32::from(network) & mask == u32::from(address) & mask
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                if self.prefix > 128 {
+                    return false;
+                }
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - self.prefix)
+                };
+                u128::from(network) & mask == u128::from(address) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::str::FromStr for TrustedCidr {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (address, prefix) = text
+            .split_once('/')
+            .ok_or_else(|| "trustedProxyCidrs entry must use CIDR notation".to_owned())?;
+        let network: IpAddr = address
+            .parse()
+            .map_err(|_| "trustedProxyCidrs entry has an invalid address".to_owned())?;
+        let prefix: u8 = prefix
+            .parse()
+            .map_err(|_| "trustedProxyCidrs entry has an invalid prefix".to_owned())?;
+        let limit = if network.is_ipv4() { 32 } else { 128 };
+        if prefix > limit {
+            return Err("trustedProxyCidrs prefix out of range".to_owned());
+        }
+        Ok(Self { network, prefix })
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TrustedCidr {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -64,6 +135,16 @@ pub struct Config {
     pub supervisor_base: url::Url,
     pub consent_cache_seconds: u32,
     pub pat_client_id: String,
+    /// The public listener that requires a PROXY v2 preamble from the haproxy
+    /// public entry (M12 4.3). Absent means no public PROXY v2 listener runs;
+    /// 8443 keeps serving every caller.
+    #[serde(default)]
+    pub public_bind_address: Option<SocketAddr>,
+    /// Only PROXY v2 source addresses inside these networks (the haproxy
+    /// public-entry nodes) are accepted on the public listener; anything else
+    /// is closed without a response.
+    #[serde(default)]
+    pub trusted_proxy_cidrs: Vec<TrustedCidr>,
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -123,6 +204,9 @@ impl Config {
         if !(1..=300).contains(&self.consent_cache_seconds) || self.pat_client_id.is_empty() {
             return Err("consent cache must be 1..=300 seconds and the PAT client set".into());
         }
+        if self.public_bind_address.is_some() && self.trusted_proxy_cidrs.is_empty() {
+            return Err("publicBindAddress requires at least one trustedProxyCidrs entry".into());
+        }
         Ok(())
     }
     pub fn supervisor(&self) -> Result<&Route, Error> {
@@ -161,5 +245,47 @@ impl Config {
             u64::from(self.session_ttl_seconds),
             auth::TransportSecurityMode::Strict,
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_cidr_matches_only_its_network() {
+        let single: TrustedCidr = "49.52.27.63/32".parse().unwrap();
+        assert!(single.contains("49.52.27.63".parse().unwrap()));
+        assert!(!single.contains("49.52.27.64".parse().unwrap()));
+        let quarter: TrustedCidr = "49.52.27.0/24".parse().unwrap();
+        assert!(quarter.contains("49.52.27.200".parse().unwrap()));
+        assert!(!quarter.contains("49.52.28.0".parse().unwrap()));
+        let v6: TrustedCidr = "2001:db8::/32".parse().unwrap();
+        assert!(v6.contains("2001:db8::1".parse().unwrap()));
+        assert!(!v6.contains("49.52.27.63".parse().unwrap()));
+        assert!("49.52.27.63/33".parse::<TrustedCidr>().is_err());
+        assert!("2001:db8::/129".parse::<TrustedCidr>().is_err());
+        assert!("not-a-cidr".parse::<TrustedCidr>().is_err());
+    }
+
+    #[test]
+    fn trusted_cidrs_deserialize_from_camel_case_strings() {
+        // The exact shape deploy/cluster_service_configs.py renders for the
+        // access-gateway: camelCase keys, CIDR strings, absent when unused.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Holder {
+            #[serde(default)]
+            trusted_proxy_cidrs: Vec<TrustedCidr>,
+            #[serde(default)]
+            public_bind_address: Option<SocketAddr>,
+        }
+        let holder: Holder =
+            serde_yaml::from_str("publicBindAddress: 0.0.0.0:8444\ntrustedProxyCidrs: ['49.52.27.63/32', '49.52.27.97/32']\n").unwrap();
+        assert_eq!(holder.public_bind_address.unwrap().to_string(), "0.0.0.0:8444");
+        assert_eq!(holder.trusted_proxy_cidrs.len(), 2);
+        let absent: Holder = serde_yaml::from_str("{}\n").unwrap();
+        assert_eq!(absent.public_bind_address, None);
+        assert!(absent.trusted_proxy_cidrs.is_empty());
     }
 }
