@@ -194,6 +194,25 @@ async fn lock_pools(tx: &mut Transaction<'_, Postgres>, ids: &[Uuid]) -> Result<
     Ok(())
 }
 
+/// A pool and all of its ancestors, so a reservation can lock the whole chain in
+/// one ascending pass and never acquire an earlier id while holding a later one.
+async fn pool_chain(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: Uuid,
+) -> Result<Vec<Uuid>, Error> {
+    let rows = sqlx::query(
+        "WITH RECURSIVE chain AS ( \
+           SELECT id,parent_pool_id FROM resource.pools WHERE id=$1 \
+           UNION ALL \
+           SELECT p.id,p.parent_pool_id FROM resource.pools p JOIN chain c ON p.id=c.parent_pool_id \
+         ) SELECT id FROM chain",
+    )
+    .bind(pool)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(|row| Ok(row.try_get("id")?)).collect()
+}
+
 async fn ceiling_of(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Quantities, Error> {
     let row = sqlx::query("SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE id=$1")
         .bind(id)
@@ -416,7 +435,9 @@ pub async fn reserve_project(
     };
     let mut pools = Vec::new();
     pools.extend(root);
-    pools.extend(org_pool);
+    if let Some(org_pool) = org_pool {
+        pools.extend(pool_chain(&mut tx, org_pool).await?);
+    }
     lock_pools(&mut tx, &pools).await?;
     let root = match root {
         Some(root) if ceiling_of(&mut tx, root).await? != Quantities::default() => Some(root),
