@@ -640,7 +640,7 @@ pub async fn allocation(
     let owner: Option<Uuid> = row.try_get("owner_id")?;
     let allocated = allocated_in(&mut tx, id, owner).await?;
     tx.commit().await?;
-    let (running, waiting) = if kind == "course" {
+    let (running, waiting, concurrency_cap) = if kind == "course" {
         let running = running_in_course(&s.store.pool, owner).await?;
         let waiting: i64 = sqlx::query_scalar(
             "SELECT count(*)::bigint FROM resource.start_queue q \
@@ -650,15 +650,24 @@ pub async fn allocation(
         .bind(owner)
         .fetch_one(&s.store.pool)
         .await?;
-        (Some(running), Some(waiting))
+        let cap = match owner {
+            Some(course) => {
+                let mut tx = s.store.pool.begin().await?;
+                let cap = course_concurrency_cap(&mut tx, course).await?;
+                tx.commit().await?;
+                cap
+            }
+            None => COURSE_CONCURRENCY_CAP,
+        };
+        (Some(running), Some(waiting), Some(cap))
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(Json(PoolAllocation {
         pool_id: id,
         allocated: quantities_json(&allocated),
         running: running.as_ref().map(quantities_json),
-        concurrency_cap: (kind == "course").then_some(COURSE_CONCURRENCY_CAP),
+        concurrency_cap,
         waiting,
     }))
 }
