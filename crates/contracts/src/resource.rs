@@ -259,6 +259,8 @@ pub struct Reservation {
     pub course_id: uuid::Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<uuid::Uuid>,
+    /// Weekday bit mask: bit 0 is Monday through bit 6 is Sunday
+    /// (`1 << 0` = Monday … `1 << 6` = Sunday); a valid mask is in `1..=127`.
     pub weekday_mask: i32,
     pub start_time: String,
     pub end_time: String,
@@ -274,6 +276,8 @@ pub struct Reservation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateReservation {
     pub course_id: uuid::Uuid,
+    /// Weekday bit mask: bit 0 is Monday through bit 6 is Sunday
+    /// (`1 << 0` = Monday … `1 << 6` = Sunday); a valid mask is in `1..=127`.
     pub weekday_mask: i32,
     pub start_time: String,
     pub end_time: String,

@@ -621,6 +621,28 @@ pub async fn list_reservations(
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
 }
 
+/// A reservation window is a wall-clock time of day, so it is serialized as
+/// `HH:MM:SS`. `Rfc3339` cannot format a `time::Time` — it needs date and offset
+/// components the type does not carry, and the failure only surfaces once the
+/// formatter is monomorphized, which `cargo check` does not do.
+fn clock_time(value: time::Time) -> Result<String, Error> {
+    let format = time::format_description::parse_borrowed::<2>("[hour]:[minute]:[second]")
+        .map_err(|_| {
+            Error::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "Invalid reservation time format",
+            )
+        })?;
+    value.format(&format).map_err(|_| {
+        Error::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Invalid reservation time",
+        )
+    })
+}
+
 fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
     let start: time::Time = row.try_get("start_time")?;
     let end: time::Time = row.try_get("end_time")?;
@@ -630,8 +652,8 @@ fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
         course_id: row.try_get("course_id")?,
         request_id: row.try_get("request_id")?,
         weekday_mask: row.try_get("weekday_mask")?,
-        start_time: start.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
-        end_time: end.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+        start_time: clock_time(start)?,
+        end_time: clock_time(end)?,
         timezone: row.try_get("timezone")?,
         template_version_id: row.try_get("template_version_id")?,
         count: row.try_get("count")?,
