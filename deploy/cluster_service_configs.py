@@ -108,7 +108,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
         ('access-gateway', 'access'),
     ]
     if features == 'full':
-        services.append(('workspace-service', 'workspace'))
+        services += [('workspace-service', 'workspace'), ('experiment-service', 'experiment')]
     for service, domain in services:
         name = service.removesuffix('-service') if service != 'resource-worker' else 'resource'
         outgoing = 'labweaver-' + name
@@ -142,7 +142,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
             settings.update({
                 'serviceClientId': outgoing,
                 'serviceClientSecretRef': base + 'service-client-secret',
-                'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-workspace', 'labweaver-supervisor', 'labweaver-access-gateway'],
+                'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-workspace', 'labweaver-supervisor', 'labweaver-experiment', 'labweaver-access-gateway'],
                 'gatewayClientIds': ['labweaver-access-gateway'],
                 'supervisorBase': service_url('supervisor-service'),
                 'experimentBase': service_url('experiment-service'),
@@ -261,6 +261,22 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'credentialKeyringSecretRef': base + 'credential-keyring',
                 'activeCredentialKeyId': 'v1',
             })
+        elif domain == 'experiment':
+            # M11 teaching: the service reaches Resource for pools and tasks, the
+            # Supervisor for organizations, projects and notices, and the
+            # Workspace service for pi sessions.
+            settings.update({
+                'serviceClientId': outgoing,
+                'serviceClientSecretRef': base + 'service-client-secret',
+                'allowedServiceClientIds': [
+                    'labweaver-workspace', 'labweaver-resource',
+                    'labweaver-supervisor', 'labweaver-access-gateway',
+                ],
+                'resourceServiceClientId': 'labweaver-resource',
+                'supervisorBaseUrl': service_url('supervisor-service'),
+                'resourceBaseUrl': service_url('resource-service'),
+                'workspaceBaseUrl': service_url('workspace-service'),
+            })
         elif domain == 'workspace':
             # The Agent image profile is a protected deployment input: Resource owns
             # the image id that a ContainerProfile must reference.
@@ -320,7 +336,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
             ]
             experiment_prefixes = [
                 '/api/v1/courses', '/api/v1/experiments', '/api/v1/assignments',
-                '/api/v1/submissions', '/api/v1/gradebook',
+                '/api/v1/submissions', '/api/v1/evaluations', '/api/v1/appeals',
             ]
             routes = [
                 ('supervisor-service', 'labweaver-supervisor', supervisor_prefixes),

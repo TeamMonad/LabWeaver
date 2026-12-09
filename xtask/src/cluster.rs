@@ -37,6 +37,7 @@ const RUNTIME_COMPONENTS: &[&str] = &[
     "task-io",
     "buildkit",
     "pi",
+    "grader-templates",
 ];
 fn is_false(value: &bool) -> bool {
     !*value
@@ -162,7 +163,7 @@ fn runtime_image(
             "BUILDKIT_ROOTLESS",
             lock(&["platform_foundation", "buildkit_rootless"])?,
         )],
-        "pi" => Vec::new(),
+        "pi" | "grader-templates" => Vec::new(),
         _ => return Ok(None),
     };
     Ok(Some((
