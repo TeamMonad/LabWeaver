@@ -10,13 +10,14 @@
 use crate::{Error, api::ApiState, identity::Actor};
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use contracts::resource::{
     CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, ReserveProject, UpdatePool,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
@@ -575,6 +576,42 @@ pub async fn list(State(s): State<Arc<ApiState>>, Extension(a): Extension<Actor>
         items.push(pool_from(row)?);
     }
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+}
+
+/// The one pool an owner holds. Supervisor and Experiment look a pool up by its
+/// owner through this handler, which only an internal caller reaches: the public
+/// `list` stays caller-scoped.
+pub async fn list_internal(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Query(query): Query<PoolLookup>,
+) -> Result<Json<Value>, Error> {
+    if a.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let rows = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "SELECT {POOL_COLUMNS} FROM resource.pools WHERE owner_id=$1 AND kind=$2"
+    )))
+    .bind(query.owner_id)
+    .bind(match query.kind {
+        PoolKind::Platform => "platform",
+        PoolKind::Organization => "organization",
+        PoolKind::Course => "course",
+    })
+    .fetch_all(&s.store.pool)
+    .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(pool_from(row)?);
+    }
+    Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolLookup {
+    owner_id: Uuid,
+    kind: PoolKind,
 }
 
 pub async fn get(

@@ -48,15 +48,14 @@ impl ResourceClient {
     /// The pool that belongs to an organization.
     pub async fn organization_pool(&self, organization: Uuid) -> Result<Option<Uuid>, Error> {
         let page: Value = self
-            .get_json("api/v1/pools", "organization pool lookup")
+            .get_json(
+                &format!("internal/v1/pools?ownerId={organization}&kind=organization"),
+                "organization pool lookup",
+            )
             .await?;
         Ok(page["items"]
             .as_array()
-            .and_then(|items| {
-                items
-                    .iter()
-                    .find(|pool| pool["ownerId"].as_str() == Some(&organization.to_string()))
-            })
+            .and_then(|items| items.first())
             .and_then(|pool| pool["id"].as_str())
             .and_then(|id| id.parse::<Uuid>().ok()))
     }
