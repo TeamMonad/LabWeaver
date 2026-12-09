@@ -48,6 +48,18 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '这个 department 值已经有自动加入规则。'
     case 'organization_not_empty':
       return '组织仍有下级组织或项目，没有删除。'
+    case 'pool_unconfigured':
+      return '平台根池还没有设置上限，这次操作没有执行。'
+    case 'course_pool_full':
+      return '本课程同时运行的环境数已达上限。'
+    case 'insufficient_credits':
+      return '付款项目的 Credits 账户余额不足，这次操作没有执行。'
+    case 'rate_missing':
+      return '这次用量涉及的一项计量没有生效费率，平台无法计价。'
+    case 'request_not_pending':
+      return '这份申请已经被处理过。'
+    case 'reservation_window_invalid':
+      return '预留的星期、时间段或数量不符合要求。'
     case 'csv_invalid':
       return withServerDetail('CSV 内容无法处理：格式、列数或行数不符合要求。', code, message)
     case 'ssh_key_invalid':
@@ -74,6 +86,11 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   username_taken: '/help/admin#username_taken',
   org_rule_duplicate: '/help/admin#org_rule_duplicate',
   organization_not_empty: '/help/admin#organization_not_empty',
+  pool_unconfigured: '/help/admin#pool_unconfigured',
+  organization_pool_exhausted: '/help/admin#organization_pool_exhausted',
+  course_pool_full: '/help/student#course_pool_full',
+  insufficient_credits: '/help/admin#insufficient_credits',
+  rate_missing: '/help/admin#rate_missing',
 }
 function codeNextStep(code: string): string | undefined {
   switch (code) {
@@ -112,6 +129,18 @@ function codeNextStep(code: string): string | undefined {
       return '每个 department 值只能对应一个组织。请先在已有该规则的组织中删除它，再在这里添加。'
     case 'organization_not_empty':
       return '请先删除下列下级组织和项目，再删除该组织。'
+    case 'pool_unconfigured':
+      return '请平台管理员在“Supervisor → 资源池”中给平台根池设置上限后再试。'
+    case 'course_pool_full':
+      return '本课程同时运行的环境数已达上限，这次启动已进入排队；有环境停止后平台会自动启动它。'
+    case 'insufficient_credits':
+      return '请给付款项目的 Credits 账户发放或转移 Credits（“Supervisor → 计费 → Credits 操作”），或先关闭计费。'
+    case 'rate_missing':
+      return '请平台管理员在“Supervisor → 计费 → 费率”中为提示的计量项和资源类别发布生效费率。'
+    case 'request_not_pending':
+      return '这份申请已经被处理过。请刷新列表查看最新状态。'
+    case 'reservation_window_invalid':
+      return '请至少选择一天，填写的开始时间早于结束时间，数量为 1–1000 的整数。'
     case 'CONSOLE_UPSTREAM_UNAVAILABLE':
       return '图形或串口控制台的上游连接中断了。请点击“重新连接”；持续失败请把下方诊断信息发给管理员。'
     default:
