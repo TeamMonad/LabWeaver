@@ -74,7 +74,7 @@ def validate(config):
     """Raise one SiteError naming every missing or invalid key."""
     missing, invalid = [], []
     hostnames = ['site.registry', 'site.keycloak', 'site.dnsZone']
-    hostnames += ['site.stages.%s.%s' % (stage, key) for stage in STAGES for key in ('portal', 's3', 'runtimeBase')]
+    hostnames += ['site.stages.%s.%s' % (stage, key) for stage in STAGES for key in ('portal', 's3')]
     # M10 experiment network: one public Headscale hostname per stage.
     hostnames += ['site.vpn.%s' % stage for stage in STAGES]
     for path in hostnames + ['site.publicAddress', 'site.nodeCidrs', 'site.egressProbeUrl', 'gatewayVip', 'nodes']:
@@ -235,9 +235,6 @@ class Site:
     def s3(self, stage):
         return self._site['stages'][stage]['s3']
 
-    def runtime_base(self, stage):
-        return self._site['stages'][stage]['runtimeBase']
-
     def vpn(self, stage):
         return self._site['vpn'][stage]
 
@@ -291,7 +288,7 @@ class Site:
 
     def chart_values(self, stage):
         """Helm values for both charts; profiles hold only non-site settings."""
-        return {'portalHostname': self.portal(stage), 'runtimeBaseHostname': self.runtime_base(stage),
+        return {'portalHostname': self.portal(stage),
                 'issuer': self.issuer(stage), 'registryHost': self.registry, 'vpnHostname': self.vpn(stage),
                 'minio': {'publicHostname': self.s3(stage), 'artifacts': dict(ARTIFACT_STORE)}}
 
@@ -312,14 +309,11 @@ class Site:
     def public_hostnames(self):
         """Every public A record the shared ingress owns (DNS-01 + Gateway)."""
         return [*(self.portal(stage) for stage in STAGES), self.registry, self.keycloak,
-                *(self.runtime_base(stage) for stage in STAGES), *('*.' + self.runtime_base(stage) for stage in STAGES),
                 *(self.vpn(stage) for stage in STAGES)]
 
     def gateway_hosts(self):
         """Ordered TLS-passthrough listener name -> hostname for the shared Gateway."""
         hosts = {'portal-' + stage: self.portal(stage) for stage in STAGES}
-        hosts.update({'runtime-' + stage: '*.' + self.runtime_base(stage) for stage in STAGES})
-        hosts.update({'runtime-base-' + stage: self.runtime_base(stage) for stage in STAGES})
         hosts.update({'harbor-tls': self.registry, 'keycloak-tls': self.keycloak})
         hosts.update({'vpn-' + stage: self.vpn(stage) for stage in STAGES})
         return hosts

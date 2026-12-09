@@ -543,7 +543,7 @@ elif args.action in ('prepare', 'prepare-stage'):
         from cluster_stage_bootstrap import check_shared
         check_shared(kubectl, get, run, save, private, lock, config, STAGE)
         namespace(NS, STAGE)
-        public_dns([SITE.portal(STAGE), SITE.runtime_base(STAGE), '*.' + SITE.runtime_base(STAGE)])
+        public_dns([SITE.portal(STAGE)])
     else:
         namespace(NS, STAGE)
         for ns in ('lw-ingress', 'lw-registry', 'lw-identity', 'lw-monitoring'):
@@ -1014,7 +1014,7 @@ elif args.action == 'stage':
     stage_ca = ca(NS)
     public_issuer(NS)
     values = SITE.stage_values(yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text()), STAGE)
-    cert('access-gateway-public', NS, [values['portalHostname'], '*.' + values['runtimeBaseHostname'], values['runtimeBaseHostname']], 'public-acme')
+    cert('access-gateway-public', NS, [values['portalHostname']], 'public-acme')
     public_s3()
     account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
     secret('lw-postgres-superuser', NS, {'username': 'postgres', 'password': account['postgres']})

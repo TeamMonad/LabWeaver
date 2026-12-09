@@ -7,7 +7,7 @@
 #   - the three portal hostnames -> the per-stage access-gateway LoadBalancer,
 #     announced with PROXY v2 so the gateway records the real client address;
 #   - the Keycloak hostname -> the Keycloak LoadBalancer, likewise PROXY v2;
-#   - every other name (Harbor, S3, VPN, runtime wildcards) -> the shared
+#   - every other name (Harbor, S3, VPN) -> the shared
 #     Gateway VIP in TLS passthrough, without PROXY headers.
 # Port 80 stays the plain HTTP redirect path into the same Gateway.
 global

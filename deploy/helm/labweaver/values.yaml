@@ -3,10 +3,9 @@ features: sandbox
 replicas: 1
 workerReplicas: 1
 sourceCommit: ""
-# Site values (portal/runtime hostnames, issuer, registry) come only from the
+# Site values (portal/vpn hostnames, issuer, registry) come only from the
 # deployment-site file via `cargo xtask cluster apply` (site-values.json).
 portalHostname: ""
-runtimeBaseHostname: ""
 vpnHostname: ""
 gatewayTlsSecretName: access-gateway-public-tls
 issuer: ""

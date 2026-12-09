@@ -206,15 +206,11 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
     addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(portal, 443, type=socket.SOCK_STREAM)})
     if site.public_address not in addresses:
         raise ValueError('portal DNS does not target the retained public entry')
-    runtime_base = site.runtime_base(stage)
-    expected_dns = {portal, runtime_base, '*.' + runtime_base}
+    expected_dns = {portal}
     wait('certificate', 'access-gateway-public', ns)
     certificate = get('certificate', 'access-gateway-public', ns)
     if set(certificate['spec']['dnsNames']) != expected_dns:
-        raise ValueError('stage public certificate SANs differ from portal/runtime hosts')
-    for hostname in (runtime_base, 'bootstrap-probe.' + runtime_base):
-        if site.public_address not in {entry[4][0] for entry in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}:
-            raise ValueError('runtime DNS does not target the public entry')
+        raise ValueError('stage public certificate SANs differ from the portal hostname')
     evidence['publicTls'] = {'dnsAddresses': addresses, 'dnsNames': sorted(expected_dns), 'certificateUid': certificate['metadata']['uid'], 'certificateReady': True, 'gatewayUid': get('gateway', 'labweaver-public', 'lw-ingress')['metadata']['uid'], 'portalHandshake': 'pending_business_apply', 'decision': 'Main approved no temporary Gateway TLS termination before access-gateway deployment'}
     cluster = get('cluster.postgresql.cnpg.io', 'business-db', ns)
     wait('cluster.postgresql.cnpg.io', 'business-db', ns)

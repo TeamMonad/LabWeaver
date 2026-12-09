@@ -59,9 +59,9 @@ site:
   registry: harbor.labweaver.example.edu              # Harbor; image references are <registry>/labweaver/<name>@sha256:...
   keycloak: keycloak.labweaver.example.edu            # issuer is derived: https://<keycloak>/realms/lw-<stage>
   stages:
-    dev:  {portal: dev.labweaver.example.edu,    s3: s3.dev.labweaver.example.edu,  runtimeBase: dev.runtime.labweaver.example.edu}
-    test: {portal: test.labweaver.example.edu,   s3: s3.test.labweaver.example.edu, runtimeBase: test.runtime.labweaver.example.edu}
-    prod: {portal: portal.labweaver.example.edu, s3: s3.labweaver.example.edu,      runtimeBase: runtime.labweaver.example.edu}
+    dev:  {portal: dev.labweaver.example.edu,    s3: s3.dev.labweaver.example.edu}
+    test: {portal: test.labweaver.example.edu,   s3: s3.test.labweaver.example.edu}
+    prod: {portal: portal.labweaver.example.edu, s3: s3.labweaver.example.edu}
   # M10 experiment access network. vpn: the stage's public Headscale hostname
   # (DNS-01 A record plus a TLS-passthrough listener and TLSRoute on the shared
   # Gateway). accessNetwork: the Kube-OVN Vpc block holding the stage's access
