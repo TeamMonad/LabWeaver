@@ -25,7 +25,7 @@ use contracts::resource::{
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 #[derive(Clone)]
@@ -478,7 +478,7 @@ async fn create(
             json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
         )
     };
-    admit_credits(&s, billing, &kind_text, &spec_value).await?;
+    admit_credits(&s.store.pool, billing, &kind_text, &spec_value).await?;
     let mut request =
         json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
     if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
@@ -538,8 +538,8 @@ async fn record_activity(
 /// resource will use has no effective rate. A disabled billing configuration admits
 /// everything and still records real usage. Existing resources keep running into a
 /// negative balance; only new allocations and restarts are refused.
-async fn admit_credits(
-    s: &ApiState,
+pub(crate) async fn admit_credits(
+    pool: &PgPool,
     payer: Uuid,
     kind: &str,
     spec: &Value,
@@ -548,7 +548,7 @@ async fn admit_credits(
     if meters.is_empty() {
         return Ok(());
     }
-    let mut tx = s.store.pool.begin().await?;
+    let mut tx = pool.begin().await?;
     crate::billing::admit(&mut tx, payer, &meters, time::OffsetDateTime::now_utc())
         .await
         .map_err(crate::requests::billing_error)?;
@@ -629,7 +629,7 @@ async fn change(
             .await?
             .billing;
         admit_credits(
-            s,
+            &s.store.pool,
             payer,
             &crate::store::enum_text(&r.kind)?,
             &r.spec,
@@ -1087,6 +1087,17 @@ async fn retry_operation(
         &Value::Null,
         resource.owner.owner_id,
     )?;
+    if operation.action == "start" {
+        // Retrying a failed start is another allocation of compute, so it faces the
+        // same Credits and rate gate as a fresh start.
+        admit_credits(
+            &s.store.pool,
+            resource.billing_project_id,
+            &crate::store::enum_text(&resource.kind)?,
+            &resource.spec,
+        )
+        .await?;
+    }
     s.worker.validate_retry_native(id).await?;
     let replay = s.store.retry(&a, key(&h)?, id).await?;
     Ok((

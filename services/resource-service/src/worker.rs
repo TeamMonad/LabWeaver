@@ -1295,6 +1295,35 @@ impl Worker {
             if status.as_deref() == Some("running") {
                 continue;
             }
+            let row = sqlx::query(
+                "SELECT kind,billing_project_id,spec FROM resource.resource_locations WHERE resource_id=$1",
+            )
+            .bind(resource_id)
+            .fetch_one(&self.store.pool)
+            .await?;
+            let kind: String = row.try_get("kind")?;
+            let billing: Uuid = row.try_get("billing_project_id")?;
+            let spec: Value = row.try_get("spec")?;
+            if let Err(error) =
+                crate::api::admit_credits(&self.store.pool, billing, &kind, &spec).await
+            {
+                tracing::warn!(
+                    event = "resource.course_queue.admission_refused",
+                    resource_id = %resource_id,
+                    diagnostic_code = error.code
+                );
+                // Keep the start queued: a Credits grant or a rate publication can
+                // make it runnable without the student asking again.
+                sqlx::query(
+                    "INSERT INTO resource.start_queue(resource_id,reason,actor) \
+                     VALUES($1,$2,'{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
+                )
+                .bind(resource_id)
+                .bind(&error.code)
+                .execute(&self.store.pool)
+                .await?;
+                continue;
+            }
             let operation = Uuid::now_v7();
             sqlx::query(
                 "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,request,actor_issuer) \
