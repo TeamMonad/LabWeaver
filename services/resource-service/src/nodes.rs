@@ -11,6 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use contracts::names;
+use contracts::platform::{ImpactGpu, ImpactSandbox, ImpactVm, NodeImpact};
 use contracts::resource::{
     AdminNode, AdminNodeList, GpuHolder, NodeGpu, NodeGpuMode, NodeGroup, NodeGroupGpu,
     NodeGroupList, QuantityUsage, RawfileUsage, UpdateNode,
@@ -21,6 +22,7 @@ use kube::{
     api::{ListParams, Patch, PatchParams},
 };
 use serde_json::{Value, json};
+use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 pub const GROUP_LABEL: &str = "labweaver.io/node-group";
@@ -341,6 +343,98 @@ async fn list_pods(kube: &kube::Client, node: Option<&str>) -> Result<Vec<PodFac
         .filter_map(pod_facts)
         .collect())
 }
+/// One stored resource that lives on a node, joined from
+/// `resource.resource_locations` after the pods report their placement.
+#[derive(Clone, Debug)]
+pub struct ImpactResource {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub kind: String,
+    pub owner_service: String,
+    pub name: Option<String>,
+    pub namespace: Option<String>,
+    pub interactive: bool,
+}
+fn impact_name(resource: &ImpactResource) -> String {
+    resource
+        .name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("r-{}", resource.id.simple()))
+}
+fn gpu_class(requests: &BTreeMap<String, u128>, product: Option<&str>) -> Option<String> {
+    let resource = requests
+        .iter()
+        .find(|(name, quantity)| **quantity > 0 && name.starts_with("nvidia.com/"))
+        .map(|(name, _)| name)?;
+    if resource == GPU || resource == GPU_SHARED {
+        return Some(product.map_or_else(|| "gpu".to_owned(), str::to_owned));
+    }
+    Some(resource.trim_start_matches("nvidia.com/").replace('_', " "))
+}
+/// Aggregate the running workloads of one node. Duplicates come from a
+/// resource reporting more than one pod (for example a restarted sandbox); the
+/// preview lists each resource once. GPU holders are keyed by resource, so one
+/// machine requesting several devices is still one holder.
+#[must_use]
+pub fn aggregate_impact(
+    node: &str,
+    pods: &[PodFacts],
+    resources: &[ImpactResource],
+    gpu_product: Option<&str>,
+) -> NodeImpact {
+    let by_id: BTreeMap<Uuid, &ImpactResource> =
+        resources.iter().map(|resource| (resource.id, resource)).collect();
+    let mut vms = BTreeMap::new();
+    let mut sandboxes = BTreeMap::new();
+    let mut gpu_holders = BTreeMap::new();
+    for pod in pods.iter().filter(|pod| pod.node == node) {
+        let Some(id) = pod.resource_id else {
+            continue;
+        };
+        let Some(resource) = by_id.get(&id) else {
+            continue;
+        };
+        let namespace = resource
+            .namespace
+            .clone()
+            .unwrap_or_else(|| pod.namespace.clone());
+        match (resource.kind.as_str(), resource.owner_service.as_str()) {
+            ("vm", _) => {
+                vms.entry(id).or_insert_with(|| ImpactVm {
+                    id,
+                    project_id: resource.project_id,
+                    name: impact_name(resource),
+                    namespace,
+                });
+            }
+            ("container", "sandbox") => {
+                sandboxes.entry(id).or_insert_with(|| ImpactSandbox {
+                    id,
+                    project_id: resource.project_id,
+                    name: impact_name(resource),
+                    interactive: resource.interactive,
+                });
+            }
+            _ => {}
+        }
+        if let Some(gpu_class) = gpu_class(&pod.requests, gpu_product) {
+            gpu_holders.entry(id).or_insert_with(|| ImpactGpu {
+                resource_id: id,
+                project_id: resource.project_id,
+                gpu_class,
+            });
+        }
+    }
+    NodeImpact {
+        node: node.to_owned(),
+        vms: vms.into_values().collect(),
+        sandboxes: sandboxes.into_values().collect(),
+        gpu_holders: gpu_holders.into_values().collect(),
+        requires_announce: false,
+        announce_reason: None,
+    }
+}
 fn admin(a: &Actor) -> Result<(), Error> {
     if a.admin {
         Ok(())
@@ -445,6 +539,62 @@ pub fn require_node_admin(platform: &Platform) -> Result<(), Error> {
             platform.node_admin_stage.map_or("(none)", |s| s.as_str())
         ),
     ))
+}
+/// `GET /internal/v1/nodes/{nodeName}/impact` — service-only preview that
+/// Supervisor's node-administration flow reads. Announcement fields are
+/// operation-dependent and stay false/absent here; Supervisor fills them.
+pub async fn node_impact(
+    State(s): State<Arc<ApiState>>,
+    Path(name): Path<String>,
+) -> Result<Json<NodeImpact>, Error> {
+    require_node_admin(&s.platform)?;
+    let kube = &s.worker.kube;
+    let node = Api::<Node>::all(kube.clone())
+        .get_opt(&name)
+        .await
+        .map_err(CoreError::from)?
+        .ok_or_else(Error::not_found)?;
+    let gpu_product = node
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get("nvidia.com/gpu.product").cloned());
+    let pods = list_pods(kube, Some(&name)).await?;
+    let ids: Vec<Uuid> = pods
+        .iter()
+        .filter_map(|pod| pod.resource_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let rows = sqlx::query(
+        "SELECT l.resource_id,l.project_id,l.kind,l.owner_service,l.name,l.namespace,\
+         COALESCE(a.last_interactive_at IS NOT NULL,false) AS interactive \
+         FROM resource.resource_locations l LEFT JOIN resource.activity a USING(resource_id) \
+         WHERE l.resource_id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&s.store.pool)
+    .await?;
+    let resources = rows
+        .iter()
+        .map(|row| {
+            Ok(ImpactResource {
+                id: row.try_get("resource_id")?,
+                project_id: row.try_get("project_id")?,
+                kind: row.try_get("kind")?,
+                owner_service: row.try_get("owner_service")?,
+                name: row.try_get("name")?,
+                namespace: row.try_get("namespace")?,
+                interactive: row.try_get("interactive")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok(Json(aggregate_impact(
+        &name,
+        &pods,
+        &resources,
+        gpu_product.as_deref(),
+    )))
 }
 pub fn check_update(
     node: &Node,
@@ -568,4 +718,89 @@ pub async fn admin_update(
         .execute(&s.store.pool)
         .await?;
     result.map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fact(node: &str, resource_id: Uuid, requests: &[(&str, u128)]) -> PodFacts {
+        PodFacts {
+            node: node.into(),
+            namespace: "lw-dev-p-0123456789abcdef0123456789abcdef".into(),
+            name: format!("pod-{}", resource_id.simple()),
+            stage: Some("dev".into()),
+            resource_id: Some(resource_id),
+            requests: requests
+                .iter()
+                .map(|(name, quantity)| ((*name).to_owned(), *quantity))
+                .collect(),
+        }
+    }
+    fn resource(
+        id: Uuid,
+        kind: &str,
+        owner_service: &str,
+        interactive: bool,
+    ) -> ImpactResource {
+        ImpactResource {
+            id,
+            project_id: Uuid::from_u128(0x99),
+            kind: kind.into(),
+            owner_service: owner_service.into(),
+            name: Some(format!("r-{}", id.simple())),
+            namespace: None,
+            interactive,
+        }
+    }
+    #[test]
+    fn impact_deduplicates_workloads_and_gpu_holders() {
+        let vm = Uuid::from_u128(1);
+        let sandbox = Uuid::from_u128(2);
+        let elsewhere = Uuid::from_u128(3);
+        let pods = vec![
+            fact("node-a", vm, &[]),
+            fact("node-a", vm, &[]),
+            fact("node-a", sandbox, &[("nvidia.com/gpu", 1000)]),
+            fact("node-a", sandbox, &[("nvidia.com/gpu", 1000)]),
+            fact("node-b", elsewhere, &[("nvidia.com/gpu", 1000)]),
+            fact("node-b", Uuid::from_u128(4), &[("nvidia.com/gpu", 1000)]),
+        ];
+        let resources = vec![
+            resource(vm, "vm", "project", false),
+            resource(sandbox, "container", "sandbox", true),
+            resource(elsewhere, "container", "sandbox", false),
+        ];
+        let impact = aggregate_impact("node-a", &pods, &resources, Some("Tesla V100"));
+        assert_eq!(impact.node, "node-a");
+        assert_eq!(impact.vms.len(), 1);
+        assert_eq!(impact.vms[0].id, vm);
+        assert_eq!(impact.sandboxes.len(), 1);
+        assert_eq!(impact.sandboxes[0].id, sandbox);
+        assert!(impact.sandboxes[0].interactive);
+        assert_eq!(impact.gpu_holders.len(), 1);
+        assert!(
+            impact
+                .gpu_holders
+                .iter()
+                .all(|holder| holder.gpu_class == "Tesla V100")
+        );
+        assert!(!impact.requires_announce && impact.announce_reason.is_none());
+    }
+    #[test]
+    fn passthrough_gpu_class_uses_the_device_resource_name() {
+        let vm = Uuid::from_u128(7);
+        let pods = vec![fact(
+            "node-a",
+            vm,
+            &[("nvidia.com/Tesla_V100-SXM2-16GB", 2000)],
+        )];
+        let impact = aggregate_impact(
+            "node-a",
+            &pods,
+            &[resource(vm, "vm", "project", false)],
+            Some("ignored"),
+        );
+        assert_eq!(impact.gpu_holders.len(), 1);
+        assert_eq!(impact.gpu_holders[0].gpu_class, "Tesla V100-SXM2-16GB");
+    }
 }

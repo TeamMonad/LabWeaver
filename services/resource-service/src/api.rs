@@ -94,6 +94,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/v1/images/builtin/{builtinName}", get(crate::catalog::builtin))
         .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
         .route("/api/v1/admin/nodes/{nodeName}", axum::routing::patch(crate::nodes::admin_update))
+        .route("/internal/v1/nodes/{nodeName}/impact", get(crate::nodes::node_impact))
         .route("/api/v1/node-groups", get(crate::nodes::groups))
         .route("/api/v1/admin/queues", get(crate::queues::admin_list))
         .route("/api/v1/admin/queues/{nodeGroup}", axum::routing::put(crate::queues::admin_put))
@@ -150,7 +151,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 8] = [
+const SERVICE_ONLY: [&str; 9] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
@@ -159,6 +160,7 @@ const SERVICE_ONLY: [&str; 8] = [
     "/internal/v1/resources/",
     "/internal/v1/usage",
     "/internal/v1/tailnet",
+    "/internal/v1/nodes",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,

@@ -12,6 +12,7 @@ pub mod keycloak;
 pub mod m9;
 mod mutations;
 pub mod notify;
+pub mod ops;
 pub mod organizations;
 pub mod policies;
 pub mod profile;

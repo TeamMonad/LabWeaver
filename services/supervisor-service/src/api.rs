@@ -30,6 +30,8 @@ pub struct ApiState {
     pub resource_service_client_id: String,
     /// Outbound client for the M9 pool and usage calls.
     pub resource: crate::accounts::ResourceClient,
+    /// `node_admin` only on the deployment stage bootstrap bound `lw-node-admin` to.
+    pub platform_stage: String,
 }
 pub fn router(state: Arc<ApiState>) -> Router {
     let public = Router::new()
@@ -49,6 +51,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/admin/clients", get(list_clients).post(create_client))
         .route("/api/v1/admin/clients/{id}", get(get_client).patch(update_client).delete(disable_client))
         .route("/api/v1/admin/clients/{id}/rotate", post(rotate_client))
+        .route("/api/v1/admin/ops/nodes/{nodeName}/impact", get(crate::ops::impact))
+        .route("/api/v1/admin/ops/nodes/{nodeName}/operations", post(crate::ops::operate))
         .route("/internal/v1/external-subjects/resolve", post(resolve_external))
         .route("/internal/v1/consumer", get(current_consumer))
         .merge(crate::foundation_api::authenticated())

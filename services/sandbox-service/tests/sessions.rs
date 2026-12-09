@@ -718,6 +718,7 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
                 tokens: resource_tokens,
                 base: resource_base,
             },
+            platform_stage: "test".into(),
         },
     )))
 }

@@ -945,3 +945,68 @@ pub struct AccessSnapshot {
     #[serde(default)]
     pub platform_admins: Vec<AccessSubjectRef>,
 }
+
+/// A node availability operation in the M12 operations allowlist. Cordon and
+/// drain need a 24-hour announcement when they affect running workloads;
+/// uncordon never does.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeOperation {
+    Cordon,
+    Drain,
+    Uncordon,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpNodeRequest {
+    pub operation: NodeOperation,
+    /// `false` returns the impact preview only; `true` asks to execute after
+    /// the administrator has seen that preview.
+    pub confirm: bool,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImpactVm {
+    pub id: uuid::Uuid,
+    pub project_id: uuid::Uuid,
+    pub name: String,
+    pub namespace: String,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImpactSandbox {
+    pub id: uuid::Uuid,
+    pub project_id: uuid::Uuid,
+    pub name: String,
+    /// Whether a human has attached to the sandbox through the Gateway; an
+    /// API-only session is not interactive.
+    pub interactive: bool,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImpactGpu {
+    pub resource_id: uuid::Uuid,
+    pub project_id: uuid::Uuid,
+    pub gpu_class: String,
+}
+/// Running workloads on one node before a cordon, drain or uncordon.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeImpact {
+    pub node: String,
+    pub vms: Vec<ImpactVm>,
+    pub sandboxes: Vec<ImpactSandbox>,
+    pub gpu_holders: Vec<ImpactGpu>,
+    #[serde(default)]
+    pub requires_announce: bool,
+    #[serde(default)]
+    pub announce_reason: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpNodeResult {
+    /// Always `false` until the cluster-side executor exists; the preview is
+    /// still complete and authoritative.
+    pub accepted: bool,
+    pub impact: NodeImpact,
+}

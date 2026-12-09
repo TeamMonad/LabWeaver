@@ -49,6 +49,8 @@ struct Config {
     resource_base: String,
     public_base: String,
     #[serde(default)]
+    platform_stage: String,
+    #[serde(default)]
     smtp: Option<SmtpConfig>,
 }
 #[derive(serde::Deserialize)]
@@ -145,6 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokens: resource_tokens,
             base: resource_base,
         },
+        platform_stage: config.platform_stage,
     });
     // Workspace credential delivery is service-only: workspace-service presents
     // its own service token without a forwarded caller, so this router keeps its

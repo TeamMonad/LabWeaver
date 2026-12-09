@@ -105,6 +105,7 @@ impl Fixture {
                     tokens: resource_tokens,
                     base: resource_base,
                 },
+                platform_stage: "test".into(),
             })),
             a,
             b,

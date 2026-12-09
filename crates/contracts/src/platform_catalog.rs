@@ -1,9 +1,9 @@
 use crate::platform::{
     AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CourseProjectMember,
     CreateConsumer, CreateCoursePayerProject, CreateCourseStudentProject, CreateProject,
-    InternalProject, OrganizationMembership, Page, Project, ProjectAuthorization, ProjectMember,
-    ResolveDirectoryUsers, ResolvedDirectoryUsers, SetBillingProject, SetProjectMember,
-    UpdateProject, UserOperationEvent,
+    InternalProject, NodeImpact, OpNodeRequest, OpNodeResult, OrganizationMembership, Page,
+    Project, ProjectAuthorization, ProjectMember, ResolveDirectoryUsers, ResolvedDirectoryUsers,
+    SetBillingProject, SetProjectMember, UpdateProject, UserOperationEvent,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
@@ -319,6 +319,14 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     // document can hold only one of them; Resource's registration runs later,
     // so this entry documents the Supervisor half in source only.
     route!("purgeInternalProject", "post", "/internal/v1/projects/{id}/purge", None, "InternalProject", 202, false, false, true),
+    route!("getNodeImpact", "get", "/api/v1/admin/ops/nodes/{nodeName}/impact", None, "NodeImpact", 200, false, false, false),
+    route!("requestNodeOperation", "post", "/api/v1/admin/ops/nodes/{nodeName}/operations", Some("OpNodeRequest"),
+        "OpNodeResult",
+        200,
+        false,
+        false,
+        false
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! register {
@@ -356,6 +364,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("OrganizationUsagePage", Page<crate::resource::UsageExportRow>);
     register!("AlertmanagerWebhook", crate::platform::AlertmanagerWebhook);
     register!("PlatformAlertsAccepted", crate::platform::PlatformAlertsAccepted);
+    register!("NodeImpact", NodeImpact);
+    register!("OpNodeRequest", OpNodeRequest);
+    register!("OpNodeResult", OpNodeResult);
     register_foundation(document)?;
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProblemDetails"]["properties"]["diagnosticCode"] = json!({"type":"string","description":"Stable platform diagnostic. Unknown values remain errors."});
@@ -365,7 +376,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         let mut parameters = Vec::new();
         for segment in route.path.split('/') {
             if let Some(name) = segment.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="subjectId"{json!({"type":"string"})}else{json!({"type":"string","format":"uuid"})}}));
+                parameters.push(json!({"name":name,"in":"path","required":true,"schema":if name=="subjectId"||name=="nodeName"{json!({"type":"string"})}else{json!({"type":"string","format":"uuid"})}}));
             }
         }
         if route.path.ends_with("/{subjectId}") && route.method != "patch" {
@@ -405,6 +416,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             json!([{"bffSession":[]},{"bearerJwt":[]}])
         };
         let mut operation = json!({"operationId":route.id,"tags":["Supervisor"],"description":"Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomically store attribution and replay receipts.","security":security,"parameters":parameters,"responses":{route.status.to_string():response,"400":{"$ref":"#/components/responses/Problem"},"401":{"$ref":"#/components/responses/Problem"},"403":{"$ref":"#/components/responses/Problem"},"404":{"$ref":"#/components/responses/Problem"},"409":{"$ref":"#/components/responses/Problem"},"422":{"$ref":"#/components/responses/Problem"},"503":{"$ref":"#/components/responses/Problem"}}});
+        if route.id == "requestNodeOperation" {
+            operation["responses"]["501"] = json!({"$ref":"#/components/responses/Problem"});
+        }
         if let Some(body) = route.body {
             operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{body}")}}}});
         }

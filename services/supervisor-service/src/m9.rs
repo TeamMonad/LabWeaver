@@ -206,7 +206,7 @@ impl ResourceClient {
         self.request(reqwest::Method::POST, path, body, what).await
     }
 
-    async fn get_json(&self, path: &str, what: &str) -> Result<Value, Error> {
+    pub(crate) async fn get_json(&self, path: &str, what: &str) -> Result<Value, Error> {
         self.request(reqwest::Method::GET, path, None, what).await
     }
 

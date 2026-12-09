@@ -252,6 +252,10 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'serviceClientSecretRef': base + 'service-client-secret',
                 'resourceBase': service_url('resource-service'),
                 'publicBase': portal,
+                # Only the stage holding `lw-node-admin` gets the node-admin
+                # allowlist role; every other stage stays a plain application
+                # stage and its Supervisor rejects node operations closed.
+                'platformStage': 'node_admin' if node_admin_stage == stage else stage,
             })
             smtp = smtp_settings(config, site, stage, private)
             if smtp:
@@ -330,6 +334,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 '/api/v1/admin/policies', '/api/v1/policies',
                 '/api/v1/notifications', '/api/v1/announcements', '/api/v1/admin/announcements',
                 '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings',
+                '/api/v1/admin/ops',
                 '/api/v1/feedback', '/api/v1/admin/feedback',
                 '/api/v1/organizations',
             ]

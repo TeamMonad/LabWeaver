@@ -200,6 +200,9 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("purgeProject", "post", "/internal/v1/projects/{id}/purge", None, "ProjectPurge", 202, false, false, true),
     route!("getProjectPurge", "get", "/internal/v1/projects/{id}/purge", None, "ProjectPurge", 200, false, false, true),
+    // M12 node administration preview: Supervisor reads the running workloads
+    // and GPU holders of one node without holding cluster RBAC itself.
+    route!("getNodeImpactInternal", "get", "/internal/v1/nodes/{nodeName}/impact", None, "NodeImpact", 200, false, false, true),
     // M9 resource governance.
     route!("listPools", "get", "/api/v1/pools", None, "PoolPage", 200, false, true, false),
     route!("getPool", "get", "/api/v1/pools/{id}", None, "Pool", 200, false, false, false),
