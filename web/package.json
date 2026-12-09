@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
-    "contracts:generate": "openapi-ts && node scripts/normalize-generated-options.mjs"
+    "contracts:generate": "openapi-ts && node scripts/normalize-generated-options.mjs",
+    "docs:api": "node scripts/generate-api-reference.mjs"
   },
   "dependencies": {
     "@internationalized/date": "^3.12.4",

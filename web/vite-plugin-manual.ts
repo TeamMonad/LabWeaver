@@ -12,8 +12,10 @@ import type { Plugin } from 'vite'
  * the anchor. Links between chapters (`teacher.md#项目`) become portal routes
  * (`/help/teacher#项目`). Raw HTML in the Markdown is not passed through.
  */
-export const MANUAL_CHAPTERS = ['student', 'teacher', 'research', 'admin'] as const
+export const MANUAL_CHAPTERS = ['student', 'teacher', 'research', 'admin', 'api'] as const
 
+/** Generation markers of `docs/usage/api.md`; the block content stays, the markers do not render. */
+const GENERATED_MARKERS = /\s*<!--\s*\/?generated:api\s*-->\s*/g
 const VIRTUAL_ID = 'virtual:labweaver-manual'
 const RESOLVED_ID = `\0${VIRTUAL_ID}`
 const EXPLICIT_ANCHOR = /\s*\{#([A-Za-z0-9_-]+)\}\s*$/
@@ -92,7 +94,7 @@ export function manualPlugin(directory: string): Plugin {
       const chapters = MANUAL_CHAPTERS.map((chapter) => {
         const file = join(directory, `${chapter}.md`)
         this.addWatchFile(file)
-        return renderChapter(chapter, readFileSync(file, 'utf8'))
+        return renderChapter(chapter, readFileSync(file, 'utf8').replace(GENERATED_MARKERS, ''))
       })
       return `export const chapters = ${JSON.stringify(chapters)}\n`
     },
