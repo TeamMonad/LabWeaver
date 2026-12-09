@@ -196,6 +196,10 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                     for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
                 ],
                 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
+                # The pause image a classroom reservation hold runs. It is not built by
+                # this repository, so it comes from the version lock rather than the
+                # release receipt; the worker refuses an unpinned reference.
+                'reservationHoldPause': yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())['platform_container_images']['reservation_hold_pause'],
                 'nodeAdmin': node_admin_stage == stage,
                 'nodeAdminStage': node_admin_stage,
                 'secretKeyringRef': base + 'resource-keyring',

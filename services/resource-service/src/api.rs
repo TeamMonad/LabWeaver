@@ -443,6 +443,13 @@ async fn create(
             owner_service: body.owner.owner_service,
             owner_id: body.owner.owner_id,
         };
+        let in_course_window = crate::pools::in_course_window(
+            &s.store.pool,
+            (body.owner.owner_service == OwnerService::Experiment)
+                .then_some(body.owner.owner_id),
+            time::OffsetDateTime::now_utc(),
+        )
+        .await?;
         let plan = ContainerPlan {
             resource_id: id,
             cluster_id: body.cluster_id,
@@ -458,6 +465,7 @@ async fn create(
             env_revision: 0,
             interfaces,
             network_annotations: std::collections::BTreeMap::new(),
+            in_course_window,
         };
         container::validate_user_spec(&plan.spec)?;
         let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});
@@ -662,6 +670,21 @@ async fn change(
             Json(json!({"queued":true,"reason":"course_pool_full","resourceId":id})),
         )
             .into_response());
+    }
+    if action == "start"
+        && r.owner.owner_service == OwnerService::Experiment
+        && matches!(r.kind, ResourceKind::Container | ResourceKind::Vm)
+        && r.status != ResourceStatus::Ready
+    {
+        // Give one held slot back before the environment is created. A missing
+        // hold never blocks the start; the environment still runs normally.
+        if let Err(error) = s.worker.release_reservation_hold(r.owner.owner_id).await {
+            tracing::warn!(
+                event = "resource.reservation.hold_release_failed",
+                resource_id = %id,
+                diagnostic_code = error.code
+            );
+        }
     }
     if action == "stop" {
         // Stopping a queued start cancels it; the worker starts only what is still

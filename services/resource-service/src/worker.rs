@@ -16,7 +16,10 @@ use k8s_openapi::{
 };
 use kube::{
     Api, Client, ResourceExt,
-    api::{DeleteParams, ListParams, PostParams, Preconditions, PropagationPolicy},
+    api::{
+        DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions,
+        PropagationPolicy,
+    },
 };
 use sandbox_runtime::protocol::{self, Request};
 use serde_json::{Value, json};
@@ -26,6 +29,11 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
 const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
+/// The PriorityClass reservation holds run under: above ordinary users but below
+/// a classroom window, and never preempting anything.
+const RESERVATION_HOLD_PRIORITY_CLASS: &str = "lw-reservation-hold";
+/// How long before a reservation window its holds must already be scheduled.
+const RESERVATION_HOLD_LEAD_SECONDS: i64 = 600;
 pub struct ClusterClients {
     pub request: Client,
     pub watch: Client,
@@ -288,6 +296,7 @@ impl Worker {
             let mut next_grants = tokio::time::Instant::now();
             let mut next_idle = tokio::time::Instant::now();
             let mut next_course_queue = tokio::time::Instant::now();
+            let mut next_reservations = tokio::time::Instant::now();
             let mut vm_policies_converged = false;
             loop {
                 wake.wait().await;
@@ -334,6 +343,15 @@ impl Worker {
                     if let Err(e) = self.course_queue_tick().await {
                         tracing::error!(
                             event = "resource.course_queue.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                }
+                if tokio::time::Instant::now() >= next_reservations {
+                    next_reservations = tokio::time::Instant::now() + Duration::from_secs(60);
+                    if let Err(e) = self.reservations_tick().await {
+                        tracing::error!(
+                            event = "resource.reservation.failed",
                             diagnostic_code = e.code
                         );
                     }
@@ -1340,6 +1358,431 @@ impl Worker {
                 resource_id = %resource_id,
                 operation_id = %operation
             );
+        }
+        Ok(())
+    }
+
+    fn reservations_namespace(&self) -> String {
+        format!("lw-{}-reservations", self.stage.as_str())
+    }
+
+    /// Keep one hold Deployment per approved reservation: `count` pause Pods from
+    /// ten minutes before the window until it ends. Holds only take capacity that
+    /// is already free because every LabWeaver PriorityClass has
+    /// `preemptionPolicy: Never`; nothing here evicts a running workload.
+    async fn reservations_tick(&self) -> Result<(), Error> {
+        if self.project_scope.is_some() {
+            return Ok(());
+        }
+        if self.platform.reservation_hold_pause.is_empty() {
+            tracing::warn!(event = "resource.reservation.image_unconfigured");
+            return Ok(());
+        }
+        let rows = sqlx::query(
+            "SELECT id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group \
+             FROM resource.reservations WHERE status='approved' ORDER BY id",
+        )
+        .fetch_all(&self.store.pool)
+        .await?;
+        let now = time::OffsetDateTime::now_utc();
+        let api: Api<k8s_openapi::api::apps::v1::Deployment> = Api::namespaced(
+            self.kube.clone(),
+            &self.reservations_namespace(),
+        );
+        for row in &rows {
+            let id: Uuid = row.try_get("id")?;
+            let name = format!("hold-{}", id.simple());
+            let local = now.to_offset(crate::pools::reservation_offset(
+                row.try_get::<String, _>("timezone")?.as_str(),
+            ));
+            let active = crate::pools::window_active(
+                row.try_get("weekday_mask")?,
+                row.try_get("start_time")?,
+                row.try_get("end_time")?,
+                local,
+                RESERVATION_HOLD_LEAD_SECONDS,
+            );
+            if !active {
+                match api.get_opt(&name).await {
+                    Ok(Some(_)) => {
+                        if let Err(error) = api.delete(&name, &DeleteParams::default()).await {
+                            tracing::warn!(
+                                event = "resource.reservation.hold_delete_failed",
+                                reservation_id = %id,
+                                detail = %error
+                            );
+                        } else {
+                            tracing::info!(
+                                event = "resource.reservation.hold_deleted",
+                                reservation_id = %id
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(
+                        event = "resource.reservation.hold_observe_failed",
+                        reservation_id = %id,
+                        detail = %error
+                    ),
+                }
+                continue;
+            }
+            let requests = match self
+                .template_requests(row.try_get("template_version_id")?)
+                .await
+            {
+                Ok(Some(requests)) => requests,
+                Ok(None) => {
+                    tracing::warn!(
+                        event = "resource.reservation.template_unavailable",
+                        reservation_id = %id
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "resource.reservation.template_unavailable",
+                        reservation_id = %id,
+                        diagnostic_code = error.code
+                    );
+                    continue;
+                }
+            };
+            let replicas: i32 = row.try_get("count")?;
+            let object = self.hold_deployment(
+                id,
+                replicas,
+                row.try_get::<String, _>("node_group")?.as_str(),
+                &requests,
+            )?;
+            match api.get_opt(&name).await {
+                Ok(Some(existing)) => {
+                    let current = existing.spec.as_ref().and_then(|spec| spec.replicas);
+                    let applied = existing
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.template.spec.as_ref())
+                        .and_then(|spec| spec.containers.first())
+                        .and_then(|container| container.resources.as_ref())
+                        .and_then(|resources| resources.requests.as_ref());
+                    let wanted = object
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.template.spec.as_ref())
+                        .and_then(|spec| spec.containers.first())
+                        .and_then(|container| container.resources.as_ref())
+                        .and_then(|resources| resources.requests.as_ref());
+                    // A student start lowers the replica count; never raise an
+                    // existing hold back to the reservation count or the handback
+                    // would be undone a minute later. Only a lowered ceiling
+                    // scales a live Deployment down.
+                    let scale_down = current.is_some_and(|current| current > replicas);
+                    if scale_down || applied != wanted {
+                        let mut patch = json!({
+                            "metadata":{"labels":object.metadata.labels},
+                            "spec":{"template":object.spec.as_ref().map(|spec| &spec.template)},
+                        });
+                        if scale_down {
+                            patch["spec"]["replicas"] = json!(replicas);
+                        }
+                        api.patch(&name, &PatchParams::default(), &Patch::Merge(patch))
+                            .await
+                            .map_err(container::CoreError::from)?;
+                        tracing::info!(
+                            event = "resource.reservation.hold_patched",
+                            reservation_id = %id,
+                            replicas
+                        );
+                    }
+                }
+                Ok(None) => {
+                    api.create(&PostParams::default(), &object)
+                        .await
+                        .map_err(container::CoreError::from)?;
+                    tracing::info!(
+                        event = "resource.reservation.hold_created",
+                        reservation_id = %id,
+                        replicas
+                    );
+                }
+                Err(error) => return Err(container::CoreError::from(error).into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn hold_deployment(
+        &self,
+        reservation: Uuid,
+        replicas: i32,
+        node_group: &str,
+        requests: &std::collections::BTreeMap<String, String>,
+    ) -> Result<k8s_openapi::api::apps::v1::Deployment, Error> {
+        use k8s_openapi::api::apps::v1::Deployment;
+        let id = reservation.to_string();
+        let name = format!("hold-{}", reservation.simple());
+        let mut labels = std::collections::BTreeMap::from([
+            ("labweaver.io/stage".to_owned(), self.stage.as_str().to_owned()),
+            ("labweaver.io/reservation-id".to_owned(), id.clone()),
+            ("app.kubernetes.io/name".to_owned(), "lw-reservation-hold".to_owned()),
+        ]);
+        labels.insert("app.kubernetes.io/instance".to_owned(), name.clone());
+        let pod_labels = k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+            labels: Some(labels.clone()),
+            ..Default::default()
+        };
+        let mut pod_spec = k8s_openapi::api::core::v1::PodSpec {
+            runtime_class_name: Some(container::USER_RUNTIME_CLASS.to_owned()),
+            priority_class_name: Some(RESERVATION_HOLD_PRIORITY_CLASS.to_owned()),
+            host_users: Some(false),
+            automount_service_account_token: Some(false),
+            enable_service_links: Some(false),
+            security_context: Some(k8s_openapi::api::core::v1::PodSecurityContext {
+                run_as_user: Some(1000),
+                run_as_group: Some(1000),
+                fs_group: Some(1000),
+                seccomp_profile: Some(k8s_openapi::api::core::v1::SeccompProfile {
+                    type_: "RuntimeDefault".to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            containers: vec![k8s_openapi::api::core::v1::Container {
+                name: "hold".to_owned(),
+                image: Some(self.platform.reservation_hold_pause.clone()),
+                security_context: Some(k8s_openapi::api::core::v1::SecurityContext {
+                    allow_privilege_escalation: Some(false),
+                    capabilities: Some(k8s_openapi::api::core::v1::Capabilities {
+                        drop: Some(vec!["ALL".to_owned()]),
+                        ..Default::default()
+                    }),
+                    run_as_user: Some(1000),
+                    run_as_group: Some(1000),
+                    ..Default::default()
+                }),
+                resources: Some(k8s_openapi::api::core::v1::ResourceRequirements {
+                    requests: Some(
+                        requests
+                            .iter()
+                            .map(|(name, quantity)| {
+                                (
+                                    name.clone(),
+                                    k8s_openapi::apimachinery::pkg::api::resource::Quantity(
+                                        quantity.clone(),
+                                    ),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        if !node_group.is_empty() {
+            pod_spec.node_selector = Some(std::collections::BTreeMap::from([(
+                crate::nodes::GROUP_LABEL.to_owned(),
+                node_group.to_owned(),
+            )]));
+        }
+        Ok(Deployment {
+            metadata: k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+                name: Some(name),
+                namespace: Some(self.reservations_namespace()),
+                labels: Some(labels),
+                ..Default::default()
+            },
+            spec: Some(k8s_openapi::api::apps::v1::DeploymentSpec {
+                replicas: Some(replicas),
+                selector: k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector {
+                    match_labels: Some(std::collections::BTreeMap::from([(
+                        "labweaver.io/reservation-id".to_owned(),
+                        id,
+                    )])),
+                    ..Default::default()
+                },
+                template: k8s_openapi::api::core::v1::PodTemplateSpec {
+                    metadata: Some(pod_labels),
+                    spec: Some(pod_spec),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    /// Requests of one workspace built from a template: the sum of the container,
+    /// VM and Task specs. Templates live in the workspace schema, which Resource
+    /// may only read; a missing table or template skips the reservation.
+    async fn template_requests(
+        &self,
+        template_version_id: Uuid,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>, Error> {
+        let resources: Option<Value> = sqlx::query_scalar(
+            "SELECT resources FROM workspace.template_versions WHERE id=$1",
+        )
+        .bind(template_version_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(|_| Error::unavailable("Reservation template versions are unreadable"))?;
+        let Some(resources) = resources else {
+            return Ok(None);
+        };
+        let Some(items) = resources.as_array() else {
+            return Err(Error::invalid("Reservation template resources are not a list"));
+        };
+        let mut cpu_milli = 0_i64;
+        let mut memory_bytes = 0_i64;
+        let mut ephemeral_bytes = 0_i64;
+        let mut gpu = 0_i64;
+        let mut shared_gpu = 0_i64;
+        for item in items {
+            let Some(spec) = item.get("spec") else {
+                continue;
+            };
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let profile = spec.get("profile");
+            if let Some(cpu) = profile
+                .and_then(|profile| profile.get("cpu"))
+                .or_else(|| spec.get("cpu"))
+            {
+                cpu_milli += match cpu {
+                    Value::String(value) => crate::pools::cpu_milli(value)?,
+                    Value::Number(number) => {
+                        let value = number
+                            .as_f64()
+                            .filter(|value| value.is_finite() && *value >= 0.0)
+                            .ok_or_else(|| Error::invalid("Invalid template CPU"))?;
+                        (value * 1000.0).round() as i64
+                    }
+                    _ => return Err(Error::invalid("Invalid template CPU")),
+                };
+            }
+            if let Some(memory) = profile
+                .and_then(|profile| profile.get("memory"))
+                .or_else(|| spec.get("memory"))
+            {
+                memory_bytes += crate::pools::memory_bytes(
+                    memory
+                        .as_str()
+                        .ok_or_else(|| Error::invalid("Invalid template memory"))?,
+                )?;
+            }
+            // Containers are rendered with a fixed ephemeral-storage request; VM
+            // disks are PVCs and Tasks request none, so only containers add here.
+            if kind == "container" {
+                ephemeral_bytes += crate::pools::memory_bytes(container::EPHEMERAL_LIMIT)?;
+            }
+            let gpu_request = profile
+                .and_then(|profile| profile.get("gpu"))
+                .or_else(|| spec.get("gpu"));
+            if let Some(gpu_request) = gpu_request {
+                let count = gpu_request.get("count").and_then(Value::as_u64).unwrap_or(0);
+                if kind != "vm"
+                    && gpu_request.get("mode").and_then(Value::as_str) == Some("time_slice")
+                {
+                    shared_gpu += 1;
+                } else {
+                    gpu += i64::try_from(count).unwrap_or(0);
+                }
+            }
+        }
+        if cpu_milli == 0 && memory_bytes == 0 {
+            return Ok(None);
+        }
+        let mut requests = std::collections::BTreeMap::from([
+            ("cpu".to_owned(), format!("{cpu_milli}m")),
+            ("memory".to_owned(), memory_bytes.to_string()),
+        ]);
+        if ephemeral_bytes > 0 {
+            requests.insert("ephemeral-storage".to_owned(), ephemeral_bytes.to_string());
+        }
+        if gpu > 0 {
+            requests.insert("nvidia.com/gpu".to_owned(), gpu.to_string());
+        }
+        if shared_gpu > 0 {
+            requests.insert("nvidia.com/gpu.shared".to_owned(), shared_gpu.to_string());
+        }
+        Ok(Some(requests))
+    }
+
+    /// Give one held slot back when a student starts an environment inside a
+    /// reservation window. A missing hold never blocks the start.
+    pub async fn release_reservation_hold(&self, course_id: Uuid) -> Result<(), Error> {
+        let rows = sqlx::query(
+            "SELECT id,weekday_mask,start_time,end_time,timezone FROM resource.reservations \
+             WHERE course_id=$1 AND status='approved' ORDER BY start_time",
+        )
+        .bind(course_id)
+        .fetch_all(&self.store.pool)
+        .await?;
+        let now = time::OffsetDateTime::now_utc();
+        let api: Api<k8s_openapi::api::apps::v1::Deployment> =
+            Api::namespaced(self.kube.clone(), &self.reservations_namespace());
+        for row in &rows {
+            let local = now.to_offset(crate::pools::reservation_offset(
+                row.try_get::<String, _>("timezone")?.as_str(),
+            ));
+            if !crate::pools::window_active(
+                row.try_get("weekday_mask")?,
+                row.try_get("start_time")?,
+                row.try_get("end_time")?,
+                local,
+                RESERVATION_HOLD_LEAD_SECONDS,
+            ) {
+                continue;
+            }
+            let id: Uuid = row.try_get("id")?;
+            let name = format!("hold-{}", id.simple());
+            // Several students may start at once: bind each decrement to the
+            // Deployment resourceVersion and retry a lost race, so every started
+            // environment gives back exactly one held slot.
+            for _ in 0..4 {
+                let Some(existing) = api
+                    .get_opt(&name)
+                    .await
+                    .map_err(container::CoreError::from)?
+                else {
+                    return Ok(());
+                };
+                let current = existing
+                    .spec
+                    .as_ref()
+                    .and_then(|spec| spec.replicas)
+                    .unwrap_or(0);
+                if current <= 0 {
+                    return Ok(());
+                }
+                let replicas = current - 1;
+                match api
+                    .patch(
+                        &name,
+                        &PatchParams::default(),
+                        &Patch::Merge(json!({
+                            "metadata":{"resourceVersion":existing.metadata.resource_version},
+                            "spec":{"replicas":replicas},
+                        })),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        tracing::info!(
+                            event = "resource.reservation.hold_released",
+                            reservation_id = %id,
+                            replicas
+                        );
+                        return Ok(());
+                    }
+                    Err(kube::Error::Api(error)) if error.code == 409 => continue,
+                    Err(error) => return Err(container::CoreError::from(error).into()),
+                }
+            }
+            tracing::warn!(
+                event = "resource.reservation.hold_release_contended",
+                reservation_id = %id
+            );
+            return Ok(());
         }
         Ok(())
     }

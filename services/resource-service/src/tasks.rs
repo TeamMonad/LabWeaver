@@ -270,6 +270,9 @@ pub async fn authorize_create(
             owner_service: body.owner.owner_service,
             owner_id: body.owner.owner_id,
         },
+        // A Task is one-shot work, not a student environment, so a classroom
+        // reservation never raises its class to the course window.
+        in_course_window: false,
     };
     let name = context.name();
     let build = spec.class == TaskClass::Build;

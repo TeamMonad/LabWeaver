@@ -1,5 +1,5 @@
 
-use crate::container::{CoreError, OwnerService, ResourceRef};
+use crate::container::{CoreError, OwnerService, ResourceRef, priority_class};
 use crate::images::digest_image;
 use crate::kubevirt::{self, ResourceContext};
 use crate::network;
@@ -236,7 +236,8 @@ impl TaskPlan {
             "Job",
             json!({"metadata":metadata,"spec":{"suspend":true,"backoffLimit":0,
             "activeDeadlineSeconds":self.spec.timeout_seconds,"template":{"metadata":{"labels":self.context.labels()},
-            "spec":{"restartPolicy":"Never","runtimeClassName":TASK_RUNTIME_CLASS,"nodeSelector":self.bindings.node_selector,
+            "spec":{"priorityClassName":priority_class(self.context.stage, self.context.in_course_window),
+                "restartPolicy":"Never","runtimeClassName":TASK_RUNTIME_CLASS,"nodeSelector":self.bindings.node_selector,
                 "automountServiceAccountToken":false,"enableServiceLinks":false,
                 "securityContext":{"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
                 "initContainers":init,"containers":containers,"volumes":volumes}}}}),

@@ -121,6 +121,9 @@ domains:
       - id: 1
         file: workspace/0001_baseline.sql
         sha256: 3987f19eac89193f1c93005ca95d8ada2c702771a50a5ff045802b6ccd8446aa
+      - id: 2
+        file: workspace/0002_resource_reads.sql
+        sha256: b7dfc9b73d4a0f3874871730a68a8ac5c22caa5ad1608a2c8f5ebef5d0589215
       - id: 3
         file: workspace/0003_v1.sql
         sha256: 78379360e03b5d5f3d82d5f5fecbb9265eb33614b5a27ef48844e115dc601b63

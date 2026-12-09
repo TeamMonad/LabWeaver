@@ -559,6 +559,12 @@ pub async fn authorize_create(
         spec.gpu.map(|g| g.count),
         pin.as_deref(),
     )?;
+    let in_course_window = crate::pools::in_course_window(
+        &s.store.pool,
+        (body.owner.owner_service == OwnerService::Experiment).then_some(body.owner.owner_id),
+        time::OffsetDateTime::now_utc(),
+    )
+    .await?;
     let plan = VmPlan {
         context: ResourceContext {
             resource_id: id,
@@ -569,6 +575,7 @@ pub async fn authorize_create(
                 owner_service: body.owner.owner_service,
                 owner_id: body.owner.owner_id,
             },
+            in_course_window,
         },
         spec: VmSpec {
             image_id: spec.image_id,
@@ -640,6 +647,7 @@ pub fn context(stage: container::Stage, resource: &Resource) -> ResourceContext 
             owner_service: resource.owner.owner_service,
             owner_id: resource.owner.owner_id,
         },
+        in_course_window: false,
     }
 }
 pub fn policy(
