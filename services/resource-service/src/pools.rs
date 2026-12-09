@@ -397,7 +397,6 @@ pub async fn reserve_project(
             "reserved": quantities_json(&reserved),
         })));
     }
-    let root = platform_pool(&s.store.pool).await?;
     let mut tx = s.store.pool.begin().await?;
     let org_pool: Option<Uuid> = match organization {
         Some(org) => sqlx::query_scalar(
@@ -408,14 +407,23 @@ pub async fn reserve_project(
         .await?,
         None => None,
     };
-    let mut pools = vec![root];
+    // An organization pool can stand alone until the first-run wizard configures the
+    // platform root; a project with no organization has nowhere else to reserve.
+    let root = match platform_pool(&s.store.pool).await {
+        Ok(root) => Some(root),
+        Err(error) if error.code == "pool_unconfigured" && org_pool.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    let mut pools = Vec::new();
+    pools.extend(root);
     pools.extend(org_pool);
     lock_pools(&mut tx, &pools).await?;
-    // Re-check under the lock: an administrator may clear the root ceiling between
-    // the `platform_pool` lookup and this transaction.
-    if ceiling_of(&mut tx, root).await? == Quantities::default() {
-        return Err(pool_unconfigured());
-    }
+    let root = match root {
+        Some(root) if ceiling_of(&mut tx, root).await? != Quantities::default() => Some(root),
+        Some(_) if org_pool.is_some() => None,
+        Some(_) => return Err(pool_unconfigured()),
+        None => None,
+    };
     let defaults = &s.platform.project_defaults;
     let delta = Quantities::parse(
         &defaults.cpu,
@@ -427,7 +435,9 @@ pub async fn reserve_project(
     if let Some(pool) = org_pool {
         reserve(&mut tx, pool, &delta).await?;
     }
-    reserve(&mut tx, root, &delta).await?;
+    if let Some(root) = root {
+        reserve(&mut tx, root, &delta).await?;
+    }
     sqlx::query(
         "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) \
          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id) DO NOTHING",
@@ -452,7 +462,7 @@ pub async fn reserve_project(
     tx.commit().await?;
     Ok(Json(json!({
         "projectId": body.project_id,
-        "poolId": org_pool.unwrap_or(root),
+        "poolId": org_pool.or(root),
         "reserved": quantities_json(&delta),
     })))
 }
