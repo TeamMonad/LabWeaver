@@ -1085,6 +1085,8 @@ elif args.action == 'vpn':
         wait('deployment', 'headscale', vpn_ns, 'Available')
         output = kubectl('-n', vpn_ns, 'exec', 'deploy/headscale', '--',
                          'headscale', 'apikeys', 'create', '--expiration', '2160h')
+        if isinstance(output, bytes):
+            output = output.decode()
         key = output.strip()
         try:
             key = json.loads(key)['key']
