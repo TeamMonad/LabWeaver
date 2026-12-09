@@ -179,17 +179,19 @@ def apply(obj):
         meta['annotations']['labweaver.io/desired-sha256'] = digest
     kubectl('apply', '--server-side', *([] if STAGE_ONLY else ['--force-conflicts']), '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
 
-def namespace(name, stage=None, enforce=None):
+def namespace(name, stage=None, enforce=None, extra_labels=None):
     # Only the shared node exporter (lw-monitoring) and the Rawfile CSI node
     # plugin (openebs) need host namespaces/hostPath/privileged.
     labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'pod-security.kubernetes.io/enforce': enforce or ('privileged' if name == 'lw-monitoring' else 'baseline')}
+    labels.update(extra_labels or {})
     if stage:
         labels['labweaver.io/stage'] = stage
     apply({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}})
 
 def reservations_namespace():
-    # M9 classroom reservations: hold Pods live here, outside every project namespace.
-    namespace(NS + '-reservations', STAGE)
+    # M9 classroom reservations: hold Pods live here, labelled so the second
+    # project-pods binding reaches them without widening the project selector.
+    namespace(NS + '-reservations', STAGE, extra_labels={'labweaver.io/reservations': 'true'})
 
 def secret(name, ns, values, kind='Opaque'):
     apply({'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': name, 'namespace': ns}, 'type': kind, 'stringData': values})

@@ -443,3 +443,18 @@ spec:
       matchExpressions:
         - {key: labweaver.io/stage, operator: In, values: ['{{ stage }}']}
         - {key: labweaver.io/project-id, operator: Exists}
+---
+# Hold Pods live in lw-<stage>-reservations, which carries no project-id label, so the
+# project binding above cannot reach them. This second binding applies the same policy to
+# the reservations namespace rather than duplicating the policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-{{ stage }}-project-pods-reservations}
+spec:
+  policyName: lw-{{ stage }}-project-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: labweaver.io/stage, operator: In, values: ['{{ stage }}']}
+        - {key: labweaver.io/reservations, operator: Exists}
