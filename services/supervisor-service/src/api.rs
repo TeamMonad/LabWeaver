@@ -80,7 +80,13 @@ pub fn router(state: Arc<ApiState>) -> Router {
             authenticate,
         ));
     public
-        .merge(Router::new().route("/internal/v1/user-operations", post(project_operation)))
+        .merge(
+            Router::new()
+                .route("/internal/v1/user-operations", post(project_operation))
+                // M12 4.2: Alertmanager webhook; the handler verifies the
+                // service identity itself (no caller-token header on it).
+                .route("/internal/v1/alerts", post(crate::m9::platform_alerts)),
+        )
         .merge(crate::foundation_api::unauthenticated())
         .route("/internal/v1/billing-bindings/readiness", get(billing_bindings))
         .route(

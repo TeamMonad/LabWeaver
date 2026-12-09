@@ -317,6 +317,20 @@ platform_container_images:
   # registry.aliyuncs.com directly (the same repository as the CRI sandbox pin in
   # containerd.sandbox_image), so no Harbor mirror is required.
   reservation_hold_pause: registry.aliyuncs.com/google_containers/pause:3.10.1@sha256:d8aed0a71d2bd723de589dd2a857e7b5952b970bc1b5c70174b12a0eefd42f49
+  # M10 experiment access network: the Headscale coordination server and the
+  # official Tailscale client (access-router). Nodes pull docker.io directly
+  # (the workers' /etc/containerd/certs.d already configures docker.io), so no
+  # Harbor mirror is required; the digests are pinned because both upstream
+  # tags are mutable.
+  headscale: docker.io/headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970
+  tailscale: docker.io/tailscale/tailscale:stable@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+  # M12 backup infrastructure (plan 4.4): restic writes the encrypted platform
+  # backup repository on the lw-backup local-path volume; the MinIO client is
+  # pinned for the S3 mirror/copy steps (offsite repository copy and Barman
+  # backup-bucket work). Both upstream tags are mutable, so they are pinned by
+  # digest; the nodes pull docker.io directly, so no Harbor mirror is needed.
+  restic: docker.io/restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+  minio_client: docker.io/openebs/mc:RELEASE.2024-11-21T17-21-54Z@sha256:4d1b85539919aeac2a707271b8368f86a18682c714ec8bb18e767f85db96346f
 # Reviewed GPU classes offered by Resource. The catalog is authoritative at
 # runtime; these entries are the deployment-seeded reviewed starting point and
 # must stay within the provider's observed capacity.

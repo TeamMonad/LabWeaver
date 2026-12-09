@@ -233,7 +233,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
             settings.update({
-                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-workspace', 'labweaver-access-gateway'],
+                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-workspace', 'labweaver-access-gateway', 'labweaver-alertmanager'],
                 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'},
                 'resourceServiceClientId': 'labweaver-resource',
                 'keycloakAdminBase': site.keycloak_admin_base(stage),
@@ -332,6 +332,17 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                     ('workspace-service', 'labweaver-workspace', workspace_prefixes),
                     ('experiment-service', 'labweaver-experiment', experiment_prefixes),
                 ]
+            # M12 real client IP (plan 4.3): the public listener requires a PROXY
+            # v2 preamble from the haproxy public-entry nodes (the trusted CIDRs
+            # are the deployment-site node addresses) and reports the parsed
+            # client address in audit and session records; connections that do
+            # not start with a valid PROXY v2 header from a trusted peer are
+            # closed. 8443 keeps serving in-cluster callers and the shared
+            # Gateway's TLS passthrough unchanged.
+            settings.update({
+                'publicBindAddress': '0.0.0.0:8444',
+                'trustedProxyCidrs': [node['address'] + '/32' for node in site.nodes],
+            })
             settings.update({
                 'portalOrigin': portal,
                 'runtimeBaseDomain': profile['runtimeBaseHostname'],

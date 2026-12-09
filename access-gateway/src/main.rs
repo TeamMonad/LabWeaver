@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, sync::Arc};
 mod http_transport;
 #[path = "../../services/service_runtime.rs"]
 mod service_runtime;
+mod public_listener;
 use service_runtime::read_secret;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,6 +60,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let ready_pool = pool.clone();
     let pat = access_gateway::tokens::Pat::new(&provider, &config)?;
+    // M12 4.3: capture the public listener inputs before `config` moves into State.
+    let public_bind = config.public_bind_address;
+    let trusted_proxy_cidrs = config.trusted_proxy_cidrs.clone();
     let state = Arc::new(State {
         web_http,
         config,
@@ -90,22 +94,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }),
     );
+    // M12 4.3: the public PROXY v2 listener for the haproxy public entry. When
+    // the configuration names no publicBindAddress it simply does not run.
+    let public = match public_bind {
+        Some(bind) => Some((
+            tokio::net::TcpListener::bind(bind).await?,
+            application.clone(),
+            tls.clone(),
+            trusted_proxy_cidrs,
+        )),
+        None => None,
+    };
     service_runtime::supervise("access-gateway", async {
-        tokio::try_join!(
-            async {
-                http_transport::serve_tls(listener, application, tls)
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async move {
+            http_transport::serve_tls(listener, application, tls)
+                .await
+                .map_err(|_| access_gateway::unavailable())
+        });
+        if let Some((listener, application, tls, trusted)) = public {
+            tasks.spawn(async move {
+                public_listener::serve(listener, application, tls, &trusted)
                     .await
                     .map_err(|_| access_gateway::unavailable())
-            },
-            async {
-                let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));
-                while service_runtime::worker_tick(&mut interval).await {
-                    access_gateway::store::cleanup(&worker.pool).await?;
-                    access_gateway::tokens::revoke_due(&worker).await?;
-                }
-                Ok(())
+            });
+        }
+        tasks.spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));
+            while service_runtime::worker_tick(&mut interval).await {
+                access_gateway::store::cleanup(&worker.pool).await?;
+                access_gateway::tokens::revoke_due(&worker).await?;
             }
-        )?;
+            Ok(())
+        });
+        while let Some(joined) = tasks.join_next().await {
+            joined.map_err(|_| access_gateway::unavailable())??;
+        }
         Ok::<_, access_gateway::Error>(())
     })
     .await?;

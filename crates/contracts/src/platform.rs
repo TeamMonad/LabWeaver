@@ -552,6 +552,42 @@ pub struct NotificationReceipt {
     pub id: uuid::Uuid,
     pub created: bool,
 }
+/// One Alertmanager webhook v4 delivery (M12 4.2). Alertmanager sends more
+/// fields than the platform consumes; unknown fields are ignored on purpose,
+/// so a newer Alertmanager never breaks notification delivery.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertmanagerWebhook {
+    /// Group status: "firing" or "resolved".
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub alerts: Vec<AlertmanagerAlert>,
+}
+/// One alert inside a webhook delivery. `fingerprint` is Alertmanager's stable
+/// hash of the label set; `startsAt` marks the episode, so a redelivery of the
+/// same episode dedupes while a later refire of the same alert notifies again.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertmanagerAlert {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub annotations: std::collections::BTreeMap<String, String>,
+    /// RFC3339 episode start as Alertmanager sends it; kept as a raw string so
+    /// an unexpected format cannot fail the whole webhook.
+    #[serde(default)]
+    pub starts_at: String,
+    pub fingerprint: String,
+}
+/// How many notifications `POST /internal/v1/alerts` actually created.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAlertsAccepted {
+    pub accepted: u32,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Announcement {

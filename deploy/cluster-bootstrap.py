@@ -8,6 +8,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -34,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -44,7 +45,7 @@ args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
-if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses'):
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn'):
     raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
 # Isolated Python deliberately excludes the script directory; only repository
 # helper modules, never a download/cache directory, enter its import path.
@@ -154,7 +155,7 @@ def adoptable(existing, desired):
 def apply(obj):
     obj = copy.deepcopy(obj)
     meta = obj['metadata']
-    stage_owned = meta.get('namespace') in (NS, NS + '-images', NS + '-reservations') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-') or (obj['kind'] == 'PriorityClass' and meta['name'] in PRIORITY_CLASSES)))
+    stage_owned = meta.get('namespace') in (NS, NS + '-images', NS + '-reservations', NS + '-vpn') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-') or (obj['kind'] == 'PriorityClass' and meta['name'] in PRIORITY_CLASSES)))
     # Shared cluster objects carry the digest of their desired definition, so a
     # stage-only run can prove it would not change them.
     digest = None if stage_owned else hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
@@ -419,6 +420,109 @@ def remove_bootstrap(kind, name, ns):
     kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}}).encode())
     kubectl('-n', ns, 'wait', kind + '/' + name, '--for=delete', '--timeout=2m')
 
+def alertmanager_trust_bundle():
+    """M12 Alertmanager trust: mount the system CA bundle plus every stage
+    service CA so the Supervisor receiver can verify the internal TLS endpoint
+    (Go reads /etc/ssl/certs/ca-certificates.crt by default). Returns False
+    when no stage CA exists yet - on a fresh cluster the operators action runs
+    before the stage action creates stage-ca."""
+    bundle = Path('/etc/ssl/certs/ca-certificates.crt')
+    text = bundle.read_text() if bundle.exists() else ''
+    stages = 0
+    for stage in ('dev', 'test', 'prod'):
+        certificate = get('secret', 'stage-ca', 'lw-' + stage)
+        if certificate and certificate.get('data', {}).get('tls.crt'):
+            text += base64.b64decode(certificate['data']['tls.crt']).decode()
+            stages += 1
+    if not stages:
+        return False
+    secret('lw-alertmanager-trust', 'lw-monitoring', {'ca-bundle.pem': text})
+    return True
+
+def alertmanager_configuration():
+    """M12 Alertmanager routing (delivery plan 4.2). Every alert fans out to
+    the receivers whose deployment inputs exist: webhook URL, SMTP relay and
+    one per-stage Supervisor internal-alert receiver authenticated with the
+    labweaver-alertmanager Keycloak client. Receivers whose inputs are absent
+    are omitted; with no receiver at all the chart default (a single null
+    receiver) stays in effect and alerts remain UI-only."""
+    receivers, routes = [], []
+    webhook = str(config.get('alertmanager_webhook_url') or '').strip()
+    if webhook:
+        parsed = urllib.parse.urlsplit(webhook)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            raise ValueError('alertmanager_webhook_url must be an http(s) URL')
+        receivers.append({'name': 'webhook', 'webhook_configs': [{'url': webhook, 'send_resolved': True}]})
+        routes.append({'continue': True, 'receiver': 'webhook'})
+    smtp_host = str(config.get('alertmanager_smtp_host') or '').strip()
+    if smtp_host:
+        recipient = str(config.get('alertmanager_smtp_to') or '').strip()
+        sender = str(config.get('alertmanager_smtp_from') or '').strip()
+        if not recipient or not sender:
+            raise ValueError('alertmanager_smtp_host requires alertmanager_smtp_to and alertmanager_smtp_from')
+        port = config.get('alertmanager_smtp_port') or 587
+        if not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError('alertmanager_smtp_port must be an integer port')
+        email = {'to': recipient, 'from': sender, 'smarthost': smtp_host + ':' + str(port), 'send_resolved': True}
+        username = str(config.get('alertmanager_smtp_username') or '').strip()
+        password_file = config.get('alertmanager_smtp_password_file')
+        password = private_file(password_file).read_text().strip() if password_file else ''
+        if username and password and not username.startswith('PLACEHOLDER'):
+            email['auth_username'] = username
+            email['auth_password'] = password
+        receivers.append({'name': 'email', 'email_configs': [email]})
+        routes.append({'continue': True, 'receiver': 'email'})
+    for stage in ('dev', 'test', 'prod'):
+        clients_path = private / ('v3-' + stage + '-clients.json')
+        if not clients_path.exists():
+            continue
+        client_secret = json.loads(private_file(clients_path).read_text()).get('labweaver-alertmanager')
+        if not client_secret:
+            continue
+        receivers.append({'name': 'supervisor-' + stage, 'http_config': {
+            'url': 'https://supervisor-service.lw-' + stage + '.svc:8443/internal/v1/alerts',
+            'oauth2': {'token_url': IDENTITY + '/realms/lw-' + stage + '/protocol/openid-connect/token',
+                       'client_id': 'labweaver-alertmanager', 'client_secret': client_secret}}})
+        routes.append({'continue': True, 'receiver': 'supervisor-' + stage})
+    if not receivers:
+        return {'route': {'group_by': ['alertname'], 'receiver': 'null'}, 'receivers': [{'name': 'null'}]}
+    return {'route': {'group_by': ['alertname', 'namespace'], 'group_wait': '30s', 'group_interval': '5m',
+                      'repeat_interval': '12h', 'receiver': receivers[0]['name'], 'routes': routes},
+            'receivers': receivers}
+
+def entry_vips():
+    """M12 public-entry VIPs (plan 4.3): the fixed MetalLB addresses the haproxy
+    public entry SNI-dispatches portal and Keycloak traffic to. Deployment
+    inputs; validated here so a typo fails before any object is written."""
+    gateways = config.get('accessGatewayVip')
+    keycloak = config.get('keycloakVip')
+    if not isinstance(gateways, dict) or keycloak is None:
+        raise ValueError('the ingress action requires accessGatewayVip (map of stage to IP) and keycloakVip (IP)')
+    vips = {}
+    for stage in ('dev', 'test', 'prod'):
+        try:
+            vips[stage] = str(ipaddress.IPv4Address(str(gateways[stage])))
+        except (KeyError, ValueError):
+            raise ValueError('accessGatewayVip.' + stage + ' must be an IPv4 address')
+    try:
+        vips['keycloak'] = str(ipaddress.IPv4Address(str(keycloak)))
+    except ValueError:
+        raise ValueError('keycloakVip must be an IPv4 address')
+    values = list(vips.values())
+    if len(set(values)) != len(values) or config['gatewayVip'] in values:
+        raise ValueError('entry VIPs must be distinct from each other and from gatewayVip')
+    # MetalLB refuses to hand one address to two Services; fail early naming
+    # the current owner instead of fighting the controller at apply time.
+    services = json.loads(kubectl('get', 'svc', '-A', '-o', 'json'))['items']
+    for service in services:
+        external = {str(item.get('ip')) for item in service['spec'].get('externalIPs', [])}
+        external |= {str(ingress.get('ip')) for ingress in (service.get('status', {}).get('loadBalancer', {}).get('ingress') or [])}
+        clash = external & set(values)
+        if clash:
+            meta = service['metadata']
+            raise ValueError('service ' + str(meta.get('namespace', '')) + '/' + meta['name'] + ' already uses entry VIP ' + ', '.join(sorted(clash)))
+    return vips
+
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
     restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node), SITE.registry)
@@ -481,6 +585,15 @@ elif args.action == 'rawfile':
 elif args.action == 'docker-mirror':
     from cluster_platform import docker_mirror
     docker_mirror(lock, apply, kubectl, SITE)
+
+elif args.action == 'backup':
+    # M12 backup infrastructure (plan 4.4): the lw-backup namespace, its
+    # local-path repository volume pinned to backupNodeAddress, the encrypted
+    # restic password and the daily full-backup CronJob; the offsite copy
+    # CronJob appears only with the offsite deployment inputs. Database
+    # backups stay with CNPG/Barman - this action never touches them.
+    from cluster_backup import backup
+    backup(apply, namespace, secret, credentials, lock, config, SITE, private_file)
 
 elif args.action == 'cilium':
     cilium = lock['cilium']
@@ -546,11 +659,18 @@ elif args.action == 'operators':
         registry, repository = repository.split('/', 1)
         return {'registry': registry, 'repository': repository, 'sha': digest.removeprefix('sha256:')}
     operator_values = {'image': pinned_image('operator'), 'prometheusConfigReloader': {'image': pinned_image('reloader')}, 'admissionWebhooks': {'deployment': {'image': pinned_image('admission')}, 'certManager': {'enabled': True}, 'patch': {'enabled': False}}}
+    alertmanager_spec = {'image': pinned_image('alertmanager')}
+    if alertmanager_trust_bundle():
+        # Go reads /etc/ssl/certs/ca-certificates.crt by default; mounting the
+        # system bundle plus the stage service CAs there lets Alertmanager
+        # verify the Supervisor internal endpoint without extra config.
+        alertmanager_spec['volumes'] = [{'name': 'lw-trust', 'secret': {'secretName': 'lw-alertmanager-trust'}}]
+        alertmanager_spec['volumeMounts'] = [{'name': 'lw-trust', 'mountPath': '/etc/ssl/certs/ca-certificates.crt', 'subPath': 'ca-bundle.pem', 'readOnly': True}]
     monitoring_values = {
         'crds': {'upgradeJob': {'enabled': False}},
         'prometheusOperator': operator_values,
         'prometheus': {'prometheusSpec': {'image': pinned_image('prometheus'), 'retention': '7d', 'storageSpec': {'volumeClaimTemplate': {'spec': {'storageClassName': 'local-path', 'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '20Gi'}}}}}}},
-        'alertmanager': {'alertmanagerSpec': {'image': pinned_image('alertmanager')}},
+        'alertmanager': {'alertmanagerSpec': alertmanager_spec, 'config': alertmanager_configuration()},
         'prometheus-node-exporter': {'image': {**{k: v for k, v in pinned_image('node_exporter').items() if k != 'sha'}, 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
         'kube-state-metrics': {'image': {**pinned_image('kube_state_metrics'), 'sha': monitoring['images']['kube_state_metrics'].split('@')[1]}},
         'grafana': {'enabled': False},
@@ -560,6 +680,10 @@ elif args.action == 'operators':
     if get('deployment', 'monitoring-kube-prometheus-operator', 'lw-monitoring') is None:
         helm('monitoring', chart, 'lw-monitoring', {**monitoring_values, 'defaultRules': {'create': False}})
     helm('monitoring', chart, 'lw-monitoring', monitoring_values)
+    # M12 platform alerts and the Kueue scrape target: shared objects applied
+    # idempotently on every operators run (the apply helper fences divergence).
+    apply(yaml.safe_load((ROOT / 'deploy/monitoring/lw-platform-rules.yaml').read_text()))
+    apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 8443, 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
 
 elif args.action == 'ingress':
     token = public_dns(SITE.public_hostnames())
@@ -576,18 +700,28 @@ elif args.action == 'ingress':
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})
+    # M12 real client IP (plan 4.3): portal and Keycloak SNI now land on
+    # dedicated MetalLB LoadBalancers whose backends speak PROXY v2, so the
+    # access-gateway and Keycloak record the real client address. Everything
+    # else keeps the shared Gateway TLS-passthrough path without PROXY headers.
+    vips = entry_vips()
+    for stage in ('dev', 'test', 'prod'):
+        apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-gateway-public', 'namespace': 'lw-' + stage, 'annotations': {'metallb.io/loadBalancerIPs': vips[stage]}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'access-gateway'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8444, 'protocol': 'TCP'}]}})
+    apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'keycloak-public', 'namespace': 'lw-identity', 'annotations': {'metallb.io/loadBalancerIPs': vips['keycloak']}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'keycloak'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8443, 'protocol': 'TCP'}]}})
     # Reuse the existing hostNetwork listener and its exact UID, never delete/recreate it.
     entry = get('configmap', 'labweaver-public-entry', 'labweaver-public-entry')
     if not entry:
         raise ValueError('preserved public-entry ConfigMap is required')
     adoptable(entry, entry)
-    config_text = entry['data']['haproxy.cfg']
-    import re
-    for backend, port in (('gateway_http', 80), ('gateway_https', 443)):
-        pattern = r'(backend ' + backend + r'\n\s+server gateway )[^\s]+'
-        config_text, count = re.subn(pattern, lambda m: m[1] + config['gatewayVip'] + ':' + str(port), config_text)
-        if count != 1:
-            raise ValueError('preserved public-entry config layout differs from reviewed template')
+    # The complete haproxy.cfg renders from the reviewed template instead of
+    # patching the preserved ConfigMap in place, so the live object can never
+    # drift away from what this repository reviews.
+    from jinja2 import Environment, StrictUndefined
+    template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
+    config_text = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(template).render(
+        gateway_vip=config['gatewayVip'],
+        sni_routes=[(SITE.portal(stage), 'portal_' + stage) for stage in ('dev', 'test', 'prod')] + [(SITE.keycloak, 'keycloak')],
+        proxied_backends=[('portal_' + stage, vips[stage] + ':443') for stage in ('dev', 'test', 'prod')] + [('keycloak', vips['keycloak'] + ':443')])
     apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'labweaver-public-entry', 'namespace': 'labweaver-public-entry'}, 'data': {'haproxy.cfg': config_text}})
     daemon = get('daemonset', 'labweaver-public-entry', 'labweaver-public-entry')
     if not daemon:
@@ -787,6 +921,91 @@ elif args.action == 'priorityclasses':
         apply({'apiVersion': 'scheduling.k8s.io/v1', 'kind': 'PriorityClass', 'metadata': {'name': name}, 'value': value, 'preemptionPolicy': 'Never'})
     reservations_namespace()
 
+elif args.action == 'vpn':
+    # M10 experiment access network: the Headscale coordination server pinned
+    # to the control-plane node, two access-router subnet routers attached to
+    # the route subnet, the stage access Vpc (its first /27 is the route
+    # subnet) and the public TLS listener for the stage VPN hostname. Project
+    # access subnets and the tailnet policy are created at runtime by the
+    # Resource tailnet loop through the existing attached-network compile
+    # path; the reusable tagged preauth key it registers lives in the
+    # placeholder Secret below, which bootstrap never rewrites once filled in.
+    vpn_ns = NS + '-vpn'
+    vpn_hostname = SITE.vpn(STAGE)
+    access_block = ipaddress.ip_network(SITE.access_network(STAGE))
+    route_network = next(access_block.subnets(new_prefix=27))
+    route_cidr = str(route_network)
+    route_name = NS + '-access-route'
+    route_provider = route_name + '.' + vpn_ns + '.ovn'
+    route_gateway = str(route_network.network_address + 1)
+    control = SITE.local_node
+    stun_port = {'dev': 3480, 'test': 3479, 'prod': 3478}[STAGE]
+    base_domain = 'labweaver.internal' if STAGE == 'prod' else STAGE + '.labweaver.internal'
+    headscale_image = lock['platform_container_images']['headscale']
+    tailscale_image = lock['platform_container_images']['tailscale']
+    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'labweaver.io/stage': STAGE}
+    # The OIDC client secret comes from the stage identity bootstrap.
+    clients_path = private / ('v3-' + STAGE + '-clients.json')
+    if not clients_path.exists():
+        raise ValueError('the stage identity bootstrap must run before the vpn action')
+    clients = json.loads(private_file(clients_path).read_text())
+    if 'headscale' not in clients:
+        raise ValueError('the headscale OIDC client is missing; re-run the stage identity bootstrap first')
+    public_dns([vpn_hostname])
+    namespace(vpn_ns, STAGE, enforce='privileged')
+    public_issuer(vpn_ns)
+    cert('headscale-public', vpn_ns, [vpn_hostname], 'public-acme')
+    # Shared Gateway listener: identical to the one the ingress action builds
+    # from SITE.gateway_hosts(); only added here when still absent.
+    gateway = get('gateway', 'labweaver-public', 'lw-ingress')
+    if STAGE_ONLY:
+        baseline = json.loads((private / ('shared-prerequisites-' + STAGE + '.json')).read_text())['before']
+        if gateway['metadata']['uid'] != baseline['gatewayUid']:
+            raise ValueError('STOP: shared Gateway identity changed since the read-only preflight')
+    listener = {'name': 'vpn-' + STAGE, 'hostname': vpn_hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'All'}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}}
+    previous = next((i for i, item in enumerate(gateway['spec']['listeners']) if item['name'] == listener['name']), None)
+    if previous is not None and gateway['spec']['listeners'][previous] != listener:
+        raise ValueError('existing stage VPN listener differs; shared listener replacement is forbidden')
+    if previous is None:
+        patch = [{'op': 'test', 'path': '/metadata/uid', 'value': gateway['metadata']['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': gateway['metadata']['resourceVersion']}, {'op': 'add', 'path': '/spec/listeners/-', 'value': listener}]
+        kubectl('-n', 'lw-ingress', 'patch', 'gateway', 'labweaver-public', '--type=json', '-p', json.dumps(patch))
+    wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
+    # Image fence for the namespace, applied before any VPN workload exists.
+    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': 'variables.containers.all(c, c.image in [' + json.dumps(headscale_image) + ', ' + json.dumps(tailscale_image) + '])', 'message': 'VPN namespace Pods may only run the pinned Headscale and Tailscale images.'}]}})
+    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'policyName': NS + '-vpn-pods', 'validationActions': ['Deny'], 'matchResources': {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': [vpn_ns]}]}}}})
+    # Kube-OVN access Vpc for the stage. A divergent existing object is an
+    # error, never silently rewritten (the same contract as priorityclasses).
+    vpc_name = NS + '-access'
+    vpc_spec = {'namespaces': [vpn_ns], 'staticRoutes': []}
+    existing = get('vpc', vpc_name)
+    if existing:
+        if {key: existing.get('spec', {}).get(key) for key in vpc_spec} != vpc_spec:
+            raise ValueError('existing access Vpc ' + vpc_name + ' diverges from the platform contract; refusing to change it')
+    else:
+        apply({'apiVersion': 'kubeovn.io/v1', 'kind': 'Vpc', 'metadata': {'name': vpc_name, 'labels': labels}, 'spec': vpc_spec})
+    route_spec = {'vpc': vpc_name, 'cidrBlock': route_cidr, 'gateway': route_gateway, 'provider': route_provider, 'protocol': 'IPv4', 'default': False, 'private': False, 'namespaces': [vpn_ns], 'excludeIps': [route_gateway], 'enableDHCP': False, 'natOutgoing': False}
+    existing = get('subnet', route_name)
+    if existing:
+        if {key: existing.get('spec', {}).get(key) for key in route_spec} != route_spec:
+            raise ValueError('existing access route subnet ' + route_name + ' diverges from the platform contract; refusing to change it')
+    else:
+        apply({'apiVersion': 'kubeovn.io/v1', 'kind': 'Subnet', 'metadata': {'name': route_name, 'labels': labels}, 'spec': route_spec})
+    # Multus definition the access-router attaches to the route subnet, and
+    # the grant letting the stage-namespace TLSRoute reach the headscale Service.
+    apply({'apiVersion': 'k8s.cni.cncf.io/v1', 'kind': 'NetworkAttachmentDefinition', 'metadata': {'name': 'access', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'config': json.dumps({'cniVersion': '0.3.1', 'type': 'kube-ovn', 'server_socket': '/run/openvswitch/kube-ovn-daemon.sock', 'provider': route_provider})}})
+    apply({'apiVersion': 'gateway.networking.k8s.io/v1beta1', 'kind': 'ReferenceGrant', 'metadata': {'name': 'headscale-vpn', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'from': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute', 'namespace': NS}], 'to': [{'group': '', 'kind': 'Service', 'name': 'headscale'}]}})
+    # Placeholder for the reusable tagged preauth key the Resource tailnet
+    # loop generates; an already-filled Secret is never rewritten here.
+    if get('secret', 'lw-tailnet-router-key', vpn_ns) is None:
+        secret('lw-tailnet-router-key', vpn_ns, {'authkey': 'pending-resource-tailnet-loop'})
+    secret('headscale-oidc', vpn_ns, {'client-secret': clients['headscale']})
+    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': labels}, 'data': {'config.yaml': yaml.safe_dump({'server_url': 'https://' + vpn_hostname, 'listen_addr': '0.0.0.0:8443', 'noise': {'private_key_path': '/var/lib/headscale/noise_private.key'}, 'prefixes': {'v4': '100.64.0.0/10'}, 'derp': {'server': {'enabled': True, 'region_id': 999, 'region_code': 'labweaver', 'region_name': 'LabWeaver DERP', 'stun_listen_addr': '0.0.0.0:' + str(stun_port), 'ipv4': control['address'], 'private_key_path': '/var/lib/headscale/derp_server_private.key'}}, 'node': {'expiry': '90d'}, 'database': {'type': 'sqlite', 'sqlite': {'path': '/var/lib/headscale/db.sqlite', 'write_ahead_log': True}}, 'policy': {'mode': 'database'}, 'dns': {'magic_dns': True, 'base_domain': base_domain, 'extra_records_path': '/var/lib/headscale/shared/extra-records.json'}, 'tls_cert_path': '/etc/headscale/tls/tls.crt', 'tls_key_path': '/etc/headscale/tls/tls.key', 'unix_socket': '/var/lib/headscale/headscale.sock', 'oidc': {'only_start_if_oidc_is_available': False, 'issuer': SITE.issuer(STAGE), 'client_id': 'headscale', 'client_secret_path': '/etc/headscale/oidc/client-secret'}}, sort_keys=False)}})
+    apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'headscale-data', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '2Gi'}}}})
+    apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'selector': {'app': 'headscale'}, 'ports': [{'name': 'https', 'port': 8443, 'targetPort': 8443}]}})
+    apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'headscale'}}, 'spec': {'nodeSelector': {'kubernetes.io/hostname': control['name']}, 'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}], 'initContainers': [{'name': 'shared-init', 'image': headscale_image, 'command': ['sh', '-c', 'test -f /var/lib/headscale/shared/extra-records.json || printf "[]" > /var/lib/headscale/shared/extra-records.json'], 'volumeMounts': [{'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}]}], 'containers': [{'name': 'headscale', 'image': headscale_image, 'args': ['serve'], 'ports': [{'name': 'https', 'containerPort': 8443}, {'name': 'stun', 'containerPort': stun_port, 'hostPort': stun_port, 'protocol': 'UDP'}], 'volumeMounts': [{'name': 'config', 'mountPath': '/etc/headscale', 'readOnly': True}, {'name': 'tls', 'mountPath': '/etc/headscale/tls', 'readOnly': True}, {'name': 'oidc', 'mountPath': '/etc/headscale/oidc', 'readOnly': True}, {'name': 'data', 'mountPath': '/var/lib/headscale'}, {'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}, {'name': 'tmp', 'mountPath': '/tmp'}], 'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}}}], 'volumes': [{'name': 'config', 'configMap': {'name': 'headscale'}}, {'name': 'tls', 'secret': {'secretName': 'headscale-public-tls'}}, {'name': 'oidc', 'secret': {'secretName': 'headscale-oidc', 'defaultMode': 0o400}}, {'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}}, {'name': 'shared', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]}}}})
+    apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'clusterIP': 'None', 'selector': {'app': 'access-router'}}})
+    apply({'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'serviceName': 'access-router', 'replicas': 2, 'selector': {'matchLabels': {'app': 'access-router'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'access-router'}, 'annotations': {'k8s.v1.cni.cncf.io/networks': json.dumps([{'name': 'access', 'namespace': vpn_ns, 'interface': 'access0'}]), route_provider + '.kubernetes.io/logical_switch': route_name}}, 'spec': {'affinity': {'podAntiAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{'labelSelector': {'matchLabels': {'app': 'access-router'}}, 'topologyKey': 'kubernetes.io/hostname'}]}}, 'initContainers': [{'name': 'sysctl', 'image': tailscale_image, 'command': ['sh', '-c', 'echo 1 > /proc/sys/net/ipv4/ip_forward'], 'securityContext': {'privileged': True}}], 'containers': [{'name': 'tailscale', 'image': tailscale_image, 'env': [{'name': 'TS_AUTHKEY', 'valueFrom': {'secretKeyRef': {'name': 'lw-tailnet-router-key', 'key': 'authkey'}}}, {'name': 'TS_STATE_DIR', 'value': '/var/lib/tailscale'}, {'name': 'TS_USERSPACE', 'value': 'false'}, {'name': 'TS_EXTRA_ARGS', 'value': '--advertise-routes=' + SITE.access_network(STAGE) + ' --advertise-tags=tag:lw-router --snat-subnet-routes=true'}], 'securityContext': {'capabilities': {'add': ['NET_ADMIN']}}, 'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/tailscale'}, {'name': 'tun', 'mountPath': '/dev/net/tun'}]}], 'volumes': [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}]}}, 'volumeClaimTemplates': [{'metadata': {'name': 'state'}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '1Gi'}}}}]}})
+
 elif args.action == 'stage':
     stage_authorization()
     namespace(NS, STAGE)
@@ -900,8 +1119,11 @@ elif args.action == 'stage':
         {'clientId': 'labweaver-pi', 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['http://127.0.0.1:8765/callback'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
         # Personal access tokens: the gateway runs code + PKCE and keeps only the offline refresh token.
         {'clientId': cluster_identity.PAT_CLIENT, 'publicClient': True, 'standardFlowEnabled': True, 'redirectUris': ['https://' + portal + cluster_identity.PAT_CALLBACK_PATH], 'optionalClientScopes': ['offline_access'], 'attributes': {'pkce.code.challenge.method': 'S256', 'client.offline.session.max.lifespan': str(cluster_identity.PAT_MAX_SECONDS), 'client.offline.session.idle.timeout': str(cluster_identity.PAT_MAX_SECONDS)}},
+        # M10 experiment network: Headscale SSO client. Confidential with PKCE
+        # S256; the wildcard redirect covers the VPN host's OIDC callback path.
+        {'clientId': 'headscale', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + SITE.vpn(STAGE) + '/*'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
     ]
-    client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway')]
+    client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway', 'alertmanager')]
     client_defs += [{'clientId': 'labweaver-smoke', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     client_defs += [{'clientId': 'labweaver-supervisor-admin', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     if STAGE != 'prod':
@@ -916,7 +1138,7 @@ elif args.action == 'stage':
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
-        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
+        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']

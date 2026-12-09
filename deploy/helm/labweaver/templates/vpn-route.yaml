@@ -1,0 +1,10 @@
+{{- /* The backendRef resolves in this namespace; the vpn action grants it with
+a ReferenceGrant in lw-<stage>-vpn, where the headscale Service lives. */}}
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TLSRoute
+metadata: {name: vpn}
+spec:
+  parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: "vpn-{{ .Values.stage }}"}]
+  hostnames: [{{ required "vpnHostname is required (deployment-site file)" .Values.vpnHostname | quote }}]
+  rules:
+    - backendRefs: [{name: headscale, port: 8443}]
