@@ -78,6 +78,9 @@ pub struct Worker {
     pub outbound_tokens: auth::ServiceTokenClient,
     pub supervisor_base: url::Url,
     pub secrets: crate::secret::SecretKeys,
+    /// Restic destination for per-Volume backups; `None` means the deployment
+    /// renders no backup settings and the worker creates no CronJob.
+    pub backup: Option<crate::backup::Backup>,
     /// Prometheus base for the idle auto-stop CPU check.
     pub prometheus: url::Url,
 }
@@ -272,6 +275,9 @@ impl Worker {
         }
     }
     async fn lead(&self, stop: watch::Receiver<bool>) -> Result<(), Error> {
+        if self.backup.is_none() {
+            tracing::warn!(event = "resource.backup.unconfigured");
+        }
         let mut owned = controllers::NamespaceSet::new(self.stage, self.project_scope);
         owned.reconcile(self.live_projects().await?);
         let (namespaces, namespace_updates) = watch::channel(owned);
@@ -313,6 +319,7 @@ impl Worker {
             let mut next_idle = tokio::time::Instant::now();
             let mut next_course_queue = tokio::time::Instant::now();
             let mut next_reservations = tokio::time::Instant::now();
+            let mut next_backup = tokio::time::Instant::now();
             let mut vm_policies_converged = false;
             loop {
                 wake.wait().await;
@@ -368,6 +375,15 @@ impl Worker {
                     if let Err(e) = self.reservations_tick().await {
                         tracing::error!(
                             event = "resource.reservation.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                }
+                if tokio::time::Instant::now() >= next_backup {
+                    next_backup = tokio::time::Instant::now() + crate::backup::INTERVAL;
+                    if let Err(e) = crate::backup::tick(self).await {
+                        tracing::error!(
+                            event = "resource.backup.tick.failed",
                             diagnostic_code = e.code
                         );
                     }
@@ -721,6 +737,7 @@ impl Worker {
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
+            crate::backup::remove(self, resource.resource_id, resource.project_id).await?;
             self.ensure_volume_unbound(id).await?;
         }
         sqlx::query("UPDATE resource.executions SET cancel_requested=true,cancel_reason=COALESCE(cancel_reason,$2),status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE resource_id=$1 AND status IN ('queued','running')").bind(id).bind(request["cancelReason"].as_str().unwrap_or("session_deleted")).execute(&self.store.pool).await?;

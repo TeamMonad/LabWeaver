@@ -11,10 +11,10 @@ import uuid
 import yaml
 
 from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
-from cluster_site import ARTIFACT_STORE, Site
+from cluster_site import ARTIFACT_STORE, BACKUP_STORE, Site
 
 
-def render(root, stage, private, config, get, kubectl, save, features='sandbox'):
+def render(root, stage, private, config, get, kubectl, save, credentials, features='sandbox'):
     ns = 'lw-' + stage
     site = Site(config)
     profile = site.stage_values(yaml.safe_load((root / 'deploy/profiles' / (stage + '.yaml')).read_text()), stage)
@@ -22,6 +22,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
     # release-values.json before this step; digests.json is only saved after a
     # successful apply, so a first promotion has none yet.
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
+    lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
     runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check', 'buildkit']
     if any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
         raise ValueError('stage runtime image digest receipt required')
@@ -139,6 +140,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'harbor-username': robot['username'],
                 'harbor-password': robot['password'],
             })
+            files['restic-password'] = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password']
             settings.update({
                 'serviceClientId': outgoing,
                 'serviceClientSecretRef': base + 'service-client-secret',
@@ -204,7 +206,13 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 # The pause image a classroom reservation hold runs. It is not built by
                 # this repository, so it comes from the version lock rather than the
                 # release receipt; the worker refuses an unpinned reference.
-                'reservationHoldPause': yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())['platform_container_images']['reservation_hold_pause'],
+                'reservationHoldPause': lock['platform_container_images']['reservation_hold_pause'],
+                # M12 per-Volume backups: the worker copies these settings into
+                # each project namespace and runs the locked restic image against
+                # a read-only claim mount, writing under backups/projects/.
+                'resticImage': lock['platform_container_images']['restic'],
+                'backupS3': {'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': BACKUP_STORE['bucket']},
+                'resticPasswordSecretRef': base + 'restic-password',
                 'nodeAdmin': node_admin_stage == stage,
                 'nodeAdminStage': node_admin_stage,
                 'secretKeyringRef': base + 'resource-keyring',

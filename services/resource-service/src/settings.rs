@@ -70,6 +70,16 @@ pub struct Config {
     pub s3: artifact_store::S3StoreConfig,
     pub s3_access_key_secret_ref: PathBuf,
     pub s3_secret_key_secret_ref: PathBuf,
+    /// M12 per-resource backups: digest-pinned restic image, the stage object
+    /// store bucket for backup repositories, and the protected file holding
+    /// the repository password. Rendered together; all absent disables
+    /// backups and the worker then creates no CronJob (fail closed).
+    #[serde(default)]
+    pub restic_image: String,
+    #[serde(default)]
+    pub backup_s3: Option<BackupS3>,
+    #[serde(default)]
+    pub restic_password_secret_ref: Option<PathBuf>,
     #[serde(default)]
     pub access: Option<AccessSettings>,
 }
@@ -116,6 +126,12 @@ pub struct HarborSettings {
     pub username_secret_ref: PathBuf,
     pub password_secret_ref: PathBuf,
 }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupS3 {
+    pub endpoint: url::Url,
+    pub bucket: String,
+}
 #[derive(Clone, Debug)]
 pub struct Platform {
     pub workspace_storage_class: String,
@@ -136,6 +152,8 @@ pub struct Platform {
     pub transfer_ca_file: Option<PathBuf>,
     pub transfer_endpoint: url::Url,
     pub access: Option<AccessSettings>,
+    pub restic_image: String,
+    pub backup_s3: Option<BackupS3>,
 }
 pub fn read_secret(path: &std::path::Path) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|_| "secret reference unreadable".to_owned())?;
@@ -187,6 +205,33 @@ impl Config {
             || self.vm_disk_storage_class.is_empty()
         {
             return Err("storage classes and docker mirror are required".into());
+        }
+        let mut backup_parts = 0;
+        if !self.restic_image.is_empty() {
+            if !crate::images::digest_image(&self.restic_image) {
+                return Err("resticImage must be digest-pinned".into());
+            }
+            backup_parts += 1;
+        }
+        if let Some(backup) = &self.backup_s3 {
+            if backup.endpoint.scheme() != "https"
+                || backup.endpoint.cannot_be_a_base()
+                || backup.endpoint.query().is_some()
+                || backup.endpoint.fragment().is_some()
+                || backup.bucket.trim().is_empty()
+            {
+                return Err("backupS3 needs an HTTPS endpoint and a bucket".into());
+            }
+            backup_parts += 1;
+        }
+        if self.restic_password_secret_ref.is_some() {
+            backup_parts += 1;
+        }
+        if backup_parts != 0 && backup_parts != 3 {
+            return Err(
+                "resticImage, backupS3 and resticPasswordSecretRef must be configured together"
+                    .into(),
+            );
         }
         let mut model_names = BTreeSet::new();
         if self.model_endpoints.iter().any(|endpoint| {
@@ -262,6 +307,8 @@ impl Config {
             transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),
             transfer_endpoint: self.s3.endpoint.clone(),
             access,
+            restic_image: self.restic_image.clone(),
+            backup_s3: self.backup_s3.clone(),
         })
     }
     pub fn secret_keys(&self) -> Result<crate::secret::SecretKeys, String> {

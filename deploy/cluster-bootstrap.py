@@ -66,7 +66,7 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import ARTIFACT_STORE, HARBOR_PROXY_UPSTREAMS, Site
+from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, Site
 import cluster_identity
 from cluster_identity import bind_default_scopes
 from cluster_bootstrap_checks import wait_forwarded_port
@@ -997,7 +997,6 @@ elif args.action == 'vpn':
         patch = [{'op': 'test', 'path': '/metadata/uid', 'value': gateway['metadata']['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': gateway['metadata']['resourceVersion']}, {'op': 'add', 'path': '/spec/listeners/-', 'value': listener}]
         kubectl('-n', 'lw-ingress', 'patch', 'gateway', 'labweaver-public', '--type=json', '-p', json.dumps(patch))
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
-    # Image fence for the namespace, applied before any VPN workload exists.
     apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': 'variables.containers.all(c, c.image in [' + json.dumps(headscale_image) + ', ' + json.dumps(tailscale_image) + '])', 'message': 'VPN namespace Pods may only run the pinned Headscale and Tailscale images.'}]}})
     apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'policyName': NS + '-vpn-pods', 'validationActions': ['Deny'], 'matchResources': {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': [vpn_ns]}]}}}})
     # Kube-OVN access Vpc for the stage. A divergent existing object is an
@@ -1104,14 +1103,24 @@ elif args.action == 'stage':
                     raise
                 time.sleep(1)
         bucket = ARTIFACT_STORE['bucket']
+        backup_bucket = BACKUP_STORE['bucket']
         run([*mc_args, 'mb', '--ignore-existing', 'stage/' + bucket])
         run([*mc_args, 'version', 'enable', 'stage/' + bucket])
         save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + bucket])))
+        run([*mc_args, 'mb', '--ignore-existing', 'stage/' + backup_bucket])
+        save(private / ('s3-backup-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + backup_bucket])))
         run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
         policy_path = private / ('s3-policy-' + STAGE + '.json')
         save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + bucket + '/*']}]})
         run([*mc_args, 'admin', 'policy', 'create', 'stage', 'artifacts-only', str(policy_path)])
         run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'artifacts-only', '--user', account['s3Access']])
+        # M12: the same runtime user writes the encrypted restic repositories for
+        # per-Volume and Headscale backups; the artifact policy above stays
+        # untouched so a rerun never narrows access an older stage still needs.
+        backup_policy_path = private / ('s3-backup-policy-' + STAGE + '.json')
+        save(backup_policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + backup_bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + backup_bucket + '/*']}]})
+        run([*mc_args, 'admin', 'policy', 'create', 'stage', 'backups-only', str(backup_policy_path)])
+        run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'backups-only', '--user', account['s3Access']])
     finally:
         forward.terminate()
         forward.wait(timeout=10)
@@ -1307,7 +1316,7 @@ elif args.action == 'service-configs':
         # receipt; requiring per-stage copies for a full deployment would make
         # the same values maintainable in two places.
         from cluster_service_configs import render
-        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, args.features).items():
+        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, credentials, args.features).items():
             secret(service + '-configuration', NS, values)
 
 elif args.action in ('template-open', 'template-seal'):

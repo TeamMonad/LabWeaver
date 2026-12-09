@@ -24,6 +24,10 @@ STAGES = ('dev', 'test', 'prod')
 # Stage artifact store layout: Resource's s3 settings and the public S3 proxy (its
 # browser-upload location and body limit) both render from this one definition.
 ARTIFACT_STORE = {'bucket': 'artifacts', 'objectPrefix': 'resources/', 'maxObjectBytes': 1073741824}
+# M12 backup repositories: the Resource worker's per-Volume restic repositories
+# and the Headscale SQLite CronJob write here (S3 paths under projects/ and
+# headscale/), separate from the user-visible artifact bucket.
+BACKUP_STORE = {'bucket': 'backups'}
 ROLES = ('control-plane', 'worker', 'gpu', 'vfio-gpu', 'data-disk', 'attached-network-central')
 HOSTNAME = re.compile(r'^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
 NODE_NAME = re.compile(r'^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$')

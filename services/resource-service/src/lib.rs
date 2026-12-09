@@ -2,6 +2,7 @@ pub mod access_sync;
 pub mod access_audit;
 pub mod api;
 pub mod attached_network;
+pub mod backup;
 pub mod billing;
 pub mod billing_routes;
 pub mod catalog;
