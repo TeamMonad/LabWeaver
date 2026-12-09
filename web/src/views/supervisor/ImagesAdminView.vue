@@ -122,6 +122,12 @@
               <span v-for="badge in capabilityBadges(row)" :key="badge.label" class="badge" :class="{ 'badge--off': !badge.ok }">{{ badge.label }}</span>
               <span v-if="capabilityBadges(row).length === 0" class="hint">{{ row.kind === 'container' ? '尚未自检' : '—' }}</span>
             </template>
+            <template #scan="{ row }">
+              <span v-if="!row.scan" class="hint">—</span>
+              <span v-else-if="row.scan.status === 'unsupported'" class="hint">不支持扫描</span>
+              <span v-else-if="row.scan.status === 'unscanned'" class="hint" :title="row.scan.summary || undefined">未扫描</span>
+              <span v-else :title="row.scan.summary || undefined">{{ row.scan.findings ?? 0 }} 个发现</span>
+            </template>
             <template #sizeBytes="{ row }">{{ row.sizeBytes == null ? '—' : formatBytes(row.sizeBytes) }}</template>
             <template #references="{ row }">{{ row.references }}</template>
             <template #actions="{ row }">
@@ -197,6 +203,7 @@ const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'status', title: '状态' },
   { key: 'capabilities', title: '能力' },
+  { key: 'scan', title: '扫描' },
   { key: 'sizeBytes', title: '大小', align: 'end' },
   { key: 'references', title: '引用数', align: 'end' },
   { key: 'actions', title: '操作' },
