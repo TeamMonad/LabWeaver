@@ -107,6 +107,24 @@ fn shared_vm_rejects_guest_without_virtiofs() {
     );
 }
 #[test]
+fn network_backing_requires_vm_only_members() {
+    let mut input = template();
+    input.shared_directory = Some(SharedDirectory {
+        size_gi_b: 5,
+        backing: contracts::resource::VolumeBacking::Network,
+    });
+    let errors = template::validate(&input).err().unwrap_or_default();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "/sharedDirectory/backing")
+    );
+    input.resources[0].kind = ResourceKind::Vm;
+    input.resources[0].guest_supports_virtiofs = true;
+    input.resources[1].guest_supports_virtiofs = true;
+    assert!(template::validate(&input).is_ok());
+}
+#[test]
 fn yaml_uses_identical_dto_and_rejects_unknown_fields() -> Result<(), Box<dyn std::error::Error>> {
     let input = template();
     let yaml = serde_yaml::to_string(&input)?;

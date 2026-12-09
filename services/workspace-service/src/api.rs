@@ -19,7 +19,7 @@ use axum::{
 };
 use contracts::{
     platform::{ListQuery, Page},
-    resource::{CreateResource, OwnerService, ResourceOwner},
+    resource::{CreateResource, OwnerService, ResourceKind, ResourceOwner, VolumeBacking},
     workspace::*,
 };
 use http::{HeaderMap, StatusCode};
@@ -489,21 +489,21 @@ async fn create_workspace(
     }
     validate_name(&body.name)?;
     verify_ssh(&body.ssh_endpoints).await?;
-    let (resources, size) = if let Some(id) = body.template_version_id {
+    let (resources, directory) = if let Some(id) = body.template_version_id {
         let version = state.store.template(id).await?;
         (
             template::instantiate(&version.template, &body.parameters)?,
-            version
-                .template
-                .shared_directory
-                .map_or(5, |directory| directory.size_gi_b),
+            version.template.shared_directory,
         )
     } else {
         if !body.parameters.is_empty() {
             return Err(Error::invalid("Parameters require a template version"));
         }
-        (Vec::new(), 5)
+        (Vec::new(), None)
     };
+    let size = directory.as_ref().map_or(5, |directory| directory.size_gi_b);
+    let backing = directory.as_ref().map_or(VolumeBacking::Local, |directory| directory.backing);
+    check_placement(&resources, backing)?;
     if let Some(caller) = &context.caller {
         let response = state
             .resource
@@ -536,7 +536,7 @@ async fn create_workspace(
         return response(replay);
     }
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints) VALUES($1,$2,$3,$4,$5,$6,'creating',$7)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,shared_directory_backing) VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).bind(json!(backing)).execute(&mut *tx).await?;
     sqlx::query("UPDATE workspace.workspaces SET origin_service_client=$2,origin_operation_id=$3 WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).execute(&mut *tx).await?;
     let mut steps = vec![Step {
         name: "$cluster".into(),
@@ -550,7 +550,7 @@ async fn create_workspace(
         action: "sharedVolume".into(),
         resource_id: None,
         before: None,
-        request: json!({"sizeGiB":size}),
+        request: json!({"sizeGiB":size,"backing":backing}),
     });
     for resource in resources {
         steps.push(create_step(
@@ -591,6 +591,61 @@ fn validate_name(name: &str) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+fn member_node_group(resource: &TemplateResource) -> Option<&str> {
+    match resource.kind {
+        ResourceKind::Container => resource
+            .spec
+            .pointer("/profile/nodeGroup")
+            .and_then(Value::as_str),
+        ResourceKind::Vm => resource.spec.get("nodeGroup").and_then(Value::as_str),
+        _ => None,
+    }
+}
+/// Local directories pin every member to the first member's node; declared
+/// constraints that can never share one node fail before any resource is created.
+pub(crate) fn check_placement(resources: &[TemplateResource], backing: VolumeBacking) -> Result<(), Error> {
+    if backing == VolumeBacking::Network {
+        let containers = resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::Container)
+            .map(|resource| resource.name.clone())
+            .collect::<Vec<_>>();
+        if !containers.is_empty() {
+            return Err(Error::placement_conflict(
+                format!(
+                    "A network shared directory requires every member to be a virtual machine, but {} is a container",
+                    containers.join(", ")
+                ),
+                &containers,
+            ));
+        }
+        return Ok(());
+    }
+    let mut groups = BTreeMap::<&str, Vec<String>>::new();
+    for resource in resources
+        .iter()
+        .filter(|resource| matches!(resource.kind, ResourceKind::Container | ResourceKind::Vm))
+    {
+        if let Some(group) = member_node_group(resource) {
+            groups.entry(group).or_default().push(resource.name.clone());
+        }
+    }
+    if groups.len() > 1 {
+        let members = groups
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<String>>();
+        return Err(Error::placement_conflict(
+            format!(
+                "A local shared directory requires every member on one node, but members declare different node groups: {}",
+                members.join(", ")
+            ),
+            &members,
+        ));
+    }
+    Ok(())
 }
 async fn verify_ssh(endpoints: &[SshEndpoint]) -> Result<(), Error> {
     let mut names = std::collections::BTreeSet::new();
@@ -980,12 +1035,43 @@ batch_handler!(
     "POST",
     "/api/v1/workspaces/{id}/stop"
 );
-batch_handler!(
-    delete_workspace,
-    "delete",
-    "DELETE",
-    "/api/v1/workspaces/{id}"
-);
+#[derive(serde::Deserialize)]
+struct DeleteWorkspaceQuery {
+    #[serde(rename = "confirmName")]
+    confirm_name: Option<String>,
+}
+async fn delete_workspace(
+    State(state): State<Arc<ApiState>>,
+    Extension(context): Extension<Context>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DeleteWorkspaceQuery>,
+    headers: HeaderMap,
+    _body: EmptyMutation,
+) -> Result<Response, Error> {
+    let current = workspace(&state, &context, id, true).await?;
+    if query.confirm_name.as_deref() != Some(current.name.as_str()) {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_argument",
+            format!(
+                "Deleting a Workspace requires ?confirmName={}",
+                current.name
+            ),
+        ));
+    }
+    batch(
+        &state,
+        &context,
+        id,
+        &headers,
+        "delete",
+        None,
+        Value::Null,
+        "DELETE",
+        "/api/v1/workspaces/{id}",
+    )
+    .await
+}
 macro_rules! resource_handler {
     ($name:ident,$action:literal,$method:literal,$route:literal) => {
         async fn $name(
@@ -1131,6 +1217,56 @@ async fn add_resource(
         shared_directory: None,
         resources: all,
     })?;
+    if let Some(backing) = workspace.shared_directory_backing {
+        if backing == VolumeBacking::Network && body.kind == ResourceKind::Container {
+            return Err(Error::placement_conflict(
+                format!(
+                    "A network shared directory requires every member to be a virtual machine, but {} is a container",
+                    body.name
+                ),
+                &[body.name.clone()],
+            ));
+        }
+        if backing == VolumeBacking::Local
+            && let Some(group) = member_node_group(&body)
+        {
+            let mut conflicts = Vec::new();
+            for binding in workspace
+                .resources
+                .iter()
+                .filter(|binding| !binding.shared)
+            {
+                let existing = state
+                    .resource
+                    .get(
+                        binding.resource_id,
+                        Authorization::Caller(caller(&context)?),
+                    )
+                    .await?;
+                let existing_group = match existing.kind {
+                    ResourceKind::Container => existing
+                        .spec
+                        .pointer("/profile/nodeGroup")
+                        .and_then(Value::as_str),
+                    ResourceKind::Vm => existing.spec.get("nodeGroup").and_then(Value::as_str),
+                    _ => None,
+                };
+                if existing_group.is_some_and(|existing_group| existing_group != group) {
+                    conflicts.push(binding.logical_name.clone());
+                }
+            }
+            if !conflicts.is_empty() {
+                conflicts.push(body.name.clone());
+                return Err(Error::placement_conflict(
+                    format!(
+                        "A local shared directory requires every member on one node, but members declare different node groups: {}",
+                        conflicts.join(", ")
+                    ),
+                    &conflicts,
+                ));
+            }
+        }
+    }
     let (mut tx, replay) = state
         .store
         .begin(

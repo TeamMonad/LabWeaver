@@ -23,6 +23,35 @@ fn admin(context: &Context) -> Result<(), Error> {
         Err(Error::forbidden())
     }
 }
+fn check_upgrade_placement(
+    workspace: &Workspace,
+    target: &TemplateVersion,
+    resources: &[TemplateResource],
+) -> Result<(), Error> {
+    let target_backing = target
+        .template
+        .shared_directory
+        .as_ref()
+        .map_or(contracts::resource::VolumeBacking::Local, |directory| {
+            directory.backing
+        });
+    let current = workspace.shared_directory_backing.unwrap_or_default();
+    if target_backing != current {
+        let label = |backing: contracts::resource::VolumeBacking| match backing {
+            contracts::resource::VolumeBacking::Local => "local",
+            contracts::resource::VolumeBacking::Network => "network",
+        };
+        return Err(Error::placement_conflict(
+            format!(
+                "The shared directory backing cannot change from {} to {} during an upgrade",
+                label(current),
+                label(target_backing)
+            ),
+            &["project-work".to_owned()],
+        ));
+    }
+    check_placement(resources, target_backing)
+}
 pub async fn list_templates(
     State(state): State<Arc<ApiState>>,
     Extension(context): Extension<Context>,
@@ -178,6 +207,7 @@ pub async fn preview_upgrade(
         .template(body.target_template_version_id)
         .await?;
     let resources = template::instantiate(&target.template, &workspace.parameters)?;
+    check_upgrade_placement(&workspace, &target, &resources)?;
     let mut fingerprints = BTreeMap::new();
     let mut changes = Vec::new();
     for binding in workspace.resources.iter().filter(|binding| !binding.shared) {
@@ -371,6 +401,7 @@ pub async fn upgrade(
         .template(preview.target_template_version_id)
         .await?;
     let resources = template::instantiate(&target.template, &workspace.parameters)?;
+    check_upgrade_placement(&workspace, &target, &resources)?;
     let mut steps = Vec::new();
     for resource in &resources {
         if let Some(change) = preview

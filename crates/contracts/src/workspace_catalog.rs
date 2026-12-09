@@ -388,6 +388,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             parameters.push(json!({"name":"cursor","in":"query","required":false,"schema":{"type":"string"}}));
             parameters.push(json!({"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}));
         }
+        if route.id == "deleteWorkspace" {
+            parameters.push(json!({"name":"confirmName","in":"query","required":true,"schema":{"type":"string"},"description":"The Workspace name, repeated to confirm destructive deletion"}));
+        }
         if route.method != "get" {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
         }

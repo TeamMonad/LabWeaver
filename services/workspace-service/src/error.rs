@@ -28,6 +28,24 @@ impl Error {
     pub fn conflict(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", detail)
     }
+    /// Members that cannot share one node, with one violation per logical name.
+    pub fn placement_conflict(detail: impl Into<String>, members: &[String]) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "placement_conflict".into(),
+            detail: detail.into(),
+            violations: json!(
+                members
+                    .iter()
+                    .map(|member| json!({
+                        "field": format!("/members/{member}"),
+                        "code": "placement_conflict",
+                        "message": format!("Member {member} cannot share the local directory node"),
+                    }))
+                    .collect::<Vec<_>>()
+            ),
+        }
+    }
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "Object was not found")
     }

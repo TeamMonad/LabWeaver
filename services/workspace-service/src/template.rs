@@ -40,6 +40,20 @@ pub fn validate(template: &TemplateInput) -> Result<Vec<usize>, Vec<TemplateViol
     {
         errors.push(violation("/sharedDirectory/sizeGiB", "must be positive"));
     }
+    if template
+        .shared_directory
+        .as_ref()
+        .is_some_and(|directory| directory.backing == contracts::resource::VolumeBacking::Network)
+        && template
+            .resources
+            .iter()
+            .any(|resource| resource.kind == ResourceKind::Container)
+    {
+        errors.push(violation(
+            "/sharedDirectory/backing",
+            "network backing requires every member to be a virtual machine",
+        ));
+    }
     let mut names = BTreeMap::new();
     for (index, resource) in template.resources.iter().enumerate() {
         if resource.name.is_empty()

@@ -5,7 +5,10 @@ use contracts::{
         OperationStatus, UserOperationEvent, WorkspaceClientAction, WorkspaceClientCredential,
         WorkspaceClientRequest,
     },
-    resource::{CreateResource, OwnerService, ResourceKind, ResourceOperation, ResourceOwner},
+    resource::{
+        CreateResource, OwnerService, ResourceKind, ResourceOperation, ResourceOwner,
+        VolumeBacking,
+    },
     workspace::{DeletePolicy, ResourceFingerprint, Workspace},
 };
 use http::Method;
@@ -363,6 +366,12 @@ impl Worker {
                 .await
             }
             "sharedVolume" => {
+                let backing: VolumeBacking = job
+                    .request
+                    .get("backing")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .or(job.workspace.shared_directory_backing)
+                    .unwrap_or_default();
                 let mut tx = self.state.store.pool.begin().await?;
                 sqlx::query("INSERT INTO workspace.project_volumes(project_id,cluster_id,creation_operation_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(job.operation).execute(&mut *tx).await?;
                 let row=sqlx::query("SELECT resource_id,creation_operation_id FROM workspace.project_volumes WHERE project_id=$1 AND cluster_id=$2 FOR UPDATE").bind(job.workspace.project_id).bind(job.workspace.cluster_id).fetch_one(&mut *tx).await?;
@@ -382,6 +391,29 @@ impl Worker {
                     if observed.status == contracts::resource::ResourceStatus::Failed {
                         return Err(Error::conflict(
                             "Project shared volume failed; retry its original Resource operation",
+                        ));
+                    }
+                    let observed_backing: VolumeBacking = observed
+                        .spec
+                        .get("backing")
+                        .and_then(|value| serde_json::from_value(value.clone()).ok())
+                        .unwrap_or_default();
+                    if observed_backing != backing {
+                        return Err(Error::placement_conflict(
+                            format!(
+                                "The project shared directory is already {} backed and cannot become {} backed",
+                                if observed_backing == VolumeBacking::Network {
+                                    "network"
+                                } else {
+                                    "local"
+                                },
+                                if backing == VolumeBacking::Network {
+                                    "network"
+                                } else {
+                                    "local"
+                                }
+                            ),
+                            &["project-work".to_owned()],
                         ));
                     }
                     if observed.spec["diskGib"].as_u64().unwrap_or(0)
@@ -425,6 +457,7 @@ impl Worker {
                     true,
                     false,
                     job.request["sizeGiB"].as_u64().unwrap_or(5),
+                    backing,
                 );
                 self.submit(
                     job,
@@ -448,7 +481,7 @@ impl Worker {
                 if !self.owns_agent_creation(job).await? {
                     return Ok(Outcome::Pending);
                 }
-                let resource = self.volume(job, false, true, 5);
+                let resource = self.volume(job, false, true, 5, VolumeBacking::Local);
                 self.submit(
                     job,
                     Method::POST,
@@ -675,7 +708,14 @@ impl Worker {
             _ => Err(Error::invalid("Unknown persisted Workspace action")),
         }
     }
-    fn volume(&self, job: &Job, shared: bool, private: bool, size: u64) -> CreateResource {
+    fn volume(
+        &self,
+        job: &Job,
+        shared: bool,
+        private: bool,
+        size: u64,
+        backing: VolumeBacking,
+    ) -> CreateResource {
         CreateResource {
             project_id: job.workspace.project_id,
             cluster_id: job.workspace.cluster_id,
@@ -685,7 +725,7 @@ impl Worker {
                 owner_id: job.workspace.id,
             },
             kind: ResourceKind::Volume,
-            spec: json!({"shared":shared,"private":private,"diskGib":size,"deletePolicy":if shared{"retain"}else{"delete"}}),
+            spec: json!({"shared":shared,"private":private,"diskGib":size,"backing":backing,"deletePolicy":if shared{"retain"}else{"delete"}}),
         }
     }
     fn mount(
@@ -758,9 +798,86 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
+    /// The first ready member establishes the local directory's node; every later
+    /// member must land on it or the workspace reports the conflicting members.
+    async fn verify_shared_placement(&self, job: &Job, resource: Uuid) -> Result<(), Error> {
+        if job.action != "create"
+            || job.workspace.shared_directory_backing.unwrap_or_default()
+                != VolumeBacking::Local
+            || !job
+                .workspace
+                .resources
+                .iter()
+                .any(|binding| binding.shared)
+        {
+            return Ok(());
+        }
+        let kind: ResourceKind =
+            serde_json::from_value(job.request["resource"]["kind"].clone())
+                .unwrap_or(ResourceKind::Volume);
+        if !matches!(kind, ResourceKind::Container | ResourceKind::Vm) {
+            return Ok(());
+        }
+        let current = self
+            .state
+            .resource
+            .get(resource, Authorization::Continuation(job.operation))
+            .await?;
+        let Some(node) = current
+            .observation
+            .as_ref()
+            .and_then(|observation| observation.node_name.clone())
+        else {
+            return Ok(());
+        };
+        let mut conflicts = Vec::new();
+        for binding in job
+            .workspace
+            .resources
+            .iter()
+            .filter(|binding| !binding.shared)
+        {
+            if binding.resource_id == resource {
+                continue;
+            }
+            let other = self
+                .state
+                .resource
+                .get(
+                    binding.resource_id,
+                    Authorization::Continuation(job.operation),
+                )
+                .await?;
+            if !matches!(other.kind, ResourceKind::Container | ResourceKind::Vm) {
+                continue;
+            }
+            if other
+                .observation
+                .as_ref()
+                .and_then(|observation| observation.node_name.as_deref())
+                .is_some_and(|other_node| other_node != node)
+            {
+                conflicts.push(binding.logical_name.clone());
+            }
+        }
+        if !conflicts.is_empty() {
+            conflicts.push(job.name.clone());
+            return Err(Error::placement_conflict(
+                format!(
+                    "A local shared directory requires every member on node {node}, but members are spread across nodes: {}",
+                    conflicts.join(", ")
+                ),
+                &conflicts,
+            ));
+        }
+        Ok(())
+    }
     async fn complete_resource(&self, job: &Job, resource: Uuid) -> Result<(), Error> {
         match job.action.as_str() {
-            "create" => self.bind(job, resource, false, true).await?,
+            "create" => {
+                self.verify_shared_placement(job, resource).await?;
+                self.bind(job, resource, false, true).await?;
+            }
             "sharedVolume" => {
                 sqlx::query("UPDATE workspace.project_volumes SET resource_id=$3 WHERE project_id=$1 AND cluster_id=$2").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(resource).execute(&self.state.store.pool).await?;
                 self.bind(job, resource, true, true).await?;

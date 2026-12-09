@@ -64,6 +64,10 @@ impl Store {
             cluster_id: row.try_get("cluster_id")?,
             name: row.try_get("name")?,
             template_version_id: row.try_get("template_version_id")?,
+            shared_directory_backing: row
+                .try_get::<Option<String>, _>("shared_directory_backing")?
+                .map(|value| serde_json::from_value(json!(value)))
+                .transpose()?,
             parameters: serde_json::from_value(row.try_get("parameters")?)?,
             status: row.try_get("status")?,
             revision: u64::try_from(row.try_get::<i64, _>("revision")?)
