@@ -409,5 +409,10 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
         verification_settings = yaml.safe_load(sources['verification']['config.yaml'])
         verification_settings['workerServiceAccount'] = 'test-runner'
         verification_settings['workerLeaseName'] = 'test-resource-' + uuid.uuid4().hex
+        # The acceptance worker has no RoleBinding in project namespaces, so it
+        # must not try to reconcile per-Volume backup CronJobs there.
+        for key in ('resticImage', 'backupS3', 'resticPasswordSecretRef'):
+            verification_settings.pop(key, None)
+        sources['verification'].pop('restic-password', None)
         sources['verification']['config.yaml'] = yaml.safe_dump(verification_settings, sort_keys=False)
     return sources

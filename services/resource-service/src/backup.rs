@@ -599,6 +599,10 @@ mod tests {
         let object = cronjob(&backup(), &target(), "v1-worker-97", Stage::Test).unwrap();
         assert_eq!(object.metadata.name.as_deref(), Some("backup-00112233"));
         assert_eq!(object.metadata.namespace.as_deref(), Some("lw-test-p-aaaabbbbccccddddeeeeffff00001111"));
+        let labels = object.metadata.labels.as_ref().unwrap();
+        assert_eq!(labels.get("labweaver.io/backup").map(String::as_str), Some("true"));
+        assert_eq!(labels.get("labweaver.io/resource-id"), Some(&target().resource_id.to_string()));
+        assert_eq!(labels.get("labweaver.io/stage").map(String::as_str), Some("test"));
         let pod = &object.data["spec"]["jobTemplate"]["spec"]["template"]["spec"];
         assert_eq!(pod["nodeSelector"]["kubernetes.io/hostname"], "v1-worker-97");
         assert_eq!(pod["hostUsers"], false);
