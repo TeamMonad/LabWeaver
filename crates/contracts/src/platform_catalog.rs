@@ -1,7 +1,7 @@
 use crate::platform::{
     AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CreateConsumer,
-    CreateProject, Page, PlatformOperation, Project, ProjectMember, SetBillingProject,
-    SetProjectMember, UpdateProject, UserOperationEvent,
+    CreateProject, Page, Project, ProjectAuthorization, ProjectMember,
+    SetBillingProject, SetProjectMember, UpdateProject, UserOperationEvent,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
@@ -99,6 +99,7 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!("resolveExternalSubject", "post", "/internal/v1/external-subjects/resolve", None, "PlatformProject", 200, false, false, true),
     route!("getCurrentConsumer", "get", "/internal/v1/consumer", None, "Consumer", 200, false, false, true),
     route!("getCallerAuthorization", "get", "/internal/v1/authorization", None, "CallerAuthorization", 200, false, false, true),
+    route!("getProjectAuthorization", "get", "/internal/v1/projects/{id}/authorization", None, "ProjectAuthorization", 200, false, false, true),
     route!("projectUserOperation", "post", "/internal/v1/user-operations", Some("UserOperationEvent"),
         "NoContent",
         204,
@@ -301,6 +302,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("ConsumerPage", Page<Consumer>);
     register!("AcceptedOperation", AcceptedOperation);
     register!("CallerAuthorization", CallerAuthorization);
+    register!("ProjectAuthorization", ProjectAuthorization);
     register!("UserOperationEvent", UserOperationEvent);
     register!("UserOperationPage", Page<UserOperationEvent>);
     register!("BillingBindings", crate::platform::BillingBindings);

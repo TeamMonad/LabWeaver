@@ -16,7 +16,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use contracts::platform::{CallerAuthorization, OrganizationSubject};
+use contracts::platform::{
+    CallerAuthorization, EffectiveProjectRole, OrganizationSubject, ProjectAuthorization,
+};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::{collections::BTreeMap, sync::Arc};
@@ -368,11 +370,24 @@ pub async fn organization_usage(
     Ok(Json(state.resource.usage(&path).await?).into_response())
 }
 
+/// The Workspace identity that a ready service client is bound to, if any.
+/// workspace-service and the Agent inside a Workspace present such a client;
+/// an ordinary interactive user presents none.
+async fn workspace_of(pool: &PgPool, client_id: &str) -> Result<Option<Uuid>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT workspace_id FROM platform.workspace_clients \
+         WHERE client_id=$1 AND enabled AND state='ready'",
+    )
+    .bind(client_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// `GET /internal/v1/authorization` — workspace-service resolves the local policy of
 /// the caller whose token it forwards. Only a service may ask, and the verdict is
 /// whatever `identity::resolve` already decided: no extra authorization runs here.
 pub async fn caller_authorization(
-    State(_state): State<Arc<ApiState>>,
+    State(state): State<Arc<ApiState>>,
     Extension(actor): Extension<Actor>,
 ) -> Result<Json<CallerAuthorization>, Error> {
     if actor.service.is_none() {
@@ -381,6 +396,36 @@ pub async fn caller_authorization(
     Ok(Json(CallerAuthorization {
         platform_admin: actor.admin,
         project_id: actor.mapped_project,
-        workspace_id: None,
+        workspace_id: workspace_of(&state.store.pool, &actor.client_id).await?,
+    }))
+}
+
+/// `GET /internal/v1/projects/{id}/authorization` — the forwarded caller's role on
+/// one project, the payer bound to it, and the Workspace identity the calling
+/// client owns. workspace-service calls this before every workspace read, list,
+/// billing resolution and create, so the verdict must match `store::authorize`:
+/// `get_project` already resolves a platform administrator to `platform_admin`, a
+/// mapped consumer to `editor`, and an organization administrator (direct or
+/// through a parent organization) to `org_admin`, which this maps to `editor` so
+/// that an organization administrator may operate a Workspace but is not its owner.
+pub async fn project_authorization(
+    State(state): State<Arc<ApiState>>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ProjectAuthorization>, Error> {
+    if actor.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let project = state.store.get_project(&actor, id).await?;
+    let role = match project.access.role {
+        EffectiveProjectRole::Owner | EffectiveProjectRole::PlatformAdmin => "owner",
+        EffectiveProjectRole::Editor | EffectiveProjectRole::OrgAdmin => "editor",
+        EffectiveProjectRole::Viewer => "viewer",
+    };
+    Ok(Json(ProjectAuthorization {
+        project_id: project.id,
+        role: role.to_owned(),
+        workspace_id: workspace_of(&state.store.pool, &actor.client_id).await?,
+        billing_project_id: project.billing_project_id,
     }))
 }

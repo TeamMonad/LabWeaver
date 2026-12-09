@@ -246,6 +246,18 @@ pub struct CallerAuthorization {
     pub project_id: Option<uuid::Uuid>,
     pub workspace_id: Option<uuid::Uuid>,
 }
+/// The caller's local role on one project, plus the Workspace identity and payer
+/// bound to it. workspace-service reads this on every workspace, billing and
+/// create call; `role` uses the same vocabulary as a Workspace action check
+/// (`owner` may administer, `editor` may start and stop, `viewer` may only read).
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectAuthorization {
+    pub project_id: ProjectId,
+    pub role: String,
+    pub workspace_id: Option<uuid::Uuid>,
+    pub billing_project_id: ProjectId,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BillingBinding {

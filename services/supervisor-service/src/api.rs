@@ -62,6 +62,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/authorization",
             get(crate::m9::caller_authorization),
         )
+        // M10: workspace-service asks for one project's role, payer and Workspace.
+        .route(
+            "/internal/v1/projects/{id}/authorization",
+            get(crate::m9::project_authorization),
+        )
         .route(
             "/internal/v1/site-settings/root-pool-configured",
             post(crate::m9::root_pool_configured),
