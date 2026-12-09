@@ -1,4 +1,4 @@
-FROM rust:1.97.1-bookworm@sha256:408fe88047cef61a2087653b0c5255fa51c0f2d6d94ddedd7a2562a9b91a46f6 AS builder
+FROM rust:1.97.1-bookworm@sha256:e544a8ee0b93bb2ddc8c67a80606f040998eff3847e4deed988d0874559f52a8 AS builder
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
