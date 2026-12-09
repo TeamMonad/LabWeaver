@@ -292,6 +292,38 @@ pub async fn egress_mode(
     })
     .transpose()
 }
+/// Resolve a deployment-seeded profile that names a builtin image instead of
+/// embedding its catalog id. The catalog ids are random per stage, so the
+/// profile file cannot carry one; the name is stable.
+pub async fn resolve_builtin_image(
+    pool: &sqlx::PgPool,
+    profile: &mut ContainerProfile,
+) -> Result<(), Error> {
+    let Some(name) = profile.image_name.clone() else {
+        return Ok(());
+    };
+    if !profile.image_id.is_nil() {
+        return Err(Error::invalid(
+            "profile names both an image id and a builtin image name",
+        ));
+    }
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resource.images WHERE source->'builtin'->>'name'=$1 LIMIT 1",
+    )
+    .bind(&name)
+    .fetch_optional(pool)
+    .await?;
+    let id = id.ok_or_else(|| {
+        Error::unprocessable(
+            "invalid_argument",
+            "Builtin image is not seeded in this stage",
+        )
+        .with_field("imageName", &name)
+    })?;
+    profile.image_id = id;
+    profile.image_name = None;
+    Ok(())
+}
 pub async fn authorize(
     pool: &sqlx::PgPool,
     kube: &kube::Client,

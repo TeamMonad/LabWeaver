@@ -197,7 +197,8 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'modelEndpoints': [{'name': 'qengine', 'address': '49.52.27.63', 'port': 8080}],
                 'builtinImages': [
                     {'name': name, 'kind': 'container', 'reference': images[name]}
-                    for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
+                    for name in (['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
+                                 + (['pi'] if features == 'full' else []))
                 ],
                 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
                 # The pause image a classroom reservation hold runs. It is not built by

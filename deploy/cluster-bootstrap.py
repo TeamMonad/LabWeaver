@@ -127,6 +127,33 @@ def private_exception(kind, value, tb):
 
 sys.excepthook = private_exception
 
+def agent_profile():
+    """The Agent (pi) ContainerProfile the Workspace service submits.
+
+    Resource resolves the builtin image name to its catalog id at create time,
+    so the profile never embeds an id that differs between stages. The file is
+    protected and lives with the other stage inputs.
+    """
+    path = private / ('workspace-pi-profile-' + STAGE + '.json')
+    if path.exists():
+        return json.loads(private_file(path).read_text())
+    profile = {
+        'name': 'pi-agent',
+        'imageId': '00000000-0000-0000-0000-000000000000',
+        'imageName': 'pi',
+        'cpu': '2',
+        'memory': '4Gi',
+        'diskGiB': 20,
+        'sudo': False,
+        'dockerMode': 'none',
+        'gpu': None,
+        'nodeGroup': None,
+        'egressPolicy': 'workspace-agent',
+        'maxTimeoutSeconds': 86400,
+    }
+    save(path, profile)
+    return profile
+
 def credentials(name, factory):
     path = private / (name + '.json')
     if path.exists():
@@ -1014,6 +1041,8 @@ elif args.action == 'stage':
     stage_ca = ca(NS)
     public_issuer(NS)
     values = SITE.stage_values(yaml.safe_load((ROOT / ('deploy/profiles/' + STAGE + '.yaml')).read_text()), STAGE)
+    if args.features == 'full':
+        agent_profile()
     cert('access-gateway-public', NS, [values['portalHostname']], 'public-acme')
     public_s3()
     account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
@@ -1274,10 +1303,11 @@ elif args.action == 'service-configs':
                     values['smtp-password'] = smtp['password']
             secret(service + '-configuration', NS, values)
     else:
-        if args.features != 'sandbox':
-            raise ValueError('full feature deployment requires explicit serviceConfigFiles')
+        # `render` derives every setting from the stage inputs and the image
+        # receipt; requiring per-stage copies for a full deployment would make
+        # the same values maintainable in two places.
         from cluster_service_configs import render
-        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save).items():
+        for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, args.features).items():
             secret(service + '-configuration', NS, values)
 
 elif args.action in ('template-open', 'template-seal'):

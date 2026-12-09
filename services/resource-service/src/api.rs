@@ -350,6 +350,10 @@ async fn create(
         if !secret_values.is_empty() {
             sealed = Some(s.worker.secrets.encrypt(id, &secret_values)?);
         }
+        crate::profile::resolve_builtin_image(&s.store.pool, &mut spec.profile).await?;
+        if let Some(stored) = body.spec.as_object_mut() {
+            stored.insert("profile".into(), serde_json::to_value(&spec.profile)?);
+        }
         if let Some(stored) = body.spec.as_object_mut() {
             stored.remove("secretEnv");
             stored.insert(

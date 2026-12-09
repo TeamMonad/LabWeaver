@@ -84,6 +84,11 @@ pub struct ContainerResourceSpec {
 pub struct ContainerProfile {
     pub name: String,
     pub image_id: Uuid,
+    /// A builtin image name (deployment settings), resolved to `image_id` when
+    /// the id is the nil UUID. Deployment-seeded profiles name the image
+    /// instead of embedding a catalog id that differs per stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_name: Option<String>,
     pub cpu: String,
     pub memory: String,
     #[serde(rename = "diskGiB")]

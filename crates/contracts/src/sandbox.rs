@@ -78,6 +78,7 @@ impl SandboxProfile {
         ContainerProfile {
             name: self.name.clone(),
             image_id: self.image_id,
+            image_name: None,
             cpu: self.cpu.clone(),
             memory: self.memory.clone(),
             disk_gib: self.disk_gib,
