@@ -13,10 +13,12 @@ use crate::{
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use contracts::platform::OrganizationSubject;
+use contracts::platform::{
+    AlertmanagerAlert, AlertmanagerWebhook, OrganizationSubject, PlatformAlertsAccepted,
+};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::{collections::BTreeMap, sync::Arc};
@@ -401,4 +403,116 @@ pub async fn organization_usage(
         }
     }
     Ok(Json(state.resource.usage(&path).await?).into_response())
+}
+
+/// `POST /internal/v1/alerts` — Alertmanager webhook v4 delivery (M12 4.2).
+/// The caller must be a service client holding the invoke permission on this
+/// audience; the deployment grants it to `labweaver-alertmanager`. Every
+/// firing alert writes one in-app notification per active platform
+/// administrator. The dedupe key carries the Alertmanager fingerprint plus
+/// the episode start, so a redelivery of the same episode does not repeat
+/// and a later refire of the same alert notifies again. Resolved alerts are
+/// only logged. Answers 202 with the number of notifications created.
+pub async fn platform_alerts(
+    State(s): State<Arc<ApiState>>,
+    h: HeaderMap,
+    Json(body): Json<AlertmanagerWebhook>,
+) -> Result<Response, Error> {
+    let service = s
+        .services
+        .authenticate_with_permission(&h, "invoke")
+        .await
+        .map_err(|_| {
+            Error::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Verified service token required",
+            )
+        })?;
+    let is_firing = |alert: &AlertmanagerAlert| {
+        alert.status == "firing" || (alert.status.is_empty() && body.status == "firing")
+    };
+    let firing: Vec<&AlertmanagerAlert> =
+        body.alerts.iter().filter(|alert| is_firing(alert)).collect();
+    for alert in body.alerts.iter().filter(|alert| !is_firing(alert)) {
+        tracing::info!(
+            alertname = alert.labels.get("alertname").map(String::as_str).unwrap_or("unknown"),
+            status = %alert.status,
+            fingerprint = %alert.fingerprint,
+            "platform alert resolved or silent; no notification written"
+        );
+    }
+    let mut accepted = 0u32;
+    if !firing.is_empty() {
+        let admins: Vec<(String, String)> = sqlx::query_as(
+            "SELECT issuer,subject FROM platform.accounts WHERE platform_admin AND status='active' AND subject IS NOT NULL",
+        )
+        .fetch_all(&s.store.pool)
+        .await?;
+        let mut tx = s.store.pool.begin().await?;
+        for alert in &firing {
+            let alertname = alert
+                .labels
+                .get("alertname")
+                .map_or("unknown alert", |name| name.as_str());
+            let alertname: String = alertname.chars().take(100).collect();
+            let severity = alert
+                .labels
+                .get("severity")
+                .map_or("warning", |level| level.as_str());
+            let title = format!("平台告警：{alertname}（{severity}）");
+            let summary = alert
+                .annotations
+                .get("summary")
+                .or_else(|| alert.annotations.get("description"))
+                .map_or("", |text| text.as_str());
+            let summary: String = summary.chars().take(2000).collect();
+            let mut body_text =
+                format!("告警 {alertname} 处于 firing 状态（severity={severity}）。");
+            if !summary.is_empty() {
+                body_text.push_str(" 摘要：");
+                body_text.push_str(&summary);
+            }
+            if !alert.starts_at.is_empty() {
+                body_text.push_str(" 起始时间：");
+                body_text.push_str(&alert.starts_at);
+                body_text.push('。');
+            }
+            for (issuer, subject) in &admins {
+                let receipt = crate::notify::insert(
+                    &mut tx,
+                    &crate::notify::NewNotification {
+                        issuer,
+                        subject,
+                        kind: "platform_alert",
+                        title: &title,
+                        body: &body_text,
+                        link: Some("/account/notifications"),
+                        dedupe_key: &format!(
+                            "platform_alert:{}:{}:{}:{}",
+                            alert.fingerprint, alert.starts_at, issuer, subject
+                        ),
+                        email: false,
+                    },
+                    false,
+                )
+                .await?;
+                if receipt.created {
+                    accepted += 1;
+                }
+            }
+        }
+        tx.commit().await?;
+    }
+    tracing::info!(
+        caller = %service.client_id,
+        firing_alerts = firing.len(),
+        accepted,
+        "platform alert webhook processed"
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(PlatformAlertsAccepted { accepted }),
+    )
+        .into_response())
 }

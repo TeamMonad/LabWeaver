@@ -276,6 +276,13 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!("platformAlerts", "post", "/internal/v1/alerts", Some("AlertmanagerWebhook"),
+        "PlatformAlertsAccepted",
+        202,
+        false,
+        false,
+        true
+    ),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! register {
@@ -302,6 +309,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("BillingBindings", crate::platform::BillingBindings);
     register!("DirectoryUser", crate::platform::DirectoryUser);
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
+    register!("AlertmanagerWebhook", crate::platform::AlertmanagerWebhook);
+    register!("PlatformAlertsAccepted", crate::platform::PlatformAlertsAccepted);
     register_foundation(document)?;
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProblemDetails"]["properties"]["diagnosticCode"] = json!({"type":"string","description":"Stable platform diagnostic. Unknown values remain errors."});
@@ -370,6 +379,7 @@ fn service_only(id: &str) -> bool {
             | "createNotification"
             | "getConsent"
             | "recordConnectionAudit"
+            | "platformAlerts"
     )
 }
 fn query_parameters(id: &str) -> Vec<Value> {
