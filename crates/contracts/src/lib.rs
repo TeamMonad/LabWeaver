@@ -13,6 +13,7 @@ pub mod sandbox;
 pub mod sandbox_catalog;
 pub mod schema;
 pub mod workspace;
+pub mod workspace_catalog;
 pub use diagnostic::{DiagnosticCode, ProblemDetails, Violation};
 pub use foundation::*;
 pub const API_VERSION: &str = "v1";

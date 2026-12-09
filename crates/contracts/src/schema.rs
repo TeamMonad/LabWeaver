@@ -48,6 +48,7 @@ fn openapi(internal: bool) -> Result<Value, GenerationError> {
     crate::resource_catalog::apply(&mut document, internal)?;
     crate::experiment_catalog::apply(&mut document, internal)?;
     crate::sandbox_catalog::apply(&mut document, internal)?;
+    crate::workspace_catalog::apply(&mut document, internal)?;
     if !internal {
         crate::auth::apply_personal_tokens(&mut document)?;
         crate::platform_catalog::register::<crate::auth::AuthSession>(

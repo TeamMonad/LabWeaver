@@ -186,3 +186,27 @@ pub struct PiSession {
     pub status: String,
     pub created_at: String,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptedWorkspaceOperation {
+    pub workspace_id: Uuid,
+    pub operation_id: Uuid,
+    pub status: crate::platform::AcceptedStatus,
+    pub status_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pi_session_id: Option<Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationAuthorization {
+    pub operation_id: Uuid,
+    pub workspace_id: Uuid,
+    pub project_id: Uuid,
+    pub billing_project_id: Uuid,
+    pub scope: Value,
+    pub actor: String,
+    pub actor_issuer: String,
+    pub client_id: String,
+    pub action: String,
+    pub status: crate::platform::OperationStatus,
+}
