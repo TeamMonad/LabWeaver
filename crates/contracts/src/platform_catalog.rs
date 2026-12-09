@@ -532,6 +532,7 @@ fn register_foundation(document: &mut Value) -> Result<(), serde_json::Error> {
     register!("CreateFeedback", p::CreateFeedback);
     register!("ResolveFeedback", p::ResolveFeedback);
     register!("AccessSnapshot", p::AccessSnapshot);
+    register!("PlatformOperation", p::PlatformOperation);
     Ok(())
 }
 pub(crate) fn register<T: JsonSchema>(
