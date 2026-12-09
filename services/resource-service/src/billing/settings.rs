@@ -8,6 +8,9 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RateVersion {
+    /// The HTTP body (`PublishRateVersion`) carries no id; the store owns the row
+    /// identity so the published request shape deserializes unchanged.
+    #[serde(default = "Uuid::now_v7")]
     pub id: Uuid,
     pub meter: String,
     pub resource_class: String,
@@ -152,5 +155,34 @@ impl BillingStore {
         complete(&mut tx, actor, key, route, Uuid::now_v7(), &body).await?;
         tx.commit().await?;
         Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RateVersion;
+
+    /// `publish_rate` receives exactly what the HTTP handler serializes from
+    /// `PublishRateVersion`: the same body without an id. Before the store gave the
+    /// id a serde default this deserialization failed and every publish answered
+    /// "The Credits operation is not valid".
+    #[test]
+    fn the_http_publish_body_deserializes_with_a_generated_id() {
+        let body = contracts::resource::PublishRateVersion {
+            meter: "vcpu_hour".into(),
+            resource_class: "container".into(),
+            credits_per_unit: "2.000000".into(),
+            unit: "vcpu_hour".into(),
+            effective_from: contracts::UtcTimestamp::from_utc(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )
+            .unwrap_or_else(|error| panic!("{error}")),
+            effective_until: None,
+        };
+        let value = serde_json::to_value(&body).unwrap_or_else(|error| panic!("{error}"));
+        let rate: RateVersion =
+            serde_json::from_value(value).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(rate.meter, "vcpu_hour");
+        assert_eq!(rate.id.get_version_num(), 7);
     }
 }
