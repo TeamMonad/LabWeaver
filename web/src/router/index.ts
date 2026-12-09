@@ -32,6 +32,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'resources-requests': () => import('@/views/resources/ResourceRequestView.vue'),
   'workspace-list': () => import('@/views/workspace/WorkspaceListView.vue'),
   'workspace-templates': () => import('@/views/workspace/TemplateListView.vue'),
+  'experiment-courses': () => import('@/views/experiment/CourseListView.vue'),
   'supervisor-sandboxes': () => import('@/views/supervisor/SandboxAdminView.vue'),
   'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
   'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
@@ -66,6 +67,7 @@ const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title:
   'resources-vms': { path: ':resourceId', title: 'VM 详情', view: () => import('@/views/resources/VmDetailView.vue') },
   'resources-tasks': { path: ':resourceId', title: '任务详情', view: () => import('@/views/resources/TaskDetailView.vue') },
   'workspace-list': { path: ':workspaceId', title: 'Workspace 详情', view: () => import('@/views/workspace/WorkspaceDetailView.vue') },
+  'experiment-courses': { path: ':courseId', title: '课程详情', view: () => import('@/views/experiment/CourseDetailView.vue') },
 }
 function scenarioRoutes(): RouteRecordRaw[] {
   return NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.flatMap((item): RouteRecordRaw[] => {

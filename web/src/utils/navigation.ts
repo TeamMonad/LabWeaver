@@ -8,6 +8,7 @@ export type NavigationItemId =
   | 'resources-requests'
   | 'workspace-list'
   | 'workspace-templates'
+  | 'experiment-courses'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -97,7 +98,16 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'workspace-templates', label: '模板', description: '查看平台、项目和课程模板及版本，维护自己的私有模板', path: '/workspaces/templates', icon: 'layers', keywords: ['template', '模板', '版本', '可见性', '私有'] },
     ],
   },
-  { id: 'experiment', label: 'Experiment', basePath: '/experiments', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
+  {
+    id: 'experiment',
+    label: '实验',
+    basePath: '/experiments',
+    deployedIn: ['full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'experiment-courses', label: '课程', description: '我加入或任教的课程：成员、小组、分班、邀请码、名单导入与课程实验', path: '/experiments/courses', icon: 'assignment', keywords: ['course', '课程', '教学', '成员', '小组', '分班', '邀请', '名单'] },
+    ],
+  },
   {
     id: 'supervisor',
     label: 'Supervisor',
