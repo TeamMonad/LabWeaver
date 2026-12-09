@@ -28,7 +28,6 @@ const COMPONENTS: &[&str] = &[
     "task-io",
     "buildkit",
     "workspace-service",
-    "pi",
 ];
 
 const RUNTIME_COMPONENTS: &[&str] = &[
@@ -48,6 +47,10 @@ fn known_components(features: Features) -> Vec<&'static str> {
     let mut all = COMPONENTS.to_vec();
     if matches!(features, Features::Full) {
         all.push("experiment-service");
+        // The Agent runtime and the VM-probe grader only exist for the full
+        // product; a sandbox-only stage has no Workspace or evaluation path.
+        all.push("pi");
+        all.push("grader-templates");
     }
     all
 }
