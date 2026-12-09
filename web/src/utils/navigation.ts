@@ -5,6 +5,7 @@ export type NavigationItemId =
   | 'resources-vms'
   | 'resources-tasks'
   | 'resources-networks'
+  | 'resources-requests'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -22,6 +23,10 @@ export type NavigationItemId =
   | 'supervisor-audit'
   | 'supervisor-feedback'
   | 'supervisor-site-settings'
+  | 'supervisor-approvals'
+  | 'supervisor-pools'
+  | 'supervisor-billing'
+  | 'supervisor-reservations'
   | 'account-profile'
   | 'account-projects'
   | 'account-ssh-keys'
@@ -74,6 +79,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'resources-vms', label: '虚拟机', description: '创建和管理项目 VM，打开 VNC、串口控制台，用 lw vm ssh 登录', path: '/resources/vms', icon: 'computer', keywords: ['vm', '虚拟机', 'vnc', '串口', 'ssh', 'kubevirt'], projectScoped: true },
       { id: 'resources-tasks', label: '任务', description: '提交排队运行的批任务和镜像构建，查看排队原因、日志和产物', path: '/resources/tasks', icon: 'play_circle', keywords: ['task', '任务', '队列', 'kueue', 'batch', 'build', '构建', '日志'], projectScoped: true },
       { id: 'resources-networks', label: '网络', description: '创建附属子网，在拓扑图中用点对点链路连接容器和 VM', path: '/resources/networks', icon: 'hub', keywords: ['network', '网络', '子网', '拓扑', '链路', 'link', 'subnet'], projectScoped: true },
+      { id: 'resources-requests', label: '资源申请', description: '申请临时配额、Credits 和课堂预留，查看并取消自己的申请', path: '/resources/requests', icon: 'assignment', keywords: ['request', '申请', '配额', 'quota', 'credits', '预留', 'reservation'] },
     ],
   },
   { id: 'workspace', label: 'Workspace', basePath: '/workspaces', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
@@ -102,6 +108,10 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'supervisor-audit', label: '审计', description: '查询登录、管理操作、资源变更和连接事件', path: '/supervisor/audit', icon: 'policy', keywords: ['audit', '审计', '日志', '登录'] },
       { id: 'supervisor-feedback', label: '反馈与举报', description: '处理用户提交的反馈、举报和个人信息问题', path: '/supervisor/feedback', icon: 'feedback', keywords: ['feedback', '反馈', '举报'] },
       { id: 'supervisor-site-settings', label: '站点设置', description: '站点名称、Logo、页脚联系方式和教师角色规则', path: '/supervisor/site-settings', icon: 'settings', keywords: ['site', '站点', 'logo', '联系方式', '教师'] },
+      { id: 'supervisor-approvals', label: '资源审批', description: '审批配额、Credits 和预留申请，批准时写明决定说明', path: '/supervisor/approvals', icon: 'fact_check', keywords: ['approval', '审批', '申请', 'approve', 'reject', '配额', 'credits'] },
+      { id: 'supervisor-pools', label: '资源池', description: '查看平台、组织与课程资源池的上限，调整上限并查看组织 Credits 账户', path: '/supervisor/pools', icon: 'database', keywords: ['pool', '资源池', '配额', '上限', '组织', 'credits'] },
+      { id: 'supervisor-billing', label: '计费', description: '发布费率，发放、转移、冲正和批量发放 Credits，开启或关闭计费', path: '/supervisor/billing', icon: 'wallet', keywords: ['billing', '计费', '费率', 'rate', 'credits', '发放', '转移', '冲正', '批量'] },
+      { id: 'supervisor-reservations', label: '课堂预留', description: '按课程、星期和时间段登记课堂预留，查看预留时段与数量', path: '/supervisor/reservations', icon: 'calendar_clock', keywords: ['reservation', '预留', '课堂', '课程', '时段', 'weekday'] },
     ],
   },
   {

@@ -12,22 +12,24 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
 import {
-  Activity, ArrowLeft, ArrowLeftRight, BadgeCheck, Bell, Calendar, Check,
+  Activity, ArrowLeft, ArrowLeftRight, BadgeCheck, Bell, Calendar, CalendarClock, Check,
   ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp,
-  CirclePlay, Clock, Coins, Construction, Contrast, Copy, Cpu, FileText,
+  CirclePlay, ClipboardCheck, ClipboardList, Clock, Coins, Construction, Contrast, Copy, Cpu, Database, FileText,
   Folder, FolderKanban, FolderOpen, Gavel, GitBranch, Globe, Inbox, Info,
   Key, KeyRound, Layers, LayoutGrid, LogIn, LogOut, Megaphone, Menu,
   MessageSquare, Monitor, Moon, Network, RefreshCw, Search, Server, Settings,
   ShieldCheck, SlidersHorizontal, Sun, SunMoon, Terminal, TriangleAlert,
-  Unlink, Upload, User, UserCog, X,
+  Unlink, Upload, User, UserCog, Wallet, X,
 } from '@lucide/vue'
 
 const ICONS: Record<string, Component> = {
   account_tree: GitBranch,
   apps: LayoutGrid,
   arrow_back: ArrowLeft,
+  assignment: ClipboardList,
   badge: BadgeCheck,
   brightness_auto: SunMoon,
+  calendar_clock: CalendarClock,
   calendar_month: Calendar,
   campaign: Megaphone,
   check: Check,
@@ -39,10 +41,12 @@ const ICONS: Record<string, Component> = {
   content_copy: Copy,
   contrast: Contrast,
   dark_mode: Moon,
+  database: Database,
   description: FileText,
   dns: Server,
   error: CircleAlert,
   expand_more: ChevronDown,
+  fact_check: ClipboardCheck,
   feedback: MessageSquare,
   folder: Folder,
   folder_open: FolderOpen,
@@ -77,6 +81,7 @@ const ICONS: Record<string, Component> = {
   tune: SlidersHorizontal,
   upload: Upload,
   vpn_key: KeyRound,
+  wallet: Wallet,
   warning: TriangleAlert,
 }
 
