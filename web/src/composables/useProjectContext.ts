@@ -124,6 +124,7 @@ export function useProjectContextSync() {
           listRefreshedFor = null
           if (projects.selectedProjectId !== requested) projects.select(requested)
         } else if (projects.locating === requested) {
+          // locate() is already in flight for this project; its result applies the selection.
         } else if (listRefreshedFor !== requested) {
           listRefreshedFor = requested
           void projects.locate(requested)

@@ -26,6 +26,7 @@ export function reportAccountDisabled(requestId?: string): void {
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ requestId: requestId ?? null }))
   } catch {
+    // Storage can be unavailable (private mode); the refusal still shows for this page load.
   }
 }
 export function clearAccountDisabled(): void {
@@ -33,5 +34,6 @@ export function clearAccountDisabled(): void {
   try {
     sessionStorage.removeItem(STORAGE_KEY)
   } catch {
+    // Storage can be unavailable (private mode); the refusal still shows for this page load.
   }
 }

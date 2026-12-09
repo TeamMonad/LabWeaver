@@ -41,6 +41,7 @@ function storedKeys(prefix: string): string[] {
       if (key?.startsWith(prefix)) keys.push(key)
     }
   } catch {
+    // Unreadable or corrupt storage means "no pending commands".
   }
   return keys
 }
@@ -48,6 +49,7 @@ function removeStored(keys: string[]) {
   try {
     for (const key of keys) store()?.removeItem(key)
   } catch {
+    // Best-effort cleanup; the in-memory map is the source of truth.
   }
 }
 export function readPendingCommand<T>(actorId: string, scope: string): PendingCommand<T> | null {
@@ -64,6 +66,7 @@ export function writePendingCommand<T>(actorId: string, scope: string, command: 
       return true
     }
   } catch {
+    // Write failed; fall through and reconcile against what is still stored.
   }
   const stored = readStored(key)
   if (stored?.idempotencyKey === command.idempotencyKey) {
