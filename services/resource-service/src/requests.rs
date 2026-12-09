@@ -86,35 +86,31 @@ async fn organization_of(pool: &PgPool, target: RequestTarget, id: Uuid) -> Resu
         .flatten())
 }
 
-/// Route a pending request: the target organization's pool when it has room, else
-/// the parent organization's pool, else the platform pool.
+/// Route a pending request. An organization or course target owns exactly one
+/// pool, and an approval raises that pool's ceiling inside the parent's remaining
+/// capacity, so the route must not walk up to the platform root. A project target
+/// has no pool of its own: its grant is charged to the platform root pool and
+/// raises the project's ceiling in place.
 async fn route(pool: &PgPool, target: RequestTarget, id: Uuid) -> Result<Option<Uuid>, Error> {
-    let organization = organization_of(pool, target, id).await?;
-    let Some(organization) = organization else {
-        // Platform-direct targets are decided by the platform administrator.
-        return Ok(None);
+    let kind = match target {
+        RequestTarget::Project => return Ok(None),
+        RequestTarget::Organization => "organization",
+        RequestTarget::Course => "course",
     };
-    let mut candidate: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
-    )
-    .bind(organization)
-    .fetch_optional(pool)
-    .await?;
-    // Walk up the organization chain until a pool with remaining capacity is found.
-    let mut guard = 0;
-    while let Some(pool_id) = candidate {
-        guard += 1;
-        if guard > 8 {
-            break;
-        }
-        let parent: Option<Uuid> =
-            sqlx::query_scalar("SELECT parent_pool_id FROM resource.pools WHERE id=$1")
-                .bind(pool_id)
-                .fetch_one(pool)
-                .await?;
-        candidate = parent;
-    }
-    Ok(candidate)
+    let pool_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM resource.pools WHERE kind=$1 AND owner_id=$2")
+            .bind(kind)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| {
+                Error::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "The request target has no resource pool",
+                )
+            })?;
+    Ok(Some(pool_id))
 }
 
 pub async fn create(
@@ -262,13 +258,17 @@ pub async fn approve(
         ));
     }
     let delta = pools::Quantities::from_requested(&request.requested)?;
-    let pool = match request.routed_to_pool {
-        Some(pool) => pool,
-        None => pools::platform_pool(&s.store.pool).await?,
-    };
     if request.kind == RequestKind::Quota {
-        pools::reserve(&mut tx, pool, &delta).await?;
-        // Raise the target's own ceiling inside the routed pool.
+        if request.target == RequestTarget::Project {
+            let pool = match request.routed_to_pool {
+                Some(pool) => pool,
+                None => pools::platform_pool(&s.store.pool).await?,
+            };
+            pools::reserve(&mut tx, pool, &delta).await?;
+        }
+        // An organization or course grant raises that pool's own ceiling inside its
+        // parent's remaining capacity; a project grant raises the project ceiling
+        // inside the pool reserved above.
         apply_ceiling(&mut tx, request.target, request.target_id, &request.requested).await?;
     }
     if request.kind == RequestKind::Credits {
@@ -341,9 +341,15 @@ async fn apply_ceiling(
     target_id: Uuid,
     requested: &RequestedResources,
 ) -> Result<(), Error> {
+    let delta = pools::Quantities::from_requested(requested)?;
     if target != RequestTarget::Project {
-        // Course and organization ceilings live on their pool and are raised there.
-        return Ok(());
+        // An organization or course quota grant raises that pool's own ceiling; the
+        // parent's remaining capacity is checked while the pool chain is locked.
+        let kind = match target {
+            RequestTarget::Course => "course",
+            _ => "organization",
+        };
+        return pools::raise_pool_ceiling(tx, kind, target_id, &delta).await;
     }
     let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
         "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
@@ -360,7 +366,6 @@ async fn apply_ceiling(
         &gpu.to_string(),
         i64::from(vms),
     )?;
-    let delta = pools::Quantities::from_requested(requested)?;
     let total = base.add(&delta);
     sqlx::query(
         "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) VALUES($1,$2,$3,$4,$5,$6) \
@@ -497,8 +502,9 @@ pub async fn cancel(
 pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
     let mut tx = pool.begin().await?;
     let rows = sqlx::query(
-        "SELECT id,target,target_id,delta FROM resource.temporary_grants \
-         WHERE reverted_at IS NULL AND expires_at<=now() FOR UPDATE SKIP LOCKED",
+        "SELECT g.id,g.target,g.target_id,g.delta,r.kind FROM resource.temporary_grants g \
+         JOIN resource.requests r ON r.id=g.request_id \
+         WHERE g.reverted_at IS NULL AND g.expires_at<=now() FOR UPDATE OF g SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -507,53 +513,67 @@ pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
         let id: Uuid = row.try_get("id")?;
         let target: String = row.try_get("target")?;
         let target_id: Uuid = row.try_get("target_id")?;
+        let kind: String = row.try_get("kind")?;
         let delta: RequestedResources = serde_json::from_value(row.try_get("delta")?)?;
-        if target == "project" {
-            let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
-                "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
-            )
-            .bind(target_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some((cpu, memory, storage, gpu, vms)) = current {
-                let base = pools::Quantities::parse(
-                    &cpu,
-                    &memory,
-                    i64::from(storage),
-                    &gpu.to_string(),
-                    i64::from(vms),
-                )?;
-                let granted = pools::Quantities::from_requested(&delta)?;
-                // Lowering below zero is refused: an allocation already consumed by a
-                // running resource is not taken back.
-                let lowered = pools::Quantities {
-                    cpu_milli: (base.cpu_milli - granted.cpu_milli).max(0),
-                    memory_bytes: (base.memory_bytes - granted.memory_bytes).max(0),
-                    storage_gib: (base.storage_gib - granted.storage_gib).max(0),
-                    gpu: (base.gpu - granted.gpu).max(0),
-                    vm_count: (base.vm_count - granted.vm_count).max(0),
-                };
-                sqlx::query(
-                    "UPDATE resource.project_limits SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,\
-                     revision=revision+1,updated_at=now() WHERE project_id=$1",
-                )
-                .bind(target_id)
-                .bind(format!("{}m", lowered.cpu_milli))
-                .bind(format!("{}", lowered.memory_bytes))
-                .bind(
-                    i32::try_from(lowered.storage_gib)
-                        .map_err(|_| Error::invalid("Project storage ceiling exceeds range"))?,
-                )
-                .bind(
-                    i32::try_from(lowered.gpu)
-                        .map_err(|_| Error::invalid("Project GPU ceiling exceeds range"))?,
-                )
-                .bind(
-                    i32::try_from(lowered.vm_count)
-                        .map_err(|_| Error::invalid("Project VM ceiling exceeds range"))?,
-                )
-                .execute(&mut *tx)
-                .await?;
+        // Only a quota request raises a ceiling. A reservation request stores a grant
+        // row as part of its approval record but never changed a ceiling, so reverting
+        // it must not take capacity away.
+        if kind == "quota" {
+            let granted = pools::Quantities::from_requested(&delta)?;
+            match target.as_str() {
+                "project" => {
+                    let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
+                        "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
+                    )
+                    .bind(target_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if let Some((cpu, memory, storage, gpu, vms)) = current {
+                        let base = pools::Quantities::parse(
+                            &cpu,
+                            &memory,
+                            i64::from(storage),
+                            &gpu.to_string(),
+                            i64::from(vms),
+                        )?;
+                        // Lowering below zero is refused: an allocation already
+                        // consumed by a running resource is not taken back.
+                        let lowered = pools::Quantities {
+                            cpu_milli: (base.cpu_milli - granted.cpu_milli).max(0),
+                            memory_bytes: (base.memory_bytes - granted.memory_bytes).max(0),
+                            storage_gib: (base.storage_gib - granted.storage_gib).max(0),
+                            gpu: (base.gpu - granted.gpu).max(0),
+                            vm_count: (base.vm_count - granted.vm_count).max(0),
+                        };
+                        sqlx::query(
+                            "UPDATE resource.project_limits SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,\
+                             revision=revision+1,updated_at=now() WHERE project_id=$1",
+                        )
+                        .bind(target_id)
+                        .bind(format!("{}m", lowered.cpu_milli))
+                        .bind(format!("{}", lowered.memory_bytes))
+                        .bind(
+                            i32::try_from(lowered.storage_gib).map_err(|_| {
+                                Error::invalid("Project storage ceiling exceeds range")
+                            })?,
+                        )
+                        .bind(
+                            i32::try_from(lowered.gpu)
+                                .map_err(|_| Error::invalid("Project GPU ceiling exceeds range"))?,
+                        )
+                        .bind(
+                            i32::try_from(lowered.vm_count).map_err(|_| {
+                                Error::invalid("Project VM ceiling exceeds range")
+                            })?,
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+                "organization" | "course" => {
+                    pools::lower_pool_ceiling(&mut tx, &target, target_id, &granted).await?;
+                }
+                _ => {}
             }
         }
         sqlx::query("UPDATE resource.temporary_grants SET reverted_at=now() WHERE id=$1")
@@ -664,6 +684,48 @@ fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
     })
 }
 
+/// Whether the course exists. The experiment schema is deployed after resource;
+/// when its table is absent, the course does not exist for reservation purposes.
+async fn course_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    course: Uuid,
+) -> Result<bool, Error> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('experiment.courses') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.courses WHERE id=$1)")
+            .bind(course)
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+/// Whether the template version exists; the workspace schema may be absent for the
+/// same reason as the experiment schema.
+async fn template_version_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    template: Uuid,
+) -> Result<bool, Error> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('workspace.template_versions') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workspace.template_versions WHERE id=$1)",
+    )
+    .bind(template)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 pub async fn create_reservation(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -681,6 +743,29 @@ pub async fn create_reservation(
             StatusCode::UNPROCESSABLE_ENTITY,
             "reservation_window_invalid",
             "count must be between 1 and 1000",
+        ));
+    }
+    // A reservation claims real classroom capacity, so it must name an existing
+    // course and template version. A missing relation (a partial installation or a
+    // unit-test database) fails closed: a reservation without a real template would
+    // be accepted now and fail when the classroom window starts.
+    let mut tx = s.store.pool.begin().await?;
+    if !course_exists(&mut tx, body.course_id).await? {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!(
+                "courseId {} does not name an existing course",
+                body.course_id
+            ),
+        ));
+    }
+    if !template_version_exists(&mut tx, body.template_version_id).await? {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!(
+                "templateVersionId {} does not name an existing template version",
+                body.template_version_id
+            ),
         ));
     }
     // Only a platform administrator approves a classroom reservation.
@@ -701,7 +786,7 @@ pub async fn create_reservation(
     .bind(body.count)
     .bind(&body.node_group)
     .bind(status)
-    .fetch_one(&s.store.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
         if error
@@ -717,5 +802,6 @@ pub async fn create_reservation(
             Error::from(error)
         }
     })?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(reservation_from(&row)?)))
 }

@@ -432,13 +432,25 @@ impl Cluster {
             "egressPolicy":"offline","maxTimeoutSeconds":600}})
     }
     pub async fn set_gpu_limit(&self, gpu: u32) -> TestResult {
+        // Project creation already materializes the default project_limits row, so
+        // the revision is not zero; read it before replacing the row.
+        let path = format!("/api/v1/admin/project-limits/{}", self.project);
+        let (status, current) = self
+            .request(Principal::Admin, "GET", &path, &[], None)
+            .await?;
+        if status != 200 {
+            return Err(format!("Project limits GET returned {status}: {current}").into());
+        }
+        let revision = current["revision"]
+            .as_u64()
+            .ok_or_else(|| format!("Project limits GET lost its revision: {current}"))?;
         let body = json!({"cpu":"4","memory":"8Gi","storageGiB":50,"gpu":gpu,"vmCount":1,"privilegedContainers":false});
         let (status, limits) = self
             .request(
                 Principal::Admin,
                 "PUT",
-                &format!("/api/v1/admin/project-limits/{}", self.project),
-                &[("If-Match", "0".into())],
+                &path,
+                &[("If-Match", revision.to_string())],
                 Some(&body),
             )
             .await?;

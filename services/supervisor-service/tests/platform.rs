@@ -1,7 +1,7 @@
 use auth::{ServiceAuthConfig, ServiceTokenVerifier, TransportSecurityMode};
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
 };
 use http::{HeaderValue, Request, StatusCode, header::AUTHORIZATION};
 use serde_json::{Value, json};
@@ -67,6 +67,28 @@ impl Fixture {
             issuer: issuer.clone(),
         };
         let keys = test_keys()?;
+        // The verification configuration mounts the sandbox client's secret, and the
+        // sandbox client is the available service identity with the
+        // `labweaver-resource` audience. The directory client only has
+        // `realm-management`, so it cannot mint tokens for the Resource calls; this
+        // is still a real Keycloak-issued service token, just through another client.
+        let sandbox_secret =
+            std::path::Path::new(&test_support::var("LABWEAVER_TEST_RESOURCE_CONFIG")?)
+                .with_file_name("sandbox-client-secret");
+        let resource_tokens = auth::ServiceTokenClient::discover(
+            auth::ServiceTokenClientConfig::new(
+                &issuer,
+                "labweaver-sandbox".into(),
+                test_support::protected(&sandbox_secret)?,
+                "labweaver-resource".into(),
+                BTreeSet::new(),
+                30,
+                TransportSecurityMode::Strict,
+            )?,
+            http.clone(),
+        )
+        .await?;
+        let (resource_base, resource_http) = resource_stub().await?;
         Ok(Self {
             keys: keys.clone(),
             app: router(Arc::new(ApiState {
@@ -79,15 +101,9 @@ impl Fixture {
                 operation_sources: BTreeMap::new(),
                 resource_service_client_id: test_support::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
                 resource: supervisor_service::accounts::ResourceClient {
-                    http: http.clone(),
-                    tokens: test_support::realm_management_tokens(
-                        &http,
-                        &issuer,
-                        "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
-                        "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
-                    )
-                    .await?,
-                    base: "https://resource.invalid/".parse()?,
+                    http: resource_http,
+                    tokens: resource_tokens,
+                    base: resource_base,
                 },
             })),
             a,
@@ -951,4 +967,55 @@ async fn access_snapshot_revision_is_monotonic() -> TestResult {
         Ok(())
     })
     .await
+}
+
+/// A Resource stand-in for the two internal calls Supervisor makes while creating
+/// a project or an organization. These tests exercise Supervisor; the real client
+/// requires TLS and a live Resource service, so a loopback HTTP server answers the
+/// quota reservation, the organization pool creation and the platform root lookup.
+async fn resource_stub() -> TestResult<(reqwest::Url, reqwest::Client)> {
+    let app = Router::new().fallback(resource_stub_answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok((reqwest::Url::parse(&format!("http://{address}/"))?, http))
+}
+
+async fn resource_stub_answer(
+    method: http::Method,
+    uri: http::Uri,
+    _: Bytes,
+) -> (StatusCode, axum::Json<Value>) {
+    let answer = |status: StatusCode, body: Value| (status, axum::Json(body));
+    if method == http::Method::GET && uri.path() == "/internal/v1/pools" {
+        if uri
+            .query()
+            .is_some_and(|query| query.split('&').any(|pair| pair == "kind=platform"))
+        {
+            return answer(
+                StatusCode::OK,
+                json!({
+                    "items": [{"id": "00000000-0000-0000-0000-000000000001", "kind": "platform"}],
+                    "nextCursor": null
+                }),
+            );
+        }
+        return answer(StatusCode::OK, json!({"items": [], "nextCursor": null}));
+    }
+    if method == http::Method::POST && uri.path() == "/internal/v1/pools" {
+        return answer(
+            StatusCode::CREATED,
+            json!({"id": Uuid::now_v7(), "kind": "organization"}),
+        );
+    }
+    if method == http::Method::POST && uri.path() == "/internal/v1/pools/reserve-project" {
+        return answer(StatusCode::OK, json!({"reserved": {}}));
+    }
+    answer(StatusCode::NOT_FOUND, json!({"title": "not_found"}))
 }
