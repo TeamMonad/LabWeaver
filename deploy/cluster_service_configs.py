@@ -142,7 +142,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
             settings.update({
                 'serviceClientId': outgoing,
                 'serviceClientSecretRef': base + 'service-client-secret',
-                'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-supervisor', 'labweaver-access-gateway'],
+                'allowedServiceClientIds': ['labweaver-sandbox', 'labweaver-workspace', 'labweaver-supervisor', 'labweaver-access-gateway'],
                 'gatewayClientIds': ['labweaver-access-gateway'],
                 'supervisorBase': service_url('supervisor-service'),
                 'experimentBase': service_url('experiment-service'),
@@ -152,6 +152,12 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                         'baseUrl': service_url('sandbox-service'),
                         'audience': 'labweaver-sandbox',
                         'operationPath': '/api/v1/sandboxes/operations/{id}',
+                    },
+                    'labweaver-workspace': {
+                        'ownerService': 'workspace',
+                        'baseUrl': service_url('workspace-service'),
+                        'audience': 'labweaver-workspace',
+                        'operationPath': '/internal/v1/workspaces/operations/{id}',
                     },
                 },
                 'stage': stage,
