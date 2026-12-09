@@ -30,6 +30,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'resources-tasks': () => import('@/views/resources/TaskListView.vue'),
   'resources-networks': () => import('@/views/resources/NetworkView.vue'),
   'resources-requests': () => import('@/views/resources/ResourceRequestView.vue'),
+  'resources-images': () => import('@/views/resources/ProjectImagesView.vue'),
   'workspace-list': () => import('@/views/workspace/WorkspaceListView.vue'),
   'workspace-templates': () => import('@/views/workspace/TemplateListView.vue'),
   'experiment-courses': () => import('@/views/experiment/CourseListView.vue'),

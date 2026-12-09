@@ -6,6 +6,7 @@ export type NavigationItemId =
   | 'resources-tasks'
   | 'resources-networks'
   | 'resources-requests'
+  | 'resources-images'
   | 'workspace-list'
   | 'workspace-templates'
   | 'experiment-courses'
@@ -87,6 +88,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'resources-tasks', label: '任务', description: '提交排队运行的批任务和镜像构建，查看排队原因、日志和产物', path: '/resources/tasks', icon: 'play_circle', keywords: ['task', '任务', '队列', 'kueue', 'batch', 'build', '构建', '日志'], projectScoped: true },
       { id: 'resources-networks', label: '网络', description: '创建附属子网，在拓扑图中用点对点链路连接容器和 VM', path: '/resources/networks', icon: 'hub', keywords: ['network', '网络', '子网', '拓扑', '链路', 'link', 'subnet'], projectScoped: true },
       { id: 'resources-requests', label: '资源申请', description: '申请临时配额、Credits 和课堂预留，查看并取消自己的申请', path: '/resources/requests', icon: 'assignment', keywords: ['request', '申请', '配额', 'quota', 'credits', '预留', 'reservation'] },
+      { id: 'resources-images', label: '项目镜像', description: '上传、查看和管理本项目的镜像，平台镜像只读', path: '/resources/images', icon: 'layers', keywords: ['image', '镜像', '上传', '项目镜像', 'container', 'vm_disk'], projectScoped: true },
     ],
   },
   {
