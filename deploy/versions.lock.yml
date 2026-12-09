@@ -331,6 +331,12 @@ platform_container_images:
   # digest; the nodes pull docker.io directly, so no Harbor mirror is needed.
   restic: docker.io/restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
   minio_client: docker.io/openebs/mc:RELEASE.2024-11-21T17-21-54Z@sha256:4d1b85539919aeac2a707271b8368f86a18682c714ec8bb18e767f85db96346f
+  # M10.4 native pi runtime: the image build pins this Python slim base by the
+  # same digest in runtime-images/pi/Containerfile (that build takes no extra
+  # ARGs, so the digest is recorded here for review rather than fed in), then
+  # installs Node 22.19.0 by archive SHA256 and pi-coding-agent 1.5.2 by exact
+  # version. No model key is an image input.
+  pi_base: python:3.13.9-slim-bookworm@sha256:8cdd496996889eef0a8a7921c152c0a4a9f18a26c7a5e7257d3c90b431891894
 # Reviewed GPU classes offered by Resource. The catalog is authoritative at
 # runtime; these entries are the deployment-seeded reviewed starting point and
 # must stay within the provider's observed capacity.

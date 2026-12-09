@@ -28,6 +28,7 @@ const COMPONENTS: &[&str] = &[
     "task-io",
     "buildkit",
     "workspace-service",
+    "pi",
 ];
 
 const RUNTIME_COMPONENTS: &[&str] = &[
