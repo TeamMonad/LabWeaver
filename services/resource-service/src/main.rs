@@ -80,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         secrets,
         prometheus: config.prometheus_base.clone(),
     };
+    resource_service::keys::bind_cluster(worker.kube.clone(), worker.stage);
     if worker_mode {
         worker
             .register_primary(

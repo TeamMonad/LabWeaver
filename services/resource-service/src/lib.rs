@@ -16,6 +16,7 @@ pub mod execution;
 pub mod gpu;
 pub mod identity;
 pub mod images;
+pub mod keys;
 pub mod kubevirt;
 pub mod limits;
 pub mod network;
