@@ -22,6 +22,7 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
     # release-values.json before this step; digests.json is only saved after a
     # successful apply, so a first promotion has none yet.
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
+    lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
     runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check', 'buildkit']
     if any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
         raise ValueError('stage runtime image digest receipt required')
@@ -204,7 +205,11 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 # The pause image a classroom reservation hold runs. It is not built by
                 # this repository, so it comes from the version lock rather than the
                 # release receipt; the worker refuses an unpinned reference.
-                'reservationHoldPause': yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())['platform_container_images']['reservation_hold_pause'],
+                'reservationHoldPause': lock['platform_container_images']['reservation_hold_pause'],
+                # The Trivy image the Resource worker runs for VM disk scans. It is
+                # not built by this repository, so it comes from the version lock;
+                # the worker treats an empty value as "scanning disabled".
+                'vmScanImage': lock['platform_container_images']['trivy'],
                 'nodeAdmin': node_admin_stage == stage,
                 'nodeAdminStage': node_admin_stage,
                 'secretKeyringRef': base + 'resource-keyring',

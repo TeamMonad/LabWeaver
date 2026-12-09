@@ -137,6 +137,16 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("deleteEgressPolicy", "delete", "/api/v1/admin/egress-policies/{name}", None, "EgressPolicy", 204, false, false, false),
     route!("listImages", "get", "/api/v1/images", None, "ImageList", 200, false, false, false),
+    route!("createProjectImage", "post", "/api/v1/images", Some("CreateImage"),
+        "ImageUpload",
+        201,
+        false,
+        false,
+        false
+    ),
+    route!("getProjectImage", "get", "/api/v1/images/{id}", None, "Image", 200, false, false, false),
+    route!("completeProjectImageUpload", "post", "/api/v1/images/{id}/complete", None, "Image", 200, false, false, false),
+    route!("deleteProjectImage", "delete", "/api/v1/images/{id}", None, "Image", 204, false, false, false),
     route!("listAdminImages", "get", "/api/v1/admin/images", None, "ImageList", 200, false, false, false),
     route!("createImage", "post", "/api/v1/admin/images", Some("CreateImage"),
         "CreatedImage",
@@ -156,6 +166,13 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("deleteImage", "delete", "/api/v1/admin/images/{id}", None, "Image", 204, false, false, false),
     route!("completeImageUpload", "post", "/api/v1/admin/images/{id}/complete", None, "Image", 200, false, false, false),
+    route!("promoteImage", "post", "/api/v1/admin/images/{id}/promote", Some("PromoteImage"),
+        "Image",
+        200,
+        false,
+        false,
+        false
+    ),
     route!("getBuiltinImage", "get", "/internal/v1/images/builtin/{builtinName}", None, "BuiltinImageRef", 200, false, false, true),
     route!("listAdminNodes", "get", "/api/v1/admin/nodes", None, "AdminNodeList", 200, false, false, false),
     route!("updateAdminNode", "patch", "/api/v1/admin/nodes/{nodeName}", Some("UpdateNode"),
@@ -329,6 +346,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("CreateImage", CreateImage);
     schema!("CreatedImage", CreatedImage);
     schema!("UpdateImage", UpdateImage);
+    schema!("ImageScan", crate::resource::ImageScan);
+    schema!("ImageUpload", crate::resource::ImageUpload);
+    schema!("PromoteImage", crate::resource::PromoteImage);
     schema!("LxcCatalog", LxcCatalog);
     schema!("BuiltinImageRef", BuiltinImageRef);
     schema!("AdminNode", crate::resource::AdminNode);
@@ -463,7 +483,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         if route.method != "get"
             && !route.internal
-            && route.id != "connectTerminal"
+            && !["connectTerminal", "completeProjectImageUpload", "deleteProjectImage"]
+                .contains(&route.id)
             && (!route.path.starts_with("/api/v1/admin/") || route.id == "createImage")
         {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128}}));
@@ -503,6 +524,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         if route.id == "createImage" {
             op["responses"]["200"] = json!({"description":"Replay of the same Idempotency-Key and request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreatedImage"}}}});
+        }
+        if route.id == "createProjectImage" {
+            op["responses"]["200"] = json!({"description":"Replay of the same Idempotency-Key and request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ImageUpload"}}}});
         }
         for status in [400, 401, 403, 404, 409, 410, 413, 422, 503] {
             op["responses"][status.to_string()] = json!({"$ref":"#/components/responses/Problem"});

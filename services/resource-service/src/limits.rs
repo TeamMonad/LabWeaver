@@ -15,7 +15,7 @@ use axum::{
 use contracts::resource::PutProjectLimits;
 use k8s_openapi::api::core::v1::Namespace;
 use kube::Api;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 pub async fn effective(
@@ -193,4 +193,75 @@ pub async fn reprovision(worker: &Worker) -> Result<(), Error> {
             .await?;
     }
     Ok(())
+}
+
+/// A gigabyte, the unit of `project_limits.storageGib`.
+const GIB: u64 = 1 << 30;
+
+#[must_use]
+pub(crate) fn storage_fits(limit_gib: u32, used_bytes: u64, additional: u64) -> bool {
+    u128::from(used_bytes).saturating_add(u128::from(additional))
+        <= u128::from(limit_gib) * u128::from(GIB)
+}
+
+pub(crate) fn storage_exceeded(limit_gib: u32) -> Error {
+    Error::new(
+        axum::http::StatusCode::CONFLICT,
+        "quota_exceeded",
+        format!("Project storage limit ({limit_gib} GiB) would be exceeded by this image"),
+    )
+}
+
+/// Refuse a VM disk image when the project's recorded image bytes plus the new
+/// disk would pass `project_limits.storageGib`. The advisory lock serializes
+/// concurrent uploads of the same project; `excluding` re-checks an image whose
+/// own size is about to change. Failed images no longer occupy storage.
+pub(crate) async fn ensure_image_storage(
+    tx: &mut Transaction<'_, Postgres>,
+    default_gib: u32,
+    project: Uuid,
+    additional: u64,
+    excluding: Option<Uuid>,
+) -> Result<(), Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))")
+        .bind(project)
+        .execute(&mut **tx)
+        .await?;
+    let configured: Option<i32> =
+        sqlx::query_scalar("SELECT storage_gib FROM resource.project_limits WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let limit = configured.map_or(default_gib, |value| {
+        u32::try_from(value.max(0)).unwrap_or(default_gib)
+    });
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum(size_bytes),0)::bigint FROM resource.images \
+         WHERE project_id=$1 AND kind='vm_disk' AND status<>'failed' \
+           AND ($2::uuid IS NULL OR id<>$2)",
+    )
+    .bind(project)
+    .bind(excluding)
+    .fetch_one(&mut **tx)
+    .await?;
+    let used = u64::try_from(used.max(0)).unwrap_or(0);
+    if storage_fits(limit, used, additional) {
+        Ok(())
+    } else {
+        Err(storage_exceeded(limit))
+    }
+}
+#[cfg(test)]
+mod storage_tests {
+    use super::{GIB, storage_exceeded, storage_fits};
+    #[test]
+    fn image_storage_counts_against_the_project_ceiling() {
+        assert!(storage_fits(50, 49 * GIB, GIB));
+        assert!(!storage_fits(50, 49 * GIB, GIB + 1));
+        assert!(!storage_fits(0, 0, 1));
+        assert!(storage_fits(0, 0, 0));
+        let error = storage_exceeded(7);
+        assert_eq!(error.code, "quota_exceeded");
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+    }
 }

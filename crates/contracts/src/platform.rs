@@ -731,6 +731,8 @@ pub enum ConnectionEventKind {
     FileRead,
     FileWrite,
     StaffAccess,
+    /// An administrator promoted a project image into the platform catalog.
+    ImagePromote,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -17,7 +17,7 @@ use axum::{
 };
 use contracts::resource::{
     CreateImage, Image, ImageKind, ImageSource, LxcCatalog, LxcCatalogEntry, LxcImageSource,
-    UploadFormat, UploadTarget,
+    UploadFormat, UploadImageSource, UploadTarget,
 };
 use kube::{
     Api,
@@ -42,6 +42,8 @@ const LXC_CACHE: Duration = Duration::from_hours(1);
 const TRANSFER_CA: &str = "lw-transfer-ca";
 const MEDIA: &str = "application/octet-stream";
 const GIB: u64 = 1024 * 1024 * 1024;
+/// Hard per-image ceiling independent of the deployment object store setting.
+pub(crate) const MAX_IMAGE_BYTES: u64 = 50 * GIB;
 const UPLOAD_WINDOW: Duration = Duration::from_hours(2);
 fn store_error(error: ObjectStoreError) -> Error {
     match error {
@@ -267,6 +269,9 @@ pub async fn lxc_catalog(
 pub struct Prepared {
     pub source: ImageSource,
     pub state: Value,
+    /// Bytes a VM disk reserves in its project until the real virtual size is
+    /// known after conversion; container images never charge project storage.
+    pub reserved_bytes: Option<u64>,
 }
 pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepared, Error> {
     let mismatch = || {
@@ -288,6 +293,7 @@ pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepa
             Ok(Prepared {
                 source: body.source.clone(),
                 state: json!({"step":"harbor"}),
+                reserved_bytes: None,
             })
         }
         ImageSource::Upload(source) => {
@@ -300,19 +306,20 @@ pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepa
             }
             if !valid_sha(&source.sha256)
                 || source.size_bytes == 0
+                || source.size_bytes > MAX_IMAGE_BYTES
                 || source.size_bytes > s.worker.artifacts.max_object_bytes()
             {
                 return Err(Error::unprocessable(
                     "invalid_argument",
                     format!(
-                        "sha256 must be lowercase hex and sizeBytes 1..={}",
-                        s.worker.artifacts.max_object_bytes()
+                        "sha256 must be lowercase hex and sizeBytes 1..={MAX_IMAGE_BYTES} and within the deployment object limit"
                     ),
                 ));
             }
             Ok(Prepared {
                 source: body.source.clone(),
                 state: json!({"step":"awaitingUpload","key":staged_key(&s.worker, id, "upload")?}),
+                reserved_bytes: Some(source.size_bytes),
             })
         }
         ImageSource::Lxc(source) => {
@@ -341,6 +348,7 @@ pub async fn prepare(s: &ApiState, id: Uuid, body: &CreateImage) -> Result<Prepa
                     version: Some(version),
                 }),
                 state: json!({"step":"staged","lxc":item}),
+                reserved_bytes: Some(item.size),
             })
         }
     }
@@ -376,11 +384,42 @@ pub async fn complete(
     if !a.admin {
         return Err(Error::forbidden());
     }
-    let row = sqlx::query("SELECT source,revision,import_state FROM resource.images WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&s.store.pool)
-        .await?
-        .ok_or_else(Error::not_found)?;
+    complete_image(&s, id, None).await
+}
+/// Project route: the image's project must be writable by the caller, and the
+/// image must still belong to that project when the upload is finalized.
+pub async fn project_complete(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Image>, Error> {
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM resource.images WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&s.store.pool)
+            .await?
+            .ok_or_else(Error::not_found)?;
+    catalog::require_image_mutation(&s, &a, project).await?;
+    complete_image(&s, id, Some(project)).await
+}
+async fn complete_image(
+    s: &ApiState,
+    id: Uuid,
+    authorized_project: Option<Option<Uuid>>,
+) -> Result<Json<Image>, Error> {
+    let row = sqlx::query(
+        "SELECT kind,project_id,source,revision,import_state FROM resource.images WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&s.store.pool)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    let project: Option<Uuid> = row.try_get("project_id")?;
+    if authorized_project.is_some_and(|authorized| authorized != project) {
+        return Err(Error::conflict(
+            "Image changed while the request was authorized; retry",
+        ));
+    }
     let state: Value = row.try_get("import_state")?;
     let ImageSource::Upload(source) = serde_json::from_value(row.try_get("source")?)? else {
         return Err(Error::conflict("Only upload images are completed"));
@@ -412,12 +451,27 @@ pub async fn complete(
             "Uploaded object size differs from the declared size",
         ));
     }
+    let kind: ImageKind = serde_json::from_value(Value::String(row.try_get("kind")?))?;
+    let mut tx = s.store.pool.begin().await?;
+    if kind == ImageKind::VmDisk
+        && let Some(project) = project
+    {
+        crate::limits::ensure_image_storage(
+            &mut tx,
+            s.platform.project_defaults.storage_gib,
+            project,
+            source.size_bytes,
+            Some(id),
+        )
+        .await?;
+    }
     sqlx::query("UPDATE resource.images SET import_state=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status='importing'")
         .bind(id)
         .bind(revision)
         .bind(json!({"step":"staged","key":key,"version":version}))
-        .execute(&s.store.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(Json(catalog::load(&s.store.pool, id).await?))
 }
 pub(crate) async fn expire_uploads(worker: &Worker) -> Result<(), Error> {
@@ -645,6 +699,11 @@ struct Receipt {
     sha256: String,
     #[serde(default)]
     virtual_size: Option<u64>,
+}
+/// The conversion receipt must echo the declared digest and byte count; a
+/// mismatch rejects the image instead of publishing something else.
+fn receipt_matches(upload: &UploadImageSource, disk: &Receipt) -> bool {
+    disk.sha256 == upload.sha256 && disk.size == upload.size_bytes
 }
 fn api(worker: &Worker, api_version: &str, kind: &str) -> Api<DynamicObject> {
     Api::namespaced_with(
@@ -955,7 +1014,7 @@ async fn completed_state(
     let virtual_size = disk.virtual_size.ok_or_else(bad)?;
     let (key, version) = match &source {
         ImageSource::Upload(upload) => {
-            if disk.sha256 != upload.sha256 || disk.size != upload.size_bytes {
+            if !receipt_matches(upload, disk) {
                 return Err(bad());
             }
             (
@@ -1116,14 +1175,27 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
                 &source,
             )
             .await?;
+            let mut tx = worker.store.pool.begin().await?;
+            if let Some(project) = row.try_get::<Option<Uuid>, _>("project_id")? {
+                crate::limits::ensure_image_storage(
+                    &mut tx,
+                    worker.platform.project_defaults.storage_gib,
+                    project,
+                    u64::try_from(state["virtualSize"].as_i64().unwrap_or_default())
+                        .unwrap_or_default(),
+                    Some(id),
+                )
+                .await?;
+            }
             sqlx::query("UPDATE resource.images SET status='ready',digest=$3,size_bytes=$4,data_source=$5,import_state='{}',revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status='importing'")
                 .bind(id)
                 .bind(row.try_get::<i64, _>("revision")?)
                 .bind(format!("sha256:{}", state["sha256"].as_str().unwrap_or_default()))
                 .bind(state["virtualSize"].as_i64())
                 .bind(json!({"namespace":namespace,"name":name}))
-                .execute(&worker.store.pool)
+                .execute(&mut *tx)
                 .await?;
+            tx.commit().await?;
             delete_staged(worker, id).await
         }
         Some("Failed") => Err(Error::unprocessable(
@@ -1150,5 +1222,34 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::{Receipt, receipt_matches};
+    use contracts::resource::{UploadFormat, UploadImageSource};
+    fn upload(sha256: &str, size_bytes: u64) -> UploadImageSource {
+        UploadImageSource {
+            format: UploadFormat::Qcow2,
+            sha256: sha256.to_owned(),
+            size_bytes,
+        }
+    }
+    fn receipt(sha256: &str, size: u64) -> Receipt {
+        Receipt {
+            path: "disk.img".into(),
+            size,
+            sha256: sha256.to_owned(),
+            virtual_size: Some(size),
+        }
+    }
+    #[test]
+    fn disk_receipt_must_repeat_the_declared_digest_and_size() {
+        let declared = upload(&"a".repeat(64), 1024);
+        assert!(receipt_matches(&declared, &receipt(&"a".repeat(64), 1024)));
+        assert!(!receipt_matches(&declared, &receipt(&"b".repeat(64), 1024)));
+        assert!(!receipt_matches(&declared, &receipt(&"a".repeat(64), 1025)));
+        assert!(!receipt_matches(&declared, &receipt(&"a".repeat(63), 1024)));
     }
 }

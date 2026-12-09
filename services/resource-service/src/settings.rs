@@ -61,6 +61,10 @@ pub struct Config {
     /// holds and reports the misconfiguration instead of starting without a pin.
     #[serde(default)]
     pub reservation_hold_pause: String,
+    /// Digest-pinned Trivy image the worker runs against VM disks. Empty disables
+    /// the scan and images report `unscanned` with a configuration reason.
+    #[serde(default)]
+    pub vm_scan_image: String,
     pub secret_keyring_ref: PathBuf,
     pub active_secret_key_id: String,
     pub idempotency_hmac_key_ref: PathBuf,
@@ -130,6 +134,7 @@ pub struct Platform {
     pub node_admin: bool,
     pub node_admin_stage: Option<Stage>,
     pub reservation_hold_pause: String,
+    pub vm_scan_image: String,
     pub model_endpoints: Vec<ModelEndpoint>,
     pub harbor: HarborSettings,
     pub prometheus_base: url::Url,
@@ -171,8 +176,13 @@ impl Config {
                 .any(|image| !crate::images::digest_image(&image.reference))
             || (!self.reservation_hold_pause.is_empty()
                 && !crate::images::digest_image(&self.reservation_hold_pause))
+            || (!self.vm_scan_image.is_empty()
+                && !crate::images::digest_image(&self.vm_scan_image))
         {
-            return Err("toolbox, task-io and builtin images must be digest-pinned".into());
+            return Err(
+                "toolbox, task-io, builtin, reservation and scan images must be digest-pinned"
+                    .into(),
+            );
         }
         if self
             .builtin_images
@@ -257,6 +267,7 @@ impl Config {
             node_admin_stage: self.node_admin_stage,
             model_endpoints: self.model_endpoints.clone(),
             reservation_hold_pause: self.reservation_hold_pause.clone(),
+            vm_scan_image: self.vm_scan_image.clone(),
             harbor: self.harbor.clone(),
             prometheus_base: self.prometheus_base.clone(),
             transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),

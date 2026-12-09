@@ -131,6 +131,7 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
         ConnectionEventKind::FileRead => "file_read",
         ConnectionEventKind::FileWrite => "file_write",
         ConnectionEventKind::StaffAccess => "staff_access",
+        ConnectionEventKind::ImagePromote => "image_promote",
     };
     let file = matches!(
         e.kind,
