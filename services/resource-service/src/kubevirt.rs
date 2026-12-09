@@ -16,6 +16,10 @@ pub struct ResourceContext {
     pub cluster_id: Uuid,
     pub stage: Stage,
     pub owner: ResourceOwner,
+    /// Whether this resource was created inside an approved classroom reservation.
+    /// Plans stored before the field existed default to the ordinary class.
+    #[serde(default)]
+    pub in_course_window: bool,
 }
 impl ResourceContext {
     #[must_use]
@@ -317,6 +321,8 @@ impl VmPlan {
         if !self.bindings.node_selector.is_empty() {
             template_spec["nodeSelector"] = json!(self.bindings.node_selector);
         }
+        template_spec["priorityClassName"] =
+            json!(crate::container::priority_class(context.stage, context.in_course_window));
         network::dynamic(
             "kubevirt.io/v1",
             "VirtualMachine",

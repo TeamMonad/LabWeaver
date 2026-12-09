@@ -443,6 +443,13 @@ async fn create(
             owner_service: body.owner.owner_service,
             owner_id: body.owner.owner_id,
         };
+        let in_course_window = crate::pools::in_course_window(
+            &s.store.pool,
+            (body.owner.owner_service == OwnerService::Experiment)
+                .then_some(body.owner.owner_id),
+            time::OffsetDateTime::now_utc(),
+        )
+        .await?;
         let plan = ContainerPlan {
             resource_id: id,
             cluster_id: body.cluster_id,
@@ -458,6 +465,7 @@ async fn create(
             env_revision: 0,
             interfaces,
             network_annotations: std::collections::BTreeMap::new(),
+            in_course_window,
         };
         container::validate_user_spec(&plan.spec)?;
         let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});

@@ -20,7 +20,8 @@ use contracts::resource::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
+use time::{OffsetDateTime, Time, UtcOffset};
 use uuid::Uuid;
 
 /// The concurrency cap a course pool enforces on running student environments.
@@ -56,7 +57,7 @@ const POOL_COLUMNS: &str = "id,kind,owner_id,parent_pool_id,cpu,memory,storage_g
 /// Parse a Kubernetes quantity into a comparable number of milli-units so ceilings
 /// and allocations can be summed. CPU is in millicores, memory in bytes, GPU in
 /// whole devices (its own text keeps the device name).
-fn cpu_milli(value: &str) -> Result<i64, Error> {
+pub(crate) fn cpu_milli(value: &str) -> Result<i64, Error> {
     if !crate::profile::valid_quantity(value, false) {
         return Err(Error::invalid("Invalid CPU quantity"));
     }
@@ -74,7 +75,7 @@ fn cpu_milli(value: &str) -> Result<i64, Error> {
     Ok((parsed * scale as f64).round() as i64)
 }
 
-fn memory_bytes(value: &str) -> Result<i64, Error> {
+pub(crate) fn memory_bytes(value: &str) -> Result<i64, Error> {
     if !crate::profile::valid_quantity(value, true) {
         return Err(Error::invalid("Invalid memory quantity"));
     }
@@ -844,6 +845,94 @@ pub async fn running_in_course(
         gpu: row.try_get("gpu")?,
         vm_count: row.try_get("machines")?,
     })
+}
+
+fn reservation_default_offset() -> UtcOffset {
+    UtcOffset::from_hms(8, 0, 0).unwrap_or(UtcOffset::UTC)
+}
+
+/// The wall-clock offset of a reservation's `timezone`. Only the two values the
+/// platform writes are understood; anything else is treated as the platform's
+/// Asia/Shanghai default and reported once, so a bad row cannot disable a hold.
+pub fn reservation_offset(timezone: &str) -> UtcOffset {
+    match timezone {
+        "UTC" => UtcOffset::UTC,
+        "Asia/Shanghai" => reservation_default_offset(),
+        other => {
+            static WARN: Once = Once::new();
+            WARN.call_once(|| {
+                tracing::warn!(
+                    event = "resource.reservation.timezone_unsupported",
+                    timezone = other
+                );
+            });
+            reservation_default_offset()
+        }
+    }
+}
+
+fn wall_seconds(value: Time) -> i64 {
+    i64::from(value.hour()) * 3600 + i64::from(value.minute()) * 60 + i64::from(value.second())
+}
+
+/// Whether `local` falls inside a recurring window selected by `weekday_mask`
+/// (bit 0 Monday … bit 6 Sunday), widened by `lead_seconds` before `start`.
+/// `end` is exclusive; windows never cross midnight because the schema requires
+/// `end > start`, though a wide lead can begin on the previous day.
+#[must_use]
+pub fn window_active(
+    weekday_mask: i32,
+    start: Time,
+    end: Time,
+    local: OffsetDateTime,
+    lead_seconds: i64,
+) -> bool {
+    let today = i64::from(local.weekday().number_days_from_monday());
+    let previous = (today + 6) % 7;
+    let now = wall_seconds(local.time());
+    let start = wall_seconds(start);
+    let end = wall_seconds(end);
+    let lead = start - lead_seconds;
+    let selected = |day: i64| weekday_mask & (1_i32 << day) != 0;
+    if lead >= 0 {
+        selected(today) && now >= lead && now < end
+    } else {
+        // The lead begins yesterday, before midnight; the window itself is today.
+        (selected(previous) && now >= lead + 86_400) || (selected(today) && now < end)
+    }
+}
+
+/// Whether a course-created resource start at `at` falls inside one of the
+/// course's approved reservation windows. A resource with no course never does.
+pub async fn in_course_window(
+    pool: &PgPool,
+    course_id: Option<Uuid>,
+    at: OffsetDateTime,
+) -> Result<bool, Error> {
+    let Some(course_id) = course_id else {
+        return Ok(false);
+    };
+    let rows = sqlx::query(
+        "SELECT weekday_mask,start_time,end_time,timezone FROM resource.reservations \
+         WHERE course_id=$1 AND status='approved'",
+    )
+    .bind(course_id)
+    .fetch_all(pool)
+    .await?;
+    for row in &rows {
+        if window_active(
+            row.try_get("weekday_mask")?,
+            row.try_get("start_time")?,
+            row.try_get("end_time")?,
+            at.to_offset(reservation_offset(
+                row.try_get::<String, _>("timezone")?.as_str(),
+            )),
+            0,
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The result of asking a course's pool whether another environment may start.
