@@ -94,7 +94,10 @@ fn only_declared_existing_fields_are_substituted() -> Result<(), Box<dyn std::er
 #[test]
 fn shared_vm_rejects_guest_without_virtiofs() {
     let mut input = template();
-    input.shared_directory = Some(SharedDirectory { size_gi_b: 5 });
+    input.shared_directory = Some(SharedDirectory {
+        size_gi_b: 5,
+        backing: Default::default(),
+    });
     input.resources[0].kind = ResourceKind::Vm;
     let errors = template::validate(&input).err().unwrap_or_default();
     assert!(

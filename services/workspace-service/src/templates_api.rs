@@ -141,6 +141,8 @@ async fn publish(
         body: json!(TemplateVersion {
             id,
             template,
+            visibility: None,
+            owner_id: None,
             created_at: timestamp(created)?
         }),
     };

@@ -281,6 +281,11 @@ fn decode_template(row: &sqlx::postgres::PgRow) -> Result<TemplateVersion, Error
             )?,
             resources: serde_json::from_value(row.try_get("resources")?)?,
         },
+        visibility: row
+            .try_get::<Option<String>, _>("visibility")?
+            .map(|value| serde_json::from_value(json!(value)))
+            .transpose()?,
+        owner_id: row.try_get("owner_id")?,
         created_at: timestamp(row.try_get("created_at")?)?,
     })
 }

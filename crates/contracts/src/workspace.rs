@@ -38,6 +38,8 @@ pub struct TemplateResource {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedDirectory {
     pub size_gi_b: u32,
+    #[serde(default)]
+    pub backing: crate::resource::VolumeBacking,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,12 +51,23 @@ pub struct TemplateInput {
     pub shared_directory: Option<SharedDirectory>,
     pub resources: Vec<TemplateResource>,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateVisibility {
+    Platform,
+    Project,
+    Course,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemplateVersion {
     pub id: Uuid,
     #[serde(flatten)]
     pub template: TemplateInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<TemplateVisibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Uuid>,
     pub created_at: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
