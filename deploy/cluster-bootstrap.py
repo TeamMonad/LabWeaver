@@ -420,6 +420,77 @@ def remove_bootstrap(kind, name, ns):
     kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obj['metadata']['uid']}}).encode())
     kubectl('-n', ns, 'wait', kind + '/' + name, '--for=delete', '--timeout=2m')
 
+def alertmanager_trust_bundle():
+    """M12 Alertmanager trust: mount the system CA bundle plus every stage
+    service CA so the Supervisor receiver can verify the internal TLS endpoint
+    (Go reads /etc/ssl/certs/ca-certificates.crt by default). Returns False
+    when no stage CA exists yet - on a fresh cluster the operators action runs
+    before the stage action creates stage-ca."""
+    bundle = Path('/etc/ssl/certs/ca-certificates.crt')
+    text = bundle.read_text() if bundle.exists() else ''
+    stages = 0
+    for stage in ('dev', 'test', 'prod'):
+        certificate = get('secret', 'stage-ca', 'lw-' + stage)
+        if certificate and certificate.get('data', {}).get('tls.crt'):
+            text += base64.b64decode(certificate['data']['tls.crt']).decode()
+            stages += 1
+    if not stages:
+        return False
+    secret('lw-alertmanager-trust', 'lw-monitoring', {'ca-bundle.pem': text})
+    return True
+
+
+def alertmanager_configuration():
+    """M12 Alertmanager routing (delivery plan 4.2). Every alert fans out to
+    the receivers whose deployment inputs exist: webhook URL, SMTP relay and
+    one per-stage Supervisor internal-alert receiver authenticated with the
+    labweaver-alertmanager Keycloak client. Receivers whose inputs are absent
+    are omitted; with no receiver at all the chart default (a single null
+    receiver) stays in effect and alerts remain UI-only."""
+    receivers, routes = [], []
+    webhook = str(config.get('alertmanager_webhook_url') or '').strip()
+    if webhook:
+        parsed = urllib.parse.urlsplit(webhook)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            raise ValueError('alertmanager_webhook_url must be an http(s) URL')
+        receivers.append({'name': 'webhook', 'webhook_configs': [{'url': webhook, 'send_resolved': True}]})
+        routes.append({'continue': True, 'receiver': 'webhook'})
+    smtp_host = str(config.get('alertmanager_smtp_host') or '').strip()
+    if smtp_host:
+        recipient = str(config.get('alertmanager_smtp_to') or '').strip()
+        sender = str(config.get('alertmanager_smtp_from') or '').strip()
+        if not recipient or not sender:
+            raise ValueError('alertmanager_smtp_host requires alertmanager_smtp_to and alertmanager_smtp_from')
+        port = config.get('alertmanager_smtp_port') or 587
+        if not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError('alertmanager_smtp_port must be an integer port')
+        email = {'to': recipient, 'from': sender, 'smarthost': smtp_host + ':' + str(port), 'send_resolved': True}
+        username = str(config.get('alertmanager_smtp_username') or '').strip()
+        password_file = config.get('alertmanager_smtp_password_file')
+        password = private_file(password_file).read_text().strip() if password_file else ''
+        if username and password and not username.startswith('PLACEHOLDER'):
+            email['auth_username'] = username
+            email['auth_password'] = password
+        receivers.append({'name': 'email', 'email_configs': [email]})
+        routes.append({'continue': True, 'receiver': 'email'})
+    for stage in ('dev', 'test', 'prod'):
+        clients_path = private / ('v3-' + stage + '-clients.json')
+        if not clients_path.exists():
+            continue
+        client_secret = json.loads(private_file(clients_path).read_text()).get('labweaver-alertmanager')
+        if not client_secret:
+            continue
+        receivers.append({'name': 'supervisor-' + stage, 'http_config': {
+            'url': 'https://supervisor-service.lw-' + stage + '.svc:8443/internal/v1/alerts',
+            'oauth2': {'token_url': IDENTITY + '/realms/lw-' + stage + '/protocol/openid-connect/token',
+                       'client_id': 'labweaver-alertmanager', 'client_secret': client_secret}}})
+        routes.append({'continue': True, 'receiver': 'supervisor-' + stage})
+    if not receivers:
+        return {'route': {'group_by': ['alertname'], 'receiver': 'null'}, 'receivers': [{'name': 'null'}]}
+    return {'route': {'group_by': ['alertname', 'namespace'], 'group_wait': '30s', 'group_interval': '5m',
+                      'repeat_interval': '12h', 'receiver': receivers[0]['name'], 'routes': routes},
+            'receivers': receivers}
+
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
     restart_cri(kubectl, get, run, private, receipt, SITE.node(args.node), SITE.registry)
@@ -547,11 +618,18 @@ elif args.action == 'operators':
         registry, repository = repository.split('/', 1)
         return {'registry': registry, 'repository': repository, 'sha': digest.removeprefix('sha256:')}
     operator_values = {'image': pinned_image('operator'), 'prometheusConfigReloader': {'image': pinned_image('reloader')}, 'admissionWebhooks': {'deployment': {'image': pinned_image('admission')}, 'certManager': {'enabled': True}, 'patch': {'enabled': False}}}
+    alertmanager_spec = {'image': pinned_image('alertmanager')}
+    if alertmanager_trust_bundle():
+        # Go reads /etc/ssl/certs/ca-certificates.crt by default; mounting the
+        # system bundle plus the stage service CAs there lets Alertmanager
+        # verify the Supervisor internal endpoint without extra config.
+        alertmanager_spec['volumes'] = [{'name': 'lw-trust', 'secret': {'secretName': 'lw-alertmanager-trust'}}]
+        alertmanager_spec['volumeMounts'] = [{'name': 'lw-trust', 'mountPath': '/etc/ssl/certs/ca-certificates.crt', 'subPath': 'ca-bundle.pem', 'readOnly': True}]
     monitoring_values = {
         'crds': {'upgradeJob': {'enabled': False}},
         'prometheusOperator': operator_values,
         'prometheus': {'prometheusSpec': {'image': pinned_image('prometheus'), 'retention': '7d', 'storageSpec': {'volumeClaimTemplate': {'spec': {'storageClassName': 'local-path', 'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '20Gi'}}}}}}},
-        'alertmanager': {'alertmanagerSpec': {'image': pinned_image('alertmanager')}},
+        'alertmanager': {'alertmanagerSpec': alertmanager_spec, 'config': alertmanager_configuration()},
         'prometheus-node-exporter': {'image': {**{k: v for k, v in pinned_image('node_exporter').items() if k != 'sha'}, 'digest': monitoring['images']['node_exporter'].split('@')[1]}},
         'kube-state-metrics': {'image': {**pinned_image('kube_state_metrics'), 'sha': monitoring['images']['kube_state_metrics'].split('@')[1]}},
         'grafana': {'enabled': False},
@@ -561,6 +639,10 @@ elif args.action == 'operators':
     if get('deployment', 'monitoring-kube-prometheus-operator', 'lw-monitoring') is None:
         helm('monitoring', chart, 'lw-monitoring', {**monitoring_values, 'defaultRules': {'create': False}})
     helm('monitoring', chart, 'lw-monitoring', monitoring_values)
+    # M12 platform alerts and the Kueue scrape target: shared objects applied
+    # idempotently on every operators run (the apply helper fences divergence).
+    apply(yaml.safe_load((ROOT / 'deploy/monitoring/lw-platform-rules.yaml').read_text()))
+    apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 8443, 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
 
 elif args.action == 'ingress':
     token = public_dns(SITE.public_hostnames())
@@ -990,7 +1072,7 @@ elif args.action == 'stage':
         # S256; the wildcard redirect covers the VPN host's OIDC callback path.
         {'clientId': 'headscale', 'publicClient': False, 'standardFlowEnabled': True, 'redirectUris': ['https://' + SITE.vpn(STAGE) + '/*'], 'attributes': {'pkce.code.challenge.method': 'S256'}},
     ]
-    client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway')]
+    client_defs += [{'clientId': 'labweaver-' + d, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False} for d in ('resource', 'sandbox', 'supervisor', 'workspace', 'experiment', 'access-gateway', 'alertmanager')]
     client_defs += [{'clientId': 'labweaver-smoke', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     client_defs += [{'clientId': 'labweaver-supervisor-admin', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     if STAGE != 'prod':
@@ -1005,7 +1087,7 @@ elif args.action == 'stage':
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
-        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment']}
+        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']

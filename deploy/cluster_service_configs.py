@@ -220,7 +220,7 @@ def render(root, stage, private, config, get, kubectl, save):
         elif domain == 'platform':
             files['keycloak-admin-client-secret'] = clients['labweaver-supervisor-admin']
             settings.update({
-                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway'],
+                'allowedServiceClientIds': ['labweaver-resource', 'labweaver-sandbox', 'labweaver-access-gateway', 'labweaver-alertmanager'],
                 'operationSources': {'labweaver-resource': 'resource', 'labweaver-sandbox': 'sandbox'},
                 'resourceServiceClientId': 'labweaver-resource',
                 'keycloakAdminBase': site.keycloak_admin_base(stage),

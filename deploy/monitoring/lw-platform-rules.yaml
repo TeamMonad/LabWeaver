@@ -1,0 +1,124 @@
+# M12 platform alerts (delivery plan 4.2). Applied idempotently by the
+# operators action of deploy/cluster-bootstrap.py; the apply helper adds the
+# labweaver.io/managed-by and desired-sha256 annotations. The `release` label
+# is what makes the kube-prometheus-stack Prometheus pick the rules up (same
+# convention as the lw-rawfile / lw-data-disk rules in cluster_platform.py).
+#
+# The Rawfile pool and .158 disk alerts repeat the lw-rawfile / lw-data-disk
+# rules with identical alert names, severities and expressions: Prometheus
+# deduplicates alerts by label set, so this file keeps the coverage even if
+# those rules are ever retired, without double-firing while they exist.
+#
+# Metrics the LabWeaver services must export (Rust side; listed in the 4.2
+# delivery report):
+#   labweaver_sandbox_create_failures_total  counter, sandbox-service
+#   labweaver_mail_outbox_stuck              gauge, supervisor-service outbox
+#   labweaver_keycloak_event_lag_seconds     gauge, supervisor-service
+# kueue_pending_workloads is exported by the Kueue controller itself and is
+# scraped through the lw-kueue ServiceMonitor the operators action creates.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: lw-platform
+  namespace: lw-monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: lw-platform
+      rules:
+        - alert: LabWeaverRawfilePoolLow
+          expr: 'rawfile_pool_remaining_capacity_bytes < 21474836480'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Rawfile pool has less than 20 GiB remaining
+        - alert: LabWeaverRawfilePoolCritical
+          expr: 'rawfile_pool_remaining_capacity_bytes < 10737418240'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Rawfile pool has less than 10 GiB remaining
+        - alert: LabWeaverDataNodeRootDiskLow
+          expr: 'node_filesystem_avail_bytes{instance="49.52.27.158:9100",mountpoint="/"} / node_filesystem_size_bytes{instance="49.52.27.158:9100",mountpoint="/"} < 0.15'
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: v1-worker-158 root filesystem has less than 15% free space
+        - alert: LabWeaverDataDiskLow
+          expr: 'node_filesystem_avail_bytes{instance="49.52.27.158:9100",mountpoint="/var/lib/labweaver/data"} / node_filesystem_size_bytes{instance="49.52.27.158:9100",mountpoint="/var/lib/labweaver/data"} < 0.15'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: v1-worker-158 /var/lib/labweaver/data has less than 15% free space
+        - alert: LabWeaverDataDiskCritical
+          expr: 'node_filesystem_avail_bytes{instance="49.52.27.158:9100",mountpoint="/var/lib/labweaver/data"} / node_filesystem_size_bytes{instance="49.52.27.158:9100",mountpoint="/var/lib/labweaver/data"} < 0.05'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: v1-worker-158 /var/lib/labweaver/data has less than 5% free space
+        - alert: LabWeaverSandboxCreateFailures
+          expr: 'rate(labweaver_sandbox_create_failures_total[10m]) > 0'
+          labels:
+            severity: critical
+          annotations:
+            summary: sandbox creation failures observed within the last 10 minutes
+        - alert: LabWeaverDevicePluginPodNotReady
+          expr: 'kube_pod_status_ready{namespace="kube-system",pod=~"nvidia-device-plugin.*",condition="false"} == 1'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: GPU device plugin pod has been NotReady for more than 5 minutes
+        - alert: LabWeaverKueueWorkloadPending
+          expr: 'sum(kueue_pending_workloads) > 0'
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Kueue has had workloads pending for more than 30 minutes
+        - alert: LabWeaverVpnUnavailable
+          expr: 'kube_pod_status_ready{namespace=~"lw-(dev|test|prod)-vpn",pod=~"headscale-.*|access-router-.*",condition="false"} == 1'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Headscale or an access-router pod has been NotReady for more than 5 minutes
+        - alert: LabWeaverMailOutboxStuck
+          expr: 'labweaver_mail_outbox_stuck > 0'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: mail outbox entries still failing after 10 retries
+        - alert: LabWeaverKeycloakEventLag
+          expr: 'labweaver_keycloak_event_lag_seconds > 600'
+          labels:
+            severity: warning
+          annotations:
+            summary: Keycloak login-event pull is more than 10 minutes behind
+        - alert: LabWeaverReservationHoldNotRunning
+          expr: 'kube_pod_status_phase{namespace=~"lw-(dev|test|prod)-reservations",phase="Pending"} == 1'
+          for: 10m
+          labels:
+            severity: info
+          annotations:
+            summary: a classroom reservation hold pod has been Pending for more than 10 minutes
+        - alert: LabWeaverBackupJobFailed
+          expr: 'kube_job_failed{job_name=~"backup-.*|lw-backup.*"} == 1'
+          labels:
+            severity: critical
+          annotations:
+            summary: a backup job failed
+        - alert: LabWeaverDockerMirrorDown
+          expr: 'kube_deployment_status_replicas_available{namespace="lw-registry",deployment="docker-mirror"} < 1'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: the Docker Hub pull-through cache has no available replica for 5 minutes
