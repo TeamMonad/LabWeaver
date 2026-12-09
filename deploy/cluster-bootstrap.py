@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -586,6 +586,15 @@ elif args.action == 'rawfile':
 elif args.action == 'docker-mirror':
     from cluster_platform import docker_mirror
     docker_mirror(lock, apply, kubectl, SITE)
+
+elif args.action == 'backup':
+    # M12 backup infrastructure (plan 4.4): the lw-backup namespace, its
+    # local-path repository volume pinned to backupNodeAddress, the encrypted
+    # restic password and the daily full-backup CronJob; the offsite copy
+    # CronJob appears only with the offsite deployment inputs. Database
+    # backups stay with CNPG/Barman - this action never touches them.
+    from cluster_backup import backup
+    backup(apply, namespace, secret, credentials, lock, config, SITE, private_file)
 
 elif args.action == 'cilium':
     cilium = lock['cilium']

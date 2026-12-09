@@ -8,6 +8,36 @@ cloudflareTokenFile: /srv/labweaver-inputs/cloudflare.env
 acmeEmail: ops@example.edu
 labweaver_node_admin_stage: dev                       # optional; default dev
 gatewayVip: 198.51.100.140                            # MetalLB address of the shared public Gateway
+# M12 public entry (4.3): fixed MetalLB addresses inside the same pool as
+# gatewayVip. The haproxy public entry SNI-dispatches the three portal
+# hostnames to accessGatewayVip.<stage> and the Keycloak hostname to
+# keycloakVip, announcing PROXY v2 so the backends see real client addresses;
+# every other hostname keeps going to gatewayVip. All four must be distinct
+# and free (the ingress action refuses a VIP another Service already owns).
+# accessGatewayVip: {dev: 198.51.100.141, test: 198.51.100.142, prod: 198.51.100.143}
+# keycloakVip: 198.51.100.144
+# M12 backup (4.4): the node whose local-path disk holds the encrypted restic
+# repository (the daily CronJob's nodeSelector pins the volume there);
+# backupStorage: optional PVC size, default 100Gi.
+# backupNodeAddress: 203.0.113.11
+# backupStorage: 100Gi
+# M12 Alertmanager receivers (4.2); each receiver is omitted while its inputs
+# are absent. alertmanager_smtp_password_file: optional 0600 file outside the
+# repository, read only when a real (non-PLACEHOLDER) username is also set.
+# alertmanager_webhook_url: https://alerts.example.edu/hook
+# alertmanager_smtp_host: smtp.example.edu
+# alertmanager_smtp_port: 587
+# alertmanager_smtp_from: labweaver@example.edu
+# alertmanager_smtp_to: ops@example.edu
+# alertmanager_smtp_username: labweaver
+# alertmanager_smtp_password_file: /srv/labweaver-inputs/alertmanager-smtp-password
+# M12 offsite repository copy (4.4): the daily restic copy CronJob is created
+# only when endpoint and bucket are both set; the credentials are required
+# with them (the secret key follows the protected-file convention above).
+# offsite_s3_endpoint: s3.example.edu
+# offsite_s3_bucket: labweaver-backups
+# offsite_s3_access_key: AKIAEXAMPLE
+# offsite_s3_secret_key_file: /srv/labweaver-inputs/offsite-s3-secret
 # Optional prod-only M8 inputs (dev/test always use the stage Mailpit and the campus mock realm);
 # give each group completely or not at all. See docs/deployment/cluster-v3.md「M8 身份部署输入」.
 # smtp_host: smtp.example.edu

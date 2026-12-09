@@ -50,6 +50,18 @@
       no_log: true
       changed_when: true
 
+- name: Reconcile the platform backup infrastructure
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Reconcile the lw-backup namespace, repository volume and daily CronJob
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", backup, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      no_log: true
+      changed_when: true
+
 - name: Create shared identity then isolated stage dependencies and verify access
   hosts: localhost
   connection: local
