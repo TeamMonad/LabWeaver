@@ -66,18 +66,53 @@ const fn overlaps(a: (u32, u8), b: (u32, u8)) -> bool {
     let m = mask(if a.1 < b.1 { a.1 } else { b.1 });
     a.0 & m == b.0 & m
 }
+fn check_model_rule(rule: &EgressRule, endpoints: &[network::ModelEndpoint]) -> Result<(), Error> {
+    let Some(name) = &rule.platform_model_endpoint else {
+        return Ok(());
+    };
+    if rule.ports.is_empty() {
+        return Err(Error::invalid("every rule needs ports"));
+    }
+    check_ports(&rule.ports)?;
+    if !endpoints.iter().any(|endpoint| endpoint.name == *name) {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            format!("Unknown platform model endpoint {name}"),
+        )
+        .with_field("platformModelEndpoint", "not declared in deployment settings"));
+    }
+    Ok(())
+}
 pub fn validate(
     mode: EgressMode,
     tcp_ports: &[u16],
     rules: &[EgressRule],
     facts: &ClusterNetworkFacts,
+    model_endpoints: &[network::ModelEndpoint],
 ) -> Result<(), Error> {
+    if rules.len() > MAX_RULES {
+        return Err(Error::invalid("policies accept at most 64 rules"));
+    }
     match mode {
         EgressMode::Public => {
-            if tcp_ports.is_empty() || !rules.is_empty() {
-                return Err(Error::invalid("public policies need tcpPorts and no rules"));
+            // Public keeps its internet-wide rule; platform model endpoints are the
+            // only per-rule addition because they are declared by the deployment.
+            if tcp_ports.is_empty() {
+                return Err(Error::invalid("public policies need tcpPorts"));
             }
-            check_ports(tcp_ports)
+            check_ports(tcp_ports)?;
+            for rule in rules {
+                if rule.fqdn.is_some()
+                    || rule.cidr.is_some()
+                    || rule.platform_model_endpoint.is_none()
+                {
+                    return Err(Error::invalid(
+                        "public policies only add platformModelEndpoint rules",
+                    ));
+                }
+                check_model_rule(rule, model_endpoints)?;
+            }
+            Ok(())
         }
         EgressMode::None => {
             if tcp_ports.is_empty() && rules.is_empty() {
@@ -87,7 +122,7 @@ pub fn validate(
             }
         }
         EgressMode::Allowlist => {
-            if !tcp_ports.is_empty() || rules.is_empty() || rules.len() > MAX_RULES {
+            if !tcp_ports.is_empty() || rules.is_empty() {
                 return Err(Error::invalid(
                     "allowlist policies need 1-64 rules with per-rule ports",
                 ));
@@ -101,12 +136,12 @@ pub fn validate(
                     return Err(Error::invalid("every rule needs ports"));
                 }
                 check_ports(&rule.ports)?;
-                match (&rule.fqdn, &rule.cidr) {
-                    (Some(name), None) if valid_fqdn(name) => {}
-                    (Some(_), None) => {
+                match (&rule.fqdn, &rule.cidr, &rule.platform_model_endpoint) {
+                    (Some(name), None, None) if valid_fqdn(name) => {}
+                    (Some(_), None, None) => {
                         return Err(Error::invalid("fqdn must be a lowercase DNS name"));
                     }
-                    (None, Some(cidr)) => {
+                    (None, Some(cidr), None) => {
                         let network = parse_v4(cidr)
                             .filter(|(addr, prefix)| addr & mask(*prefix) == *addr)
                             .ok_or_else(|| {
@@ -123,9 +158,10 @@ pub fn validate(
                             )]));
                         }
                     }
+                    (None, None, Some(_)) => check_model_rule(rule, model_endpoints)?,
                     _ => {
                         return Err(Error::invalid(
-                            "each rule needs exactly one of fqdn or cidr",
+                            "each rule needs exactly one of fqdn, cidr or platformModelEndpoint",
                         ));
                     }
                 }
@@ -242,7 +278,13 @@ pub async fn admin_create(
         return Err(Error::invalid("policy name must be a DNS label"));
     }
     let ports = normalized_ports(body.mode, body.tcp_ports);
-    validate(body.mode, &ports, &body.rules, &s.worker.facts)?;
+    validate(
+        body.mode,
+        &ports,
+        &body.rules,
+        &s.worker.facts,
+        &s.platform.model_endpoints,
+    )?;
     let inserted = sqlx::query("INSERT INTO resource.egress_policies(name,mode,tcp_ports,rules,description) VALUES($1,$2,$3,$4,$5) ON CONFLICT (name) DO NOTHING")
         .bind(&body.name)
         .bind(body.mode.as_str())
@@ -290,7 +332,13 @@ pub async fn admin_update(
     let mode = body.mode.unwrap_or(current.mode);
     let ports = normalized_ports(mode, body.tcp_ports.unwrap_or(current.tcp_ports));
     let rules = body.rules.unwrap_or(current.rules);
-    validate(mode, &ports, &rules, &s.worker.facts)?;
+    validate(
+        mode,
+        &ports,
+        &rules,
+        &s.worker.facts,
+        &s.platform.model_endpoints,
+    )?;
     let description = match body.description {
         Some(description) => description,
         None => row.try_get("description")?,
@@ -360,4 +408,85 @@ pub async fn delete(pool: &PgPool, name: &str) -> Result<(), Error> {
         .await?;
     tx.commit().await?;
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::Stage;
+    use crate::network::{EgressDefinition, ModelEndpoint};
+    use serde_json::json;
+    fn facts() -> ClusterNetworkFacts {
+        ClusterNetworkFacts {
+            pod_cidrs: vec!["10.0.0.0/16".into()],
+            service_cidrs: vec!["10.96.0.0/12".into()],
+            node_cidrs: vec!["192.168.1.10/32".into()],
+            dns_namespace: "kube-system".into(),
+            dns_service: "kube-dns".into(),
+        }
+    }
+    fn model_endpoints() -> Vec<ModelEndpoint> {
+        vec![ModelEndpoint {
+            name: "qengine".into(),
+            address: "49.52.27.63".parse().expect("address"),
+            port: 8080,
+        }]
+    }
+    fn rule() -> EgressRule {
+        EgressRule {
+            fqdn: None,
+            cidr: None,
+            platform_model_endpoint: Some("qengine".into()),
+            ports: vec![8080],
+        }
+    }
+    #[test]
+    fn platform_model_endpoint_compiles_to_host_cidr() -> Result<(), Error> {
+        let rules = vec![rule()];
+        validate(
+            EgressMode::Public,
+            &[80, 443],
+            &rules,
+            &facts(),
+            &model_endpoints(),
+        )?;
+        let policy = crate::network::sandbox_policy(
+            Stage::Dev,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            &facts(),
+            &[],
+            &model_endpoints(),
+            &EgressDefinition {
+                mode: EgressMode::Public,
+                tcp_ports: vec![80, 443],
+                rules,
+            },
+            false,
+        )
+        .map_err(Error::from)?;
+        let egress = policy.data["spec"]["egress"]
+            .as_array()
+            .expect("egress list");
+        let endpoint = egress
+            .iter()
+            .find(|entry| entry["toCIDR"] == json!(["49.52.27.63/32"]))
+            .expect("model endpoint rule");
+        assert_eq!(endpoint["toPorts"][0]["ports"][0]["port"], "8080");
+        Ok(())
+    }
+    #[test]
+    fn unknown_platform_model_endpoint_is_rejected() {
+        let mut rule = rule();
+        rule.platform_model_endpoint = Some("missing".into());
+        assert!(
+            validate(
+                EgressMode::Public,
+                &[80, 443],
+                &[rule],
+                &facts(),
+                &model_endpoints(),
+            )
+            .is_err()
+        );
+    }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
-use super::network::{self, ClusterNetworkFacts, PlatformEndpoint};
+use super::network::{self, ClusterNetworkFacts, ModelEndpoint, PlatformEndpoint};
 pub const METADATA_MANAGER: &str = "labweaver-platform-metadata";
 pub const SPEC_MANAGER: &str = "labweaver-resource-spec";
 pub const RUNTIME_BINARY: &str = "/opt/labweaver/bin/lw-runtime";
@@ -260,6 +260,7 @@ pub fn plan_create(
     plan: &ContainerPlan,
     facts: &ClusterNetworkFacts,
     platform_endpoints: &[PlatformEndpoint],
+    model_endpoints: &[ModelEndpoint],
     egress: &network::EgressDefinition,
     env: &BTreeMap<String, String>,
 ) -> Result<Vec<DynamicObject>, CoreError> {
@@ -272,6 +273,7 @@ pub fn plan_create(
             plan.resource_id,
             facts,
             platform_endpoints,
+            model_endpoints,
             egress,
             plan.profile.docker_mode != DockerMode::None,
         )?,

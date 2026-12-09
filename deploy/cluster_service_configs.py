@@ -191,6 +191,10 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
                 'taskIoImage': images['task-io'],
                 'buildkitImage': images['buildkit'],
                 'dockerMirror': 'docker-mirror.lw-registry.svc:5000',
+                # The local model service (qengine) reaches Workspace agents only
+                # through the workspace-agent egress policy's platformModelEndpoint
+                # rule, compiled to this address's /32.
+                'modelEndpoints': [{'name': 'qengine', 'address': '49.52.27.63', 'port': 8080}],
                 'builtinImages': [
                     {'name': name, 'kind': 'container', 'reference': images[name]}
                     for name in ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']

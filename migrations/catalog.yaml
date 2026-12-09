@@ -99,6 +99,9 @@ domains:
       - id: 18
         file: resource/0018_access_network.sql
         sha256: 48858d35cabcf84e7473149f7aef30aa3d98554f5ef67a30efd3c95a878f7c57
+      - id: 19
+        file: resource/0019_workspace_agent_egress.sql
+        sha256: cf26b2fb5ee08e297ef02ee09105c6c534d516bbaf485fbc684f328e194a135c
   - name: sandbox
     migrations:
       - id: 1

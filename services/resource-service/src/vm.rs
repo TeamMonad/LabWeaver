@@ -662,6 +662,7 @@ pub fn policy(
         context.resource_id,
         &worker.facts,
         &worker.endpoints,
+        &worker.platform.model_endpoints,
         egress,
     )?;
     policy.metadata.labels = Some(context.labels());

@@ -350,6 +350,7 @@ pub fn policy(
         context.resource_id,
         &worker.facts,
         &worker.endpoints,
+        &worker.platform.model_endpoints,
         egress,
         record.class == TaskClass::Build,
     )?;

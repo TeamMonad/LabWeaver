@@ -1,0 +1,4 @@
+{
+  "defaultProvider": "qengine",
+  "defaultModel": "qwen4-35b-a3b"
+}

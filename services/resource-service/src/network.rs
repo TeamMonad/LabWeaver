@@ -22,6 +22,20 @@ pub struct PlatformEndpoint {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelEndpoint {
+    pub name: String,
+    pub address: IpAddr,
+    pub port: u16,
+}
+#[must_use]
+pub fn model_endpoint_cidr(name: &str, endpoints: &[ModelEndpoint]) -> Option<String> {
+    endpoints.iter().find(|endpoint| endpoint.name == name).map(|endpoint| {
+        let prefix = if endpoint.address.is_ipv4() { 32 } else { 128 };
+        format!("{}/{prefix}", endpoint.address)
+    })
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectLimits {
     pub cpu: String,
     pub memory: String,
@@ -243,6 +257,7 @@ pub fn sandbox_policy(
     resource_id: Uuid,
     facts: &ClusterNetworkFacts,
     platform_endpoints: &[PlatformEndpoint],
+    model_endpoints: &[ModelEndpoint],
     egress_policy: &EgressDefinition,
     docker_mirror: bool,
 ) -> Result<DynamicObject, CoreError> {
@@ -264,16 +279,30 @@ pub fn sandbox_policy(
                     "toPorts":tcp(&egress_policy.tcp_ports)}),
                 );
             }
+            // Platform-declared model endpoints are exempt from the public-internet
+            // exclusions; the name must already resolve in deployment settings.
+            for rule in &egress_policy.rules {
+                if let Some(name) = &rule.platform_model_endpoint {
+                    let cidr = model_endpoint_cidr(name, model_endpoints)
+                        .ok_or(CoreError::Invalid("unknown platform model endpoint"))?;
+                    egress.push(json!({"toCIDR":[cidr],"toPorts":tcp(&rule.ports)}));
+                }
+            }
         }
         EgressMode::Allowlist => {
             for rule in &egress_policy.rules {
-                let destination = match (&rule.fqdn, &rule.cidr) {
-                    (Some(name), None) if name.starts_with("*.") => {
+                let destination = match (&rule.fqdn, &rule.cidr, &rule.platform_model_endpoint) {
+                    (Some(name), None, None) if name.starts_with("*.") => {
                         json!({"toFQDNs":[{"matchPattern":name}]})
                     }
-                    (Some(name), None) => json!({"toFQDNs":[{"matchName":name}]}),
-                    (None, Some(cidr)) => {
+                    (Some(name), None, None) => json!({"toFQDNs":[{"matchName":name}]}),
+                    (None, Some(cidr), None) => {
                         json!({"toCIDRSet":[{"cidr":cidr,"except":exclusions}]})
+                    }
+                    (None, None, Some(name)) => {
+                        let cidr = model_endpoint_cidr(name, model_endpoints)
+                            .ok_or(CoreError::Invalid("unknown platform model endpoint"))?;
+                        json!({"toCIDR":[cidr]})
                     }
                     _ => return Err(CoreError::Invalid("egress rule needs one destination")),
                 };
@@ -316,6 +345,7 @@ pub fn vm_policy(
     resource_id: Uuid,
     facts: &ClusterNetworkFacts,
     platform_endpoints: &[PlatformEndpoint],
+    model_endpoints: &[ModelEndpoint],
     egress_policy: &EgressDefinition,
 ) -> Result<DynamicObject, CoreError> {
     let mut policy = sandbox_policy(
@@ -324,6 +354,7 @@ pub fn vm_policy(
         resource_id,
         facts,
         platform_endpoints,
+        model_endpoints,
         egress_policy,
         false,
     )?;

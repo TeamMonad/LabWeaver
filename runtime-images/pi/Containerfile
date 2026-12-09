@@ -24,7 +24,10 @@ COPY runtime-images/pi/package.json runtime-images/pi/package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi && test "$(pi --version)" = '1.5.2'
 RUN groupadd --gid 1000 sandbox && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox && mkdir -p /workspace /var/lib/lw-runtime /var/lib/labweaver /run/labweaver && chown 1000:1000 /workspace /var/lib/labweaver && chmod 0700 /var/lib/lw-runtime /var/lib/labweaver /run/labweaver
 COPY --from=builder /usr/local/bin/lw-runtime /usr/local/bin/lw-runtime
+COPY runtime-images/pi/models.json runtime-images/pi/settings.json /opt/labweaver/pi-defaults/
+COPY runtime-images/pi/entrypoint.sh /usr/local/bin/pi-entrypoint
+RUN chmod 0755 /usr/local/bin/pi-entrypoint
 ENV PI_CODING_AGENT_DIR=/var/lib/labweaver/pi-config PI_SKIP_VERSION_CHECK=1
 WORKDIR /workspace
 USER 0:0
-ENTRYPOINT ["lw-runtime", "serve"]
+ENTRYPOINT ["/usr/local/bin/pi-entrypoint"]

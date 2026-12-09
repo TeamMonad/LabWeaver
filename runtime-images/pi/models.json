@@ -1,0 +1,20 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "qengine": {
+      "name": "LabWeaver qengine",
+      "baseUrl": "http://49.52.27.63:8080/v1",
+      "api": "openai-completions",
+      "authHeader": true,
+      "apiKey": "$LABWEAVER_MODEL_API_KEY",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "qwen4-35b-a3b",
+          "contextWindow": 131072,
+          "maxTokens": 16384
+        }
+      ]
+    }
+  }
+}

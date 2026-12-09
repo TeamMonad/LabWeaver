@@ -1244,7 +1244,14 @@ impl Worker {
                 .execute(&self.store.pool)
                 .await?;
         }
-        for object in container::plan_create(&plan, &self.facts, &self.endpoints, &egress, &env)? {
+        for object in container::plan_create(
+            &plan,
+            &self.facts,
+            &self.endpoints,
+            &self.platform.model_endpoints,
+            &egress,
+            &env,
+        )? {
             let recorded = refs.iter().find(|r| {
                 r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
                     && r.name == object.name_any()
@@ -1944,6 +1951,7 @@ impl Worker {
                     plan.resource_id,
                     &self.facts,
                     &self.endpoints,
+                    &self.platform.model_endpoints,
                     &definition,
                     plan.profile.docker_mode != contracts::resource::DockerMode::None,
                 )?;
@@ -2018,6 +2026,7 @@ impl Worker {
                 &plan,
                 &self.facts,
                 &self.endpoints,
+                &self.platform.model_endpoints,
                 &network::EgressDefinition::none(),
                 &std::collections::BTreeMap::new(),
             )?

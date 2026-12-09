@@ -1,7 +1,7 @@
 use crate::{
     container::Stage,
     identity::ScenarioEndpoint,
-    network::{ClusterNetworkFacts, PlatformEndpoint, ProjectLimits},
+    network::{ClusterNetworkFacts, ModelEndpoint, PlatformEndpoint, ProjectLimits},
 };
 use contracts::resource::ImageKind;
 use serde::Deserialize;
@@ -41,6 +41,8 @@ pub struct Config {
     pub access_base_url: String,
     pub network: ClusterNetworkFacts,
     pub platform_endpoints: Vec<PlatformEndpoint>,
+    #[serde(default)]
+    pub model_endpoints: Vec<ModelEndpoint>,
     pub workspace_storage_class: String,
     pub network_volume_storage_class: String,
     pub vm_disk_storage_class: String,
@@ -128,6 +130,7 @@ pub struct Platform {
     pub node_admin: bool,
     pub node_admin_stage: Option<Stage>,
     pub reservation_hold_pause: String,
+    pub model_endpoints: Vec<ModelEndpoint>,
     pub harbor: HarborSettings,
     pub prometheus_base: url::Url,
     pub transfer_ca_file: Option<PathBuf>,
@@ -185,6 +188,20 @@ impl Config {
         {
             return Err("storage classes and docker mirror are required".into());
         }
+        let mut model_names = BTreeSet::new();
+        if self.model_endpoints.iter().any(|endpoint| {
+            endpoint.name.trim().is_empty()
+                || !model_names.insert(endpoint.name.as_str())
+                || endpoint.port == 0
+                || endpoint.address.is_loopback()
+                || endpoint.address.is_unspecified()
+                || endpoint.address.is_multicast()
+        }) {
+            return Err(
+                "modelEndpoints need unique names, a usable unicast address and a nonzero port"
+                    .into(),
+            );
+        }
         let access = self.access.clone();
         if let Some(access) = &access {
             crate::attached_network::access_layout(&access.network).map_err(|_| {
@@ -238,6 +255,7 @@ impl Config {
             project_defaults: self.project_defaults.clone(),
             node_admin: self.node_admin,
             node_admin_stage: self.node_admin_stage,
+            model_endpoints: self.model_endpoints.clone(),
             reservation_hold_pause: self.reservation_hold_pause.clone(),
             harbor: self.harbor.clone(),
             prometheus_base: self.prometheus_base.clone(),
