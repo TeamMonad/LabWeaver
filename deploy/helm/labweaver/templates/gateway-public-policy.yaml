@@ -1,0 +1,14 @@
+# M12 real client IP (delivery plan 4.3): the public entry (haproxy) connects to
+# the stage gateway's PROXY v2 listener on 8444. Only that namespace may reach
+# it, and only on that port; in-cluster callers keep using 8443.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: gateway-public-proxy-v2}
+spec:
+  endpointSelector:
+    matchLabels: {app: access-gateway}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {"k8s:io.kubernetes.pod.namespace": labweaver-public-entry}
+      toPorts:
+        - ports: [{port: "8444", protocol: TCP}]

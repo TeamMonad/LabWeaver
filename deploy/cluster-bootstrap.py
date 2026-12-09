@@ -106,8 +106,13 @@ def kubectl(*argv, data=None):
     kubeconfig = private_file(os.environ['KUBECONFIG'])
     return run(['kubectl', '--kubeconfig', str(kubeconfig), *argv], data)
 
+def resource(kind):
+    # kubectl's discovery refuses the CamelCase kind for this Multus CRD even
+    # though it lists it; the plural resource name always resolves.
+    return {'NetworkAttachmentDefinition': 'network-attachment-definitions'}.get(kind, kind)
+
 def get(kind, name, namespace=None):
-    argv = ['get', kind, name, '--ignore-not-found', '-o', 'json']
+    argv = ['get', resource(kind), name, '--ignore-not-found', '-o', 'json']
     if namespace:
         argv += ['-n', namespace]
     data = kubectl(*argv)
@@ -197,7 +202,7 @@ def apply(obj):
         meta['resourceVersion'] = existing['metadata']['resourceVersion']
         if 'labweaver.io/installation-id' in existing['metadata'].get('annotations', {}):
             patch = [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}, {'op': 'remove', 'path': '/metadata/annotations/labweaver.io~1installation-id'}]
-            argv = ['patch', obj['kind'], meta['name'], '--type=json', '-p', json.dumps(patch)]
+            argv = ['patch', resource(obj['kind']), meta['name'], '--type=json', '-p', json.dumps(patch)]
             if meta.get('namespace'):
                 argv += ['-n', meta['namespace']]
             kubectl(*argv)
