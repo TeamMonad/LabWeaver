@@ -6,6 +6,8 @@ export type NavigationItemId =
   | 'resources-tasks'
   | 'resources-networks'
   | 'resources-requests'
+  | 'workspace-list'
+  | 'workspace-templates'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -83,7 +85,17 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'resources-requests', label: '资源申请', description: '申请临时配额、Credits 和课堂预留，查看并取消自己的申请', path: '/resources/requests', icon: 'assignment', keywords: ['request', '申请', '配额', 'quota', 'credits', '预留', 'reservation'] },
     ],
   },
-  { id: 'workspace', label: 'Workspace', basePath: '/workspaces', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
+  {
+    id: 'workspace',
+    label: 'Workspace',
+    basePath: '/workspaces',
+    deployedIn: ['full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'workspace-list', label: '工作区', description: '从模板创建多机开发工作区，管理成员机器、升级模板并删除', path: '/workspaces', icon: 'apps', keywords: ['workspace', '工作区', '开发环境', '共享目录', '升级'], projectScoped: true },
+      { id: 'workspace-templates', label: '模板', description: '查看平台、项目和课程模板及版本，维护自己的私有模板', path: '/workspaces/templates', icon: 'layers', keywords: ['template', '模板', '版本', '可见性', '私有'] },
+    ],
+  },
   { id: 'experiment', label: 'Experiment', basePath: '/experiments', deployedIn: ['full'], requiresPlatformAdmin: false, items: [] },
   {
     id: 'supervisor',
@@ -155,11 +167,17 @@ export function navigationItemsFor(reader: NavigationReader): AuthorizedNavigati
   })))
 }
 export function navigationItemForPath(path: string): AuthorizedNavigationItem | null {
+  // Longest match wins: '/workspaces/templates' must resolve to the template item
+  // even though the workspace list item's path is a prefix of it.
+  let best: AuthorizedNavigationItem | null = null
   for (const scenario of NAVIGATION_SCENARIOS) {
-    const item = scenario.items.find((candidate) => path === candidate.path || path.startsWith(`${candidate.path}/`))
-    if (item) return { ...item, scenarioId: scenario.id, scenarioLabel: scenario.label }
+    for (const item of scenario.items) {
+      if (path !== item.path && !path.startsWith(`${item.path}/`)) continue
+      if (best && best.path.length >= item.path.length) continue
+      best = { ...item, scenarioId: scenario.id, scenarioLabel: scenario.label }
+    }
   }
-  return null
+  return best
 }
 export function projectScopedBasePath(path: string): string | null {
   const item = navigationItemForPath(path)

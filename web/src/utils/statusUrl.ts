@@ -1,16 +1,18 @@
-import { getPlatformOperation, getResourceOperation, getSandbox, getSandboxOperation } from '@labweaver/client-sdk'
+import { getPlatformOperation, getResourceOperation, getSandbox, getSandboxOperation, getWorkspaceOperation } from '@labweaver/client-sdk'
 import type { OperationStatus, SandboxStatus } from '@labweaver/client-sdk'
 export type StatusTarget =
   | { kind: 'sandbox-operation'; id: string }
   | { kind: 'platform-operation'; id: string }
   | { kind: 'sandbox'; id: string }
   | { kind: 'resource-operation'; id: string }
+  | { kind: 'workspace-operation'; id: string }
 const UUID = '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'
 const LOCATIONS: Array<[RegExp, StatusTarget['kind']]> = [
   [new RegExp(`^/api/v1/sandboxes/operations/${UUID}$`), 'sandbox-operation'],
   [new RegExp(`^/api/v1/projects/operations/${UUID}$`), 'platform-operation'],
   [new RegExp(`^/api/v1/sandboxes/${UUID}$`), 'sandbox'],
   [new RegExp(`^/api/v1/resources/operations/${UUID}$`), 'resource-operation'],
+  [new RegExp(`^/api/v1/workspaces/operations/${UUID}$`), 'workspace-operation'],
 ]
 export function parseStatusUrl(statusUrl: string, origin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin): StatusTarget | null {
   let path: string
@@ -41,6 +43,19 @@ export async function readStatus(target: StatusTarget): Promise<StatusSnapshot> 
     if (result.error) throw result.error
     const status = result.data.status
     return { status, terminal: Boolean(SANDBOX_TERMINAL[status]), succeeded: status !== 'failed', result: result.data }
+  }
+  if (target.kind === 'workspace-operation') {
+    const result = await getWorkspaceOperation({ path: { id: target.id } })
+    if (result.error) throw result.error
+    // Workspace operations report plain strings; the service only writes the
+    // accepted/running/succeeded/failed subset of OperationStatus.
+    const status = result.data.status
+    return {
+      status: status as OperationStatus,
+      terminal: Boolean(OPERATION_TERMINAL[status]),
+      succeeded: status === 'succeeded',
+      result: result.data,
+    }
   }
   const result = target.kind === 'sandbox-operation'
     ? await getSandboxOperation({ path: { id: target.id } })

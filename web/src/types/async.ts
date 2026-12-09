@@ -56,6 +56,8 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return '付款项目的 Credits 账户余额不足，这次操作没有执行。'
     case 'rate_missing':
       return '这次用量涉及的一项计量没有生效费率，平台无法计价。'
+    case 'placement_conflict':
+      return withServerDetail('共享目录的放置约束无法满足：网络存储要求成员全部是虚拟机，本地存储要求容器与虚拟机成员在同一节点分组。', code, message)
     case 'request_not_pending':
       return '这份申请已经被处理过。'
     case 'reservation_window_invalid':
@@ -89,6 +91,7 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   pool_unconfigured: '/help/admin#pool_unconfigured',
   organization_pool_exhausted: '/help/admin#organization_pool_exhausted',
   course_pool_full: '/help/student#course_pool_full',
+  placement_conflict: '/help/student#placement_conflict',
   insufficient_credits: '/help/admin#insufficient_credits',
   rate_missing: '/help/admin#rate_missing',
 }

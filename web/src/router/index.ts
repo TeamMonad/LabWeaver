@@ -30,6 +30,8 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'resources-tasks': () => import('@/views/resources/TaskListView.vue'),
   'resources-networks': () => import('@/views/resources/NetworkView.vue'),
   'resources-requests': () => import('@/views/resources/ResourceRequestView.vue'),
+  'workspace-list': () => import('@/views/workspace/WorkspaceListView.vue'),
+  'workspace-templates': () => import('@/views/workspace/TemplateListView.vue'),
   'supervisor-sandboxes': () => import('@/views/supervisor/SandboxAdminView.vue'),
   'supervisor-sandbox-profiles': () => import('@/views/supervisor/SandboxSettingsView.vue'),
   'supervisor-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
@@ -62,6 +64,7 @@ const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title:
   'sandbox-sessions': { path: ':sandboxId', title: 'Sandbox 会话详情', view: () => import('@/views/sandbox/SandboxDetailView.vue') },
   'resources-vms': { path: ':resourceId', title: 'VM 详情', view: () => import('@/views/resources/VmDetailView.vue') },
   'resources-tasks': { path: ':resourceId', title: '任务详情', view: () => import('@/views/resources/TaskDetailView.vue') },
+  'workspace-list': { path: ':workspaceId', title: 'Workspace 详情', view: () => import('@/views/workspace/WorkspaceDetailView.vue') },
 }
 function scenarioRoutes(): RouteRecordRaw[] {
   return NAVIGATION_SCENARIOS.flatMap((scenario) => scenario.items.flatMap((item): RouteRecordRaw[] => {

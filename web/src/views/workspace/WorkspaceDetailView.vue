@@ -1,0 +1,456 @@
+<template>
+  <div class="lw-page ws-detail">
+    <RouterLink class="back" :to="{ path: '/workspaces', query: { projectId: queryProjectId } }">← 返回工作区列表</RouterLink>
+    <AsyncStateView :state="workspace" @retry="load">
+      <template #success="{ data }">
+        <header class="detail-header">
+          <div>
+            <h1>{{ data.name }}</h1>
+            <p class="subtitle">
+              <GcpStatusPill :state="data.status" :label="workspaceStateLabel(data.status)" size="sm" :tone="workspaceStatusTone(data.status)" data-testid="ws-state" />
+              <span class="hint">版本 {{ data.revision }} · 成员 {{ data.resources.length }}</span>
+            </p>
+          </div>
+          <div v-if="canWrite" class="actions">
+            <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'stopped'" data-testid="ws-start" @click="act('start')">启动</button>
+            <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'ready'" data-testid="ws-stop" @click="act('stop')">停止</button>
+            <button type="button" class="tonal-button small" :disabled="busy || data.status === 'deleted' || data.status === 'creating'" data-testid="ws-upgrade-open" @click="openUpgrade">升级模板…</button>
+            <button type="button" class="outlined-button small danger-button" :disabled="busy || data.status === 'deleting' || data.status === 'deleted'" data-testid="ws-delete-open" @click="openDelete">删除…</button>
+          </div>
+        </header>
+
+        <OperationTracker v-if="operation" :status-url="operation.statusUrl" :label="operation.label" @done="onDone" />
+        <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" />
+        <section v-if="failedResults.length > 0" class="md-card ws-failures" aria-label="操作失败明细" data-testid="ws-failure-details">
+          <h2>操作失败明细</h2>
+          <ul>
+            <li v-for="item in failedResults" :key="item.logicalName" :data-testid="`ws-failure-${item.logicalName}`">
+              <code>{{ item.logicalName }}</code>：{{ item.status }}<template v-if="item.diagnosticText"> — {{ item.diagnosticText }}</template>
+            </li>
+          </ul>
+        </section>
+
+        <section class="md-card section-card" aria-labelledby="ws-members-title">
+          <h2 id="ws-members-title">成员机器</h2>
+          <p class="hint">启动、停止和取消直接作用于成员机器；取消只对任务有效。工作区停止后所有机器停止，但数据保留。</p>
+          <AsyncStateView :state="members" empty-text="这个工作区还没有成员机器。" @retry="loadMembers">
+            <template #success="{ data: rows }">
+              <DataTable :columns="memberColumns" :rows="rows" aria-label="成员机器">
+                <template #machine="{ row }">
+                  <span class="member-name">
+                    <code>{{ row.binding.logicalName }}</code>
+                    <span class="hint">{{ resourceKindLabel(row.resource?.kind ?? '') }}</span>
+                  </span>
+                  <RouterLink v-if="row.resource?.kind === 'vm'" class="hint" :to="vmLink(row.resource)" @click.stop>打开 VM 详情</RouterLink>
+                </template>
+                <template #status="{ row }">
+                  <GcpStatusPill v-if="row.resource" :state="row.resource.status" :label="resourceStateLabel(row.resource)" size="sm" />
+                  <span v-else class="hint" data-testid="ws-member-unreadable">{{ row.readError ?? '未读取' }}</span>
+                </template>
+                <template #ips="{ row }"><code>{{ memberIpLabels(row.resource) }}</code></template>
+                <template #shared="{ row }">{{ row.binding.shared ? '共享' : '独立' }}</template>
+                <template #deletePolicy="{ row }">{{ row.binding.deletePolicy === 'delete' ? '随工作区删除' : '保留' }}</template>
+                <template #actions="{ row }">
+                  <span class="row-actions">
+                    <template v-if="canWrite">
+                      <button v-if="row.resource?.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
+                      <button v-if="row.resource?.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
+                      <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
+                    </template>
+                    <span v-else class="hint">viewer 不能操作</span>
+                  </span>
+                </template>
+              </DataTable>
+            </template>
+          </AsyncStateView>
+        </section>
+
+        <section class="md-card section-card" aria-labelledby="ws-facts-title">
+          <h2 id="ws-facts-title">工作区信息</h2>
+          <dl class="facts">
+            <div><dt>工作区 ID</dt><dd><code>{{ data.id }}</code></dd></div>
+            <div><dt>模板</dt><dd>{{ workspaceTemplateLabel(data, templateVersions) }}</dd></div>
+            <div><dt>共享目录 backing</dt><dd>{{ workspaceBackingLabel(data.sharedDirectoryBacking) }}</dd></div>
+            <div><dt>创建时间</dt><dd>{{ formatTimestamp(data.createdAt) }}</dd></div>
+          </dl>
+          <div v-if="data.sshEndpoints.length > 0" class="ssh-endpoints">
+            <h3>SSH 端点</h3>
+            <ul>
+              <li v-for="endpoint in data.sshEndpoints" :key="`${endpoint.name}:${endpoint.port}`">
+                <code>{{ endpoint.name }}</code> · {{ endpoint.user }}@{{ endpoint.host }}:{{ endpoint.port }}
+              </li>
+            </ul>
+          </div>
+        </section>
+      </template>
+    </AsyncStateView>
+
+    <FormDialog :open="upgradeOpen" title="升级工作区模板" :busy="upgradeBusy" data-testid="ws-upgrade-dialog" @close="upgradeOpen = false">
+      <label class="ws-field">
+        <span class="ws-field-label">目标模板版本</span>
+        <AppSelect v-model="upgradeTarget" aria-label="目标模板版本" data-testid="ws-upgrade-target" @update:model-value="preview = null">
+          <option value="">选择模板版本…</option>
+          <option v-for="version in templateVersions" :key="version.id" :value="version.id">
+            {{ templateVersionLabel(version) }} · {{ templateVisibilityLabel(version.visibility) }}
+          </option>
+        </AppSelect>
+      </label>
+      <DiagnosticBanner v-if="previewDiagnostic" :diagnostic="previewDiagnostic" />
+      <div class="ws-form-actions">
+        <button type="button" class="text-button" @click="upgradeOpen = false">取消</button>
+        <button type="button" class="tonal-button" :disabled="!upgradeTarget || upgradeBusy || !!preview" data-testid="ws-upgrade-preview" @click="runPreview">预览变更</button>
+        <button v-if="preview" type="button" class="filled-button" :disabled="upgradeBusy" data-testid="ws-upgrade-confirm" @click="runUpgrade">确认升级</button>
+      </div>
+      <section v-if="preview" class="ws-preview" aria-label="升级变更预览" data-testid="ws-upgrade-preview-body">
+        <p class="hint">预览在 {{ formatTimestamp(preview.expiresAt) }} 过期；过期后需要重新预览。</p>
+        <DataTable :columns="changeColumns" :rows="preview.changes" aria-label="升级变更">
+          <template #action="{ row }">{{ upgradeActionLabel(row.action) }}</template>
+          <template #restartRequired="{ row }">{{ row.restartRequired ? '需要重启' : '不需要' }}</template>
+          <template #deletesResource="{ row }">{{ row.deletesResource ? '会删除机器' : '保留' }}</template>
+        </DataTable>
+        <p v-if="preview.changes.length === 0" class="hint">没有需要变更的机器。</p>
+      </section>
+    </FormDialog>
+
+    <FormDialog :open="deleteOpen" title="删除工作区" :busy="deleteBusy" data-testid="ws-delete-dialog" @close="deleteOpen = false">
+      <p>删除会停止并释放工作区的全部成员机器（按模板的删除策略处理数据卷），工作区本身不可恢复。</p>
+      <label class="ws-field">
+        <span class="ws-field-label">输入工作区名称以确认</span>
+        <input v-model.trim="deleteConfirmName" class="text-input" :placeholder="workspaceName ?? ''" data-testid="ws-delete-name" />
+        <span v-if="deleteMismatch" class="ws-form-error" data-testid="ws-delete-mismatch">{{ deleteMismatch }}</span>
+      </label>
+      <DiagnosticBanner v-if="deleteDiagnostic" :diagnostic="deleteDiagnostic" />
+      <div class="ws-form-actions">
+        <button type="button" class="text-button" @click="deleteOpen = false">取消</button>
+        <button type="button" class="filled-button danger-button" :disabled="deleteBusy || !!deleteMismatch || !workspaceName" data-testid="ws-delete-confirm" @click="runDelete">删除</button>
+      </div>
+    </FormDialog>
+  </div>
+</template>
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  cancelWorkspaceTask,
+  deleteWorkspace,
+  getResource,
+  getWorkspace,
+  listTemplates,
+  previewWorkspaceUpgrade,
+  startWorkspace,
+  startWorkspaceResource,
+  stopWorkspace,
+  stopWorkspaceResource,
+  upgradeWorkspace,
+} from '@labweaver/client-sdk'
+import type { Resource, ResourceResult, TemplateVersion, UpgradePreview, Workspace } from '@labweaver/client-sdk'
+import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
+import OperationTracker from '@/components/common/OperationTracker.vue'
+import AppSelect from '@/components/form/AppSelect.vue'
+import { useProjects } from '@/composables/useProjects'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { adminFailure } from '@/utils/adminDiagnostics'
+import { collectCursorPages } from '@/utils/cursorPagination'
+import { formatTimestamp, idempotencyKey } from '@/utils/format'
+import { canOperate } from '@/utils/projectAccess'
+import type { StatusSnapshot } from '@/utils/statusUrl'
+import {
+  groupTemplates,
+  memberIpLabels,
+  resourceKindLabel,
+  resourceStateLabel,
+  templateVersionLabel,
+  templateVisibilityLabel,
+  upgradeActionLabel,
+  workspaceBackingLabel,
+  workspaceNameMismatch,
+  workspaceStateLabel,
+  workspaceStatusTone,
+  workspaceTemplateLabel,
+  workspaceTransitional,
+} from '@/utils/workspace'
+interface MemberRow {
+  binding: Workspace['resources'][number]
+  resource: Resource | null
+  readError?: string
+}
+interface FailedResult {
+  logicalName: string
+  status: string
+  diagnosticText: string
+}
+const route = useRoute()
+const router = useRouter()
+const projects = useProjects()
+const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
+const canWrite = computed(() => canOperate(role.value))
+const workspaceId = computed(() => String(route.params.workspaceId ?? ''))
+const queryProjectId = computed(() => (typeof route.query.projectId === 'string' ? route.query.projectId : projects.selectedProjectId))
+const workspace = ref<AsyncState<Workspace>>({ kind: 'idle' })
+const members = ref<AsyncState<MemberRow[]>>({ kind: 'idle' })
+const templateVersions = ref<TemplateVersion[]>([])
+const busy = ref(false)
+const operation = ref<{ statusUrl: string; label: string } | null>(null)
+const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
+const failedResults = ref<FailedResult[]>([])
+const upgradeOpen = ref(false)
+const upgradeBusy = ref(false)
+const upgradeTarget = ref('')
+const preview = ref<UpgradePreview | null>(null)
+const previewDiagnostic = ref<DiagnosticViewModel | null>(null)
+const deleteOpen = ref(false)
+const deleteBusy = ref(false)
+const deleteConfirmName = ref('')
+const deleteDiagnostic = ref<DiagnosticViewModel | null>(null)
+const workspaceName = computed(() => (workspace.value.kind === 'success' ? workspace.value.data.name : null))
+const deleteMismatch = computed(() => (workspaceName.value ? workspaceNameMismatch(workspaceName.value, deleteConfirmName.value) : null))
+const memberColumns: DataTableColumn[] = [
+  { key: 'machine', title: '机器' },
+  { key: 'status', title: '状态' },
+  { key: 'ips', title: 'IP' },
+  { key: 'shared', title: '共享目录' },
+  { key: 'deletePolicy', title: '删除策略' },
+  { key: 'actions', title: '操作' },
+]
+const changeColumns: DataTableColumn[] = [
+  { key: 'logicalName', title: '机器' },
+  { key: 'action', title: '变更' },
+  { key: 'restartRequired', title: '重启' },
+  { key: 'deletesResource', title: '机器数据' },
+]
+const transitional = computed(() => {
+  if (workspace.value.kind === 'success' && workspaceTransitional(workspace.value.data)) return true
+  return members.value.kind === 'success' && members.value.data.some((row) => row.resource && ['creating', 'deleting'].includes(row.resource.status))
+})
+useVisiblePolling(() => load(true), transitional, 5_000, 15_000)
+
+function vmLink(resource: Resource) {
+  return { path: `/resources/vms/${resource.resourceId}`, query: { projectId: resource.projectId } }
+}
+async function load(quiet = false) {
+  const id = workspaceId.value
+  if (!id) return
+  if (workspace.value.kind !== 'success' || !quiet) workspace.value = { kind: 'loading', message: '加载工作区…' }
+  const result = await getWorkspace({ path: { id } })
+  if (id !== workspaceId.value) return
+  if (result.error) {
+    workspace.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'WORKSPACE_READ_FAILED', '读取工作区失败。') }
+    return
+  }
+  workspace.value = { kind: 'success', data: result.data }
+  await loadMembers(true)
+}
+async function loadMembers(quiet = false) {
+  const current = workspace.value
+  if (current.kind !== 'success') return
+  if (!quiet) members.value = { kind: 'loading', message: '加载成员机器…' }
+  const bindings = current.data.resources
+  if (bindings.length === 0) {
+    members.value = { kind: 'empty' }
+    return
+  }
+  const rows = await Promise.all(bindings.map(async (binding): Promise<MemberRow> => {
+    try {
+      const result = await getResource({ path: { id: binding.resourceId } })
+      if (result.error) {
+        const code = extractProblemDetails(result.error)?.diagnosticCode
+        return { binding, resource: null, readError: code ? `读取失败（${code}）` : '读取失败' }
+      }
+      return { binding, resource: result.data }
+    } catch {
+      return { binding, resource: null, readError: '读取失败' }
+    }
+  }))
+  if (workspace.value.kind !== 'success') return
+  members.value = { kind: 'success', data: rows }
+}
+async function loadTemplateOptions() {
+  if (templateVersions.value.length > 0) return
+  try {
+    const result = await collectCursorPages((cursor) => listTemplates({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
+    templateVersions.value = groupTemplates(result.items).flatMap((group) => group.versions)
+  } catch (error) {
+    previewDiagnostic.value = diagnosticFromError(error, 'WORKSPACE_TEMPLATE_OPTIONS_FAILED', '加载模板失败，升级时可能缺少目标版本。')
+  }
+}
+function track(result: { data: { statusUrl: string } }, label: string) {
+  operation.value = { statusUrl: result.data.statusUrl, label }
+}
+async function act(action: 'start' | 'stop') {
+  busy.value = true
+  actionDiagnostic.value = null
+  failedResults.value = []
+  try {
+    const send = action === 'start' ? startWorkspace : stopWorkspace
+    const result = await send({ path: { id: workspaceId.value }, headers: { 'Idempotency-Key': idempotencyKey() } })
+    if (result.error) {
+      actionDiagnostic.value = adminFailure(result.error, 'WORKSPACE_ACTION_FAILED', action === 'start' ? '启动工作区失败。' : '停止工作区失败。').diagnostic
+      return
+    }
+    track(result, action === 'start' ? '启动' : '停止')
+    void load(true)
+  } finally {
+    busy.value = false
+  }
+}
+async function memberAction(action: 'start' | 'stop' | 'cancel', row: MemberRow) {
+  if (!row.resource) return
+  busy.value = true
+  actionDiagnostic.value = null
+  failedResults.value = []
+  try {
+    const send = action === 'start' ? startWorkspaceResource : action === 'stop' ? stopWorkspaceResource : cancelWorkspaceTask
+    const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '取消'
+    const result = await send({ path: { id: workspaceId.value, resourceId: row.binding.resourceId }, headers: { 'Idempotency-Key': idempotencyKey() } })
+    if (result.error) {
+      actionDiagnostic.value = adminFailure(result.error, 'WORKSPACE_MEMBER_ACTION_FAILED', `${label}成员机器「${row.binding.logicalName}」失败。`).diagnostic
+      return
+    }
+    track(result, `${label}「${row.binding.logicalName}」`)
+    void load(true)
+  } finally {
+    busy.value = false
+  }
+}
+function openUpgrade() {
+  upgradeTarget.value = ''
+  preview.value = null
+  previewDiagnostic.value = null
+  upgradeOpen.value = true
+  void loadTemplateOptions()
+}
+async function runPreview() {
+  const current = workspace.value
+  if (current.kind !== 'success' || !upgradeTarget.value) return
+  upgradeBusy.value = true
+  previewDiagnostic.value = null
+  try {
+    const result = await previewWorkspaceUpgrade({
+      path: { id: workspaceId.value },
+      headers: { 'Idempotency-Key': idempotencyKey() },
+      body: { targetTemplateVersionId: upgradeTarget.value, expectedRevision: current.data.revision },
+    })
+    if (result.error) {
+      previewDiagnostic.value = adminFailure(result.error, 'WORKSPACE_UPGRADE_PREVIEW_FAILED', '生成升级预览失败。').diagnostic
+      return
+    }
+    preview.value = result.data
+  } finally {
+    upgradeBusy.value = false
+  }
+}
+async function runUpgrade() {
+  const current = workspace.value
+  const plan = preview.value
+  if (current.kind !== 'success' || !plan) return
+  upgradeBusy.value = true
+  actionDiagnostic.value = null
+  failedResults.value = []
+  try {
+    const result = await upgradeWorkspace({
+      path: { id: workspaceId.value },
+      headers: { 'Idempotency-Key': idempotencyKey() },
+      body: { previewId: plan.previewId, expectedRevision: current.data.revision },
+    })
+    if (result.error) {
+      actionDiagnostic.value = adminFailure(result.error, 'WORKSPACE_UPGRADE_FAILED', '升级工作区失败。').diagnostic
+      return
+    }
+    upgradeOpen.value = false
+    preview.value = null
+    track(result, '升级')
+    void load(true)
+  } finally {
+    upgradeBusy.value = false
+  }
+}
+function openDelete() {
+  deleteConfirmName.value = ''
+  deleteDiagnostic.value = null
+  deleteOpen.value = true
+}
+async function runDelete() {
+  const name = workspaceName.value
+  if (!name || workspaceNameMismatch(name, deleteConfirmName.value)) return
+  deleteBusy.value = true
+  actionDiagnostic.value = null
+  failedResults.value = []
+  try {
+    const result = await deleteWorkspace({
+      path: { id: workspaceId.value },
+      query: { confirmName: name },
+      headers: { 'Idempotency-Key': idempotencyKey() },
+    })
+    if (result.error) {
+      deleteDiagnostic.value = adminFailure(result.error, 'WORKSPACE_DELETE_FAILED', '删除工作区失败。').diagnostic
+      return
+    }
+    deleteOpen.value = false
+    track(result, '删除')
+  } finally {
+    deleteBusy.value = false
+  }
+}
+function onDone(snapshot: StatusSnapshot) {
+  const label = operation.value?.label ?? '操作'
+  operation.value = null
+  if (!snapshot.succeeded) {
+    actionDiagnostic.value = diagnosticFromError(snapshot.result, 'WORKSPACE_OPERATION_FAILED', `${label}未完成。`, false)
+    const results = (snapshot.result as { results?: ResourceResult[] } | null | undefined)?.results ?? []
+    failedResults.value = results
+      .filter((item) => item.status === 'failed')
+      .map((item) => ({ logicalName: item.logicalName, status: item.status, diagnosticText: diagnosticTextOf(item.diagnostic) }))
+  }
+  if (label === '删除' && snapshot.succeeded) {
+    void router.push({ path: '/workspaces', query: { projectId: queryProjectId.value ?? undefined } })
+    return
+  }
+  void load()
+}
+function diagnosticTextOf(diagnostic: ResourceResult['diagnostic']): string {
+  if (typeof diagnostic === 'string') return diagnostic
+  if (diagnostic && typeof diagnostic === 'object') {
+    const record = diagnostic as Record<string, unknown>
+    const detail = record.detail ?? record.message
+    if (typeof detail === 'string') return detail
+  }
+  return ''
+}
+watch(workspaceId, () => {
+  workspace.value = { kind: 'idle' }
+  members.value = { kind: 'idle' }
+  operation.value = null
+  failedResults.value = []
+  void load()
+}, { immediate: true })
+</script>
+<style scoped>
+.ws-detail { display: grid; gap: var(--space-4); }
+.detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.detail-header h1 { font: var(--md-sys-headline-small); }
+.subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.actions { display: flex; gap: var(--space-2); }
+.section-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.section-card h2 { font: var(--md-sys-title-medium); }
+.member-name { display: inline-flex; flex-direction: column; }
+.row-actions { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); font: var(--md-sys-body-medium); }
+.facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
+.ssh-endpoints h3 { font: var(--md-sys-title-small); }
+.ssh-endpoints ul { display: grid; gap: var(--space-1); }
+.ws-failures { display: grid; gap: var(--space-2); padding: var(--space-4); }
+.ws-failures h2 { font: var(--md-sys-title-small); }
+.ws-failures ul { display: grid; gap: var(--space-1); font: var(--md-sys-body-small); }
+.ws-field { display: grid; gap: var(--space-1); }
+.ws-field-label { font: var(--md-sys-label-medium); }
+.ws-form-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
+.ws-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.ws-preview { display: grid; gap: var(--space-2); }
+.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.back { font: var(--md-sys-body-small); }
+</style>
