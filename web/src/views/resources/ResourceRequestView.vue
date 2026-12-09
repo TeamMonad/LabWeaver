@@ -81,7 +81,7 @@
         </div>
 
         <p class="lw-hint">
-          {{ form.kind === 'credits' ? 'Credits 批准后直接记入该项目的 Credits 账户。' : '配额至少要填一项数量；不填的维度按 0 计算。' }}
+          {{ form.kind === 'credits' ? 'Credits 批准后直接记入该项目的 Credits 账户。' : form.kind === 'quota' ? '配额至少要填一项数量；不填的维度按 0 计算。' : '课堂预留申请由平台管理员在“课堂预留”页登记；这里的数量只作为申请说明。' }}
           有效期不填时按 7 天计算。
         </p>
         <div class="lw-actions">
@@ -242,8 +242,10 @@ function validate(): { body: { kind: RequestKind; target: RequestTarget; targetI
     if (boundedCount(storage, 1_048_576) === null) next.storageGib = '存储为 0–1048576 的整数 GiB。'
     if (boundedCount(gpu, 64) === null) next.gpu = 'GPU 为 0–64 的整数。'
     if (boundedCount(vmCount, 1024) === null) next.vmCount = 'VM 数量为 0–1024 的整数。'
-    if (!next.cpu && !next.memory && !next.storageGib && !next.gpu && !next.vmCount && !cpu && !memory && storage === '0' && gpu === '0' && vmCount === '0') {
-      next.cpu = '至少填写一项数量。'
+    // The backend requires a quantity only for a quota request.
+    if (form.kind === 'quota' && !next.cpu && !next.memory && !next.storageGib && !next.gpu && !next.vmCount
+      && !cpu && !memory && storage === '0' && gpu === '0' && vmCount === '0') {
+      next.cpu = '配额申请至少填写一项数量。'
     }
     if (Object.keys(next).length === 0) {
       if (cpu) requested.cpu = cpu

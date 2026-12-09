@@ -39,7 +39,7 @@
             <label class="lw-field">
               <span class="lw-field-label">生效时间</span>
               <AppDateTimePicker v-model="effectiveFrom" aria-label="生效时间" data-testid="billing-effective-from" />
-              <span v-if="settingsError" class="lw-form-error">{{ settingsError }}</span>
+              <span v-if="settingsError" class="lw-form-error" data-testid="billing-settings-error">{{ settingsError }}</span>
             </label>
             <div class="lw-actions">
               <button type="submit" class="filled-button" :disabled="savingSettings" data-testid="billing-save">
@@ -139,8 +139,8 @@
           <span class="lw-field-label">原因</span>
           <textarea v-model="operationForm.reason" class="text-input" rows="2" maxlength="2000" data-testid="operation-reason" />
         </label>
+        <p class="lw-hint" data-testid="operation-error" role="alert">{{ operationError }}</p>
         <p class="lw-hint">调整可以为负数（扣减余额）；转移不能超过转出账户的余额；冲正按流水 ID 撤销那次入账。</p>
-        <p v-if="operationError" class="lw-form-error" role="alert">{{ operationError }}</p>
         <div class="lw-actions">
           <button type="submit" class="filled-button" :disabled="runningOperation" data-testid="operation-submit">提交操作</button>
         </div>
@@ -172,7 +172,7 @@
           <button type="button" class="tonal-button small" @click="batchId = idempotencyKey()">重新生成</button>
         </div>
         <CsvTextInput v-model="batchText" label="批量发放内容" hint="第一行以 projectId 开头时作为表头跳过。" placeholder="0198f3a4-0000-7000-8000-000000000001,100,2026 秋季学期拨款" testid="batch-text" />
-        <p v-if="batchError" class="lw-form-error" role="alert">{{ batchError }}</p>
+        <p class="lw-form-error" role="alert" data-testid="batch-error">{{ batchError }}</p>
         <div class="lw-actions">
           <button type="button" class="filled-button" :disabled="runningBatch" data-testid="batch-submit" @click="runBatch">提交批次</button>
         </div>
@@ -243,7 +243,7 @@ const effectiveFrom = ref('')
 const settingsError = ref('')
 const savingSettings = ref(false)
 
-const rateForm = reactive({ meter: 'vcpu_hour', resourceClass: 'container', creditsPerUnit: '', effectiveFrom: '', effectiveUntil: '' })
+const rateForm = reactive({ meter: 'vcpu_hour', resourceClass: 'container', creditsPerUnit: '', effectiveFrom: localInput(new Date()), effectiveUntil: '' })
 const rateErrors = ref<Partial<Record<'resourceClass' | 'creditsPerUnit' | 'effectiveFrom' | 'effectiveUntil', string>>>({})
 const savingRate = ref(false)
 

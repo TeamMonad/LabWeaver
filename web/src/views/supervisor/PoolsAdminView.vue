@@ -162,8 +162,7 @@ import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
-import { formatTimestamp, idempotencyKey, ifMatch, shortId } from '@/utils/format'
-import { formatBytes } from '@/utils/format'
+import { formatBytes, formatTimestamp, idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { parseQuantity, validCpuQuantity, validMemoryQuantity } from '@/utils/quantity'
 import { localDate, usageWindow } from '@/utils/usage'
 
@@ -253,7 +252,7 @@ function usageRow(label: string, allocated: string | null | undefined, ceiling: 
 function allocationRows(data: PoolAllocation) {
   const allocated: RequestedResources = data.allocated
   return [
-    usageRow('CPU', allocated.cpu, selected.value?.cpu, (value) => `${Number((value / 1000).toFixed(2))} 核`),
+    usageRow('CPU', allocated.cpu, selected.value?.cpu, (value) => `${Number(value.toFixed(2))} 核`),
     usageRow('内存', allocated.memory, selected.value?.memory, formatBytes),
     usageRow('存储', String(allocated.storageGib ?? 0), String(selected.value?.storageGib ?? 0), (value) => `${value} GiB`),
     usageRow('GPU', allocated.gpu, selected.value?.gpu, (value) => `${value} 块`),
