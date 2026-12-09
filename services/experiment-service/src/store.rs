@@ -2017,13 +2017,16 @@ fn dns_label(course: &str, key: &str) -> String {
     let base = base.trim_matches('-');
     let mut label = format!("c-{}", &base[..base.len().min(30)]);
     label = label.trim_end_matches('-').to_owned();
-    let suffix: String = key
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(8)
-        .collect::<String>()
-        .to_lowercase();
-    let label = format!("{label}-{suffix}");
+    // The key is "<issuer>:<subject>" (or a group id). Its issuer is the same
+    // for every user of a realm, so the suffix has to hash the whole key or
+    // every student's project collides on one label. FNV-1a keeps it stable
+    // without a new dependency.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let label = format!("{label}-{hash:016x}");
     label[..label.len().min(63)].trim_end_matches('-').to_owned()
 }
 fn csv_field(value: &str) -> String {
@@ -2382,6 +2385,11 @@ mod tests {
         assert_eq!(
             label,
             dns_label("Algorithms & Data  Structures", "issuer:abc-123")
+        );
+        assert_ne!(
+            dns_label("Algorithms & Data  Structures", "issuer:subject-a"),
+            dns_label("Algorithms & Data  Structures", "issuer:subject-b"),
+            "students of one issuer must not share a project label"
         );
         assert!(label.len() <= 63);
         assert!(label
