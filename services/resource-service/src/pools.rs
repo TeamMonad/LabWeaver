@@ -344,6 +344,167 @@ pub async fn reserve(
     Ok(())
 }
 
+/// A pool ceiling raised by `delta`. A parent pool accounts its children's
+/// ceilings as allocation, so the increase must fit the parent's remaining
+/// capacity. The pool's own allocation is deliberately not consulted: raising a
+/// ceiling is what grants capacity to allocations the old ceiling refused.
+pub(crate) fn raised_ceiling(
+    current: &Quantities,
+    delta: &Quantities,
+    parent: Option<(&Quantities, &Quantities)>,
+) -> Result<Quantities, Error> {
+    if let Some((parent_ceiling, parent_allocated)) = parent
+        && !parent_allocated.add(delta).fits_within(parent_ceiling)
+    {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "organization_pool_exhausted",
+            "The parent pool has no remaining capacity for this allocation",
+        ));
+    }
+    Ok(current.add(delta))
+}
+
+struct OwnedPool {
+    id: Uuid,
+    parent: Option<Uuid>,
+    owner: Option<Uuid>,
+    ceiling: Quantities,
+}
+
+/// The organization or course pool owned by `owner`, with its whole ancestor
+/// chain locked so a concurrent reservation never observes a half-applied
+/// ceiling change. The chain is locked in ascending id order; a missing pool is
+/// reported as `None`.
+async fn lock_owned_pool(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: &str,
+    owner: Uuid,
+) -> Result<Option<OwnedPool>, Error> {
+    let Some(id): Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM resource.pools WHERE kind=$1 AND owner_id=$2")
+            .bind(kind)
+            .bind(owner)
+            .fetch_optional(&mut **tx)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let chain = pool_chain(tx, id).await?;
+    lock_pools(tx, &chain).await?;
+    let row = sqlx::query(
+        "SELECT parent_pool_id,owner_id,cpu,memory,storage_gib,gpu,vm_count \
+         FROM resource.pools WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    Ok(Some(OwnedPool {
+        id,
+        parent: row.try_get("parent_pool_id")?,
+        owner: row.try_get("owner_id")?,
+        ceiling: Quantities::parse(
+            row.try_get("cpu")?,
+            row.try_get("memory")?,
+            row.try_get("storage_gib")?,
+            row.try_get("gpu")?,
+            i64::from(row.try_get::<i32, _>("vm_count")?),
+        )?,
+    }))
+}
+
+async fn write_pool_ceiling(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: &OwnedPool,
+    ceiling: &Quantities,
+) -> Result<(), Error> {
+    let allocated = allocated_in(tx, pool.id, pool.owner).await?;
+    sqlx::query(
+        "UPDATE resource.pools SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,\
+         overcommitted=$7,revision=revision+1,updated_at=now() WHERE id=$1",
+    )
+    .bind(pool.id)
+    .bind(format!("{}m", ceiling.cpu_milli))
+    .bind(ceiling.memory_bytes.to_string())
+    .bind(ceiling.storage_gib)
+    .bind(ceiling.gpu.to_string())
+    .bind(
+        i32::try_from(ceiling.vm_count)
+            .map_err(|_| Error::invalid("Pool VM ceiling exceeds range"))?,
+    )
+    .bind(!allocated.fits_within(ceiling))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Raise an organization or course pool's ceiling by `delta`, refusing when the
+/// parent has no remaining capacity for the increase. Runs in the approval's
+/// transaction so the grant and the ceiling change commit together.
+pub async fn raise_pool_ceiling(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: &str,
+    owner: Uuid,
+    delta: &Quantities,
+) -> Result<(), Error> {
+    let Some(pool) = lock_owned_pool(tx, kind, owner).await? else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The quota target has no resource pool",
+        ));
+    };
+    let parent = match pool.parent {
+        Some(parent) => {
+            let row = sqlx::query(
+                "SELECT owner_id,cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE id=$1",
+            )
+            .bind(parent)
+            .fetch_one(&mut **tx)
+            .await?;
+            let ceiling = Quantities::parse(
+                row.try_get("cpu")?,
+                row.try_get("memory")?,
+                row.try_get("storage_gib")?,
+                row.try_get("gpu")?,
+                i64::from(row.try_get::<i32, _>("vm_count")?),
+            )?;
+            let allocated = allocated_in(tx, parent, row.try_get("owner_id")?).await?;
+            Some((ceiling, allocated))
+        }
+        None => None,
+    };
+    let raised = raised_ceiling(
+        &pool.ceiling,
+        delta,
+        parent.as_ref().map(|(ceiling, allocated)| (ceiling, allocated)),
+    )?;
+    write_pool_ceiling(tx, &pool, &raised).await
+}
+
+/// Take a granted `delta` back from a pool's ceiling when its request expires.
+/// Running allocations are never stopped; a ceiling below them only marks the
+/// pool overcommitted, so new allocations and restarts are refused.
+pub async fn lower_pool_ceiling(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: &str,
+    owner: Uuid,
+    delta: &Quantities,
+) -> Result<(), Error> {
+    let Some(pool) = lock_owned_pool(tx, kind, owner).await? else {
+        return Ok(());
+    };
+    let lowered = Quantities {
+        cpu_milli: (pool.ceiling.cpu_milli - delta.cpu_milli).max(0),
+        memory_bytes: (pool.ceiling.memory_bytes - delta.memory_bytes).max(0),
+        storage_gib: (pool.ceiling.storage_gib - delta.storage_gib).max(0),
+        gpu: (pool.ceiling.gpu - delta.gpu).max(0),
+        vm_count: (pool.ceiling.vm_count - delta.vm_count).max(0),
+    };
+    write_pool_ceiling(tx, &pool, &lowered).await
+}
+
 fn pool_unconfigured() -> Error {
     Error::new(
         StatusCode::CONFLICT,
@@ -1113,6 +1274,42 @@ pub async fn delete_internal(
     let pool = pool_from(&deleted)?;
     tx.commit().await?;
     Ok(Json(pool))
+}
+
+#[cfg(test)]
+mod ceiling_tests {
+    use super::{Quantities, raised_ceiling};
+    use http::StatusCode;
+
+    fn quantities(cpu: &str, memory: &str, storage: i64, gpu: &str, vm: i64) -> Quantities {
+        Quantities::parse(cpu, memory, storage, gpu, vm).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[test]
+    fn an_organization_ceiling_can_be_raised_inside_the_parent_remaining_capacity() {
+        // The organization pool is fully allocated against its own ceiling; a grant
+        // raises the ceiling itself, so only the parent has to have room.
+        let current = quantities("4", "8Gi", 50, "0", 1);
+        let delta = quantities("4", "8Gi", 50, "0", 1);
+        let parent_ceiling = quantities("8", "16Gi", 100, "0", 2);
+        let parent_allocated = quantities("4", "8Gi", 50, "0", 1);
+        let raised = raised_ceiling(&current, &delta, Some((&parent_ceiling, &parent_allocated)))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(raised, quantities("8", "16Gi", 100, "0", 2));
+    }
+
+    #[test]
+    fn a_raise_beyond_the_parent_remaining_capacity_is_refused() {
+        let current = quantities("4", "8Gi", 50, "0", 1);
+        let delta = quantities("4", "8Gi", 50, "0", 1);
+        let parent_ceiling = quantities("7", "16Gi", 100, "0", 2);
+        let parent_allocated = quantities("4", "8Gi", 50, "0", 1);
+        let error = raised_ceiling(&current, &delta, Some((&parent_ceiling, &parent_allocated)))
+            .err()
+            .unwrap_or_else(|| panic!("the raise must be refused"));
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "organization_pool_exhausted");
+    }
 }
 
 #[cfg(test)]
