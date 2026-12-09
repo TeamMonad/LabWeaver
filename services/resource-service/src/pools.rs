@@ -806,10 +806,16 @@ async fn course_concurrency_cap(
     tx: &mut Transaction<'_, Postgres>,
     course: Uuid,
 ) -> Result<i32, Error> {
-    let table: bool =
-        sqlx::query_scalar("SELECT to_regclass('experiment.courses') IS NOT NULL")
-            .fetch_one(&mut **tx)
-            .await?;
+    // pg_catalog resolution does not depend on USAGE on the teaching schema, so a
+    // missing grant surfaces at the SELECT below instead of looking like no table.
+    let table: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+           WHERE n.nspname='experiment' AND c.relname='courses' AND c.relkind IN ('r','p'))",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
     if !table {
         return Ok(COURSE_CONCURRENCY_CAP);
     }
