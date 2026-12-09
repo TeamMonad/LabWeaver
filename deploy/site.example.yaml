@@ -32,6 +32,20 @@ site:
     dev:  {portal: dev.labweaver.example.edu,    s3: s3.dev.labweaver.example.edu,  runtimeBase: dev.runtime.labweaver.example.edu}
     test: {portal: test.labweaver.example.edu,   s3: s3.test.labweaver.example.edu, runtimeBase: test.runtime.labweaver.example.edu}
     prod: {portal: portal.labweaver.example.edu, s3: s3.labweaver.example.edu,      runtimeBase: runtime.labweaver.example.edu}
+  # M10 experiment access network. vpn: the stage's public Headscale hostname
+  # (DNS-01 A record plus a TLS-passthrough listener and TLSRoute on the shared
+  # Gateway). accessNetwork: the Kube-OVN Vpc block holding the stage's access
+  # subnets; the first /27 of each block becomes the route subnet the
+  # access-router attaches to. The three blocks must be disjoint from
+  # nodeCidrs, the pod/service CIDRs and from each other.
+  vpn:
+    dev:  vpn-dev.labweaver.example.edu
+    test: vpn-test.labweaver.example.edu
+    prod: vpn.labweaver.example.edu
+  accessNetwork:
+    dev:  172.16.192.0/18
+    test: 172.16.128.0/18
+    prod: 172.16.0.0/17
   nodeCidrs: [203.0.113.0/24]                         # node LAN; protected from attached networks and sandbox egress
   egressProbeUrl: https://pypi.org/simple/pip/        # proxy-free probe deciding labweaver.io/egress-direct
   egressProxy: {host: 192.0.2.95, port: 3128}         # optional upstream HTTP proxy for docker-mirror; omit for direct 443 egress

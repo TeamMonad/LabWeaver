@@ -75,6 +75,8 @@ def validate(config):
     missing, invalid = [], []
     hostnames = ['site.registry', 'site.keycloak', 'site.dnsZone']
     hostnames += ['site.stages.%s.%s' % (stage, key) for stage in STAGES for key in ('portal', 's3', 'runtimeBase')]
+    # M10 experiment network: one public Headscale hostname per stage.
+    hostnames += ['site.vpn.%s' % stage for stage in STAGES]
     for path in hostnames + ['site.publicAddress', 'site.nodeCidrs', 'site.egressProbeUrl', 'gatewayVip', 'nodes']:
         if _value(config, path) is None:
             missing.append(path)
@@ -102,6 +104,28 @@ def validate(config):
     if proxy is not None:
         if not isinstance(proxy, dict) or not _ip(proxy.get('host')) or not isinstance(proxy.get('port'), int) or not 0 < proxy['port'] < 65536:
             invalid.append('site.egressProxy ({host: IP, port: 1-65535})')
+
+    # M10 experiment access network: one Kube-OVN Vpc block per stage; its first
+    # /27 becomes the route subnet the access-router attaches to.
+    access_blocks = []
+    for stage in STAGES:
+        path = 'site.accessNetwork.%s' % stage
+        value = _value(config, path)
+        if value is None:
+            missing.append(path)
+            continue
+        try:
+            block = ipaddress.ip_network(str(value), strict=True)
+            if block.version != 4 or block.prefixlen > 24:
+                raise ValueError
+        except ValueError:
+            invalid.append(path + ' (IPv4 network CIDR, no longer than /24)')
+            continue
+        access_blocks.append(block)
+    for index, block in enumerate(access_blocks):
+        if any(block.overlaps(other) for other in access_blocks[index + 1:]):
+            invalid.append('site.accessNetwork (stage blocks must not overlap)')
+            break
     upstream = _value(config, 'site.dockerUpstream')
     if upstream is not None and not str(upstream).startswith('https://'):
         invalid.append('site.dockerUpstream (https URL)')
@@ -203,6 +227,12 @@ class Site:
     def runtime_base(self, stage):
         return self._site['stages'][stage]['runtimeBase']
 
+    def vpn(self, stage):
+        return self._site['vpn'][stage]
+
+    def access_network(self, stage):
+        return str(self._site['accessNetwork'][stage])
+
     def issuer(self, stage):
         return self.identity_url + '/realms/lw-' + stage
 
@@ -251,7 +281,7 @@ class Site:
     def chart_values(self, stage):
         """Helm values for both charts; profiles hold only non-site settings."""
         return {'portalHostname': self.portal(stage), 'runtimeBaseHostname': self.runtime_base(stage),
-                'issuer': self.issuer(stage), 'registryHost': self.registry,
+                'issuer': self.issuer(stage), 'registryHost': self.registry, 'vpnHostname': self.vpn(stage),
                 'minio': {'publicHostname': self.s3(stage), 'artifacts': dict(ARTIFACT_STORE)}}
 
     def stage_values(self, profile, stage):
@@ -271,7 +301,8 @@ class Site:
     def public_hostnames(self):
         """Every public A record the shared ingress owns (DNS-01 + Gateway)."""
         return [*(self.portal(stage) for stage in STAGES), self.registry, self.keycloak,
-                *(self.runtime_base(stage) for stage in STAGES), *('*.' + self.runtime_base(stage) for stage in STAGES)]
+                *(self.runtime_base(stage) for stage in STAGES), *('*.' + self.runtime_base(stage) for stage in STAGES),
+                *(self.vpn(stage) for stage in STAGES)]
 
     def gateway_hosts(self):
         """Ordered TLS-passthrough listener name -> hostname for the shared Gateway."""
@@ -279,11 +310,13 @@ class Site:
         hosts.update({'runtime-' + stage: '*.' + self.runtime_base(stage) for stage in STAGES})
         hosts.update({'runtime-base-' + stage: self.runtime_base(stage) for stage in STAGES})
         hosts.update({'harbor-tls': self.registry, 'keycloak-tls': self.keycloak})
+        hosts.update({'vpn-' + stage: self.vpn(stage) for stage in STAGES})
         return hosts
 
     def export(self, stage):
         return {'registry': self.registry, 'portalUrl': self.portal_url(stage), 'issuer': self.issuer(stage),
-                'chartValues': self.chart_values(stage), 'harborProxyProjects': self.harbor_proxy_projects}
+                'chartValues': self.chart_values(stage), 'harborProxyProjects': self.harbor_proxy_projects,
+                'vpn': self.vpn(stage), 'accessNetwork': self.access_network(stage)}
 
 
 def load_file(path):
