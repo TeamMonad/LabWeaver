@@ -436,7 +436,12 @@ async fn authorize_route(
     let id = id.unwrap_or(Uuid::nil());
     match route {
         "experimentCreateCourse" => {
-            a.project(parse::<CreateCourse>(b)?.billing_project_id, true)?;
+            let b: CreateCourse = parse(b)?;
+            if let Some(project) = b.billing_project_id {
+                a.project(project, true)?;
+            } else if b.organization_id.is_none() {
+                return Err(Error::invalid("billingProjectId or organizationId is required"));
+            }
         }
         "experimentSetMember" | "experimentCreateGroup" => course(tx, a, id, true, true).await?,
         "experimentCreate" => {
@@ -549,18 +554,27 @@ async fn apply(
         "experimentCreateCourse" => {
             let b: CreateCourse = parse(b)?;
             validation::text(&b.name, 200)?;
+            let billing = b
+                .billing_project_id
+                .ok_or_else(|| Error::invalid("billingProjectId is required"))?;
             sqlx::query(
-                "INSERT INTO experiment.courses(id,name,billing_project_id) VALUES($1,$2,$3)",
+                "INSERT INTO experiment.courses(id,name,billing_project_id,organization_id,term,concurrency_cap,group_min,group_max,group_lock_at) VALUES($1,$2,$3,$4,$5,COALESCE($6,100),$7,$8,$9)",
             )
             .bind(id)
-            .bind(b.name)
-            .bind(b.billing_project_id)
+            .bind(&b.name)
+            .bind(billing)
+            .bind(b.organization_id)
+            .bind(&b.term)
+            .bind(b.concurrency_cap)
+            .bind(b.group_min)
+            .bind(b.group_max)
+            .bind(b.group_lock_at.map(|t| t.get()))
             .execute(&mut **tx)
             .await?;
             sqlx::query("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'teacher')").bind(Uuid::now_v7()).bind(id).bind(&a.issuer).bind(&a.subject).execute(&mut **tx).await?;
             Ok(immediate(
                 id,
-                Some(b.billing_project_id),
+                Some(billing),
                 inserted(tx, "courses", id).await?,
             ))
         }
@@ -675,7 +689,7 @@ async fn apply(
                 let (_, project) = lab(tx, a, parent, true, false).await?;
                 CreateAssignment {
                     release_id: p.release_id,
-                    project_id: project,
+                    project_id: Some(project),
                     cluster_id: p.cluster_id,
                     subject: Some(Subject {
                         issuer: a.issuer.clone(),
@@ -687,11 +701,14 @@ async fn apply(
             } else {
                 parse(b)?
             };
+            let project_id = b
+                .project_id
+                .ok_or_else(|| Error::invalid("projectId is required outside a course"))?;
             let row=sqlx::query("SELECT r.snapshot,l.course_id,c.billing_project_id FROM experiment.releases r JOIN experiment.labs l ON l.id=r.lab_id LEFT JOIN experiment.courses c ON c.id=l.course_id WHERE r.id=$1 AND r.lab_id=$2").bind(b.release_id).bind(parent).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
             let release: PublishRelease = parse(&row.try_get::<Value, _>("snapshot")?)?;
             let c: Option<Uuid> = row.try_get("course_id")?;
             if !preview {
-                a.project(b.project_id, false)?;
+                a.project(project_id, false)?;
                 if let Some(c) = c {
                     course(tx, a, c, false, false).await?;
                 }
@@ -727,7 +744,7 @@ async fn apply(
                         let group = b
                             .group_id
                             .ok_or_else(|| Error::invalid("groupId is required"))?;
-                        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.groups g WHERE g.id=$1 AND g.course_id=$2 AND g.project_id=$3 AND ($4 OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=g.id AND gm.issuer=$5 AND gm.subject_id=$6) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=g.course_id AND m.issuer=$5 AND m.subject_id=$6 AND m.role IN ('teacher','assistant'))))").bind(group).bind(c).bind(b.project_id).bind(a.admin).bind(&a.issuer).bind(&a.subject).fetch_one(&mut **tx).await?;
+                        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.groups g WHERE g.id=$1 AND g.course_id=$2 AND g.project_id=$3 AND ($4 OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=g.id AND gm.issuer=$5 AND gm.subject_id=$6) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=g.course_id AND m.issuer=$5 AND m.subject_id=$6 AND m.role IN ('teacher','assistant'))))").bind(group).bind(c).bind(project_id).bind(a.admin).bind(&a.issuer).bind(&a.subject).fetch_one(&mut **tx).await?;
                         if !valid {
                             return Err(Error::not_found());
                         }
@@ -737,7 +754,7 @@ async fn apply(
             let billing: Option<Uuid> = row.try_get("billing_project_id")?;
             let project_billing = a
                 .project_billings
-                .get(&b.project_id)
+                .get(&project_id)
                 .copied()
                 .ok_or_else(Error::not_found)?;
             if billing.is_some_and(|billing| billing != project_billing) {
@@ -747,7 +764,7 @@ async fn apply(
             }
             let subject = b.subject.as_ref();
             let workspace = contracts::workspace::CreateWorkspace {
-                project_id: b.project_id,
+                project_id,
                 cluster_id: b.cluster_id,
                 name: if preview {
                     format!("Preview {id}")
@@ -759,8 +776,8 @@ async fn apply(
                 ssh_endpoints: Vec::new(),
             };
             let payload = json!({"workspaceRequest":workspace,"billingProjectId":project_billing,"preview":preview,"workspaceId":null});
-            sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,cluster_id,subject_issuer,subject_id,group_id,preview,expires_at,request,billing_project_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 THEN now()+interval '1 hour' END,$9,$10)").bind(id).bind(b.release_id).bind(b.project_id).bind(b.cluster_id).bind(subject.map(|s|s.issuer.as_str())).bind(subject.map(|s|s.subject_id.as_str())).bind(b.group_id).bind(preview).bind(&payload).bind(project_billing).execute(&mut **tx).await?;
-            Ok(command(id, b.project_id, "workspace", payload))
+            sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,cluster_id,subject_issuer,subject_id,group_id,preview,expires_at,request,billing_project_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 THEN now()+interval '1 hour' END,$9,$10)").bind(id).bind(b.release_id).bind(project_id).bind(b.cluster_id).bind(subject.map(|s|s.issuer.as_str())).bind(subject.map(|s|s.subject_id.as_str())).bind(b.group_id).bind(preview).bind(&payload).bind(project_billing).execute(&mut **tx).await?;
+            Ok(command(id, project_id, "workspace", payload))
         }
         "experimentSubmit" => {
             let b: CreateSubmission = parse(b)?;
