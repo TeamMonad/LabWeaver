@@ -323,6 +323,9 @@ def render(root, stage, private, config, get, kubectl, save, features='sandbox')
             sandbox_prefixes = [
                 '/api/v1/sandboxes', '/api/v1/sandbox-profiles',
                 '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage',
+                # Tailnet devices: '/api/v1/me' belongs to Supervisor, so the
+                # device tree needs its longer prefix to reach Resource.
+                '/api/v1/me/devices', '/api/v1/admin/devices',
                 '/mcp/sandbox', '/.well-known/oauth-protected-resource',
             ]
             # /api/v1/me/tokens[/...] is served by the gateway itself before this routing table.
