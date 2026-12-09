@@ -79,6 +79,22 @@ impl ResourceClient {
             .await
     }
 
+    /// Reserve a new project's default ceiling inside its organization pool and the
+    /// platform root pool. A pool refusal (`pool_unconfigured` /
+    /// `organization_pool_exhausted`) reaches the caller unchanged through `request`.
+    pub async fn reserve_project_quota(
+        &self,
+        project: Uuid,
+        organization: Option<Uuid>,
+    ) -> Result<Value, Error> {
+        self.post_json(
+            "internal/v1/pools/reserve-project",
+            Some(&json!({"projectId": project, "organizationId": organization})),
+            "project quota reservation",
+        )
+        .await
+    }
+
     async fn request(
         &self,
         method: reqwest::Method,
@@ -118,10 +134,22 @@ impl ResourceClient {
         .send()
         .await
         .map_err(|_| unavailable(format!("Resource {what} unreachable")))?;
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
+            if status.is_client_error() {
+                let problem: Value = response.json().await.unwrap_or(Value::Null);
+                let code = problem["title"]
+                    .as_str()
+                    .or_else(|| problem["diagnosticCode"].as_str())
+                    .unwrap_or("conflict");
+                let detail = problem["detail"]
+                    .as_str()
+                    .unwrap_or("Resource refused the request");
+                return Err(Error::new(status, code, detail));
+            }
             return Err(unavailable(format!(
                 "Resource {what} returned HTTP {}",
-                response.status().as_u16()
+                status.as_u16()
             )));
         }
         response
@@ -289,6 +317,20 @@ pub async fn mark_root_pool_configured(pool: &PgPool) -> Result<(), Error> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// `POST /internal/v1/site-settings/root-pool-configured` — Resource calls this once
+/// an administrator gives the platform root pool a ceiling. Only a service caller
+/// may record it.
+pub async fn root_pool_configured(
+    State(state): State<Arc<ApiState>>,
+    Extension(actor): Extension<Actor>,
+) -> Result<StatusCode, Error> {
+    if actor.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    mark_root_pool_configured(&state.store.pool).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/organizations/{id}/usage` — an organization administrator sees the

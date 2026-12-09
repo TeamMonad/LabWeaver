@@ -123,6 +123,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/billing/projects/{projectId}/charges", get(crate::billing_routes::project_charges))
         .route("/api/v1/billing/projects/{projectId}/alert-threshold", get(crate::billing_routes::get_alert).put(crate::billing_routes::put_alert))
         .route("/internal/v1/pools", post(crate::pools::create_internal))
+        .route("/internal/v1/pools/reserve-project", post(crate::pools::reserve_project))
         .route("/internal/v1/pools/{id}", axum::routing::delete(crate::pools::delete_internal))
         .route("/internal/v1/pools/{id}/allocation", get(crate::pools::allocation))
         .route("/internal/v1/resources/{id}/activity", post(record_activity))

@@ -15,7 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use contracts::resource::{
-    CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool,
+    CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, ReserveProject, UpdatePool,
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -229,26 +229,49 @@ async fn allocated_in(
             i64::from(row.try_get::<i32, _>("vm_count")?),
         )?);
     }
-    // A platform or organization pool also carries the ceilings of the projects
-    // whose organization is the pool's owner.
-    if let Some(owner) = owner_id {
-        for row in sqlx::query(
-            "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
-             JOIN resource.access_projects p ON p.project_id=l.project_id \
-             WHERE p.organization_id=$1",
-        )
-        .bind(owner)
-        .fetch_all(&mut **tx)
-        .await?
-        {
-            total = total.add(&Quantities::parse(
-                row.try_get("cpu")?,
-                row.try_get("memory")?,
-                row.try_get("storage_gib")?,
-                row.try_get("gpu")?,
-                i64::from(row.try_get::<i32, _>("vm_count")?),
-            )?);
+    total = total.add(&project_limits_in(tx, owner_id).await?);
+    Ok(total)
+}
+
+/// The ceilings of the projects that draw from a pool. An organization pool carries
+/// its own organization's projects; the platform pool has no owner, so it carries
+/// the projects that have no organization.
+async fn project_limits_in(
+    tx: &mut Transaction<'_, Postgres>,
+    organization: Option<Uuid>,
+) -> Result<Quantities, Error> {
+    let rows = match organization {
+        Some(owner) => {
+            sqlx::query(
+                "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
+                 JOIN resource.access_projects p ON p.project_id=l.project_id \
+                 WHERE p.organization_id=$1",
+            )
+            .bind(owner)
+            .fetch_all(&mut **tx)
+            .await?
         }
+        None => {
+            sqlx::query(
+                "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
+                 JOIN resource.access_projects p ON p.project_id=l.project_id \
+                 WHERE p.organization_id IS NULL",
+            )
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    let mut total = Quantities::default();
+    for row in rows {
+        // project_limits stores storage, GPU and VM count as integer columns while
+        // Quantities works in i64; decode the narrower type and widen explicitly.
+        total = total.add(&Quantities::parse(
+            row.try_get("cpu")?,
+            row.try_get("memory")?,
+            i64::from(row.try_get::<i32, _>("storage_gib")?),
+            &row.try_get::<i32, _>("gpu")?.to_string(),
+            i64::from(row.try_get::<i32, _>("vm_count")?),
+        )?);
     }
     Ok(total)
 }
@@ -300,19 +323,21 @@ pub async fn reserve(
     Ok(())
 }
 
+fn pool_unconfigured() -> Error {
+    Error::new(
+        StatusCode::CONFLICT,
+        "pool_unconfigured",
+        "The platform root pool has no ceiling yet",
+    )
+}
+
 /// The platform root pool, or `pool_unconfigured` when an administrator has not
 /// filled in its ceiling yet.
 pub async fn platform_pool(pool: &PgPool) -> Result<Uuid, Error> {
     let row = sqlx::query("SELECT id,cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE kind='platform'")
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| {
-            Error::new(
-                StatusCode::CONFLICT,
-                "pool_unconfigured",
-                "The platform root pool has no ceiling yet",
-            )
-        })?;
+        .ok_or_else(pool_unconfigured)?;
     let configured = Quantities::parse(
         row.try_get("cpu")?,
         row.try_get("memory")?,
@@ -321,13 +346,184 @@ pub async fn platform_pool(pool: &PgPool) -> Result<Uuid, Error> {
         i64::from(row.try_get::<i32, _>("vm_count")?),
     )?;
     if configured == Quantities::default() {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "pool_unconfigured",
-            "The platform root pool has no ceiling yet",
-        ));
+        return Err(pool_unconfigured());
     }
     Ok(row.try_get("id")?)
+}
+
+/// Reserve a new project's default ceiling. Supervisor calls this once after it
+/// creates a project; a retried create finds the limits row and only reports it.
+pub async fn reserve_project(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Json(body): Json<ReserveProject>,
+) -> Result<Json<Value>, Error> {
+    if a.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let organization = project_organization(&s, body.project_id).await?;
+    if body.organization_id != organization {
+        return Err(Error::conflict(
+            "Project organization does not match the access feed",
+        ));
+    }
+    // A retried create already holds its ceiling; report it without reserving twice.
+    if let Some(row) = sqlx::query(
+        "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1",
+    )
+    .bind(body.project_id)
+    .fetch_optional(&s.store.pool)
+    .await?
+    {
+        let reserved = Quantities::parse(
+            row.try_get("cpu")?,
+            row.try_get("memory")?,
+            i64::from(row.try_get::<i32, _>("storage_gib")?),
+            &row.try_get::<i32, _>("gpu")?.to_string(),
+            i64::from(row.try_get::<i32, _>("vm_count")?),
+        )?;
+        let org_pool: Option<Uuid> = match organization {
+            Some(org) => sqlx::query_scalar(
+                "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
+            )
+            .bind(org)
+            .fetch_optional(&s.store.pool)
+            .await?,
+            None => None,
+        };
+        return Ok(Json(json!({
+            "projectId": body.project_id,
+            "poolId": org_pool,
+            "reserved": quantities_json(&reserved),
+        })));
+    }
+    let root = platform_pool(&s.store.pool).await?;
+    let mut tx = s.store.pool.begin().await?;
+    let org_pool: Option<Uuid> = match organization {
+        Some(org) => sqlx::query_scalar(
+            "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
+        )
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?,
+        None => None,
+    };
+    let mut pools = vec![root];
+    pools.extend(org_pool);
+    lock_pools(&mut tx, &pools).await?;
+    // Re-check under the lock: an administrator may clear the root ceiling between
+    // the `platform_pool` lookup and this transaction.
+    if ceiling_of(&mut tx, root).await? == Quantities::default() {
+        return Err(pool_unconfigured());
+    }
+    let defaults = &s.platform.project_defaults;
+    let delta = Quantities::parse(
+        &defaults.cpu,
+        &defaults.memory,
+        i64::from(defaults.storage_gib),
+        &defaults.gpu.to_string(),
+        i64::from(defaults.vm_count),
+    )?;
+    if let Some(pool) = org_pool {
+        reserve(&mut tx, pool, &delta).await?;
+    }
+    reserve(&mut tx, root, &delta).await?;
+    sqlx::query(
+        "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id) DO NOTHING",
+    )
+    .bind(body.project_id)
+    .bind(&defaults.cpu)
+    .bind(&defaults.memory)
+    .bind(
+        i32::try_from(defaults.storage_gib)
+            .map_err(|_| Error::invalid("Project default storage is too large"))?,
+    )
+    .bind(
+        i32::try_from(defaults.gpu)
+            .map_err(|_| Error::invalid("Project default GPU count is too large"))?,
+    )
+    .bind(
+        i32::try_from(defaults.vm_count)
+            .map_err(|_| Error::invalid("Project default VM count is too large"))?,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({
+        "projectId": body.project_id,
+        "poolId": org_pool.unwrap_or(root),
+        "reserved": quantities_json(&delta),
+    })))
+}
+
+/// The authoritative organization of a project from the replicated access feed.
+/// Supervisor calls this immediately after creating a project, so the feed may not
+/// have caught up yet; pull it once on demand instead of refusing a valid project.
+async fn project_organization(s: &ApiState, project: Uuid) -> Result<Option<Uuid>, Error> {
+    if let Some(organization) = access_project_organization(&s.store.pool, project).await? {
+        return Ok(organization);
+    }
+    crate::access_sync::sync(
+        &s.store.pool,
+        &crate::access_sync::Feed {
+            http: &s.identity.http,
+            tokens: &s.identity.tokens,
+            supervisor: &s.identity.supervisor,
+        },
+    )
+    .await?;
+    access_project_organization(&s.store.pool, project)
+        .await?
+        .ok_or_else(Error::not_found)
+}
+
+async fn access_project_organization(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Option<Option<Uuid>>, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT organization_id FROM resource.access_projects WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// Tell Supervisor that the platform root pool now has a ceiling. The call runs
+/// after the pool update commits; a failure is only logged by the caller.
+async fn notify_root_pool_configured(s: &ApiState, a: &Actor) -> Result<(), Error> {
+    let caller = a.caller.as_ref().ok_or_else(Error::forbidden)?;
+    let target = s
+        .identity
+        .supervisor
+        .join("/internal/v1/site-settings/root-pool-configured")
+        .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
+    let mut headers = HeaderMap::new();
+    auth::caller::forward_caller(
+        &mut headers,
+        caller,
+        &s.identity.tokens,
+        &target,
+        "labweaver-supervisor",
+        &std::collections::BTreeSet::from(["invoke".into()]),
+    )
+    .await
+    .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
+    let response = s
+        .identity
+        .http
+        .post(target)
+        .headers(headers)
+        .json(&json!({}))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable(
+            "Supervisor root pool notification was refused",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn list(State(s): State<Arc<ApiState>>, Extension(a): Extension<Actor>) -> Result<Json<Value>, Error> {
@@ -412,7 +608,21 @@ pub async fn update(
     .await?
     .ok_or_else(|| Error::conflict("Pool revision changed"))?;
     let pool = pool_from(&updated)?;
+    let root_configured =
+        pool.kind == PoolKind::Platform && quantities != Quantities::default();
     tx.commit().await?;
+    if root_configured
+        && let Err(error) = notify_root_pool_configured(&s, &a).await
+    {
+        // The pool update is already committed and effective; the site flag is only
+        // a first-run hint, so failing to record it must not undo the ceiling.
+        tracing::warn!(
+            event = "resource.pool.root_configured_notify_failed",
+            pool_id = %id,
+            diagnostic_code = error.code,
+            detail = %error.detail
+        );
+    }
     Ok(Json(pool))
 }
 

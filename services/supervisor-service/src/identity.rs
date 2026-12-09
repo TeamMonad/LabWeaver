@@ -16,6 +16,9 @@ pub struct Actor {
     pub consumer_id: Option<Uuid>,
     pub tenant: Option<String>,
     pub mapped_project: Option<Uuid>,
+    /// The service client that presented a forwarded caller token; a call from a
+    /// service through the internal API, not a direct interactive login.
+    pub service: Option<String>,
 }
 impl Actor {
     pub fn require_person(&self) -> Result<(), Error> {
@@ -40,25 +43,29 @@ pub async fn authenticate(
             "A verified access token is required",
         )
     };
-    let caller = if headers.contains_key(auth::caller::CALLER_TOKEN) {
-        verifier
+    let (caller, service) = if headers.contains_key(auth::caller::CALLER_TOKEN) {
+        let (service, caller) = verifier
             .authenticate_forwarded(internal, headers)
             .await
-            .map_err(|_| unauthorized())?
-            .1
+            .map_err(|_| unauthorized())?;
+        (caller, Some(service.client_id))
     } else {
-        verifier
-            .authenticate(headers)
-            .await
-            .map_err(|_| unauthorized())?
+        (
+            verifier
+                .authenticate(headers)
+                .await
+                .map_err(|_| unauthorized())?,
+            None,
+        )
     };
-    resolve(pool, interactive_clients, headers, &caller).await
+    resolve(pool, interactive_clients, headers, &caller, service).await
 }
 async fn resolve(
     pool: &PgPool,
     interactive: &std::collections::BTreeSet<String>,
     headers: &HeaderMap,
     caller: &VerifiedCaller,
+    service: Option<String>,
 ) -> Result<Actor, Error> {
     let client_id = caller.client_id().to_owned();
     let consumer=sqlx::query("SELECT consumer_id,allowed_tenants,can_delegate_subject,enabled,provisioning_state FROM platform.service_clients WHERE client_id=$1").bind(&client_id).fetch_optional(pool).await?;
@@ -76,6 +83,7 @@ async fn resolve(
         consumer_id: None,
         tenant: None,
         mapped_project: None,
+        service,
     };
     if let Some(consumer) = consumer {
         if !consumer.try_get::<bool, _>("enabled")?
