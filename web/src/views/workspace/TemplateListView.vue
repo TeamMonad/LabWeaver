@@ -2,7 +2,7 @@
   <div class="lw-page">
     <header class="lw-page-header">
       <h1>模板</h1>
-      <p>模板定义工作区的机器清单、依赖启动顺序、参数和共享目录。平台模板对所有项目只读可用；项目和课程模板由创建者所在的项目或课程维护。创建工作区和升级工作区时选择模板版本。</p>
+      <p>模板定义工作区的机器清单、依赖启动顺序、参数和共享目录，由平台管理员发布维护。创建工作区和升级工作区时选择模板版本。</p>
     </header>
 
     <section class="md-card lw-card list-header-card" aria-labelledby="tpl-list-title">
@@ -23,6 +23,7 @@
             <input v-model.trim="search" class="text-input" placeholder="搜索模板名称" data-testid="tpl-search" />
           </label>
           <button type="button" class="text-button small" :disabled="loading" @click="load()">刷新</button>
+          <button v-if="isAdmin" type="button" class="filled-button small" data-testid="tpl-new" @click="openEditor(null)">新建模板</button>
         </div>
       </div>
       <AsyncStateView :state="templates" empty-text="平台还没有登记任何模板。" @retry="load()">
@@ -37,9 +38,13 @@
             <template #resources="{ row }">{{ row.latest.resources.length }}</template>
             <template #sharedDirectory="{ row }">{{ sharedDirectoryLabel(row.latest) }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.latest.createdAt) }}</template>
+            <template v-if="isAdmin" #actions="{ row }">
+              <button type="button" class="text-button small" data-testid="tpl-new-version" @click="openEditor(row)">发布新版本</button>
+            </template>
           </DataTable>
         </template>
       </AsyncStateView>
+      <p v-if="!isAdmin" class="hint" data-testid="tpl-admin-only">模板的新版本目前只能由平台管理员发布；需要项目或课程模板请联系平台管理员。</p>
     </section>
 
     <FormDialog :open="detailOpen" :title="detailGroup ? `模板「${detailGroup.name}」` : ''" data-testid="tpl-detail-dialog" @close="detailOpen = false">
@@ -82,6 +87,8 @@
         </section>
       </template>
     </FormDialog>
+
+    <TemplateEditorDialog :open="editorOpen" :family="editorFamily" @close="editorOpen = false" @published="onPublished" />
   </div>
 </template>
 <script setup lang="ts">
@@ -92,17 +99,24 @@ import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import { useAuth } from '@/composables/useAuth'
 import { diagnosticFromError, type AsyncState } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
+import { isPlatformAdmin } from '@/utils/navigation'
 import { groupTemplates, resourceKindLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
+import TemplateEditorDialog from './TemplateEditorDialog.vue'
 const templates = ref<AsyncState<TemplateGroup[]>>({ kind: 'idle' })
 const visibility = ref('')
 const search = ref('')
 const detailOpen = ref(false)
 const detailGroup = ref<TemplateGroup | null>(null)
 const detailVersionId = ref('')
-const columns: DataTableColumn[] = [
+const editorOpen = ref(false)
+const editorFamily = ref<TemplateVersion | null>(null)
+const auth = useAuth()
+const isAdmin = computed(() => isPlatformAdmin(auth.user.value?.profile))
+const baseColumns: DataTableColumn[] = [
   { key: 'name', title: '模板' },
   { key: 'latest', title: '最新版本' },
   { key: 'visibility', title: '可见性' },
@@ -111,6 +125,7 @@ const columns: DataTableColumn[] = [
   { key: 'sharedDirectory', title: '共享目录' },
   { key: 'createdAt', title: '创建时间' },
 ]
+const columns = computed<DataTableColumn[]>(() => (isAdmin.value ? [...baseColumns, { key: 'actions', title: '操作' }] : baseColumns))
 const loading = computed(() => templates.value.kind === 'loading')
 
 const detailVersion = computed(() => detailGroup.value?.versions.find((version) => version.id === detailVersionId.value) ?? null)
@@ -140,6 +155,14 @@ function openGroup(group: TemplateGroup) {
   detailGroup.value = group
   detailVersionId.value = group.latest.id
   detailOpen.value = true
+}
+function openEditor(family: TemplateGroup | null) {
+  editorFamily.value = family ? family.latest : null
+  editorOpen.value = true
+}
+function onPublished() {
+  editorOpen.value = false
+  void load()
 }
 void load()
 </script>

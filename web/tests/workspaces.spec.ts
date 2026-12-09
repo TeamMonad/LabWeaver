@@ -5,13 +5,15 @@ import TemplateListView from '@/views/workspace/TemplateListView.vue'
 import WorkspaceDetailView from '@/views/workspace/WorkspaceDetailView.vue'
 import WorkspaceListView from '@/views/workspace/WorkspaceListView.vue'
 import { parseStatusUrl } from '@/utils/statusUrl'
-import { groupTemplates, templateVisibilityLabel, workspaceNameMismatch, workspaceStateLabel } from '@/utils/workspace'
+import { groupTemplates, templateInputJson, templateVisibilityLabel, validateTemplateInput, workspaceNameMismatch, workspaceStateLabel } from '@/utils/workspace'
 
 const sdk = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
   createWorkspace: vi.fn(),
   getWorkspace: vi.fn(),
   listTemplates: vi.fn(),
+  createTemplate: vi.fn(),
+  createTemplateVersion: vi.fn(),
   getResource: vi.fn(),
   startWorkspace: vi.fn(),
   stopWorkspace: vi.fn(),
@@ -25,6 +27,7 @@ const sdk = vi.hoisted(() => ({
   listClusters: vi.fn(),
 }))
 const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
+const authState = vi.hoisted(() => ({ roles: ['editor'] as string[] }))
 const routeState = vi.hoisted(() => ({ params: {} as Record<string, string>, query: {} as Record<string, string> }))
 const routerPush = vi.hoisted(() => vi.fn())
 
@@ -42,6 +45,9 @@ vi.mock('@/composables/useProjects', () => ({
     selectedProject: { id: PROJECT, name: '操作系统课题组', effectiveRole: projectState.role },
     projects: { kind: 'success', data: [{ id: PROJECT, name: '操作系统课题组' }] },
   }),
+}))
+vi.mock('@/composables/useAuth', () => ({
+  useAuth: () => ({ user: { value: { expired: false, profile: { actor_id: '0198f3a4-0000-7000-8000-0000000000a1', roles: authState.roles } } } }),
 }))
 
 const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
@@ -140,6 +146,7 @@ function clickBody(testId: string) {
 afterEach(() => {
   for (const mock of Object.values(sdk)) mock.mockReset()
   projectState.role = 'editor'
+  authState.roles = ['editor']
   routeState.params = {}
   routeState.query = {}
   document.body.innerHTML = ''
@@ -408,6 +415,104 @@ describe('TemplateListView', () => {
     const wrapper = mount(TemplateListView, { attachTo: document.body })
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('模板存储暂时不可用')
+    wrapper.unmount()
+  })
+})
+
+describe('template input validation', () => {
+  it('rejects broken definitions and accepts a minimal template', () => {
+    expect(validateTemplateInput('{').ok).toBe(false)
+    expect(validateTemplateInput('{"version":"v1","resources":[]}').ok).toBe(false)
+    expect(validateTemplateInput('{"name":"a","version":"v1","resources":[]}').ok).toBe(true)
+    const badKind = validateTemplateInput('{"name":"a","version":"v1","resources":[{"name":"x","kind":"pod","spec":{},"deletePolicy":"delete"}]}')
+    expect(badKind.ok).toBe(false)
+    expect(!badKind.ok && badKind.error).toContain('kind')
+    const duplicate = validateTemplateInput('{"name":"a","version":"v1","resources":[{"name":"x","kind":"container","spec":{},"deletePolicy":"delete"},{"name":"x","kind":"container","spec":{},"deletePolicy":"delete"}]}')
+    expect(!duplicate.ok && duplicate.error).toContain('重复')
+    const reserved = validateTemplateInput('{"name":"a","version":"v1","resources":[{"name":"project-work","kind":"container","spec":{},"deletePolicy":"delete"}]}')
+    expect(!reserved.ok && reserved.error).toContain('project-work')
+  })
+
+  it('prefills family JSON without row metadata', () => {
+    const parsed = JSON.parse(templateInputJson(templates[1]))
+    expect(Object.keys(parsed).sort()).toEqual(['name', 'resources', 'sharedDirectory', 'version'])
+    expect(parsed.name).toBe('PyTorch GPU')
+    expect(parsed.version).toBe('v2')
+  })
+})
+
+describe('template maintenance', () => {
+  it('hides publishing from non-admins and says who may publish', async () => {
+    sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="tpl-admin-only"]').text()).toContain('平台管理员')
+    wrapper.unmount()
+  })
+
+  it('publishes a new template after client-side validation', async () => {
+    authState.roles = ['platform_admin']
+    sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
+    sdk.createTemplate.mockResolvedValue({ data: templates[0], error: undefined })
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+
+    await setInput('tpl-editor-json', '{ not json')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="tpl-editor-error"]')?.textContent).toContain('JSON 解析失败')
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+
+    await setInput('tpl-editor-json', JSON.stringify({ name: '新模板', version: 'v1', resources: [] }))
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate).toHaveBeenCalledWith({
+      headers: { 'Idempotency-Key': expect.any(String) },
+      body: { name: '新模板', version: 'v1', resources: [] },
+    })
+    wrapper.unmount()
+  })
+
+  it('prefills a new version from the family latest and posts it to the family', async () => {
+    authState.roles = ['platform_admin']
+    sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
+    sdk.createTemplateVersion.mockResolvedValue({ data: templates[1], error: undefined })
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid="tpl-new-version"]')
+    await rows[0].trigger('click')
+    await flushPromises()
+    const textarea = document.body.querySelector('[data-testid="tpl-editor-json"]') as HTMLTextAreaElement
+    const prefill = JSON.parse(textarea.value)
+    expect(prefill.name).toBe('PyTorch GPU')
+    expect(prefill.version).toBe('v2')
+    expect(textarea.value).not.toContain(TPL_A_V2)
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplateVersion).toHaveBeenCalledWith({
+      path: { id: TPL_A_V2 },
+      headers: { 'Idempotency-Key': expect.any(String) },
+      body: expect.objectContaining({ name: 'PyTorch GPU', version: 'v2' }),
+    })
+    wrapper.unmount()
+  })
+
+  it('surfaces a server rejection in the editor', async () => {
+    authState.roles = ['platform_admin']
+    sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
+    sdk.createTemplate.mockResolvedValue({ data: undefined, error: problem(422, 'invalid_argument', 'template name is empty') })
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-editor-json', JSON.stringify({ name: '模板', version: 'v1', resources: [] }))
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    const banner = [...document.body.querySelectorAll('[role="alert"]')].at(-1)
+    expect(banner?.textContent).toContain('template name is empty')
     wrapper.unmount()
   })
 })

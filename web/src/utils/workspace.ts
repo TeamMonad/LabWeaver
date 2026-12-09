@@ -1,4 +1,4 @@
-import type { Resource, TemplateVersion, Workspace } from '@labweaver/client-sdk'
+import type { Resource, TemplateVersion, Workspace, WorkspaceTemplateInput } from '@labweaver/client-sdk'
 import { shortId } from '@/utils/format'
 
 export const WORKSPACE_STATUS_LABEL: Record<string, string> = {
@@ -112,4 +112,74 @@ export function workspaceNameMismatch(name: string, typed: string): string | nul
   if (!trimmed) return '请输入工作区名称以确认删除。'
   if (trimmed !== name) return `名称不一致：需要与“${name}”完全相同。`
   return null
+}
+
+/** JSON prefill for publishing a new version of an existing template family. */
+export function templateInputJson(version: TemplateVersion): string {
+  const input: Record<string, unknown> = { name: version.name, version: version.version }
+  if (version.parameters && Object.keys(version.parameters).length > 0) input.parameters = version.parameters
+  if (version.sharedDirectory) input.sharedDirectory = version.sharedDirectory
+  input.resources = version.resources
+  return JSON.stringify(input, null, 2)
+}
+export const TEMPLATE_INPUT_STARTER = JSON.stringify(
+  { name: '', version: 'v1', parameters: {}, resources: [] },
+  null,
+  2,
+)
+const TEMPLATE_RESOURCE_KINDS = ['container', 'vm', 'task', 'volume', 'network']
+const TEMPLATE_DELETE_POLICIES = ['delete', 'retain']
+const TEMPLATE_BACKINGS = ['local', 'network']
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+/**
+ * Client-side shape check mirroring the server's template validation, so the
+ * editor reports obvious mistakes before spending a request. The server stays
+ * authoritative for the rest (parameter pointers, virtiofs, placement).
+ */
+export function validateTemplateInput(text: string): { ok: true; input: WorkspaceTemplateInput } | { ok: false; error: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { ok: false, error: `JSON 解析失败：${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!isPlainObject(parsed)) return { ok: false, error: '模板必须是一个 JSON 对象。' }
+  if (typeof parsed.name !== 'string' || !parsed.name.trim()) return { ok: false, error: 'name 必须是非空字符串。' }
+  if (typeof parsed.version !== 'string' || !parsed.version.trim()) return { ok: false, error: 'version 必须是非空字符串。' }
+  if (!Array.isArray(parsed.resources)) return { ok: false, error: 'resources 必须是数组。' }
+  const names = new Set<string>()
+  for (const [index, item] of parsed.resources.entries()) {
+    const at = `/resources/${index}`
+    if (!isPlainObject(item)) return { ok: false, error: `${at} 必须是对象。` }
+    if (typeof item.name !== 'string' || !item.name.trim()) return { ok: false, error: `${at}/name 必须是非空字符串。` }
+    if (item.name === 'project-work') return { ok: false, error: `${at}/name 不能是保留名 project-work。` }
+    if (names.has(item.name)) return { ok: false, error: `${at}/name 重复：${item.name}。` }
+    names.add(item.name)
+    if (typeof item.kind !== 'string' || !TEMPLATE_RESOURCE_KINDS.includes(item.kind)) {
+      return { ok: false, error: `${at}/kind 必须是 ${TEMPLATE_RESOURCE_KINDS.join('、')} 之一。` }
+    }
+    if (!isPlainObject(item.spec)) return { ok: false, error: `${at}/spec 必须是对象。` }
+    if (typeof item.deletePolicy !== 'string' || !TEMPLATE_DELETE_POLICIES.includes(item.deletePolicy)) {
+      return { ok: false, error: `${at}/deletePolicy 必须是 delete 或 retain。` }
+    }
+    if (item.dependsOn !== undefined && (!Array.isArray(item.dependsOn) || item.dependsOn.some((dependency) => typeof dependency !== 'string'))) {
+      return { ok: false, error: `${at}/dependsOn 必须是字符串数组。` }
+    }
+  }
+  if (parsed.sharedDirectory !== undefined && parsed.sharedDirectory !== null) {
+    const directory = parsed.sharedDirectory
+    if (!isPlainObject(directory)) return { ok: false, error: 'sharedDirectory 必须是对象。' }
+    if (typeof directory.sizeGiB !== 'number' || !Number.isInteger(directory.sizeGiB) || directory.sizeGiB <= 0) {
+      return { ok: false, error: 'sharedDirectory/sizeGiB 必须是正整数。' }
+    }
+    if (directory.backing !== undefined && (typeof directory.backing !== 'string' || !TEMPLATE_BACKINGS.includes(directory.backing))) {
+      return { ok: false, error: 'sharedDirectory/backing 必须是 local 或 network。' }
+    }
+  }
+  if (parsed.parameters !== undefined && !isPlainObject(parsed.parameters)) {
+    return { ok: false, error: 'parameters 必须是对象。' }
+  }
+  return { ok: true, input: parsed as WorkspaceTemplateInput }
 }
