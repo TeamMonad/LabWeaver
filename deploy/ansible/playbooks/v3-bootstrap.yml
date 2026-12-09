@@ -61,6 +61,11 @@
         argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", identity, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
       no_log: true
       changed_when: true
+    - name: Reconcile classroom reservation priority classes and namespace
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", priorityclasses, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      no_log: true
+      changed_when: true
     - name: Reconcile isolated stage dependencies and realm
       ansible.builtin.command:
         argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", stage, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]

@@ -302,14 +302,21 @@ security_profiles:
 # step: this repository ships no image-copy tooling, and the deployment fails
 # when a reviewed digest is absent instead of importing something else.
 platform_container_images:
-  - binding: rust-builder-v1
-    name: rust
-    tag: 1.97.1-bookworm
-    reviewed_digest: sha256:14bc9c5966e7b3a385794b3d5389a8765668342025fbcc7b2e3d2866ac4bd8c3
-  - binding: distroless-runtime-v1
-    name: distroless-cc
-    tag: nonroot
-    reviewed_digest: sha256:66aa873a4a14fb164aa01296058efd8253744606d72715e45acface073359faa
+  authoring_bases:
+    - binding: rust-builder-v1
+      name: rust
+      tag: 1.97.1-bookworm
+      reviewed_digest: sha256:14bc9c5966e7b3a385794b3d5389a8765668342025fbcc7b2e3d2866ac4bd8c3
+    - binding: distroless-runtime-v1
+      name: distroless-cc
+      tag: nonroot
+      reviewed_digest: sha256:66aa873a4a14fb164aa01296058efd8253744606d72715e45acface073359faa
+  # Classroom reservation hold placeholders (M9): the Resource worker runs these
+  # pause containers in lw-<stage>-reservations to reserve capacity for approved
+  # class windows. Digest-pinned because the upstream tag is mutable; nodes pull
+  # registry.aliyuncs.com directly (the same repository as the CRI sandbox pin in
+  # containerd.sandbox_image), so no Harbor mirror is required.
+  reservation_hold_pause: registry.aliyuncs.com/google_containers/pause:3.10.1@sha256:d8aed0a71d2bd723de589dd2a857e7b5952b970bc1b5c70174b12a0eefd42f49
 # Reviewed GPU classes offered by Resource. The catalog is authoritative at
 # runtime; these entries are the deployment-seeded reviewed starting point and
 # must stay within the provider's observed capacity.
