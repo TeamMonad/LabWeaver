@@ -29,6 +29,11 @@
       delay: 2
       no_log: true
       changed_when: true
+    - name: Reconcile the stage VPN namespace, Headscale and access routers
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", vpn, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
+      no_log: true
+      changed_when: true
     - name: Migrate and seal the stage-local empty test template
       ansible.builtin.command:
         argv: [python3, -I, "{{ playbook_dir }}/../../cluster-bootstrap.py", stage-template, --stage, "{{ stage }}", --config, "{{ lookup('env', 'LABWEAVER_BOOTSTRAP_VARS') }}"]
