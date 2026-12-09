@@ -149,8 +149,11 @@ class Drill:
         for namespace in (NAMESPACE, BACKUP_NAMESPACE):
             self.kubectl('get', 'namespace', namespace)
         # The claim may still be Pending on a WaitForFirstConsumer class; the
-        # restore Job itself provisions it on the backup node.
+        # restore Job must use the same node as the daily CronJob or it would
+        # bind the repository to the wrong node.
         self.get_json('get', 'persistentvolumeclaim', 'backup-repo', '-n', BACKUP_NAMESPACE)
+        cronjob = self.get_json('get', 'cronjob', 'lw-backup-daily', '-n', BACKUP_NAMESPACE)
+        self.backup_node_selector = cronjob['spec']['jobTemplate']['spec']['template']['spec'].get('nodeSelector') or {}
         cluster = self.get_json('get', 'cluster.postgresql.cnpg.io', 'business-db', '-n', NAMESPACE)
         self.primary = cluster.get('status', {}).get('currentPrimary')
         if not self.primary:
@@ -181,6 +184,7 @@ class Drill:
                 {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
             ], [{'name': 'repo', 'mountPath': '/repo', 'readOnly': True}, {'name': 'restore', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}])],
             [{'name': 'repo', 'persistentVolumeClaim': {'claimName': 'backup-repo', 'readOnly': True}}, {'name': 'restore', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}],
+            node_selector=getattr(self, 'backup_node_selector', None),
         )
         self.run_job(job, BACKUP_NAMESPACE, name)
         return self.result_line(self.job_logs(name, BACKUP_NAMESPACE))
@@ -436,7 +440,7 @@ class Drill:
             spec['command'] = ['sh', '-c', script]
         return spec
 
-    def job(self, name, namespace, containers, volumes, init=None, project_pod=False):
+    def job(self, name, namespace, containers, volumes, init=None, project_pod=False, node_selector=None):
         pod = {
             'restartPolicy': 'Never',
             'automountServiceAccountToken': False,
@@ -444,6 +448,8 @@ class Drill:
             'containers': containers,
             'volumes': volumes,
         }
+        if node_selector:
+            pod['nodeSelector'] = node_selector
         if project_pod:
             # The project-pods VAP requires the LabWeaver runtime class and a
             # user namespace; the volume's PV affinity keeps it on its node.
