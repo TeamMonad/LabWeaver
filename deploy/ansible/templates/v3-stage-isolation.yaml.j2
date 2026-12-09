@@ -30,7 +30,8 @@ spec:
         has(oldObject.spec.podType) && oldObject.spec.podType == 'VirtualMachine' &&
         has(oldObject.spec.subnet) && oldObject.spec.subnet.startsWith('lw-{{ stage }}-net-') &&
         has(oldObject.spec.namespace) &&
-        oldObject.spec.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$')) ||
+        (oldObject.spec.namespace.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') ||
+        oldObject.spec.namespace.matches('^lw-{{ stage }}-reservations$'))) ||
         ((object == null || (object.metadata.name.startsWith('lw-{{ stage }}-') &&
         has(object.metadata.labels) && 'labweaver.io/stage' in object.metadata.labels &&
         object.metadata.labels['labweaver.io/stage'] == '{{ stage }}')) &&
@@ -54,10 +55,19 @@ spec:
           k in object.metadata.labels && object.metadata.labels[k] == 'baseline'))) &&
         (oldObject == null || (oldObject.metadata.name.matches('^lw-{{ stage }}-p-[0-9a-f]{32}$') &&
         'labweaver.io/project-id' in oldObject.metadata.labels &&
-        oldObject.metadata.name == 'lw-{{ stage }}-p-' + oldObject.metadata.labels['labweaver.io/project-id'].replace('-', ''))))
+        oldObject.metadata.name == 'lw-{{ stage }}-p-' + oldObject.metadata.labels['labweaver.io/project-id'].replace('-', '')))) ||
+        (object != null && oldObject != null &&
+        object.metadata.name.matches('^lw-{{ stage }}-reservations$') &&
+        oldObject.metadata.name.matches('^lw-{{ stage }}-reservations$') &&
+        has(object.metadata.labels) && 'labweaver.io/stage' in object.metadata.labels &&
+        object.metadata.labels['labweaver.io/stage'] == '{{ stage }}' &&
+        'pod-security.kubernetes.io/enforce' in object.metadata.labels &&
+        object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'baseline')
       message: >-
         Project namespaces require immutable stage/project identity, warn/audit baseline and
-        enforce baseline (privileged only with labweaver.io/privileged-containers=true).
+        enforce baseline (privileged only with labweaver.io/privileged-containers=true). The
+        stage reservations namespace may only be updated in place, keeping the stage label and
+        enforce=baseline; workers cannot create, rename or delete it.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -352,6 +362,8 @@ spec:
       expression: "object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])"
     - name: runtimeClass
       expression: "has(object.spec.runtimeClassName) ? object.spec.runtimeClassName : ''"
+    - name: priorityClassName
+      expression: "has(object.spec.priorityClassName) ? object.spec.priorityClassName : ''"
     - name: userNamespace
       expression: "has(object.spec.hostUsers) && object.spec.hostUsers == false"
     - name: annotations
@@ -359,6 +371,8 @@ spec:
   validations:
     - expression: variables.runtimeClass in ['labweaver-user', 'labweaver-privileged', 'labweaver-task']
       message: runtimeClassName must be labweaver-user, labweaver-privileged or labweaver-task.
+    - expression: variables.priorityClassName in ['', 'lw-user', 'lw-user-nonprod', 'lw-course-window', 'lw-reservation-hold']
+      message: priorityClassName must be one of lw-user, lw-user-nonprod, lw-course-window or lw-reservation-hold.
     - expression: variables.userNamespace || variables.runtimeClass == 'labweaver-task'
       message: Project Pods require hostUsers=false unless they run in labweaver-task (gVisor).
     - expression: >-
