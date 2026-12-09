@@ -68,6 +68,10 @@ function readableDiagnosticMessage(code: string, message: string): string {
       return withServerDetail('SSH 公钥无效或类型不受支持。', code, message)
     case 'username_taken':
       return withServerDetail('该学号或工号已有账号。', code, message)
+    case 'eval_limit_reached':
+      return '本次实验的评测次数已达 Release 设定的上限，这次评测没有执行。'
+    case 'invalid_evidence':
+      return '评分器未能产生可信证据，这次评测已转人工复核，不会记为 0 分。'
     default:
       return message
   }
@@ -94,6 +98,8 @@ export const DIAGNOSTIC_HELP: Readonly<Record<string, string>> = {
   placement_conflict: '/help/student#placement_conflict',
   insufficient_credits: '/help/admin#insufficient_credits',
   rate_missing: '/help/admin#rate_missing',
+  eval_limit_reached: '/help/student#eval_limit_reached',
+  invalid_evidence: '/help/student#invalid_evidence',
 }
 function codeNextStep(code: string): string | undefined {
   switch (code) {
@@ -146,6 +152,10 @@ function codeNextStep(code: string): string | undefined {
       return '请至少选择一天，填写的开始时间早于结束时间，数量为 1–1000 的整数。'
     case 'CONSOLE_UPSTREAM_UNAVAILABLE':
       return '图形或串口控制台的上游连接中断了。请点击“重新连接”；持续失败请把下方诊断信息发给管理员。'
+    case 'eval_limit_reached':
+      return '请教师调整 Release 的评测次数上限，或等待教师重评——重评不占用学生的评测次数。'
+    case 'invalid_evidence':
+      return '请联系教师人工复核；无需反复重新提交，复核结果会更新到成绩册。'
     default:
       return undefined
   }
