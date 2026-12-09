@@ -63,6 +63,8 @@ impl Store {
                 "evaluate" => self.evaluation_tick(c, &mut work).await,
                 "cancel" => self.cancel_tick(c, &mut work).await,
                 "expire_preview" => self.delete_preview_tick(c, &mut work).await,
+                "reset" => self.reset_tick(c, &mut work).await,
+                "archive" => self.archive_tick(c, &mut work).await,
                 _ => Err(Error::invalid("Unknown durable command")),
             }
         })
@@ -493,6 +495,138 @@ impl Store {
             }
             Some("failed") => Err(Error::conflict("Preview cleanup failed")),
             _ => Ok(None),
+        }
+    }
+    /// Delete the old Workspace, then create and wait for the replacement. Used by
+    /// the teacher's reset and by a scheduled forced upgrade.
+    async fn reset_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
+        if w.payload["notified"] != json!(true) {
+            if let Some(list) = w.payload["notify"].as_array().cloned() {
+                for notification in list {
+                    c.notify(&notification).await?;
+                }
+            }
+            w.payload["notified"] = json!(true);
+            self.save_payload(w).await?;
+        }
+        if !w.payload["oldWorkspaceId"].is_null() {
+            if w.payload["deleteOperationId"].is_null() {
+                let id = uuid(&w.payload["oldWorkspaceId"])?;
+                let deleted = c
+                    .workspace::<()>(
+                        Method::DELETE,
+                        &format!("/api/v1/workspaces/{id}"),
+                        None,
+                        w.op,
+                        Some(&w.op.to_string()),
+                    )
+                    .await;
+                match deleted {
+                    Ok(result) => {
+                        w.payload["deleteOperationId"] = result["operationId"].clone();
+                        self.save_payload(w).await?;
+                        return Ok(None);
+                    }
+                    Err(error) if error.status == http::StatusCode::NOT_FOUND => {
+                        w.payload["oldWorkspaceId"] = Value::Null;
+                        self.save_payload(w).await?;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if !w.payload["oldWorkspaceId"].is_null() {
+            let op = uuid(&w.payload["deleteOperationId"])?;
+            let result = c
+                .workspace::<()>(
+                    Method::GET,
+                    &format!("/api/v1/workspaces/operations/{op}"),
+                    None,
+                    w.op,
+                    None,
+                )
+                .await?;
+            match result["status"].as_str() {
+                Some("succeeded") => {
+                    w.payload["oldWorkspaceId"] = Value::Null;
+                    w.payload["deleteOperationId"] = Value::Null;
+                    self.save_payload(w).await?;
+                }
+                Some("failed") => {
+                    return Err(Error::conflict("Old Workspace deletion failed"))
+                }
+                _ => return Ok(None),
+            }
+            }
+        }
+        if w.payload["workspaceId"].is_null() {
+            let request: contracts::workspace::CreateWorkspace =
+                serde_json::from_value(w.payload["workspaceRequest"].clone())?;
+            let response = c
+                .workspace(
+                    Method::POST,
+                    "/api/v1/workspaces",
+                    Some(&request),
+                    w.op,
+                    Some(&w.op.to_string()),
+                )
+                .await?;
+            let id = uuid(&response["workspaceId"])?;
+            w.payload["workspaceId"] = json!(id);
+            sqlx::query("UPDATE experiment.assignments SET workspace_id=$2 WHERE id=$1")
+                .bind(w.id)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+            self.save_payload(w).await?;
+        }
+        let id = uuid(&w.payload["workspaceId"])?;
+        let response = c
+            .workspace::<()>(
+                Method::GET,
+                &format!("/api/v1/workspaces/{id}"),
+                None,
+                w.op,
+                None,
+            )
+            .await?;
+        match response["status"].as_str() {
+            Some("ready" | "running" | "stopped") => {
+                sqlx::query("UPDATE experiment.assignments SET status='ready' WHERE id=$1")
+                    .bind(w.id)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(Some(
+                    json!({"assignmentId":w.id,"workspaceId":id,"reset":true}),
+                ))
+            }
+            Some("failed" | "creation_failed") => {
+                Err(Error::conflict("Assignment Workspace reset failed"))
+            }
+            _ => Ok(None),
+        }
+    }
+    /// Purge the hidden student projects of an archived course, twenty per tick so
+    /// the command stays inside its lease.
+    async fn archive_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
+        let mut remaining: Vec<Value> = w.payload["projects"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut purged = 0;
+        while let Some(project) = remaining.first().cloned() {
+            c.purge_project(uuid(&project)?).await?;
+            remaining.remove(0);
+            purged += 1;
+            if purged >= 20 {
+                break;
+            }
+        }
+        w.payload["projects"] = json!(remaining);
+        if remaining.is_empty() {
+            Ok(Some(json!({"courseId":w.id,"projects":purged})))
+        } else {
+            self.save_payload(w).await?;
+            Ok(None)
         }
     }
     async fn sync_operations(&self, c: &Clients) -> Result<(), Error> {

@@ -90,6 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokens,
         supervisor: config.supervisor_base_url.parse()?,
         workspace: config.workspace_base_url.parse()?,
+        resource: config.resource_base_url.parse()?,
         resources,
     };
     clients.validate()?;

@@ -144,22 +144,45 @@ async fn dispatch(
     if route.method == "get" {
         let (kind, object, parent) = match route.id {
             "experimentListCourses" => ("courses", None, None),
+            "experimentGetCourse" => ("courses", id, None),
             "experimentListMembers" => ("members", None, id),
             "experimentListGroups" => ("groups", None, id),
+            "experimentListSections" => ("sections", None, id),
             "experimentList" => ("experiments", None, None),
             "experimentGet" => ("experiments", id, None),
             "experimentListReleases" => ("releases", None, id),
+            "experimentListExtensions" => ("extensions", None, id),
             "experimentListAssignments" => ("assignments", None, id),
+            "experimentGetAssignment" => ("assignments", id, None),
             "experimentListSubmissions" => ("submissions", None, id),
-            "experimentGradebook" | "experimentExportGradebook" => ("grades", None, id),
+            "experimentGradebook" => ("grades", None, id),
             "experimentListEvaluations" => ("evaluations", None, None),
             "experimentGetEvaluation" => ("evaluations", id, None),
             "experimentGetSubmission" => ("submissions", id, None),
             "experimentListAppeals" => ("appeals", None, id),
+            "experimentGetInvite" => {
+                return Ok(Json(serde_json::json!(
+                    s.store
+                        .invite_state(actor, id.ok_or_else(Error::not_found)?)
+                        .await?
+                ))
+                .into_response())
+            }
             _ => return Err(Error::not_found()),
         };
+        if route.id == "experimentExportGradebook" {
+            let csv = s
+                .store
+                .gradebook_csv(actor, parent.ok_or_else(Error::not_found)?)
+                .await?;
+            return Ok((
+                [(http::header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                csv,
+            )
+                .into_response());
+        }
         if let Some(parent) = parent {
-            let parent_kind = if ["members", "groups"].contains(&kind) {
+            let parent_kind = if ["members", "groups", "sections"].contains(&kind) {
                 "courses"
             } else if kind == "appeals" {
                 "submissions"
@@ -177,49 +200,13 @@ async fn dispatch(
                 .await?;
         }
         let value = s.store.read(actor, kind, object, parent, &q).await?;
-        if route.id == "experimentExportGradebook" {
-            let mut csv = String::from(
-                "assignmentId,submissionId,attemptId,earned,max,pending,adjustmentId\r\n",
-            );
-            if let Some(rows) = value["items"].as_array() {
-                for row in rows {
-                    let fields = [
-                        row["assignmentId"].as_str().unwrap_or(""),
-                        row["submissionId"].as_str().unwrap_or(""),
-                        row["attemptId"].as_str().unwrap_or(""),
-                        row["score"]["earned"].as_str().unwrap_or(""),
-                        row["score"]["max"].as_str().unwrap_or(""),
-                        if row["pending"].as_bool() == Some(true) {
-                            "true"
-                        } else {
-                            "false"
-                        },
-                        row["adjustmentId"].as_str().unwrap_or(""),
-                    ];
-                    csv.push_str(&fields.join(","));
-                    csv.push_str("\r\n");
-                }
-            }
-            let mut response = (
-                [(http::header::CONTENT_TYPE, "text/csv; charset=utf-8")],
-                csv,
-            )
-                .into_response();
-            if let Some(cursor) = value["nextCursor"].as_str() {
-                response.headers_mut().insert(
-                    "x-next-cursor",
-                    http::HeaderValue::from_str(cursor).map_err(|_| crate::downstream())?,
-                );
-            }
-            return Ok(response);
-        }
         return Ok(Json(value).into_response());
     }
     let key = persistence::idempotency_key(req.headers())?.to_owned();
     let bytes = axum::body::to_bytes(req.into_body(), 2 * 1024 * 1024)
         .await
         .map_err(|_| Error::invalid("Body exceeds 2 MiB"))?;
-    let body = if bytes.is_empty() {
+    let mut body = if bytes.is_empty() {
         Value::Null
     } else {
         contracts::parse_strict_json(&bytes)
@@ -227,6 +214,51 @@ async fn dispatch(
     };
     if route.body.is_none() && !body.is_null() {
         return Err(Error::invalid("This operation accepts no body"));
+    }
+    if route.id == "experimentCreateCourse" {
+        body = create_course_body(&s, actor, &key, body).await?;
+    }
+    if route.id == "experimentCreateAssignment" {
+        let mut b: contracts::experiment::CreateAssignment = serde_json::from_value(body.clone())?;
+        if b.project_id.is_none() {
+            let subject = b.subject.clone().or_else(|| {
+                b.group_id
+                    .is_none()
+                    .then(|| contracts::experiment::Subject {
+                        issuer: actor.issuer.clone(),
+                        subject_id: actor.subject.clone(),
+                    })
+            });
+            let request = s
+                .store
+                .student_project_request(actor, b.release_id, subject.as_ref(), b.group_id)
+                .await?;
+            b.project_id = Some(s.clients.student_project(&request).await?);
+            body = serde_json::to_value(&b)?;
+        }
+    }
+    if route.id == "experimentImportRoster" {
+        s.store
+            .course_staff(actor, id.ok_or_else(Error::not_found)?)
+            .await?;
+        let b: contracts::experiment::RosterImport = serde_json::from_value(body.clone())?;
+        let rows = crate::store::roster_rows(&b.csv)?;
+        let usernames: Vec<String> = rows
+            .iter()
+            .map(|row| row.student_number.clone())
+            .collect();
+        let users = s.clients.directory_resolve(&usernames).await?;
+        let mut value = body.clone();
+        value["directory"] = serde_json::json!(users
+            .iter()
+            .map(|user| serde_json::json!({
+                "username": user.username,
+                "issuer": user.issuer,
+                "subjectId": user.subject_id,
+                "name": user.name,
+            }))
+            .collect::<Vec<_>>());
+        body = value;
     }
     if route.id == "experimentSubmit" {
         let b: contracts::experiment::CreateSubmission = serde_json::from_value(body.clone())?;
@@ -268,6 +300,9 @@ async fn dispatch(
             &body,
         )
         .await?;
+    if route.id == "experimentCreateCourse" {
+        ensure_course_pool(&s, &response.body).await?;
+    }
     Ok((
         StatusCode::from_u16(response.status).map_err(|_| crate::downstream())?,
         Json(response.body),
@@ -309,4 +344,56 @@ async fn billing_bindings(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     Ok(Json(BillingBindings { bindings }))
+}
+/// Enrich a course create with the Supervisor-owned payer project. The supervisor
+/// idempotency key is derived from the request key so a retry cannot create a
+/// second hidden project.
+async fn create_course_body(
+    s: &ApiState,
+    actor: &Actor,
+    key: &str,
+    body: Value,
+) -> Result<Value, Error> {
+    let mut course: contracts::experiment::CreateCourse = serde_json::from_value(body.clone())?;
+    if let Some(organization) = course.organization_id {
+        if !s
+            .clients
+            .organization_member(organization, &actor.issuer, &actor.subject)
+            .await?
+        {
+            return Err(Error::forbidden());
+        }
+        if course.billing_project_id.is_none() {
+            course.billing_project_id = Some(
+                s.clients
+                    .payer_project(&format!("{key}:payer"), organization, &course.name)
+                    .await?,
+            );
+        }
+    }
+    if course.billing_project_id.is_none() {
+        return Err(Error::invalid(
+            "billingProjectId or organizationId is required",
+        ));
+    }
+    Ok(serde_json::to_value(&course)?)
+}
+/// The course pool is created after the course row commits. Resource's unique
+/// (kind, owner) constraint makes a retried create harmless.
+async fn ensure_course_pool(s: &ApiState, body: &Value) -> Result<(), Error> {
+    let parse = |name: &str| {
+        body[name]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+    };
+    let (Some(course), Some(organization), Some(billing)) = (
+        parse("id"),
+        parse("organizationId"),
+        parse("billingProjectId"),
+    ) else {
+        return Ok(());
+    };
+    s.clients
+        .ensure_course_pool(course, organization, billing)
+        .await
 }
