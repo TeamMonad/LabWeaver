@@ -218,6 +218,26 @@ metadata: {name: test-runner-lease-cleanup, namespace: lw-{{ stage }}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: test-runner-lease-cleanup}
 subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
 ---
+# Reservation holds live in lw-<stage>-reservations, which is not a project namespace, so
+# worker-boundary never lets the worker bind a role there. bootstrap pre-creates this Role
+# and its binding; the worker only consumes it and never creates bindings itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lw-{{ stage }}-reservation-hold, namespace: lw-{{ stage }}-reservations}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lw-{{ stage }}-reservation-hold, namespace: lw-{{ stage }}-reservations}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lw-{{ stage }}-reservation-hold}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: lw-{{ stage }}-worker-leases}

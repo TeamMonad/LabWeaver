@@ -154,7 +154,7 @@ def adoptable(existing, desired):
 def apply(obj):
     obj = copy.deepcopy(obj)
     meta = obj['metadata']
-    stage_owned = meta.get('namespace') in (NS, NS + '-images') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-') or (obj['kind'] == 'PriorityClass' and meta['name'] in PRIORITY_CLASSES)))
+    stage_owned = meta.get('namespace') in (NS, NS + '-images', NS + '-reservations') or (not meta.get('namespace') and (meta['name'] == NS or meta['name'].startswith(NS + '-') or (obj['kind'] == 'PriorityClass' and meta['name'] in PRIORITY_CLASSES)))
     # Shared cluster objects carry the digest of their desired definition, so a
     # stage-only run can prove it would not change them.
     digest = None if stage_owned else hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
@@ -186,6 +186,10 @@ def namespace(name, stage=None, enforce=None):
     if stage:
         labels['labweaver.io/stage'] = stage
     apply({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': name, 'labels': labels}})
+
+def reservations_namespace():
+    # M9 classroom reservations: hold Pods live here, outside every project namespace.
+    namespace(NS + '-reservations', STAGE)
 
 def secret(name, ns, values, kind='Opaque'):
     apply({'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': name, 'namespace': ns}, 'type': kind, 'stringData': values})
@@ -381,6 +385,10 @@ def stage_authorization():
         account = get('deployment', deployment, ns)['spec']['template']['spec']['serviceAccountName']
         controllers.append('system:serviceaccount:' + ns + ':' + account)
     rendered = Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE, node_admin=STAGE == NODE_ADMIN_STAGE, project_pod_controllers=controllers)
+    # The isolation template carries reservation hold RBAC inside
+    # lw-<stage>-reservations. Create it here too: cluster apply runs
+    # service-configs, and therefore this function, before the first bootstrap.
+    reservations_namespace()
     for obj in yaml.safe_load_all(rendered):
         if obj:
             apply(obj)
@@ -775,7 +783,7 @@ elif args.action == 'priorityclasses':
                 raise ValueError('existing PriorityClass ' + name + ' diverges from the platform contract; refusing to change it')
             continue
         apply({'apiVersion': 'scheduling.k8s.io/v1', 'kind': 'PriorityClass', 'metadata': {'name': name}, 'value': value, 'preemptionPolicy': 'Never'})
-    namespace(NS + '-reservations', STAGE)
+    reservations_namespace()
 
 elif args.action == 'stage':
     stage_authorization()
