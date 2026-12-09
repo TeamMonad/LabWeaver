@@ -32,6 +32,7 @@ export type NavigationItemId =
   | 'account-profile'
   | 'account-projects'
   | 'account-ssh-keys'
+  | 'account-devices'
   | 'account-tokens'
   | 'account-notifications'
   | 'account-downloads'
@@ -137,6 +138,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'account-profile', label: '个人资料', description: '账号、平台角色、所属组织和已同意的使用规范版本', path: '/account/profile', icon: 'badge', keywords: ['profile', '个人', '账号', '组织', '角色'] },
       { id: 'account-projects', label: '我的项目', description: '创建项目，管理成员，查看项目审计', path: '/account/projects', icon: 'folder', keywords: ['project', '项目', '成员', '组织', '审计'] },
       { id: 'account-ssh-keys', label: 'SSH 公钥', description: '登记和删除自己的 SSH 公钥', path: '/account/ssh-keys', icon: 'vpn_key', keywords: ['ssh', '公钥', 'key', '密钥'] },
+      { id: 'account-devices', label: '实验网络', description: '接入实验网络：查看已登记设备，按系统安装客户端并登录，删除不再使用的设备', path: '/account/devices', icon: 'lan', keywords: ['device', '设备', 'vpn', 'tailnet', '实验网络', 'headscales', '接入'], projectScoped: false },
       { id: 'account-tokens', label: '访问令牌', description: '为脚本和命令行创建、撤销个人访问令牌', path: '/account/tokens', icon: 'token', keywords: ['token', 'pat', '令牌', 'api'] },
       { id: 'account-notifications', label: '通知', description: '查看通知和当前公告，标为已读', path: '/account/notifications', icon: 'notifications', keywords: ['notification', '通知', '公告', '消息'] },
       { id: 'account-downloads', label: 'CLI 下载', description: '下载 lw 命令行工具的 npm 包并核对 SHA-256', path: '/downloads', icon: 'download', keywords: ['cli', 'download', '下载', 'lw', 'npm', 'tarball'] },

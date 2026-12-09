@@ -56,6 +56,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'account-profile': () => import('@/views/account/ProfileView.vue'),
   'account-projects': () => import('@/views/supervisor/ProjectAdminView.vue'),
   'account-ssh-keys': () => import('@/views/account/SshKeysView.vue'),
+  'account-devices': () => import('@/views/account/DevicesView.vue'),
   'account-tokens': () => import('@/views/account/TokensView.vue'),
   'account-notifications': () => import('@/views/account/NotificationsView.vue'),
   'account-downloads': () => import('@/views/DownloadsView.vue'),
