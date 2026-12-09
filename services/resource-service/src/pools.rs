@@ -659,16 +659,21 @@ pub async fn update(
 
 pub async fn allocation(
     State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<PoolAllocation>, Error> {
-    let mut tx = s.store.pool.begin().await?;
-    let row = sqlx::query("SELECT kind,owner_id FROM resource.pools WHERE id=$1")
+    let row = sqlx::query("SELECT kind,owner_id,parent_pool_id FROM resource.pools WHERE id=$1")
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
     let kind: String = row.try_get("kind")?;
     let owner: Option<Uuid> = row.try_get("owner_id")?;
+    let parent: Option<Uuid> = row.try_get("parent_pool_id")?;
+    if !may_read_allocation(&s, &a, &kind, owner, parent).await? {
+        return Err(Error::forbidden());
+    }
+    let mut tx = s.store.pool.begin().await?;
     let allocated = allocated_in(&mut tx, id, owner).await?;
     tx.commit().await?;
     let (running, waiting, concurrency_cap) = if kind == "course" {
@@ -701,6 +706,81 @@ pub async fn allocation(
         concurrency_cap,
         waiting,
     }))
+}
+
+/// Who may read a pool's allocation. Platform administrators see every pool; an
+/// organization administrator sees its organization's pool and the course pools it
+/// parents; a course pool is visible to a member of a project charged to that
+/// course. Service callers keep the internal Supervisor contract.
+async fn may_read_allocation(
+    s: &ApiState,
+    a: &Actor,
+    kind: &str,
+    owner: Option<Uuid>,
+    parent: Option<Uuid>,
+) -> Result<bool, Error> {
+    if a.admin || a.service.is_some() {
+        return Ok(true);
+    }
+    match (kind, owner) {
+        ("organization", Some(organization)) => {
+            organization_admin(&s.store.pool, organization, a).await
+        }
+        ("course", Some(course)) => {
+            if let Some(organization) = course_organization(&s.store.pool, parent).await?
+                && organization_admin(&s.store.pool, organization, a).await?
+            {
+                return Ok(true);
+            }
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM resource.pools c \
+                 WHERE c.id=$1 AND c.kind='course' \
+                   AND (($2::uuid IS NOT NULL AND (c.credits_account_project_id=$2 \
+                         OR EXISTS(SELECT 1 FROM resource.access_members m \
+                                   WHERE m.project_id=c.credits_account_project_id \
+                                     AND m.issuer=$3 AND m.subject_id=$4))) \
+                        OR EXISTS(SELECT 1 FROM resource.resource_locations l \
+                                  WHERE l.owner_service='experiment' AND l.owner_id=c.owner_id \
+                                    AND (($2::uuid IS NOT NULL AND l.project_id=$2) \
+                                         OR EXISTS(SELECT 1 FROM resource.access_members m \
+                                                   WHERE m.project_id=l.project_id \
+                                                     AND m.issuer=$3 AND m.subject_id=$4)))))",
+            )
+            .bind(course)
+            .bind(a.mapped_project)
+            .bind(&a.issuer)
+            .bind(&a.subject)
+            .fetch_one(&s.store.pool)
+            .await?)
+        }
+        _ => Ok(false),
+    }
+}
+
+async fn organization_admin(pool: &PgPool, organization: Uuid, a: &Actor) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM resource.access_organization_admins \
+         WHERE organization_id=$1 AND issuer=$2 AND subject_id=$3)",
+    )
+    .bind(organization)
+    .bind(&a.issuer)
+    .bind(&a.subject)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// The organization a course pool draws from, recorded on its parent pool.
+async fn course_organization(pool: &PgPool, parent: Option<Uuid>) -> Result<Option<Uuid>, Error> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT owner_id FROM resource.pools WHERE id=$1 AND kind='organization'",
+    )
+    .bind(parent)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
 }
 
 /// The contract carries the comparable numbers directly so a client never has to

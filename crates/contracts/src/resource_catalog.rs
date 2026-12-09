@@ -203,6 +203,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     // M9 resource governance.
     route!("listPools", "get", "/api/v1/pools", None, "PoolPage", 200, false, true, false),
     route!("getPool", "get", "/api/v1/pools/{id}", None, "Pool", 200, false, false, false),
+    route!("getPoolAllocation", "get", "/api/v1/pools/{id}/allocation", None, "PoolAllocation", 200, false, false, false),
     route!("updatePool", "patch", "/api/v1/pools/{id}", Some("UpdatePool"), "Pool", 200, true, false, false),
     route!("createResourceRequest", "post", "/api/v1/resource-requests", Some("CreateResourceRequest"),
         "ResourceRequest",
@@ -272,7 +273,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     // Internal pool creation for Supervisor (organization pools) and Experiment (course pools).
     route!("createPool", "post", "/internal/v1/pools", Some("CreatePool"), "Pool", 201, false, false, true),
     route!("deletePool", "delete", "/internal/v1/pools/{id}", None, "Pool", 200, false, false, true),
-    route!("getPoolAllocation", "get", "/internal/v1/pools/{id}/allocation", None, "PoolAllocation", 200, false, false, true),
+    route!("getInternalPoolAllocation", "get", "/internal/v1/pools/{id}/allocation", None, "PoolAllocation", 200, false, false, true),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {

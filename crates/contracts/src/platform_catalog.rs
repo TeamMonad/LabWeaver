@@ -189,6 +189,9 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    // M9: Resource owns the usage rows; Supervisor checks organization or platform
+    // administration before forwarding the export.
+    route!("getOrganizationUsage", "get", "/api/v1/organizations/{id}/usage", None, "OrganizationUsagePage", 200, false, true, false),
     route!("getCurrentPolicies", "get", "/api/v1/policies/current", None, "CurrentPolicies", 200, false, false, false),
     route!("acceptPolicies", "post", "/api/v1/policies/accept", Some("AcceptPolicies"),
         "ConsentState",
@@ -302,6 +305,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("BillingBindings", crate::platform::BillingBindings);
     register!("DirectoryUser", crate::platform::DirectoryUser);
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
+    register!("OrganizationUsagePage", Page<crate::resource::UsageExportRow>);
     register_foundation(document)?;
     document["components"]["schemas"]["DeletedObject"] = json!({"type":"object","required":["deleted"],"properties":{"id":{"type":"string","format":"uuid"},"deleted":{"type":"boolean","const":true}}});
     document["components"]["schemas"]["ProblemDetails"]["properties"]["diagnosticCode"] = json!({"type":"string","description":"Stable platform diagnostic. Unknown values remain errors."});
@@ -443,6 +447,23 @@ fn query_parameters(id: &str) -> Vec<Value> {
             json!({"type":"integer"}),
             "Cache-busting revision",
         )],
+        "getOrganizationUsage" => vec![
+            optional(
+                "groupBy",
+                json!({"type":"string","enum":["project","course","user"]}),
+                "Usage grouping; defaults to project",
+            ),
+            optional(
+                "from",
+                json!({"type":"string","format":"date-time"}),
+                "Inclusive lower bound",
+            ),
+            optional(
+                "to",
+                json!({"type":"string","format":"date-time"}),
+                "Upper bound",
+            ),
+        ],
         _ => Vec::new(),
     }
 }

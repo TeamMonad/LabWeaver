@@ -102,6 +102,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         // M9 resource governance.
         .route("/api/v1/pools", get(crate::pools::list))
         .route("/api/v1/pools/{id}", get(crate::pools::get).patch(crate::pools::update))
+        .route("/api/v1/pools/{id}/allocation", get(crate::pools::allocation))
         .route("/api/v1/resource-requests", post(crate::requests::create).get(crate::requests::list))
         .route("/api/v1/resource-requests/{id}/approve", post(crate::requests::approve))
         .route("/api/v1/resource-requests/{id}/reject", post(crate::requests::reject))
