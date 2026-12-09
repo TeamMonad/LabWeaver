@@ -81,7 +81,18 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .patch(crate::egress::admin_update)
                 .delete(crate::egress::admin_delete),
         )
-        .route("/api/v1/images", get(crate::catalog::list))
+        .route(
+            "/api/v1/images",
+            get(crate::catalog::list).post(crate::catalog::create),
+        )
+        .route(
+            "/api/v1/images/{id}",
+            get(crate::catalog::get).delete(crate::catalog::delete),
+        )
+        .route(
+            "/api/v1/images/{id}/complete",
+            post(crate::catalog_import::project_complete),
+        )
         .route("/api/v1/admin/images", get(crate::catalog::admin_list).post(crate::catalog::admin_create))
         .route("/api/v1/admin/images/lxc-catalog", get(crate::catalog_import::lxc_catalog))
         .route(
@@ -91,6 +102,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
                 .delete(crate::catalog::admin_delete),
         )
         .route("/api/v1/admin/images/{id}/complete", post(crate::catalog_import::complete))
+        .route(
+            "/api/v1/admin/images/{id}/promote",
+            post(crate::catalog::promote),
+        )
         .route("/internal/v1/images/builtin/{builtinName}", get(crate::catalog::builtin))
         .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
         .route("/api/v1/admin/nodes/{nodeName}", axum::routing::patch(crate::nodes::admin_update))
@@ -199,6 +214,26 @@ async fn authenticate(
     Ok(response)
 }
 pub use persistence::{MutationJson, idempotency_key as key, if_match, revision};
+/// Accepts an omitted body, `null` or `{}` for mutations that take no arguments.
+pub struct EmptyMutation;
+impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
+    type Rejection = Error;
+    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|_| Error::invalid("Unexpected request body"))?;
+        if !bytes.is_empty() {
+            let value: Value = contracts::parse_strict_json(&bytes)
+                .map_err(|_| Error::invalid("Unexpected request body"))?;
+            if !value.is_null() && value != json!({}) {
+                return Err(Error::invalid(
+                    "This operation does not accept arguments",
+                ));
+            }
+        }
+        Ok(Self)
+    }
+}
 pub fn response(a: Accepted) -> Result<Response, Error> {
     Ok((
         StatusCode::from_u16(a.response.status)

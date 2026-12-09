@@ -225,6 +225,36 @@ pub struct ImageFailure {
     pub code: String,
     pub detail: String,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageScanStatus {
+    Scanned,
+    Unscanned,
+    Unsupported,
+}
+impl ImageScanStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scanned => "scanned",
+            Self::Unscanned => "unscanned",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+/// Vulnerability scan result shown with an image. A scan never blocks an import;
+/// `summary` carries the reason when the status is `unscanned` or `unsupported`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageScan {
+    pub status: ImageScanStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<u32>,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Image {
@@ -238,6 +268,8 @@ pub struct Image {
     pub capabilities: Option<ImageCapabilities>,
     pub size_bytes: Option<u64>,
     pub failure: Option<ImageFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ImageScan>,
     pub references: u64,
     pub created_at: UtcTimestamp,
     pub revision: u64,
@@ -269,12 +301,26 @@ pub struct CreatedImage {
     pub image: Image,
     pub upload: Option<UploadTarget>,
 }
+/// The response of a project-scoped image upload. The presigned target is present
+/// only while an upload image waits for its file.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageUpload {
+    pub image: Image,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadTarget>,
+}
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateImage {
     pub name: Option<String>,
     pub status: Option<ImageStatus>,
 }
+/// Promotion takes no arguments; the empty object keeps the shared mutation
+/// extractor and generated clients on the usual JSON body path.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromoteImage {}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LxcCatalogEntry {

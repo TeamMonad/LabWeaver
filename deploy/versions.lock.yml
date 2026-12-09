@@ -317,6 +317,11 @@ platform_container_images:
   # registry.aliyuncs.com directly (the same repository as the CRI sandbox pin in
   # containerd.sandbox_image), so no Harbor mirror is required.
   reservation_hold_pause: registry.aliyuncs.com/google_containers/pause:3.10.1@sha256:d8aed0a71d2bd723de589dd2a857e7b5952b970bc1b5c70174b12a0eefd42f49
+  # M10.4 VM vulnerability scanning: the Resource worker runs `trivy vm` against
+  # an imported catalog disk. The images namespace has no Trivy DB egress, so a
+  # scan without a cached database records `unscanned`; it never blocks an
+  # import. Digest-pinned because the upstream tag is mutable.
+  trivy: docker.io/aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56
   # M10 experiment access network: the Headscale coordination server and the
   # official Tailscale client (access-router). Nodes pull docker.io directly
   # (the workers' /etc/containerd/certs.d already configures docker.io), so no

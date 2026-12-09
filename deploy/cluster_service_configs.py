@@ -232,6 +232,10 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 'resticImage': lock['platform_container_images']['restic'],
                 'backupS3': {'endpoint': 'https://minio.' + ns + '.svc:9000', 'bucket': BACKUP_STORE['bucket']},
                 'resticPasswordSecretRef': base + 'restic-password',
+                # The Trivy image the Resource worker runs for VM disk scans. It is
+                # not built by this repository, so it comes from the version lock;
+                # the worker treats an empty value as "scanning disabled".
+                'vmScanImage': lock['platform_container_images']['trivy'],
                 'nodeAdmin': node_admin_stage == stage,
                 'nodeAdminStage': node_admin_stage,
                 'secretKeyringRef': base + 'resource-keyring',

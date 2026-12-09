@@ -18,7 +18,7 @@ use axum::{
 };
 use contracts::resource::{
     CreateImage, CreatedImage, Image, ImageCapabilities, ImageKind, ImageList, ImageSource,
-    ImageStatus, UpdateImage,
+    ImageStatus, ImageUpload, UpdateImage, UploadTarget,
 };
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
@@ -73,6 +73,10 @@ fn image(row: &PgRow) -> Result<Image, Error> {
             .try_get::<Option<Value>, _>("failure")?
             .map(serde_json::from_value)
             .transpose()?,
+        scan: row
+            .try_get::<Option<Value>, _>("scan")?
+            .map(serde_json::from_value)
+            .transpose()?,
         references: u64::try_from(row.try_get::<i64, _>("refs")?).unwrap_or(0),
         created_at: crate::timestamp(row.try_get("created_at")?)?,
         revision: u64::try_from(row.try_get::<i64, _>("revision")?)
@@ -92,6 +96,35 @@ fn admin(a: &Actor) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::forbidden())
+    }
+}
+/// A project image may be mutated by its project's owner/editor; a platform
+/// image (project_id NULL) only by a platform administrator.
+pub(crate) async fn require_image_mutation(
+    s: &ApiState,
+    a: &Actor,
+    project: Option<Uuid>,
+) -> Result<(), Error> {
+    match project {
+        Some(project) => s
+            .identity
+            .authorize(a, project, crate::identity::Access::Mutate)
+            .await
+            .map(|_| ()),
+        None if a.admin => Ok(()),
+        None => Err(Error::forbidden()),
+    }
+}
+/// Platform images are readable by every authenticated caller; a project image
+/// is readable only inside its project.
+async fn require_image_view(s: &ApiState, a: &Actor, project: Option<Uuid>) -> Result<(), Error> {
+    match project {
+        Some(project) => s
+            .identity
+            .authorize(a, project, crate::identity::Access::View)
+            .await
+            .map(|_| ()),
+        None => Ok(()),
     }
 }
 pub(crate) fn truncate(text: &str, chars: usize) -> String {
@@ -239,27 +272,42 @@ fn derived_id(a: &Actor, key: &str) -> Uuid {
     bytes.copy_from_slice(&hash[..16]);
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
-pub async fn admin_create(
-    State(s): State<Arc<ApiState>>,
-    Extension(a): Extension<Actor>,
-    h: HeaderMap,
-    MutationJson { typed: body, raw }: MutationJson<CreateImage>,
-) -> Result<Response, Error> {
-    admin(&a)?;
-    let key = crate::api::key(&h)?;
+/// The shared create pipeline for the administrator and project routes. Returns
+/// the stored image, its presigned upload target and whether this was a replay.
+async fn create_image(
+    s: &ApiState,
+    a: &Actor,
+    body: CreateImage,
+    raw: Value,
+    key: &str,
+) -> Result<(Image, Option<UploadTarget>, bool), Error> {
     if !valid_name(&body.name) {
         return Err(Error::invalid(
             "Image name must be 1-128 printable characters",
         ));
     }
-    let id = derived_id(&a, key);
+    let id = derived_id(a, key);
     let digest = persistence::Sha256Digest::of_canonical(&raw)
         .map_err(|_| Error::invalid("Request cannot be canonicalized"))?
         .to_string();
-    if let Some(replayed) = replay(&s, id, &digest).await? {
-        return Ok(replayed);
+    if let Some((image, upload)) = replay(s, id, &digest).await? {
+        return Ok((image, upload, true));
     }
-    let prepared = crate::catalog_import::prepare(&s, id, &body).await?;
+    let prepared = crate::catalog_import::prepare(s, id, &body).await?;
+    let mut tx = s.store.pool.begin().await?;
+    if body.kind == ImageKind::VmDisk
+        && let Some(project) = body.project_id
+        && let Some(bytes) = prepared.reserved_bytes
+    {
+        crate::limits::ensure_image_storage(
+            &mut tx,
+            s.platform.project_defaults.storage_gib,
+            project,
+            bytes,
+            None,
+        )
+        .await?;
+    }
     let inserted = sqlx::query("INSERT INTO resource.images(id,name,kind,source,project_id,status,created_by,import_state) VALUES($1,$2,$3,$4,$5,'importing',$6,$7) ON CONFLICT (id) DO NOTHING")
         .bind(id)
         .bind(body.name.trim())
@@ -268,19 +316,77 @@ pub async fn admin_create(
         .bind(body.project_id)
         .bind(json!({"issuer":a.issuer,"subject":a.subject,"clientId":a.client_id,"requestSha256":digest}))
         .bind(&prepared.state)
-        .execute(&s.store.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if inserted == 0 {
-        return replay(&s, id, &digest)
+        tx.rollback().await?;
+        let (image, upload) = replay(s, id, &digest)
             .await?
-            .ok_or_else(|| Error::conflict("Image identity conflict"));
+            .ok_or_else(|| Error::conflict("Image identity conflict"))?;
+        return Ok((image, upload, true));
     }
+    tx.commit().await?;
     let image = load(&s.store.pool, id).await?;
-    let upload = crate::catalog_import::upload_target(&s, &image, &prepared.state).await?;
-    Ok((StatusCode::CREATED, Json(CreatedImage { image, upload })).into_response())
+    let upload = crate::catalog_import::upload_target(s, &image, &prepared.state).await?;
+    Ok((image, upload, false))
 }
-async fn replay(s: &ApiState, id: Uuid, digest: &str) -> Result<Option<Response>, Error> {
+pub async fn admin_create(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    h: HeaderMap,
+    MutationJson { typed: body, raw }: MutationJson<CreateImage>,
+) -> Result<Response, Error> {
+    admin(&a)?;
+    let key = crate::api::key(&h)?;
+    let (image, upload, replayed) = create_image(&s, &a, body, raw, key).await?;
+    let body = Json(CreatedImage { image, upload });
+    Ok(if replayed {
+        body.into_response()
+    } else {
+        (StatusCode::CREATED, body).into_response()
+    })
+}
+/// Project-scoped upload: the caller must be able to mutate the target project,
+/// and the image always belongs to that project (platform images stay admin-only).
+pub async fn create(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    h: HeaderMap,
+    MutationJson { typed: body, raw }: MutationJson<CreateImage>,
+) -> Result<Response, Error> {
+    let project = body.project_id.ok_or_else(|| {
+        Error::unprocessable(
+            "invalid_argument",
+            "projectId is required when creating a project image",
+        )
+    })?;
+    s.identity
+        .authorize(&a, project, crate::identity::Access::Mutate)
+        .await?;
+    let key = crate::api::key(&h)?;
+    let (image, upload, replayed) = create_image(&s, &a, body, raw, key).await?;
+    let body = Json(ImageUpload { image, upload });
+    Ok(if replayed {
+        body.into_response()
+    } else {
+        (StatusCode::CREATED, body).into_response()
+    })
+}
+pub async fn get(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Image>, Error> {
+    let image = load(&s.store.pool, id).await?;
+    require_image_view(&s, &a, image.project_id).await?;
+    Ok(Json(image))
+}
+async fn replay(
+    s: &ApiState,
+    id: Uuid,
+    digest: &str,
+) -> Result<Option<(Image, Option<UploadTarget>)>, Error> {
     let Some(row) = sqlx::query("SELECT created_by->>'requestSha256' AS request,import_state FROM resource.images WHERE id=$1")
         .bind(id)
         .fetch_optional(&s.store.pool)
@@ -298,7 +404,7 @@ async fn replay(s: &ApiState, id: Uuid, digest: &str) -> Result<Option<Response>
     let state: Value = row.try_get("import_state")?;
     let image = load(&s.store.pool, id).await?;
     let upload = crate::catalog_import::upload_target(s, &image, &state).await?;
-    Ok(Some(Json(CreatedImage { image, upload }).into_response()))
+    Ok(Some((image, upload)))
 }
 pub async fn admin_update(
     State(s): State<Arc<ApiState>>,
@@ -354,14 +460,46 @@ pub async fn admin_delete(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, Error> {
     admin(&a)?;
+    delete_image(&s, &a, id, true).await
+}
+/// Project route: only the owning project's owner/editor may delete; a platform
+/// image stays administrator-only.
+pub async fn delete(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Error> {
+    delete_image(&s, &a, id, false).await
+}
+async fn delete_image(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+    admin_only: bool,
+) -> Result<StatusCode, Error> {
+    let row = sqlx::query("SELECT project_id FROM resource.images WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&s.store.pool)
+        .await?
+        .ok_or_else(Error::not_found)?;
+    let authorized_project: Option<Uuid> = row.try_get("project_id")?;
+    if !admin_only {
+        require_image_mutation(s, a, authorized_project).await?;
+    }
     let mut tx = s.store.pool.begin().await?;
     let row = sqlx::query(
-        "SELECT source,status,import_state FROM resource.images WHERE id=$1 FOR UPDATE",
+        "SELECT project_id,source,status,import_state FROM resource.images WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(Error::not_found)?;
+    let project: Option<Uuid> = row.try_get("project_id")?;
+    if !admin_only && project != authorized_project {
+        return Err(Error::conflict(
+            "Image changed while the request was authorized; retry",
+        ));
+    }
     let source: ImageSource = serde_json::from_value(row.try_get("source")?)?;
     if let ImageSource::Builtin(builtin) = &source
         && s.platform
@@ -403,6 +541,92 @@ pub async fn admin_delete(
         .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+/// Promote a project image into the platform catalog. Promotion is not a delete:
+/// resources already using the image keep working and are not refused.
+pub async fn promote(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    _: crate::api::EmptyMutation,
+) -> Result<Json<Image>, Error> {
+    admin(&a)?;
+    let mut tx = s.store.pool.begin().await?;
+    let row =
+        sqlx::query("SELECT name,project_id,status FROM resource.images WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(Error::not_found)?;
+    let status: String = row.try_get("status")?;
+    if !matches!(status.as_str(), "ready" | "disabled") {
+        return Err(Error::conflict(
+            "Only ready or disabled images can be promoted",
+        ));
+    }
+    let Some(project) = row.try_get::<Option<Uuid>, _>("project_id")? else {
+        tx.rollback().await?;
+        return Ok(Json(load(&s.store.pool, id).await?));
+    };
+    let name: String = row.try_get("name")?;
+    sqlx::query("UPDATE resource.images SET project_id=NULL,revision=revision+1,updated_at=now() WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit_promotion(&s, &a, id, &name, project).await?;
+    tx.commit().await?;
+    Ok(Json(load(&s.store.pool, id).await?))
+}
+async fn audit_promotion(
+    s: &ApiState,
+    a: &Actor,
+    id: Uuid,
+    name: &str,
+    project: Uuid,
+) -> Result<(), Error> {
+    let target = s
+        .identity
+        .supervisor
+        .join("/internal/v1/audit-events")
+        .map_err(|_| Error::invalid("Invalid Supervisor audit URL"))?;
+    let mut headers = HeaderMap::new();
+    s.identity
+        .tokens
+        .bearer_auth_for(
+            &mut headers,
+            "labweaver-supervisor",
+            &std::collections::BTreeSet::from(["invoke".into()]),
+        )
+        .await
+        .map_err(|_| Error::unavailable("Audit authentication unavailable"))?;
+    let event = contracts::platform::ConnectionAuditEvent {
+        event_id: Uuid::now_v7(),
+        at: crate::now()?,
+        kind: contracts::platform::ConnectionEventKind::ImagePromote,
+        actor_issuer: a.issuer.clone(),
+        actor_subject: a.subject.clone(),
+        actor_client_id: a.client_id.clone(),
+        actor_kind: None,
+        client_ip: None,
+        project_id: Some(project),
+        resource_id: None,
+        object: id.to_string(),
+        detail: json!({"imageId": id, "name": truncate(name, 128)}),
+    };
+    let response = s
+        .identity
+        .http
+        .post(target)
+        .headers(headers)
+        .json(&event)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable(
+            "Supervisor refused the image promotion audit event",
+        ));
+    }
+    Ok(())
 }
 pub async fn seed(worker: &Worker) -> Result<(), Error> {
     for builtin in &worker.platform.builtin_images {
@@ -455,7 +679,7 @@ async fn tick(
     stop: &watch::Receiver<bool>,
 ) -> Result<(), Error> {
     crate::catalog_import::expire_uploads(worker).await?;
-    let rows = sqlx::query("SELECT id,kind,source,status,digest,revision,import_state,updated_at FROM resource.images WHERE status IN ('importing','verifying') AND import_state->>'step' IS DISTINCT FROM 'awaitingUpload' ORDER BY updated_at,id LIMIT 8")
+    let rows = sqlx::query("SELECT id,kind,project_id,source,status,digest,revision,import_state,updated_at FROM resource.images WHERE status IN ('importing','verifying') AND import_state->>'step' IS DISTINCT FROM 'awaitingUpload' ORDER BY updated_at,id LIMIT 8")
         .fetch_all(&worker.store.pool)
         .await?;
     for row in rows {
@@ -483,6 +707,7 @@ async fn tick(
             }
         }
     }
+    crate::catalog_scan::tick(worker, harbor).await?;
     sweep(worker).await
 }
 async fn advance(

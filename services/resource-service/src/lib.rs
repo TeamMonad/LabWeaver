@@ -7,6 +7,7 @@ pub mod billing;
 pub mod billing_routes;
 pub mod catalog;
 pub mod catalog_import;
+pub mod catalog_scan;
 pub mod clusters;
 pub mod console;
 pub mod container;
