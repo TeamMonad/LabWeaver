@@ -1,13 +1,14 @@
 {
-  "name": "@labweaver/sandbox-client",
+  "name": "labweaver-cli",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": { "lw": "dist/lw.mjs" },
+  "files": ["dist/lw.mjs"],
   "engines": { "node": ">=22.19.0" },
   "scripts": {
     "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/lw.mjs --alias:@labweaver/client-sdk/client.gen=../../packages/client-sdk/dist/generated/client.gen.js \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
-    "test": "esbuild src/oauth.ts --platform=node --format=esm --outfile=dist/oauth.mjs && node --test test/",
+    "test": "esbuild src/oauth.ts --platform=node --format=esm --outfile=dist/oauth.mjs && esbuild src/commands.ts --platform=node --format=esm --outfile=dist/commands.mjs && node --test test/",
     "pack": "npm pack"
   },
   "dependencies": {},

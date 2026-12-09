@@ -7,7 +7,7 @@ pnpm --dir packages/client-sdk build
 npm install --prefix examples/sandbox-client
 npm run build --prefix examples/sandbox-client
 export PATH="$PWD/examples/sandbox-client:$PATH"
-# The build bundles the SDK into a single dependency-free dist/lw.mjs. Or npm pack the package and install the tarball; the checked-in launcher uses its built dist/lw.mjs.
+# The build bundles the SDK into a single dependency-free dist/lw.mjs. `npm pack` produces labweaver-cli-<version>.tgz; `cargo xtask cluster build` publishes it (with its sha256) to the portal's /downloads page, so users run `npm install -g https://<portal>/downloads/labweaver-cli-<version>.tgz`. The checked-in launcher uses the built dist/lw.mjs.
 ```
 
 Set `LABWEAVER_BASE_URL` to the stage's HTTPS portal and `LABWEAVER_OAUTH_CONFIG` to a JSON file containing `{"issuer":"https://<identity-host>/realms/<stage>"}`. Use `NODE_EXTRA_CA_CERTS` for the stage CA; TLS verification is never disabled. `lw login` uses Device Authorization Grant with public client `labweaver-cli`; the URL and user code go to stderr. Token/refresh credentials are stored at `$XDG_CONFIG_HOME/labweaver/tokens.json` (or `$HOME/.config/labweaver/tokens.json`), mode 0600, with a mode 0700 directory. `lw logout` removes that file. For a provisioned external consumer, `LABWEAVER_CREDENTIALS_FILE` may identify a mode0600 JSON file with `issuer,clientId,clientSecret`; each process obtains a fresh short-lived API token. Do not commit this file.
@@ -45,12 +45,16 @@ lw sandbox delete SANDBOX_UUID --wait
 lw vm list --project PROJECT_UUID
 lw vm create --project PROJECT_UUID --image VM_IMAGE_UUID --cpu 2 --memory 4Gi --disk 20 --ssh-key-file ~/.ssh/id_ed25519.pub --start --wait
 lw vm start|stop|get|delete RESOURCE_UUID [--wait]
+lw ssh RESOURCE_UUID -- uname -a
 lw vm ssh RESOURCE_UUID -- uname -a
 lw task create --project PROJECT_UUID --image IMAGE_UUID --cpu 1 --memory 2Gi --timeout 600 --output-path out/model.pt -- python3 train.py
 lw task get RESOURCE_UUID
 lw task logs RESOURCE_UUID --tail 200
 lw task cancel RESOURCE_UUID --wait
 lw images list --kind container --project PROJECT_UUID
+lw devices list
+lw devices list --json
+lw devices delete DEVICE_ID
 lw logout
 ```
 
@@ -80,9 +84,19 @@ GET, file reads and SSE do not refresh idle. Successful file writes, observed ex
 
 These transaction tests cover concurrent single-generation acceptance, exact key replay, profile/deleting conflicts, recreation with previous ID/workspace reset, old-key replay, queued cancellation/operation status, deletion reason, immutable profiles, bounded renewal, read-only inactivity, ordinary-user delegation rejection, and cross-subject consumer limits. Their isolated database fixtures do not claim to verify Kubernetes cleanup. The integrated `cargo xtask cluster test --stage dev --suite sandbox` must separately exercise real Resource/runtime creation, dispatch, recovery, terminal input, TTL cleanup, artifact retention and both CSV rounds. Browser and native pi/model verification remain separate suites.
 
-## VM SSH
+## SSH and the tailnet device list
 
-`lw vm tunnel` and `lw vm ssh` require Node.js 22.19 or newer: they use Node's built-in `WebSocket` (undici), which accepts the custom request headers the tunnel needs, so no extra dependency is installed. They work with `lw login` tokens, `LABWEAVER_CREDENTIALS_FILE` and `LABWEAVER_TOKEN`, and trust `NODE_EXTRA_CA_CERTS` like every other command.
+`lw ssh <resource id>` is the top-level form of `lw vm ssh <id>`; both drive the same
+`POST /api/v1/resources/{id}/tunnels {port:22}` plus `/connect/tunnels/<tunnelId>` stream,
+and both work for VM and container resources (other kinds answer `execution_unsupported`).
+They require Node.js 22.19 or newer: they use Node's built-in `WebSocket` (undici), which
+accepts the custom request headers the tunnel needs, so no extra dependency is installed.
+They work with `lw login` tokens, `LABWEAVER_CREDENTIALS_FILE` and `LABWEAVER_TOKEN`, and
+trust `NODE_EXTRA_CA_CERTS` like every other command.
+
+`lw devices list` prints the tailnet devices registered for your account (hostname, IP,
+last seen); `--json` prints the raw `TailnetDeviceList`, whose `id` is what
+`lw devices delete DEVICE_ID` removes.
 
 ```sh
 lw vm ssh VM_RESOURCE_UUID -- -l ubuntu

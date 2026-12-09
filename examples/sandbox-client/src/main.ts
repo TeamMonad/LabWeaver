@@ -11,6 +11,7 @@ import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { login, logout, accessToken, credentialSource } from './oauth.js';
+import { required, resolveSshTarget, resolveDevicesCommand, formatDeviceTable } from './commands.js';
 
 type Json = Record<string, unknown>;
 // Flags that may repeat; every other flag takes exactly one value.
@@ -21,13 +22,12 @@ for (let n = 0; n < input.length; n++) {
   if (value === '--') { argv = input.slice(n + 1); break; }
   if (value.startsWith('--')) {
     const key = value.slice(2);
-    if (key === 'wait' || key === 'start' || key === 'gpu-passthrough') { flags.set(key, 'true'); continue; }
+    if (key === 'wait' || key === 'start' || key === 'gpu-passthrough' || key === 'json') { flags.set(key, 'true'); continue; }
     const next = input[++n]; if (next === undefined || next.startsWith('--')) throw new Error(`--${key} requires a value`);
     if (REPEATABLE[key]) lists.set(key, [...(lists.get(key) ?? []), next]); else flags.set(key, next);
   }
   else words.push(value);
 }
-function required(name: string, value: string | undefined): string { if (!value) throw new Error(`${name} is required`); return value; }
 function duration(name: string): number | undefined { const value = flags.get(name); if (value === undefined) return undefined; const result = Number(value); if (!Number.isInteger(result) || result < 1) throw new Error(`--${name} must be a positive integer`); return result; }
 function pair(flag: string, value: string): [string, string] { const at = value.indexOf('='); if (at < 1) throw new Error(`--${flag} expects NAME=VALUE`); return [value.slice(0, at), value.slice(at + 1)]; }
 // --secret-env NAME=@FILE only: secret values never appear in argv, shell history or process listings.
@@ -164,6 +164,8 @@ async function main(): Promise<unknown> {
   const target = new URL(required('LABWEAVER_BASE_URL', base)); if (target.protocol !== 'https:' || target.username || target.password) throw new Error('LABWEAVER_BASE_URL must be HTTPS without credentials');
   client.setConfig({ baseURL: target.origin });
   const [group, action, id, path] = words;
+  // Top-level `lw ssh <id>` is identical to `lw vm ssh <id>`; both drive the same resource tunnel.
+  if (group === 'ssh') return ssh(resourceId(resolveSshTarget(group, action, id)));
   if (group === 'sandbox') {
     if (action === 'create') return waitSandbox(await request('post', '/api/v1/sandboxes', { externalSessionId: flags.get('external-session') || `cli:${randomUUID()}`, projectId: flags.get('project'), clusterId: flags.get('cluster'), profile: flags.get('profile') || 'ubuntu-24.04', idleTimeoutSeconds: duration('idle'), maxLifetimeSeconds: duration('max-lifetime'), env: Object.fromEntries((lists.get('env') ?? []).map((value) => pair('env', value))), secretEnv: await secretEnv() }, { waitSeconds: flags.has('wait') ? 60 : 0 }) as Json);
     if (action === 'list') return request('get', '/api/v1/sandboxes', undefined, { cursor: flags.get('cursor'), limit: duration('limit') });
@@ -206,7 +208,7 @@ async function main(): Promise<unknown> {
   }
   if (group === 'vm') {
     if (action === 'tunnel') return tunnel(target, resourceId(id));
-    if (action === 'ssh') return ssh(resourceId(id));
+    if (action === 'ssh') return ssh(resourceId(resolveSshTarget(group, action, id)));
     if (action === 'list') return request('get', '/api/v1/resources', undefined, { kind: 'vm', projectId: flags.get('project'), cursor: flags.get('cursor'), limit: duration('limit') });
     if (action === 'create') {
       const keys = await Promise.all((lists.get('ssh-key-file') ?? []).map(async (file) => (await readFile(file, 'utf8')).trim()));
@@ -244,8 +246,19 @@ async function main(): Promise<unknown> {
     }
     throw new Error('Use lw task create|get|logs|cancel. See README.md for arguments.');
   }
+  if (group === 'devices') {
+    const target = resolveDevicesCommand(action, id);
+    if (target.action === 'list') {
+      const page = await request('get', '/api/v1/me/devices') as { items?: unknown[] };
+      if (flags.has('json')) return page;
+      process.stdout.write(`${formatDeviceTable(page.items ?? [])}\n`);
+      return streamed;
+    }
+    await request('delete', `/api/v1/me/devices/${encodeURIComponent(target.id)}`);
+    return { deleted: true, deviceId: target.id };
+  }
   if (group === 'images' && action === 'list') return request('get', '/api/v1/images', undefined, { kind: flags.get('kind'), projectId: flags.get('project') });
-  throw new Error('Commands: login/logout; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; images list. See README.md for arguments.');
+  throw new Error('Commands: login/logout; ssh RESOURCE_ID [-- ssh arguments]; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; devices list|delete; images list. See README.md for arguments.');
 }
 try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {
