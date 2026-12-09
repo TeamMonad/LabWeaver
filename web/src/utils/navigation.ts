@@ -32,6 +32,7 @@ export type NavigationItemId =
   | 'account-ssh-keys'
   | 'account-tokens'
   | 'account-notifications'
+  | 'account-downloads'
 export interface NavigationItem {
   id: NavigationItemId
   label: string
@@ -126,6 +127,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
       { id: 'account-ssh-keys', label: 'SSH 公钥', description: '登记和删除自己的 SSH 公钥', path: '/account/ssh-keys', icon: 'vpn_key', keywords: ['ssh', '公钥', 'key', '密钥'] },
       { id: 'account-tokens', label: '访问令牌', description: '为脚本和命令行创建、撤销个人访问令牌', path: '/account/tokens', icon: 'token', keywords: ['token', 'pat', '令牌', 'api'] },
       { id: 'account-notifications', label: '通知', description: '查看通知和当前公告，标为已读', path: '/account/notifications', icon: 'notifications', keywords: ['notification', '通知', '公告', '消息'] },
+      { id: 'account-downloads', label: 'CLI 下载', description: '下载 lw 命令行工具的 npm 包并核对 SHA-256', path: '/downloads', icon: 'download', keywords: ['cli', 'download', '下载', 'lw', 'npm', 'tarball'] },
     ],
   },
 ]

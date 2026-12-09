@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use crate::{AppError, repository_root};
 const SMOKE_DEADLINE_SECONDS: u64 = 2400;
 const SMOKE_CLEANUP_MARGIN_SECONDS: u64 = 300;
@@ -599,6 +600,82 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
     run_command(&mut c)?;
     Ok(())
 }
+/// Pack the `lw` CLI (`examples/sandbox-client`) and stage it with its sha256 and a
+/// download manifest under `web/public/downloads/`. The web image build copies that
+/// directory into the portal's `/downloads/` static directory; the Downloads page reads
+/// `manifest.json` from it. Tarballs and checksums are generated artifacts: the
+/// directory is gitignored and never committed.
+fn pack_cli(root: &Path) -> Result<(), AppError> {
+    let package = root.join("examples/sandbox-client");
+    if !package.join("dist/lw.mjs").is_file() {
+        return Err(invalid(
+            "examples/sandbox-client/dist/lw.mjs is missing; build the CLI first (pnpm --dir packages/client-sdk build, then npm install and npm run build in examples/sandbox-client)",
+        ));
+    }
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("package.json")).map_err(io)?).map_err(io)?;
+    let name = manifest["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| invalid("the CLI package.json has no name"))?;
+    let version = manifest["version"]
+        .as_str()
+        .filter(|version| !version.is_empty())
+        .ok_or_else(|| invalid("the CLI package.json has no version"))?;
+    let downloads = root.join("web/public/downloads");
+    fs::create_dir_all(&downloads).map_err(io)?;
+    // One CLI version per image: drop artifacts left by previous builds.
+    for entry in fs::read_dir(&downloads).map_err(io)? {
+        let path = entry.map_err(io)?.path();
+        let artifact = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.ends_with(".tgz") || name.ends_with(".sha256") || name == "manifest.json"
+            });
+        if artifact {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let destination = downloads.to_string_lossy().into_owned();
+    let mut pack = Command::new("npm");
+    pack.current_dir(&package)
+        .args(["pack", "--pack-destination", &destination]);
+    let output = pack.output().map_err(io)?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(invalid(format!(
+            "npm pack failed for {}: {}",
+            package.display(),
+            detail.trim()
+        )));
+    }
+    let file = format!("{name}-{version}.tgz");
+    let tarball = downloads.join(&file);
+    if !tarball.is_file() {
+        return Err(invalid(format!(
+            "npm pack did not produce {}",
+            tarball.display()
+        )));
+    }
+    let digest = format!("{:x}", Sha256::digest(fs::read(&tarball).map_err(io)?));
+    fs::write(
+        downloads.join(format!("{file}.sha256")),
+        format!("{digest}  {file}\n"),
+    )
+    .map_err(io)?;
+    fs::write(
+        downloads.join("manifest.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": version,
+            "file": file,
+            "sha256": digest,
+        }))
+        .map_err(io)?,
+    )
+    .map_err(io)?;
+    Ok(())
+}
 fn build(
     root: &Path,
     stage: Stage,
@@ -646,6 +723,10 @@ fn build(
         return Err(invalid(
             "bootstrap verification receipt is missing or invalid",
         ));
+    }
+    // The web image serves the CLI tarball from /downloads; pack it before the build.
+    if components.iter().any(|component| *component == "web") {
+        pack_cli(root)?;
     }
     let commit = run_command(command(root, "git").args(["rev-parse", "HEAD"]))?
         .trim()

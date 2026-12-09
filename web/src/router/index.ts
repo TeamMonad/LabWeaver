@@ -56,6 +56,7 @@ const ITEM_VIEWS: Record<NavigationItemId, ViewLoader> = {
   'account-ssh-keys': () => import('@/views/account/SshKeysView.vue'),
   'account-tokens': () => import('@/views/account/TokensView.vue'),
   'account-notifications': () => import('@/views/account/NotificationsView.vue'),
+  'account-downloads': () => import('@/views/DownloadsView.vue'),
 }
 const ITEM_DETAIL_VIEWS: Partial<Record<NavigationItemId, { path: string; title: string; view: ViewLoader }>> = {
   'sandbox-sessions': { path: ':sandboxId', title: 'Sandbox 会话详情', view: () => import('@/views/sandbox/SandboxDetailView.vue') },
