@@ -57,7 +57,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/organizations/{id}/admins",
             get(crate::m9::organization_admins),
         )
-        .route("/api/v1/admin/usage", get(crate::m9::admin_usage))
+        .route(
+            "/internal/v1/site-settings/root-pool-configured",
+            post(crate::m9::root_pool_configured),
+        )
         .route(
             "/api/v1/organizations/{id}/usage",
             get(crate::m9::organization_usage),
@@ -161,11 +164,32 @@ async fn create_project(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<CreateProject>,
 ) -> Result<Response, Error> {
-    response(
-        s.store
-            .change(&a, key(&h)?, Change::CreateProject(body), &raw)
-            .await?,
-    )
+    let result = s
+        .store
+        .change(&a, key(&h)?, Change::CreateProject(body), &raw)
+        .await?;
+    let project = result.body["id"]
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            Error::unavailable("Project creation response lost its identifier")
+        })?;
+    let organization = result.body["organizationId"]
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if let Err(error) = s.resource.reserve_project_quota(project, organization).await {
+        // The project row is already committed. Return the refusal so the caller
+        // sees pool_unconfigured / organization_pool_exhausted; an idempotent retry
+        // replays the create and attempts the reservation again.
+        tracing::warn!(
+            event = "supervisor.project.quota_reservation_failed",
+            project = %project,
+            diagnostic_code = error.code,
+            http_status = error.status.as_u16()
+        );
+        return Err(error);
+    }
+    response(result)
 }
 async fn get_project(
     State(s): State<Arc<ApiState>>,

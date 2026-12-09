@@ -25,7 +25,7 @@ use contracts::resource::{
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 #[derive(Clone)]
@@ -102,6 +102,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         // M9 resource governance.
         .route("/api/v1/pools", get(crate::pools::list))
         .route("/api/v1/pools/{id}", get(crate::pools::get).patch(crate::pools::update))
+        .route("/api/v1/pools/{id}/allocation", get(crate::pools::allocation))
         .route("/api/v1/resource-requests", post(crate::requests::create).get(crate::requests::list))
         .route("/api/v1/resource-requests/{id}/approve", post(crate::requests::approve))
         .route("/api/v1/resource-requests/{id}/reject", post(crate::requests::reject))
@@ -122,7 +123,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/billing/projects/{projectId}/usage", get(crate::billing_routes::project_usage))
         .route("/api/v1/billing/projects/{projectId}/charges", get(crate::billing_routes::project_charges))
         .route("/api/v1/billing/projects/{projectId}/alert-threshold", get(crate::billing_routes::get_alert).put(crate::billing_routes::put_alert))
-        .route("/internal/v1/pools", post(crate::pools::create_internal))
+        .route("/internal/v1/pools", get(crate::pools::list_internal).post(crate::pools::create_internal))
+        .route("/internal/v1/pools/reserve-project", post(crate::pools::reserve_project))
         .route("/internal/v1/pools/{id}", axum::routing::delete(crate::pools::delete_internal))
         .route("/internal/v1/pools/{id}/allocation", get(crate::pools::allocation))
         .route("/internal/v1/resources/{id}/activity", post(record_activity))
@@ -477,7 +479,7 @@ async fn create(
             json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
         )
     };
-    admit_credits(&s, billing, &kind_text, &spec_value).await?;
+    admit_credits(&s.store.pool, billing, &kind_text, &spec_value).await?;
     let mut request =
         json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
     if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
@@ -537,8 +539,8 @@ async fn record_activity(
 /// resource will use has no effective rate. A disabled billing configuration admits
 /// everything and still records real usage. Existing resources keep running into a
 /// negative balance; only new allocations and restarts are refused.
-async fn admit_credits(
-    s: &ApiState,
+pub(crate) async fn admit_credits(
+    pool: &PgPool,
     payer: Uuid,
     kind: &str,
     spec: &Value,
@@ -547,7 +549,7 @@ async fn admit_credits(
     if meters.is_empty() {
         return Ok(());
     }
-    let mut tx = s.store.pool.begin().await?;
+    let mut tx = pool.begin().await?;
     crate::billing::admit(&mut tx, payer, &meters, time::OffsetDateTime::now_utc())
         .await
         .map_err(crate::requests::billing_error)?;
@@ -628,7 +630,7 @@ async fn change(
             .await?
             .billing;
         admit_credits(
-            s,
+            &s.store.pool,
             payer,
             &crate::store::enum_text(&r.kind)?,
             &r.spec,
@@ -647,6 +649,27 @@ async fn change(
             "capability_unavailable",
             "Action not available for this resource kind",
         ));
+    }
+    if action == "start"
+        && r.owner.owner_service == OwnerService::Experiment
+        && matches!(r.kind, ResourceKind::Container | ResourceKind::Vm)
+        && r.status != ResourceStatus::Ready
+        && crate::pools::admit_course_start(&s.store.pool, r.owner.owner_id, id).await?
+            == crate::pools::Admit::Queued
+    {
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"queued":true,"reason":"course_pool_full","resourceId":id})),
+        )
+            .into_response());
+    }
+    if action == "stop" {
+        // Stopping a queued start cancels it; the worker starts only what is still
+        // queued and not running.
+        sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
+            .bind(id)
+            .execute(&s.store.pool)
+            .await?;
     }
     if r.kind == ResourceKind::Task && action == "delete" {
         crate::tasks::ensure_outputs_settled(&s.store.pool, id).await?;
@@ -1065,6 +1088,17 @@ async fn retry_operation(
         &Value::Null,
         resource.owner.owner_id,
     )?;
+    if operation.action == "start" {
+        // Retrying a failed start is another allocation of compute, so it faces the
+        // same Credits and rate gate as a fresh start.
+        admit_credits(
+            &s.store.pool,
+            resource.billing_project_id,
+            &crate::store::enum_text(&resource.kind)?,
+            &resource.spec,
+        )
+        .await?;
+    }
     s.worker.validate_retry_native(id).await?;
     let replay = s.store.retry(&a, key(&h)?, id).await?;
     Ok((

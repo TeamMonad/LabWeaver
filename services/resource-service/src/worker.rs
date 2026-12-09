@@ -287,6 +287,7 @@ impl Worker {
             let mut next_access = tokio::time::Instant::now();
             let mut next_grants = tokio::time::Instant::now();
             let mut next_idle = tokio::time::Instant::now();
+            let mut next_course_queue = tokio::time::Instant::now();
             let mut vm_policies_converged = false;
             loop {
                 wake.wait().await;
@@ -324,6 +325,15 @@ impl Worker {
                     if let Err(e) = self.idle_stop_tick().await {
                         tracing::error!(
                             event = "resource.idle_stop.failed",
+                            diagnostic_code = e.code
+                        );
+                    }
+                }
+                if tokio::time::Instant::now() >= next_course_queue {
+                    next_course_queue = tokio::time::Instant::now() + Duration::from_secs(15);
+                    if let Err(e) = self.course_queue_tick().await {
+                        tracing::error!(
+                            event = "resource.course_queue.failed",
                             diagnostic_code = e.code
                         );
                     }
@@ -780,6 +790,10 @@ impl Worker {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM resource.secret_env WHERE resource_id=$1")
             .bind(id)
             .execute(&mut *tx)
@@ -1247,6 +1261,89 @@ impl Worker {
         };
         crate::secret::merge(&plan.spec.env, secret)
     }
+
+    /// Start queued course environments FIFO once their course has capacity. Each
+    /// start becomes a real operation, exactly like a user start; an environment
+    /// that is already running is dropped from the queue.
+    async fn course_queue_tick(&self) -> Result<(), Error> {
+        let rows = sqlx::query(
+            "SELECT q.resource_id,l.owner_id AS course_id \
+             FROM resource.start_queue q \
+             JOIN resource.resource_locations l ON l.resource_id=q.resource_id \
+             WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) \
+               AND l.owner_service='experiment' AND l.kind IN ('container','vm') \
+               AND l.lifecycle<>'deleted' \
+             ORDER BY q.enqueued_at,q.resource_id LIMIT 32",
+        )
+        .bind(self.cluster_id)
+        .bind(self.project_scope)
+        .fetch_all(&self.store.pool)
+        .await?;
+        for row in &rows {
+            let resource_id: Uuid = row.try_get("resource_id")?;
+            let course_id: Uuid = row.try_get("course_id")?;
+            if crate::pools::admit_course_start(&self.store.pool, course_id, resource_id).await?
+                != crate::pools::Admit::Started
+            {
+                continue;
+            }
+            let status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM resource.resource_projection WHERE resource_id=$1",
+            )
+            .bind(resource_id)
+            .fetch_optional(&self.store.pool)
+            .await?;
+            if status.as_deref() == Some("running") {
+                continue;
+            }
+            let row = sqlx::query(
+                "SELECT kind,billing_project_id,spec FROM resource.resource_locations WHERE resource_id=$1",
+            )
+            .bind(resource_id)
+            .fetch_one(&self.store.pool)
+            .await?;
+            let kind: String = row.try_get("kind")?;
+            let billing: Uuid = row.try_get("billing_project_id")?;
+            let spec: Value = row.try_get("spec")?;
+            if let Err(error) =
+                crate::api::admit_credits(&self.store.pool, billing, &kind, &spec).await
+            {
+                tracing::warn!(
+                    event = "resource.course_queue.admission_refused",
+                    resource_id = %resource_id,
+                    diagnostic_code = error.code
+                );
+                // Keep the start queued: a Credits grant or a rate publication can
+                // make it runnable without the student asking again.
+                sqlx::query(
+                    "INSERT INTO resource.start_queue(resource_id,reason,actor) \
+                     VALUES($1,$2,'{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
+                )
+                .bind(resource_id)
+                .bind(&error.code)
+                .execute(&self.store.pool)
+                .await?;
+                continue;
+            }
+            let operation = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,request,actor_issuer) \
+                 VALUES($1,'resource-worker','labweaver-resource',$2,'start','accepted','{}'::jsonb,'labweaver') \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(operation)
+            .bind(resource_id)
+            .execute(&self.store.pool)
+            .await?;
+            tracing::info!(
+                event = "resource.course_queue.started",
+                resource_id = %resource_id,
+                operation_id = %operation
+            );
+        }
+        Ok(())
+    }
+
     /// Stop a course student environment that has had no interactive use and no
     /// experiment-network flow for the configured window, and whose average CPU over
     /// that window stayed under 5%. Missing monitoring data never stops anything.

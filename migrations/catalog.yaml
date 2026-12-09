@@ -37,6 +37,9 @@ domains:
       - id: 10
         file: platform/0010_site_settings_v1.sql
         sha256: c1ce61d2e2d70d533f42238ef0471ad83ba367d36d6858ab5afd563292e604bf
+      - id: 11
+        file: platform/0011_site_settings_read.sql
+        sha256: 47860f6cec34b8ab5ec5c7b3f362b6e780cf17a4a9522c1a8de74e729ec5dccd
   - name: resource
     migrations:
       - id: 1
@@ -123,6 +126,9 @@ domains:
       - id: 2
         file: experiment/0002_teaching_workflows.sql
         sha256: 375da4e1af5dfb75fd069915cd50d37f802542a85d6787afcfc9830e8bd3069b
+      - id: 3
+        file: experiment/0003_resource_reads.sql
+        sha256: bcca5c394c1eafb1bb6649c3d2a2aa793cd46dfb07df4e4e0b4587a523dc1dbf
   - name: access
     migrations:
       - id: 1

@@ -167,6 +167,17 @@ pub struct UpdatePool {
     pub gpu: String,
     pub vm_count: i32,
 }
+/// Supervisor asks Resource to reserve a new project's default ceiling inside its
+/// organization pool and the platform root pool. `organizationId` is only a
+/// cross-check: Resource reads the authoritative value from its access feed and
+/// refuses a mismatch.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReserveProject {
+    pub project_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<uuid::Uuid>,
+}
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestKind {
@@ -248,6 +259,8 @@ pub struct Reservation {
     pub course_id: uuid::Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<uuid::Uuid>,
+    /// Weekday bit mask: bit 0 is Monday through bit 6 is Sunday
+    /// (`1 << 0` = Monday … `1 << 6` = Sunday); a valid mask is in `1..=127`.
     pub weekday_mask: i32,
     pub start_time: String,
     pub end_time: String,
@@ -263,6 +276,8 @@ pub struct Reservation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateReservation {
     pub course_id: uuid::Uuid,
+    /// Weekday bit mask: bit 0 is Monday through bit 6 is Sunday
+    /// (`1 << 0` = Monday … `1 << 6` = Sunday); a valid mask is in `1..=127`.
     pub weekday_mask: i32,
     pub start_time: String,
     pub end_time: String,

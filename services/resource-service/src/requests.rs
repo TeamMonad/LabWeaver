@@ -345,16 +345,21 @@ async fn apply_ceiling(
         // Course and organization ceilings live on their pool and are raised there.
         return Ok(());
     }
-    let current: Option<(String, String, i64, String, i32)> = sqlx::query_as(
+    let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
         "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
     )
     .bind(target_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let (cpu, memory, storage, gpu, vms) = current.unwrap_or_else(|| {
-        ("0".into(), "0".into(), 0, "0".into(), 0)
-    });
-    let base = pools::Quantities::parse(&cpu, &memory, storage, &gpu, i64::from(vms))?;
+    let (cpu, memory, storage, gpu, vms) =
+        current.unwrap_or_else(|| ("0".into(), "0".into(), 0, 0, 0));
+    let base = pools::Quantities::parse(
+        &cpu,
+        &memory,
+        i64::from(storage),
+        &gpu.to_string(),
+        i64::from(vms),
+    )?;
     let delta = pools::Quantities::from_requested(requested)?;
     let total = base.add(&delta);
     sqlx::query(
@@ -365,9 +370,18 @@ async fn apply_ceiling(
     .bind(target_id)
     .bind(format!("{}m", total.cpu_milli))
     .bind(format!("{}", total.memory_bytes))
-    .bind(total.storage_gib)
-    .bind(total.gpu.to_string())
-    .bind(i32::try_from(total.vm_count).unwrap_or(i32::MAX))
+    .bind(
+        i32::try_from(total.storage_gib)
+            .map_err(|_| Error::invalid("Project storage ceiling exceeds range"))?,
+    )
+    .bind(
+        i32::try_from(total.gpu)
+            .map_err(|_| Error::invalid("Project GPU ceiling exceeds range"))?,
+    )
+    .bind(
+        i32::try_from(total.vm_count)
+            .map_err(|_| Error::invalid("Project VM ceiling exceeds range"))?,
+    )
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -495,14 +509,20 @@ pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
         let target_id: Uuid = row.try_get("target_id")?;
         let delta: RequestedResources = serde_json::from_value(row.try_get("delta")?)?;
         if target == "project" {
-            let current: Option<(String, String, i64, String, i32)> = sqlx::query_as(
+            let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
                 "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
             )
             .bind(target_id)
             .fetch_optional(&mut *tx)
             .await?;
             if let Some((cpu, memory, storage, gpu, vms)) = current {
-                let base = pools::Quantities::parse(&cpu, &memory, storage, &gpu, i64::from(vms))?;
+                let base = pools::Quantities::parse(
+                    &cpu,
+                    &memory,
+                    i64::from(storage),
+                    &gpu.to_string(),
+                    i64::from(vms),
+                )?;
                 let granted = pools::Quantities::from_requested(&delta)?;
                 // Lowering below zero is refused: an allocation already consumed by a
                 // running resource is not taken back.
@@ -520,9 +540,18 @@ pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
                 .bind(target_id)
                 .bind(format!("{}m", lowered.cpu_milli))
                 .bind(format!("{}", lowered.memory_bytes))
-                .bind(lowered.storage_gib)
-                .bind(lowered.gpu.to_string())
-                .bind(i32::try_from(lowered.vm_count).unwrap_or(i32::MAX))
+                .bind(
+                    i32::try_from(lowered.storage_gib)
+                        .map_err(|_| Error::invalid("Project storage ceiling exceeds range"))?,
+                )
+                .bind(
+                    i32::try_from(lowered.gpu)
+                        .map_err(|_| Error::invalid("Project GPU ceiling exceeds range"))?,
+                )
+                .bind(
+                    i32::try_from(lowered.vm_count)
+                        .map_err(|_| Error::invalid("Project VM ceiling exceeds range"))?,
+                )
                 .execute(&mut *tx)
                 .await?;
             }
@@ -597,13 +626,14 @@ pub async fn list_reservations(
 /// components the type does not carry, and the failure only surfaces once the
 /// formatter is monomorphized, which `cargo check` does not do.
 fn clock_time(value: time::Time) -> Result<String, Error> {
-    let format = time::format_description::parse_borrowed::<2>("[hour]:[minute]:[second]").map_err(|_| {
-        Error::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "Invalid reservation time format",
-        )
-    })?;
+    let format = time::format_description::parse_borrowed::<2>("[hour]:[minute]:[second]")
+        .map_err(|_| {
+            Error::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "Invalid reservation time format",
+            )
+        })?;
     value.format(&format).map_err(|_| {
         Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,

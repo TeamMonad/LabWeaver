@@ -1,6 +1,6 @@
 //! M9 Supervisor side: the organization pool lifecycle, the organization
 //! administrators Resource consults when approving a request, organization-scoped
-//! and platform-wide usage, and the balance notifications.
+//! usage, and the balance notifications.
 //!
 //! Supervisor owns `platform`; every Resource call here goes out with Supervisor's
 //! own service token through the existing `accounts::ResourceClient`.
@@ -48,15 +48,14 @@ impl ResourceClient {
     /// The pool that belongs to an organization.
     pub async fn organization_pool(&self, organization: Uuid) -> Result<Option<Uuid>, Error> {
         let page: Value = self
-            .get_json("api/v1/pools", "organization pool lookup")
+            .get_json(
+                &format!("internal/v1/pools?ownerId={organization}&kind=organization"),
+                "organization pool lookup",
+            )
             .await?;
         Ok(page["items"]
             .as_array()
-            .and_then(|items| {
-                items
-                    .iter()
-                    .find(|pool| pool["ownerId"].as_str() == Some(&organization.to_string()))
-            })
+            .and_then(|items| items.first())
             .and_then(|pool| pool["id"].as_str())
             .and_then(|id| id.parse::<Uuid>().ok()))
     }
@@ -77,6 +76,22 @@ impl ResourceClient {
     pub async fn usage(&self, query: &str) -> Result<Value, Error> {
         self.get_json(&format!("internal/v1/usage?{query}"), "usage export")
             .await
+    }
+
+    /// Reserve a new project's default ceiling inside its organization pool and the
+    /// platform root pool. A pool refusal (`pool_unconfigured` /
+    /// `organization_pool_exhausted`) reaches the caller unchanged through `request`.
+    pub async fn reserve_project_quota(
+        &self,
+        project: Uuid,
+        organization: Option<Uuid>,
+    ) -> Result<Value, Error> {
+        self.post_json(
+            "internal/v1/pools/reserve-project",
+            Some(&json!({"projectId": project, "organizationId": organization})),
+            "project quota reservation",
+        )
+        .await
     }
 
     async fn request(
@@ -118,10 +133,22 @@ impl ResourceClient {
         .send()
         .await
         .map_err(|_| unavailable(format!("Resource {what} unreachable")))?;
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
+            if status.is_client_error() {
+                let problem: Value = response.json().await.unwrap_or(Value::Null);
+                let code = problem["title"]
+                    .as_str()
+                    .or_else(|| problem["diagnosticCode"].as_str())
+                    .unwrap_or("conflict");
+                let detail = problem["detail"]
+                    .as_str()
+                    .unwrap_or("Resource refused the request");
+                return Err(Error::new(status, code, detail));
+            }
             return Err(unavailable(format!(
                 "Resource {what} returned HTTP {}",
-                response.status().as_u16()
+                status.as_u16()
             )));
         }
         response
@@ -221,82 +248,6 @@ pub async fn organization_admins(
     Ok(Json(admins))
 }
 
-fn csv(rows: &[Value], header: &[&str]) -> String {
-    // UTF-8 with BOM so spreadsheet software reads the Chinese headers.
-    let mut out = String::from("\u{feff}");
-    out.push_str(&header.join(","));
-    out.push('\n');
-    for row in rows {
-        let line = header
-            .iter()
-            .map(|field| {
-                let value = row
-                    .get(*field)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .replace('"', "\"\"");
-                format!("\"{value}\"")
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
-/// `GET /api/v1/admin/usage` — platform administrators, grouped by organization,
-/// project, course or user, optionally as CSV.
-pub async fn admin_usage(
-    State(state): State<Arc<ApiState>>,
-    Extension(actor): Extension<Actor>,
-    Query(query): Query<BTreeMap<String, String>>,
-) -> Result<Response, Error> {
-    if !actor.admin {
-        return Err(Error::forbidden());
-    }
-    let group_by = query.get("groupBy").map(String::as_str).unwrap_or("project");
-    if !["organization", "project", "course", "user"].contains(&group_by) {
-        return Err(Error::invalid(
-            "groupBy must be organization, project, course or user",
-        ));
-    }
-    // Supervisor has already checked that the caller is a platform administrator;
-    // Resource trusts a service token for the platform-wide export.
-    let mut path = format!("groupBy={group_by}");
-    for field in ["from", "to"] {
-        if let Some(value) = query.get(field) {
-            path.push_str(&format!("&{field}={value}"));
-        }
-    }
-    let usage = state.resource.usage(&path).await?;
-    if query.get("format").map(String::as_str) == Some("csv") {
-        let rows = usage["items"].as_array().cloned().unwrap_or_default();
-        let body = csv(
-            &rows,
-            &[
-                "group",
-                "groupId",
-                "vcpuHours",
-                "gibMemoryHours",
-                "gibStorageHours",
-                "gpuHours",
-                "credits",
-            ],
-        );
-        return Ok((
-            StatusCode::OK,
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/csv; charset=utf-8",
-            )],
-            body,
-        )
-            .into_response());
-    }
-    Ok(Json(usage).into_response())
-}
-
 /// Notify the project owner once when the balance falls below the threshold and
 /// once more when it reaches zero; the course teacher is told as well. The dedupe
 /// key carries the alert generation so a later threshold change notifies again.
@@ -365,6 +316,20 @@ pub async fn mark_root_pool_configured(pool: &PgPool) -> Result<(), Error> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// `POST /internal/v1/site-settings/root-pool-configured` — Resource calls this once
+/// an administrator gives the platform root pool a ceiling. Only a service caller
+/// may record it.
+pub async fn root_pool_configured(
+    State(state): State<Arc<ApiState>>,
+    Extension(actor): Extension<Actor>,
+) -> Result<StatusCode, Error> {
+    if actor.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    mark_root_pool_configured(&state.store.pool).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/organizations/{id}/usage` — an organization administrator sees the

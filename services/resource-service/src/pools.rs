@@ -10,13 +10,14 @@
 use crate::{Error, api::ApiState, identity::Actor};
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use contracts::resource::{
-    CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool,
+    CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, ReserveProject, UpdatePool,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
@@ -194,6 +195,25 @@ async fn lock_pools(tx: &mut Transaction<'_, Postgres>, ids: &[Uuid]) -> Result<
     Ok(())
 }
 
+/// A pool and all of its ancestors, so a reservation can lock the whole chain in
+/// one ascending pass and never acquire an earlier id while holding a later one.
+async fn pool_chain(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: Uuid,
+) -> Result<Vec<Uuid>, Error> {
+    let rows = sqlx::query(
+        "WITH RECURSIVE chain AS ( \
+           SELECT id,parent_pool_id FROM resource.pools WHERE id=$1 \
+           UNION ALL \
+           SELECT p.id,p.parent_pool_id FROM resource.pools p JOIN chain c ON p.id=c.parent_pool_id \
+         ) SELECT id FROM chain",
+    )
+    .bind(pool)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(|row| Ok(row.try_get("id")?)).collect()
+}
+
 async fn ceiling_of(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Quantities, Error> {
     let row = sqlx::query("SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE id=$1")
         .bind(id)
@@ -229,26 +249,49 @@ async fn allocated_in(
             i64::from(row.try_get::<i32, _>("vm_count")?),
         )?);
     }
-    // A platform or organization pool also carries the ceilings of the projects
-    // whose organization is the pool's owner.
-    if let Some(owner) = owner_id {
-        for row in sqlx::query(
-            "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
-             JOIN resource.access_projects p ON p.project_id=l.project_id \
-             WHERE p.organization_id=$1",
-        )
-        .bind(owner)
-        .fetch_all(&mut **tx)
-        .await?
-        {
-            total = total.add(&Quantities::parse(
-                row.try_get("cpu")?,
-                row.try_get("memory")?,
-                row.try_get("storage_gib")?,
-                row.try_get("gpu")?,
-                i64::from(row.try_get::<i32, _>("vm_count")?),
-            )?);
+    total = total.add(&project_limits_in(tx, owner_id).await?);
+    Ok(total)
+}
+
+/// The ceilings of the projects that draw from a pool. An organization pool carries
+/// its own organization's projects; the platform pool has no owner, so it carries
+/// the projects that have no organization.
+async fn project_limits_in(
+    tx: &mut Transaction<'_, Postgres>,
+    organization: Option<Uuid>,
+) -> Result<Quantities, Error> {
+    let rows = match organization {
+        Some(owner) => {
+            sqlx::query(
+                "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
+                 JOIN resource.access_projects p ON p.project_id=l.project_id \
+                 WHERE p.organization_id=$1",
+            )
+            .bind(owner)
+            .fetch_all(&mut **tx)
+            .await?
         }
+        None => {
+            sqlx::query(
+                "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
+                 JOIN resource.access_projects p ON p.project_id=l.project_id \
+                 WHERE p.organization_id IS NULL",
+            )
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    let mut total = Quantities::default();
+    for row in rows {
+        // project_limits stores storage, GPU and VM count as integer columns while
+        // Quantities works in i64; decode the narrower type and widen explicitly.
+        total = total.add(&Quantities::parse(
+            row.try_get("cpu")?,
+            row.try_get("memory")?,
+            i64::from(row.try_get::<i32, _>("storage_gib")?),
+            &row.try_get::<i32, _>("gpu")?.to_string(),
+            i64::from(row.try_get::<i32, _>("vm_count")?),
+        )?);
     }
     Ok(total)
 }
@@ -300,19 +343,21 @@ pub async fn reserve(
     Ok(())
 }
 
+fn pool_unconfigured() -> Error {
+    Error::new(
+        StatusCode::CONFLICT,
+        "pool_unconfigured",
+        "The platform root pool has no ceiling yet",
+    )
+}
+
 /// The platform root pool, or `pool_unconfigured` when an administrator has not
 /// filled in its ceiling yet.
 pub async fn platform_pool(pool: &PgPool) -> Result<Uuid, Error> {
     let row = sqlx::query("SELECT id,cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE kind='platform'")
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| {
-            Error::new(
-                StatusCode::CONFLICT,
-                "pool_unconfigured",
-                "The platform root pool has no ceiling yet",
-            )
-        })?;
+        .ok_or_else(pool_unconfigured)?;
     let configured = Quantities::parse(
         row.try_get("cpu")?,
         row.try_get("memory")?,
@@ -321,37 +366,257 @@ pub async fn platform_pool(pool: &PgPool) -> Result<Uuid, Error> {
         i64::from(row.try_get::<i32, _>("vm_count")?),
     )?;
     if configured == Quantities::default() {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "pool_unconfigured",
-            "The platform root pool has no ceiling yet",
-        ));
+        return Err(pool_unconfigured());
     }
     Ok(row.try_get("id")?)
 }
 
+/// Reserve a new project's default ceiling. Supervisor calls this once after it
+/// creates a project; a retried create finds the limits row and only reports it.
+pub async fn reserve_project(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Json(body): Json<ReserveProject>,
+) -> Result<Json<Value>, Error> {
+    if a.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let organization = project_organization(&s, body.project_id).await?;
+    if body.organization_id != organization {
+        return Err(Error::conflict(
+            "Project organization does not match the access feed",
+        ));
+    }
+    // A retried create already holds its ceiling; report it without reserving twice.
+    if let Some(row) = sqlx::query(
+        "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1",
+    )
+    .bind(body.project_id)
+    .fetch_optional(&s.store.pool)
+    .await?
+    {
+        let reserved = Quantities::parse(
+            row.try_get("cpu")?,
+            row.try_get("memory")?,
+            i64::from(row.try_get::<i32, _>("storage_gib")?),
+            &row.try_get::<i32, _>("gpu")?.to_string(),
+            i64::from(row.try_get::<i32, _>("vm_count")?),
+        )?;
+        let org_pool: Option<Uuid> = match organization {
+            Some(org) => sqlx::query_scalar(
+                "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
+            )
+            .bind(org)
+            .fetch_optional(&s.store.pool)
+            .await?,
+            None => None,
+        };
+        return Ok(Json(json!({
+            "projectId": body.project_id,
+            "poolId": org_pool,
+            "reserved": quantities_json(&reserved),
+        })));
+    }
+    let mut tx = s.store.pool.begin().await?;
+    let org_pool: Option<Uuid> = match organization {
+        Some(org) => sqlx::query_scalar(
+            "SELECT id FROM resource.pools WHERE kind='organization' AND owner_id=$1",
+        )
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?,
+        None => None,
+    };
+    // An organization pool can stand alone until the first-run wizard configures the
+    // platform root; a project with no organization has nowhere else to reserve.
+    let root = match platform_pool(&s.store.pool).await {
+        Ok(root) => Some(root),
+        Err(error) if error.code == "pool_unconfigured" && org_pool.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    let mut pools = Vec::new();
+    pools.extend(root);
+    if let Some(org_pool) = org_pool {
+        pools.extend(pool_chain(&mut tx, org_pool).await?);
+    }
+    lock_pools(&mut tx, &pools).await?;
+    let root = match root {
+        Some(root) if ceiling_of(&mut tx, root).await? != Quantities::default() => Some(root),
+        Some(_) if org_pool.is_some() => None,
+        Some(_) => return Err(pool_unconfigured()),
+        None => None,
+    };
+    let defaults = &s.platform.project_defaults;
+    let delta = Quantities::parse(
+        &defaults.cpu,
+        &defaults.memory,
+        i64::from(defaults.storage_gib),
+        &defaults.gpu.to_string(),
+        i64::from(defaults.vm_count),
+    )?;
+    if let Some(pool) = org_pool {
+        reserve(&mut tx, pool, &delta).await?;
+    }
+    if let Some(root) = root {
+        reserve(&mut tx, root, &delta).await?;
+    }
+    sqlx::query(
+        "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id) DO NOTHING",
+    )
+    .bind(body.project_id)
+    .bind(&defaults.cpu)
+    .bind(&defaults.memory)
+    .bind(
+        i32::try_from(defaults.storage_gib)
+            .map_err(|_| Error::invalid("Project default storage is too large"))?,
+    )
+    .bind(
+        i32::try_from(defaults.gpu)
+            .map_err(|_| Error::invalid("Project default GPU count is too large"))?,
+    )
+    .bind(
+        i32::try_from(defaults.vm_count)
+            .map_err(|_| Error::invalid("Project default VM count is too large"))?,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({
+        "projectId": body.project_id,
+        "poolId": org_pool.or(root),
+        "reserved": quantities_json(&delta),
+    })))
+}
+
+/// The authoritative organization of a project from the replicated access feed.
+/// Supervisor calls this immediately after creating a project, so the feed may not
+/// have caught up yet; pull it once on demand instead of refusing a valid project.
+async fn project_organization(s: &ApiState, project: Uuid) -> Result<Option<Uuid>, Error> {
+    if let Some(organization) = access_project_organization(&s.store.pool, project).await? {
+        return Ok(organization);
+    }
+    crate::access_sync::sync(
+        &s.store.pool,
+        &crate::access_sync::Feed {
+            http: &s.identity.http,
+            tokens: &s.identity.tokens,
+            supervisor: &s.identity.supervisor,
+        },
+    )
+    .await?;
+    access_project_organization(&s.store.pool, project)
+        .await?
+        .ok_or_else(Error::not_found)
+}
+
+async fn access_project_organization(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Option<Option<Uuid>>, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT organization_id FROM resource.access_projects WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// Tell Supervisor that the platform root pool now has a ceiling. The call runs
+/// after the pool update commits; a failure is only logged by the caller.
+async fn notify_root_pool_configured(s: &ApiState, a: &Actor) -> Result<(), Error> {
+    let caller = a.caller.as_ref().ok_or_else(Error::forbidden)?;
+    let target = s
+        .identity
+        .supervisor
+        .join("/internal/v1/site-settings/root-pool-configured")
+        .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
+    let mut headers = HeaderMap::new();
+    auth::caller::forward_caller(
+        &mut headers,
+        caller,
+        &s.identity.tokens,
+        &target,
+        "labweaver-supervisor",
+        &std::collections::BTreeSet::from(["invoke".into()]),
+    )
+    .await
+    .map_err(|_| Error::unavailable("Supervisor authentication unavailable"))?;
+    let response = s
+        .identity
+        .http
+        .post(target)
+        .headers(headers)
+        .json(&json!({}))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable(
+            "Supervisor root pool notification was refused",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn list(State(s): State<Arc<ApiState>>, Extension(a): Extension<Actor>) -> Result<Json<Value>, Error> {
+    // Filtering in SQL with the same predicate the single-pool check uses avoids a
+    // per-pool helper call, which would run one to three more queries per pool.
     let rows = sqlx::query(sqlx::AssertSqlSafe(&*format!(
-        "SELECT {POOL_COLUMNS} FROM resource.pools ORDER BY kind,created_at"
+        "SELECT {POOL_COLUMNS} FROM resource.pools WHERE {MAY_READ_POOL} ORDER BY kind,created_at"
     )))
+    .bind(a.admin)
+    .bind(a.service.is_some())
+    .bind(&a.issuer)
+    .bind(&a.subject)
+    .bind(a.mapped_project)
     .fetch_all(&s.store.pool)
     .await?;
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
-        let pool = pool_from(row)?;
-        // A caller sees the pools it could act on: the platform pool, the pools of
-        // its organizations, and the course pools of the projects it can view.
-        if a.admin || a.mapped_project.is_some() {
-            items.push(pool);
-        } else {
-            items.push(pool);
-        }
+        items.push(pool_from(row)?);
     }
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
 }
 
+/// The one pool an owner holds. Supervisor and Experiment look a pool up by its
+/// owner through this handler, which only an internal caller reaches: the public
+/// `list` stays caller-scoped.
+pub async fn list_internal(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Query(query): Query<PoolLookup>,
+) -> Result<Json<Value>, Error> {
+    if a.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    let rows = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "SELECT {POOL_COLUMNS} FROM resource.pools WHERE owner_id=$1 AND kind=$2"
+    )))
+    .bind(query.owner_id)
+    .bind(match query.kind {
+        PoolKind::Platform => "platform",
+        PoolKind::Organization => "organization",
+        PoolKind::Course => "course",
+    })
+    .fetch_all(&s.store.pool)
+    .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(pool_from(row)?);
+    }
+    Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolLookup {
+    owner_id: Uuid,
+    kind: PoolKind,
+}
+
 pub async fn get(
     State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Pool>, Error> {
     let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
@@ -361,6 +626,9 @@ pub async fn get(
     .fetch_optional(&s.store.pool)
     .await?
     .ok_or_else(Error::not_found)?;
+    if !may_read_allocation(&s, &a, id).await? {
+        return Err(Error::forbidden());
+    }
     Ok(Json(pool_from(&row)?))
 }
 
@@ -412,25 +680,43 @@ pub async fn update(
     .await?
     .ok_or_else(|| Error::conflict("Pool revision changed"))?;
     let pool = pool_from(&updated)?;
+    let root_configured =
+        pool.kind == PoolKind::Platform && quantities != Quantities::default();
     tx.commit().await?;
+    if root_configured
+        && let Err(error) = notify_root_pool_configured(&s, &a).await
+    {
+        // The pool update is already committed and effective; the site flag is only
+        // a first-run hint, so failing to record it must not undo the ceiling.
+        tracing::warn!(
+            event = "resource.pool.root_configured_notify_failed",
+            pool_id = %id,
+            diagnostic_code = error.code,
+            detail = %error.detail
+        );
+    }
     Ok(Json(pool))
 }
 
 pub async fn allocation(
     State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<PoolAllocation>, Error> {
-    let mut tx = s.store.pool.begin().await?;
     let row = sqlx::query("SELECT kind,owner_id FROM resource.pools WHERE id=$1")
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
     let kind: String = row.try_get("kind")?;
     let owner: Option<Uuid> = row.try_get("owner_id")?;
+    if !may_read_allocation(&s, &a, id).await? {
+        return Err(Error::forbidden());
+    }
+    let mut tx = s.store.pool.begin().await?;
     let allocated = allocated_in(&mut tx, id, owner).await?;
     tx.commit().await?;
-    let (running, waiting) = if kind == "course" {
+    let (running, waiting, concurrency_cap) = if kind == "course" {
         let running = running_in_course(&s.store.pool, owner).await?;
         let waiting: i64 = sqlx::query_scalar(
             "SELECT count(*)::bigint FROM resource.start_queue q \
@@ -440,17 +726,74 @@ pub async fn allocation(
         .bind(owner)
         .fetch_one(&s.store.pool)
         .await?;
-        (Some(running), Some(waiting))
+        let cap = match owner {
+            Some(course) => {
+                let mut tx = s.store.pool.begin().await?;
+                let cap = course_concurrency_cap(&mut tx, course).await?;
+                tx.commit().await?;
+                cap
+            }
+            None => COURSE_CONCURRENCY_CAP,
+        };
+        (Some(running), Some(waiting), Some(cap))
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(Json(PoolAllocation {
         pool_id: id,
         allocated: quantities_json(&allocated),
         running: running.as_ref().map(quantities_json),
-        concurrency_cap: (kind == "course").then_some(COURSE_CONCURRENCY_CAP),
+        concurrency_cap,
         waiting,
     }))
+}
+
+/// Who may read a pool: platform administrators and service callers see every
+/// pool; an organization administrator sees its organization's pool and the course
+/// pools it parents; a course pool is visible to a member of a project charged to
+/// that course. One predicate backs both the single-pool check and the list filter,
+/// so a pool the list hides is a pool the caller cannot read.
+///
+/// Actor parameters: `$1` platform administrator, `$2` service caller, `$3` issuer,
+/// `$4` subject, `$5` mapped project.
+const MAY_READ_POOL: &str = "($1::boolean OR $2::boolean \
+     OR (resource.pools.kind='organization' AND resource.pools.owner_id IS NOT NULL \
+         AND EXISTS(SELECT 1 FROM resource.access_organization_admins oa \
+                    WHERE oa.organization_id=resource.pools.owner_id \
+                      AND oa.issuer=$3 AND oa.subject_id=$4)) \
+     OR (resource.pools.kind='course' AND resource.pools.owner_id IS NOT NULL \
+         AND (EXISTS(SELECT 1 FROM resource.pools parent \
+                     JOIN resource.access_organization_admins oa ON oa.organization_id=parent.owner_id \
+                     WHERE parent.id=resource.pools.parent_pool_id AND parent.kind='organization' \
+                       AND oa.issuer=$3 AND oa.subject_id=$4) \
+              OR EXISTS(SELECT 1 FROM resource.pools c \
+                        WHERE c.id=resource.pools.id \
+                          AND (($5::uuid IS NOT NULL \
+                                AND (c.credits_account_project_id=$5 \
+                                     OR EXISTS(SELECT 1 FROM resource.access_members m \
+                                               WHERE m.project_id=c.credits_account_project_id \
+                                                 AND m.issuer=$3 AND m.subject_id=$4))) \
+                               OR EXISTS(SELECT 1 FROM resource.resource_locations l \
+                                         WHERE l.owner_service='experiment' AND l.owner_id=c.owner_id \
+                                           AND (($5::uuid IS NOT NULL AND l.project_id=$5) \
+                                                OR EXISTS(SELECT 1 FROM resource.access_members m \
+                                                          WHERE m.project_id=l.project_id \
+                                                            AND m.issuer=$3 AND m.subject_id=$4))))))))";
+
+/// Whether the caller may read this pool. The pool id is bound as `$6` because the
+/// shared predicate owns `$1` through `$5`.
+async fn may_read_allocation(s: &ApiState, a: &Actor, id: Uuid) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(&*format!(
+        "SELECT EXISTS(SELECT 1 FROM resource.pools WHERE id=$6 AND {MAY_READ_POOL})"
+    )))
+    .bind(a.admin)
+    .bind(a.service.is_some())
+    .bind(&a.issuer)
+    .bind(&a.subject)
+    .bind(a.mapped_project)
+    .bind(id)
+    .fetch_one(&s.store.pool)
+    .await?)
 }
 
 /// The contract carries the comparable numbers directly so a client never has to
@@ -501,6 +844,107 @@ pub async fn running_in_course(
         gpu: row.try_get("gpu")?,
         vm_count: row.try_get("machines")?,
     })
+}
+
+/// The result of asking a course's pool whether another environment may start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Admit {
+    Started,
+    Queued,
+}
+
+/// Admit one course start or queue it when the course already has its cap of
+/// running environments. Admission serializes on the course pool row, and the
+/// queue row is written in the same transaction so a refusal is visible to the
+/// worker immediately.
+pub async fn admit_course_start(
+    pool: &PgPool,
+    course_id: Uuid,
+    resource_id: Uuid,
+) -> Result<Admit, Error> {
+    let mut tx = pool.begin().await?;
+    let course_pool: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resource.pools WHERE kind='course' AND owner_id=$1",
+    )
+    .bind(course_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(course_pool) = course_pool {
+        lock_pools(&mut tx, &[course_pool]).await?;
+    }
+    let running = running_in_course(pool, Some(course_id)).await?;
+    let cap = course_concurrency_cap(&mut tx, course_id).await?;
+    if running.vm_count >= i64::from(cap) {
+        sqlx::query(
+            "INSERT INTO resource.start_queue(resource_id,reason,actor) \
+             VALUES($1,'course_pool_full','{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
+        )
+        .bind(resource_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(Admit::Queued);
+    }
+    sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
+        .bind(resource_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Admit::Started)
+}
+
+/// The course's concurrency cap. The teaching schema belongs to Experiment; until
+/// it exists (or grants Resource access to the column) the platform default applies.
+async fn course_concurrency_cap(
+    tx: &mut Transaction<'_, Postgres>,
+    course: Uuid,
+) -> Result<i32, Error> {
+    // pg_catalog resolution does not depend on USAGE on the teaching schema, so a
+    // missing grant surfaces at the SELECT below instead of looking like no table.
+    let table: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+           WHERE n.nspname='experiment' AND c.relname='courses' AND c.relkind IN ('r','p'))",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !table {
+        return Ok(COURSE_CONCURRENCY_CAP);
+    }
+    // pg_catalog is visible without a grant on the table, so a missing SELECT
+    // privilege surfaces at the query below instead of silently hiding the column.
+    let column: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_attribute a \
+           JOIN pg_catalog.pg_class c ON c.oid=a.attrelid \
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+           WHERE n.nspname='experiment' AND c.relname='courses' \
+             AND a.attname='concurrency_cap' AND a.attnum>0 AND NOT a.attisdropped)",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !column {
+        return Ok(COURSE_CONCURRENCY_CAP);
+    }
+    match sqlx::query_scalar::<_, i32>("SELECT concurrency_cap FROM experiment.courses WHERE id=$1")
+        .bind(course)
+        .fetch_optional(&mut **tx)
+        .await
+    {
+        Ok(Some(cap)) if cap >= 0 => Ok(cap),
+        Ok(_) => Ok(COURSE_CONCURRENCY_CAP),
+        Err(error) => {
+            // The table may exist without granting Resource SELECT on it yet; a
+            // missing grant must not block every course start.
+            tracing::warn!(
+                event = "resource.course.cap_unavailable",
+                course_id = %course,
+                detail = %error
+            );
+            Ok(COURSE_CONCURRENCY_CAP)
+        }
+    }
 }
 
 /// Create a pool with a zero ceiling. Supervisor calls this for a new organization
