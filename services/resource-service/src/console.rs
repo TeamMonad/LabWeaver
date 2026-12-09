@@ -21,12 +21,15 @@ use contracts::resource::{
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, StatusCode, header};
 use hyper_util::rt::TokioIo;
+use k8s_openapi::api::core::v1::Pod;
+use kube::Api;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{sync::Arc, time::Duration};
 use time::OffsetDateTime;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -47,7 +50,9 @@ pub const CLOSE_FORBIDDEN: u16 = 4403;
 pub const CLOSE_GONE: u16 = 4404;
 const REAUTHORIZE_EVERY: Duration = Duration::from_mins(1);
 const MAX_FRAME: usize = 1 << 20;
-type Upstream = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+const UPSTREAM_CHUNK: usize = 32 * 1024;
+/// Port forwarded into a container for the VNC console (Xvnc).
+pub const CONTAINER_VNC_PORT: u16 = 5900;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TicketActor {
@@ -109,15 +114,33 @@ fn unauthenticated() -> Error {
         "Tunnel ticket is invalid, expired, already used or issued to another caller",
     )
 }
-pub fn vm_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Error> {
+/// Gate for consoles and tunnels: VMs and containers expose both, everything
+/// else has no machine to attach to.
+pub fn access_endpoint(kind: ResourceKind, status: ResourceStatus) -> Result<(), Error> {
     if matches!(status, ResourceStatus::Deleting | ResourceStatus::Deleted) {
         return Err(Error::not_found());
     }
-    if kind != ResourceKind::Vm {
+    if !matches!(kind, ResourceKind::Vm | ResourceKind::Container) {
         return Err(Error::new(
             StatusCode::CONFLICT,
             "execution_unsupported",
-            "Consoles and tunnels are available only for VM resources",
+            "Consoles and tunnels are available only for VM and container resources",
+        ));
+    }
+    Ok(())
+}
+/// Consoles additionally depend on the guest: containers have no serial port.
+pub fn console_endpoint(
+    kind: ResourceKind,
+    status: ResourceStatus,
+    requested: ConsoleKind,
+) -> Result<(), Error> {
+    access_endpoint(kind, status)?;
+    if kind == ResourceKind::Container && requested == ConsoleKind::Serial {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "execution_unsupported",
+            "Containers have no serial console; open the VNC console or connect over SSH",
         ));
     }
     Ok(())
@@ -128,7 +151,7 @@ async fn operated(
     id: Uuid,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let (resource, role) = authorized_with_role(s, a, id, Access::Operate, false).await?;
-    vm_endpoint(resource.kind, resource.status)?;
+    access_endpoint(resource.kind, resource.status)?;
     Ok((resource, role))
 }
 pub fn authorized_endpoint(
@@ -148,6 +171,7 @@ pub async fn create_console(
     MutationJson { typed, raw }: MutationJson<CreateConsole>,
 ) -> Result<Response, Error> {
     let (resource, _) = operated(&s, &a, id).await?;
+    console_endpoint(resource.kind, resource.status, typed.kind)?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -242,6 +266,7 @@ async fn console_target(
     } else {
         ConsoleKind::Serial
     };
+    console_endpoint(resource.kind, resource.status, kind)?;
     Ok((resource, kind, role))
 }
 pub async fn console_authorize(
@@ -260,11 +285,18 @@ pub async fn console_stream(
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     let (resource, kind, _) = console_target(&s, &a, id).await?;
-    let subresource = match kind {
-        ConsoleKind::Vnc => "vnc",
-        ConsoleKind::Serial => "console",
+    let upstream = match resource.kind {
+        ResourceKind::Container => {
+            connect_pod_portforward(&s, &resource, CONTAINER_VNC_PORT).await?
+        }
+        _ => {
+            let subresource = match kind {
+                ConsoleKind::Vnc => "vnc",
+                ConsoleKind::Serial => "console",
+            };
+            connect_vmi(&s, &resource, subresource).await?
+        }
     };
-    let upstream = connect_vmi(&s, &resource, subresource).await?;
     Ok(relay(
         s,
         ws,
@@ -299,7 +331,7 @@ pub async fn tunnel_stream(
             .ok_or_else(Error::not_found)?;
     let (resource, _) = operated(&s, &a, resource_id).await?;
     let port = consume(&s, id, &ticket, &TicketActor::of(&a)).await?;
-    let upstream = match connect_vmi(&s, &resource, &format!("portforward/{port}/tcp")).await {
+    let upstream = match connect_machine(&s, &resource, port).await {
         Ok(upstream) => upstream,
         Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE => {
             return Ok(ws.on_upgrade(|socket| refuse_upstream(socket, TUNNEL_UPSTREAM_UNAVAILABLE)));
@@ -382,6 +414,103 @@ pub async fn tunnel_authorize(
     let (resource, role) = operated(&s, &a, row.try_get("resource_id")?).await?;
     authorized_endpoint(&resource, role)
 }
+/// Byte stream into a container, as handed out by the port-forward subresource.
+trait PodIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> PodIo for T {}
+type PodStream = Box<dyn PodIo>;
+/// The machine side of a console or tunnel. VMs speak WebSocket through the
+/// KubeVirt subresource API; containers speak raw TCP through a Pod
+/// port-forward.
+enum Upstream {
+    KubeVirt {
+        sink: futures_util::stream::SplitSink<
+            WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>,
+            tungstenite::Message,
+        >,
+        source: futures_util::stream::SplitStream<
+            WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>,
+        >,
+    },
+    Pod {
+        forwarder: Box<kube::api::Portforwarder>,
+        reader: tokio::io::ReadHalf<PodStream>,
+        writer: tokio::io::WriteHalf<PodStream>,
+        buffer: Vec<u8>,
+    },
+}
+impl Upstream {
+    async fn kubevirt(stream: WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>) -> Self {
+        let (sink, source) = stream.split();
+        Self::KubeVirt { sink, source }
+    }
+    /// Sends one binary frame or byte chunk; false when the upstream is gone.
+    async fn send(&mut self, bytes: Vec<u8>) -> bool {
+        match self {
+            Self::KubeVirt { sink, .. } => {
+                send(sink, tungstenite::Message::Binary(bytes.into())).await
+            }
+            Self::Pod { writer, .. } => {
+                tokio::time::timeout(Duration::from_secs(5), writer.write_all(&bytes))
+                    .await
+                    .is_ok_and(|result| result.is_ok())
+            }
+        }
+    }
+    /// Next payload from the upstream; `None` is a clean close.
+    async fn next(&mut self) -> Option<Result<Vec<u8>, ()>> {
+        match self {
+            Self::KubeVirt { source, .. } => loop {
+                match source.next().await {
+                    Some(Ok(tungstenite::Message::Binary(bytes))) => {
+                        return Some(Ok(bytes.to_vec()));
+                    }
+                    Some(Ok(
+                        tungstenite::Message::Ping(_)
+                        | tungstenite::Message::Pong(_)
+                        | tungstenite::Message::Frame(_),
+                    )) => {}
+                    Some(Ok(tungstenite::Message::Text(_))) | Some(Err(_)) => {
+                        return Some(Err(()));
+                    }
+                    Some(Ok(tungstenite::Message::Close(_))) | None => return None,
+                }
+            },
+            Self::Pod {
+                reader, buffer, ..
+            } => match reader.read(&mut buffer[..]).await {
+                Ok(0) => None,
+                Ok(count) => Some(Ok(buffer[..count].to_vec())),
+                Err(_) => Some(Err(())),
+            },
+        }
+    }
+    async fn close(&mut self) {
+        match self {
+            Self::KubeVirt { sink, .. } => {
+                let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+            }
+            Self::Pod {
+                forwarder,
+                writer,
+                ..
+            } => {
+                let _ = tokio::time::timeout(Duration::from_secs(1), writer.shutdown()).await;
+                forwarder.abort();
+            }
+        }
+    }
+}
+/// Tunnel transport for both machine kinds.
+async fn connect_machine(
+    s: &ApiState,
+    resource: &Resource,
+    port: u16,
+) -> Result<Upstream, Error> {
+    match resource.kind {
+        ResourceKind::Container => connect_pod_portforward(s, resource, port).await,
+        _ => connect_vmi(s, resource, &format!("portforward/{port}/tcp")).await,
+    }
+}
 async fn connect_vmi(
     s: &ApiState,
     resource: &Resource,
@@ -429,7 +558,59 @@ async fn connect_vmi(
     let upgraded = hyper::upgrade::on(response)
         .await
         .map_err(|_| Error::unavailable("KubeVirt upgrade failed"))?;
-    Ok(WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, None).await)
+    Ok(
+        Upstream::kubevirt(
+            WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, None).await,
+        )
+        .await,
+    )
+}
+/// Opens a Pod port-forward into a container. The port-forward subresource is
+/// the only in-cluster path to a container port: exec cannot speak SSH or RFB.
+async fn connect_pod_portforward(
+    s: &ApiState,
+    resource: &Resource,
+    port: u16,
+) -> Result<Upstream, Error> {
+    let namespace = network::namespace_name(s.worker.stage, resource.project_id);
+    let name = format!("r-{}", resource.resource_id.simple());
+    let api: Api<Pod> = Api::namespaced(s.worker.stream_kube.clone(), &namespace);
+    let mut forwarder =
+        tokio::time::timeout(Duration::from_secs(10), api.portforward(&name, &[port]))
+            .await
+            .map_err(|_| Error::unavailable("Container connection timed out"))?
+            .map_err(|error| match &error {
+                kube::Error::Api(response) if matches!(response.code, 400 | 404 | 409) => {
+                    Error::conflict("Container is not running")
+                }
+                _ => {
+                    tracing::warn!(
+                        event = "resource.console.upstream_rejected",
+                        %error
+                    );
+                    Error::unavailable("Container API refused the connection")
+                }
+            })?;
+    let stream = forwarder
+        .take_stream(port)
+        .ok_or_else(|| Error::unavailable("Container port forward failed"))?;
+    if let Some(error) = forwarder.take_error(port) {
+        tokio::spawn(async move {
+            if let Some(message) = error.await {
+                tracing::warn!(
+                    event = "resource.console.pod_forward_failed",
+                    %message
+                );
+            }
+        });
+    }
+    let (reader, writer) = tokio::io::split(Box::new(stream) as PodStream);
+    Ok(Upstream::Pod {
+        forwarder: Box::new(forwarder),
+        reader,
+        writer,
+        buffer: vec![0; UPSTREAM_CHUNK],
+    })
 }
 enum Endpoint {
     Console(Uuid),
@@ -468,14 +649,14 @@ async fn recheck(s: &ApiState, watch: &Watch, forwarded_valid: &mut bool) -> Res
         }
         if !*forwarded_valid {
             let resource = s.store.resource(watch.resource_id).await?;
-            return vm_endpoint(resource.kind, resource.status);
+            return access_endpoint(resource.kind, resource.status);
         }
         match s.identity.authenticate(&watch.headers).await {
             Ok(actor) => operated(s, &actor, watch.resource_id).await.map(drop),
             Err(error) if error.status == StatusCode::UNAUTHORIZED => {
                 *forwarded_valid = false;
                 let resource = s.store.resource(watch.resource_id).await?;
-                vm_endpoint(resource.kind, resource.status)
+                access_endpoint(resource.kind, resource.status)
             }
             Err(error) => Err(error),
         }
@@ -488,9 +669,8 @@ fn relay(s: Arc<ApiState>, ws: WebSocketUpgrade, upstream: Upstream, watch: Watc
         .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| bridge(s, socket, upstream, watch))
 }
-async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: Watch) {
+async fn bridge(s: Arc<ApiState>, socket: WebSocket, mut upstream: Upstream, watch: Watch) {
     let (mut client_sink, mut client_source) = socket.split();
-    let (mut vm_sink, mut vm_source) = upstream.split();
     let mut checks = tokio::time::interval(REAUTHORIZE_EVERY);
     let mut forwarded_valid = true;
     checks.tick().await;
@@ -503,7 +683,7 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: 
             }
             message = client_source.next() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if !send(&mut vm_sink, tungstenite::Message::Binary(bytes)).await {
+                    if !upstream.send(bytes.to_vec()).await {
                         break CLOSE_UPSTREAM;
                     }
                 }
@@ -511,19 +691,14 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: 
                 Some(Ok(Message::Text(_))) => break CLOSE_POLICY,
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break CLOSE_NORMAL,
             },
-            message = vm_source.next() => match message {
-                Some(Ok(tungstenite::Message::Binary(bytes))) => {
-                    if !send(&mut client_sink, Message::Binary(bytes)).await {
+            event = upstream.next() => match event {
+                Some(Ok(bytes)) => {
+                    if !send(&mut client_sink, Message::Binary(bytes.into())).await {
                         break CLOSE_NORMAL;
                     }
                 }
-                Some(Ok(
-                    tungstenite::Message::Ping(_)
-                    | tungstenite::Message::Pong(_)
-                    | tungstenite::Message::Frame(_),
-                )) => {}
-                Some(Ok(tungstenite::Message::Close(_))) | None => break CLOSE_NORMAL,
-                Some(Ok(tungstenite::Message::Text(_)) | Err(_)) => break CLOSE_UPSTREAM,
+                Some(Err(())) => break CLOSE_UPSTREAM,
+                None => break CLOSE_NORMAL,
             },
         }
     };
@@ -546,7 +721,7 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, upstream: Upstream, watch: 
         })),
     )
     .await;
-    let _ = tokio::time::timeout(Duration::from_secs(1), vm_sink.close()).await;
+    upstream.close().await;
 }
 async fn send<S, T>(sink: &mut S, message: T) -> bool
 where
