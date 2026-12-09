@@ -439,7 +439,6 @@ def alertmanager_trust_bundle():
     secret('lw-alertmanager-trust', 'lw-monitoring', {'ca-bundle.pem': text})
     return True
 
-
 def alertmanager_configuration():
     """M12 Alertmanager routing (delivery plan 4.2). Every alert fans out to
     the receivers whose deployment inputs exist: webhook URL, SMTP relay and
