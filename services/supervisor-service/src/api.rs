@@ -57,7 +57,6 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/organizations/{id}/admins",
             get(crate::m9::organization_admins),
         )
-        .route("/api/v1/admin/usage", get(crate::m9::admin_usage))
         .route(
             "/api/v1/organizations/{id}/usage",
             get(crate::m9::organization_usage),

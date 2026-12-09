@@ -1,6 +1,6 @@
 //! M9 Supervisor side: the organization pool lifecycle, the organization
 //! administrators Resource consults when approving a request, organization-scoped
-//! and platform-wide usage, and the balance notifications.
+//! usage, and the balance notifications.
 //!
 //! Supervisor owns `platform`; every Resource call here goes out with Supervisor's
 //! own service token through the existing `accounts::ResourceClient`.
@@ -219,82 +219,6 @@ pub async fn organization_admins(
         });
     }
     Ok(Json(admins))
-}
-
-fn csv(rows: &[Value], header: &[&str]) -> String {
-    // UTF-8 with BOM so spreadsheet software reads the Chinese headers.
-    let mut out = String::from("\u{feff}");
-    out.push_str(&header.join(","));
-    out.push('\n');
-    for row in rows {
-        let line = header
-            .iter()
-            .map(|field| {
-                let value = row
-                    .get(*field)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .replace('"', "\"\"");
-                format!("\"{value}\"")
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
-/// `GET /api/v1/admin/usage` — platform administrators, grouped by organization,
-/// project, course or user, optionally as CSV.
-pub async fn admin_usage(
-    State(state): State<Arc<ApiState>>,
-    Extension(actor): Extension<Actor>,
-    Query(query): Query<BTreeMap<String, String>>,
-) -> Result<Response, Error> {
-    if !actor.admin {
-        return Err(Error::forbidden());
-    }
-    let group_by = query.get("groupBy").map(String::as_str).unwrap_or("project");
-    if !["organization", "project", "course", "user"].contains(&group_by) {
-        return Err(Error::invalid(
-            "groupBy must be organization, project, course or user",
-        ));
-    }
-    // Supervisor has already checked that the caller is a platform administrator;
-    // Resource trusts a service token for the platform-wide export.
-    let mut path = format!("groupBy={group_by}");
-    for field in ["from", "to"] {
-        if let Some(value) = query.get(field) {
-            path.push_str(&format!("&{field}={value}"));
-        }
-    }
-    let usage = state.resource.usage(&path).await?;
-    if query.get("format").map(String::as_str) == Some("csv") {
-        let rows = usage["items"].as_array().cloned().unwrap_or_default();
-        let body = csv(
-            &rows,
-            &[
-                "group",
-                "groupId",
-                "vcpuHours",
-                "gibMemoryHours",
-                "gibStorageHours",
-                "gpuHours",
-                "credits",
-            ],
-        );
-        return Ok((
-            StatusCode::OK,
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/csv; charset=utf-8",
-            )],
-            body,
-        )
-            .into_response());
-    }
-    Ok(Json(usage).into_response())
 }
 
 /// Notify the project owner once when the balance falls below the threshold and

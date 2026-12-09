@@ -251,6 +251,7 @@ def render(root, stage, private, config, get, kubectl, save):
         else:
             files.update({'browser-client-secret': clients['labweaver-web'], 'session-keyring': identity['sessionKey']})
             # /api/v1/terminals: the gateway's terminal handoff resolves its Resource upstream by this prefix.
+            # M9 resource governance: pools, requests, reservations and billing.
             resource_prefixes = [
                 '/api/v1/resources', '/api/v1/clusters', '/api/v1/artifacts',
                 '/api/v1/egress-policies', '/api/v1/admin/egress-policies',
@@ -258,6 +259,10 @@ def render(root, stage, private, config, get, kubectl, save):
                 '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues',
                 '/api/v1/project-limits', '/api/v1/admin/project-limits',
                 '/api/v1/consoles', '/api/v1/tunnels', '/api/v1/terminals',
+                '/api/v1/pools', '/api/v1/resource-requests', '/api/v1/reservations',
+                '/api/v1/admin/credits', '/api/v1/admin/rates',
+                '/api/v1/admin/billing-settings', '/api/v1/billing',
+                '/api/v1/admin/usage',
             ]
             sandbox_prefixes = [
                 '/api/v1/sandboxes', '/api/v1/sandbox-profiles',
@@ -265,6 +270,8 @@ def render(root, stage, private, config, get, kubectl, save):
                 '/mcp/sandbox', '/.well-known/oauth-protected-resource',
             ]
             # /api/v1/me/tokens[/...] is served by the gateway itself before this routing table.
+            # M9 organization usage. The gateway selects the longest matching
+            # prefix, so this never shadows `/api/v1/admin/organizations`.
             supervisor_prefixes = [
                 '/api/v1/projects', '/api/v1/admin/clients', '/api/v1/directory',
                 '/api/v1/admin/accounts', '/api/v1/admin/organizations',
@@ -272,6 +279,7 @@ def render(root, stage, private, config, get, kubectl, save):
                 '/api/v1/notifications', '/api/v1/announcements', '/api/v1/admin/announcements',
                 '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings',
                 '/api/v1/feedback', '/api/v1/admin/feedback',
+                '/api/v1/organizations',
             ]
             settings.update({
                 'portalOrigin': portal,
