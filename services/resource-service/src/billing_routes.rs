@@ -407,7 +407,18 @@ pub async fn admin_usage(
     Extension(a): Extension<Actor>,
     Query(query): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<Value>, Error> {
-    if !a.admin {
+    // Supervisor calls this with its service token, naming the organization whose rows
+    // it wants or asking for every row; it has already authorized the person. A direct
+    // person caller must be a platform administrator.
+    let organization: Option<Uuid> = query
+        .get("organizationId")
+        .map(|value| {
+            value
+                .parse::<Uuid>()
+                .map_err(|_| Error::invalid("organizationId must be a UUID"))
+        })
+        .transpose()?;
+    if a.service.is_none() && !a.admin {
         return Err(Error::forbidden());
     }
     let group_by = query.get("groupBy").map(String::as_str).unwrap_or("project");
@@ -430,6 +441,7 @@ pub async fn admin_usage(
          LEFT JOIN resource.access_projects p ON p.project_id=u.project_id \
          LEFT JOIN resource.resource_locations l ON l.resource_id=u.resource_id \
          WHERE ($1::timestamptz IS NULL OR u.starts_at>=$1) AND ($2::timestamptz IS NULL OR u.ends_at<=$2) \
+         AND ($3::uuid IS NULL OR p.organization_id=$3) \
          GROUP BY 1 ORDER BY 1 LIMIT 5000"
     );
     let from = query
@@ -443,6 +455,7 @@ pub async fn admin_usage(
     let rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
         .bind(from.map(|value| value.get()))
         .bind(to.map(|value| value.get()))
+        .bind(organization)
         .fetch_all(&s.store.pool)
         .await?;
     let mut items = Vec::new();

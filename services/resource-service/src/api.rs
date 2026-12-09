@@ -108,6 +108,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/resource-requests/{id}/cancel", post(crate::requests::cancel))
         .route("/api/v1/reservations", get(crate::requests::list_reservations).post(crate::requests::create_reservation))
         .route("/api/v1/admin/usage", get(crate::billing_routes::admin_usage))
+        // Supervisor's service token exports one organization's usage through this.
+        .route(
+            "/internal/v1/usage",
+            get(crate::billing_routes::admin_usage),
+        )
         .route("/api/v1/admin/credits/operations", get(crate::billing_routes::list_operations).post(crate::billing_routes::create_operation))
         .route("/api/v1/admin/credits/batch", post(crate::billing_routes::batch))
         .route("/api/v1/admin/rates", get(crate::billing_routes::list_rates).post(crate::billing_routes::publish_rate))
@@ -132,13 +137,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
         .with_state(state)
 }
-const SERVICE_ONLY: [&str; 6] = [
+const SERVICE_ONLY: [&str; 7] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
     "/internal/v1/projects/",
     "/internal/v1/pools",
     "/internal/v1/resources/",
+    "/internal/v1/usage",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,

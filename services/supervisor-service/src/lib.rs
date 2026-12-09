@@ -8,6 +8,7 @@ pub mod foundation;
 mod foundation_api;
 pub mod identity;
 pub mod keycloak;
+pub mod m9;
 mod mutations;
 pub mod notify;
 pub mod organizations;

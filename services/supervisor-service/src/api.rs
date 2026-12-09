@@ -28,6 +28,8 @@ pub struct ApiState {
     pub interactive_clients: std::collections::BTreeSet<String>,
     pub operation_sources: BTreeMap<String, String>,
     pub resource_service_client_id: String,
+    /// Outbound client for the M9 pool and usage calls.
+    pub resource: crate::accounts::ResourceClient,
 }
 pub fn router(state: Arc<ApiState>) -> Router {
     let public = Router::new()
@@ -50,6 +52,16 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/v1/external-subjects/resolve", post(resolve_external))
         .route("/internal/v1/consumer", get(current_consumer))
         .merge(crate::foundation_api::authenticated())
+        // M9: Resource re-checks the approver's authority on every decision.
+        .route(
+            "/internal/v1/organizations/{id}/admins",
+            get(crate::m9::organization_admins),
+        )
+        .route("/api/v1/admin/usage", get(crate::m9::admin_usage))
+        .route(
+            "/api/v1/organizations/{id}/usage",
+            get(crate::m9::organization_usage),
+        )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authenticate,

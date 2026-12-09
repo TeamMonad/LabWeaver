@@ -686,7 +686,7 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
             )?,
             directory: supervisor_service::directory::Directory {
                 http: oidc.http.clone(),
-                tokens: directory,
+                tokens: directory.clone(),
                 admin_base: test_support::var("LABWEAVER_TEST_KEYCLOAK_ADMIN_BASE")?.parse()?,
                 issuer: oidc.issuer.clone(),
             },
@@ -697,6 +697,11 @@ async fn supervisor_router(pool: &PgPool, oidc: &Oidc) -> TestResult<axum::Route
             interactive_clients: oidc.clients.clone(),
             operation_sources: std::collections::BTreeMap::new(),
             resource_service_client_id: "labweaver-resource".into(),
+            resource: supervisor_service::accounts::ResourceClient {
+                http: oidc.http.clone(),
+                tokens: directory.clone(),
+                base: "https://resource.invalid/".parse()?,
+            },
         },
     )))
 }

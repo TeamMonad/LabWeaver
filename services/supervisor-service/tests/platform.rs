@@ -78,6 +78,17 @@ impl Fixture {
                 interactive_clients: clients,
                 operation_sources: BTreeMap::new(),
                 resource_service_client_id: test_support::var("LABWEAVER_TEST_RESOURCE_CLIENT_ID")?,
+                resource: supervisor_service::accounts::ResourceClient {
+                    http: http.clone(),
+                    tokens: test_support::realm_management_tokens(
+                        &http,
+                        &issuer,
+                        "LABWEAVER_TEST_DIRECTORY_CLIENT_ID",
+                        "LABWEAVER_TEST_DIRECTORY_SECRET_FILE",
+                    )
+                    .await?,
+                    base: "https://resource.invalid/".parse()?,
+                },
             })),
             a,
             b,

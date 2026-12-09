@@ -211,7 +211,29 @@ async fn create_organization(
     h: HeaderMap,
     MutationJson { typed, raw }: MutationJson<CreateOrganization>,
 ) -> Result<Response, Error> {
-    change(&s, &a, &h, F::CreateOrganization(typed), &raw).await
+    let name = typed.name.trim().to_owned();
+    let parent = typed.parent_id;
+    let created = change(&s, &a, &h, F::CreateOrganization(typed), &raw).await?;
+    // The pool is created after the organization row commits; its ceiling starts at
+    // zero until an administrator or an approved request raises it. The new row is
+    // identified by its unique name within the same parent.
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM platform.organizations WHERE name=$1 AND parent_id IS NOT DISTINCT FROM $2 \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&name)
+    .bind(parent)
+    .fetch_optional(&s.store.pool)
+    .await?
+    .ok_or_else(|| Error::unavailable("The created organization cannot be read back"))?;
+    let parent_pool = match parent {
+        Some(parent) => s.resource.organization_pool(parent).await?,
+        None => None,
+    };
+    s.resource
+        .create_organization_pool(id, parent_pool, None)
+        .await?;
+    Ok(created)
 }
 async fn get_organization(
     State(s): S,
@@ -249,12 +271,15 @@ async fn delete_organization(
     h: HeaderMap,
     _: EmptyMutation,
 ) -> Result<Response, Error> {
+    let organization = id(value)?;
+    // A pool that still holds an allocation keeps its organization.
+    crate::m9::delete_organization_pool(&s.resource, organization).await?;
     change(
         &s,
         &a,
         &h,
         F::DeleteOrganization {
-            id: id(value)?,
+            id: organization,
             revision: revision(&h)?,
         },
         NULL,

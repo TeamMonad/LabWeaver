@@ -97,6 +97,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         5,
         TransportSecurityMode::Strict,
     )?;
+    let resource_tokens = ServiceTokenClient::discover(
+        ServiceTokenClientConfig::new(
+            &config.issuer,
+            config.service_client_id.clone(),
+            read_secret(&config.service_client_secret_ref)?,
+            "labweaver-resource".into(),
+            BTreeSet::from(["invoke".into()]),
+            30,
+            TransportSecurityMode::Strict,
+        )?,
+        http.clone(),
+    )
+    .await?;
+    let resource_base = reqwest::Url::parse(&config.resource_base)?;
     let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
     let services = ServiceTokenVerifier::discover(internal_config, http.clone()).await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -125,6 +139,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         interactive_clients: config.allowed_client_ids,
         operation_sources: config.operation_sources,
         resource_service_client_id: config.resource_service_client_id,
+        resource: ResourceClient {
+            http: http.clone(),
+            tokens: resource_tokens,
+            base: resource_base,
+        },
     });
     let ready_pool = pool.clone();
     let application = router(state).route(
