@@ -17,7 +17,7 @@ pub const USER_RUNTIME_CLASS: &str = "labweaver-user";
 const NESTED_SECCOMP: &str = "labweaver/user-nested.json";
 const NESTED_APPARMOR: &str = "labweaver-user-nested";
 const ENV_FILE_KEY: &str = "env.json";
-const EPHEMERAL_LIMIT: &str = "10Gi";
+pub const EPHEMERAL_LIMIT: &str = "10Gi";
 pub const ENV_VALUE_BUDGET: usize = 64 * 1024;
 const SUDO_CAPABILITIES: [&str; 12] = [
     "AUDIT_WRITE",
@@ -63,6 +63,19 @@ impl Stage {
             Self::Test => "test",
             Self::Prod => "prod",
         }
+    }
+}
+
+/// The PriorityClass a user workload runs under. Holds and course windows never
+/// preempt (`preemptionPolicy: Never` everywhere), so a class only orders scheduling.
+#[must_use]
+pub fn priority_class(stage: Stage, in_course_window: bool) -> &'static str {
+    if in_course_window {
+        "lw-course-window"
+    } else if stage == Stage::Prod {
+        "lw-user"
+    } else {
+        "lw-user-nonprod"
     }
 }
 pub use contracts::resource::{OwnerService, ResourceOwner, ResourceRef};
@@ -194,6 +207,10 @@ pub struct ContainerPlan {
     pub interfaces: Vec<crate::attached_network::Attachment>,
     #[serde(default)]
     pub network_annotations: BTreeMap<String, String>,
+    /// Whether the resource was created inside an approved classroom reservation.
+    /// Older plan rows predate the field, so the default is the ordinary class.
+    #[serde(default)]
+    pub in_course_window: bool,
 }
 impl ContainerPlan {
     #[must_use]
@@ -385,6 +402,7 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                 "spec":{
                     "runtimeClassName":profile.runtime_class(),"nodeSelector":profile.node_selector(),
                     "hostUsers":false,"automountServiceAccountToken":false,"enableServiceLinks":false,
+                    "priorityClassName":priority_class(plan.stage, plan.in_course_window),
                     "securityContext":{"seccompProfile":{"type":"RuntimeDefault"},
                         "sysctls":[{"name":"net.ipv4.ping_group_range","value":"0 65535"}]},
                     "initContainers":[{"name":"toolbox","image":profile.toolbox_image,

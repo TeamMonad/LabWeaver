@@ -54,6 +54,11 @@ pub struct Config {
     pub node_admin: bool,
     #[serde(default)]
     pub node_admin_stage: Option<Stage>,
+    /// Digest-pinned pause image for classroom reservation holds. Empty means the
+    /// deployment was rendered before the image was added; the worker then skips
+    /// holds and reports the misconfiguration instead of starting without a pin.
+    #[serde(default)]
+    pub reservation_hold_pause: String,
     pub secret_keyring_ref: PathBuf,
     pub active_secret_key_id: String,
     pub idempotency_hmac_key_ref: PathBuf,
@@ -92,6 +97,7 @@ pub struct Platform {
     pub project_defaults: ProjectLimits,
     pub node_admin: bool,
     pub node_admin_stage: Option<Stage>,
+    pub reservation_hold_pause: String,
     pub harbor: HarborSettings,
     pub prometheus_base: url::Url,
     pub transfer_ca_file: Option<PathBuf>,
@@ -129,6 +135,8 @@ impl Config {
                 .builtin_images
                 .iter()
                 .any(|image| !crate::images::digest_image(&image.reference))
+            || (!self.reservation_hold_pause.is_empty()
+                && !crate::images::digest_image(&self.reservation_hold_pause))
         {
             return Err("toolbox, task-io and builtin images must be digest-pinned".into());
         }
@@ -158,6 +166,7 @@ impl Config {
             project_defaults: self.project_defaults.clone(),
             node_admin: self.node_admin,
             node_admin_stage: self.node_admin_stage,
+            reservation_hold_pause: self.reservation_hold_pause.clone(),
             harbor: self.harbor.clone(),
             prometheus_base: self.prometheus_base.clone(),
             transfer_ca_file: self.s3.ca_bundle_file.as_ref().map(PathBuf::from),

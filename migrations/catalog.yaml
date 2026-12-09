@@ -118,6 +118,9 @@ domains:
       - id: 1
         file: workspace/0001_baseline.sql
         sha256: 3987f19eac89193f1c93005ca95d8ada2c702771a50a5ff045802b6ccd8446aa
+      - id: 2
+        file: workspace/0002_resource_reads.sql
+        sha256: b7dfc9b73d4a0f3874871730a68a8ac5c22caa5ad1608a2c8f5ebef5d0589215
   - name: experiment
     migrations:
       - id: 1
