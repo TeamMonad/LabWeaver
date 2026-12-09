@@ -67,7 +67,7 @@ describe('router', () => {
     }
     // Every other scenario route is a detail page nested under one item and gated like it.
     const details = scenarioRoutes.filter((route) => !items.some(({ item }) => item.path === route.path))
-    expect(details.map((route) => route.path).sort()).toEqual(['/experiments/courses/:courseId', '/resources/tasks/:resourceId', '/resources/vms/:resourceId', '/sandboxes/:sandboxId', '/workspaces/:workspaceId'])
+    expect(details.map((route) => route.path).sort()).toEqual(['/experiments/courses/:courseId', '/experiments/experiments/:experimentId', '/resources/tasks/:resourceId', '/resources/vms/:resourceId', '/sandboxes/:sandboxId', '/workspaces/:workspaceId'])
     const detail = router.resolve('/sandboxes/0198f3a4-0000-7000-8000-000000000001')
     expect(detail.meta).toMatchObject({ scenario: 'sandbox', requiresAuth: true, projectScoped: true })
     expect(detail.meta.requiresPlatformAdmin).toBe(false)
