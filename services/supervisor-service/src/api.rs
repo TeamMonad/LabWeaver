@@ -57,6 +57,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/internal/v1/organizations/{id}/admins",
             get(crate::m9::organization_admins),
         )
+        // M10: workspace-service resolves the forwarded caller's local policy here.
+        .route(
+            "/internal/v1/authorization",
+            get(crate::m9::caller_authorization),
+        )
         .route(
             "/internal/v1/site-settings/root-pool-configured",
             post(crate::m9::root_pool_configured),

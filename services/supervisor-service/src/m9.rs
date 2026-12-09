@@ -16,7 +16,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use contracts::platform::OrganizationSubject;
+use contracts::platform::{CallerAuthorization, OrganizationSubject};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::{collections::BTreeMap, sync::Arc};
@@ -366,4 +366,21 @@ pub async fn organization_usage(
         }
     }
     Ok(Json(state.resource.usage(&path).await?).into_response())
+}
+
+/// `GET /internal/v1/authorization` — workspace-service resolves the local policy of
+/// the caller whose token it forwards. Only a service may ask, and the verdict is
+/// whatever `identity::resolve` already decided: no extra authorization runs here.
+pub async fn caller_authorization(
+    State(_state): State<Arc<ApiState>>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<CallerAuthorization>, Error> {
+    if actor.service.is_none() {
+        return Err(Error::forbidden());
+    }
+    Ok(Json(CallerAuthorization {
+        platform_admin: actor.admin,
+        project_id: actor.mapped_project,
+        workspace_id: None,
+    }))
 }
