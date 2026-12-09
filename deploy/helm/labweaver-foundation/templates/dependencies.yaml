@@ -108,7 +108,7 @@ spec:
       containers:
         - name: keycloak
           image: {{ .Values.identity.image | quote }}
-          args: [start, --https-port=8443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-headers=xforwarded]
+          args: [start, --https-port=8443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-protocol-enabled=true]
           env:
             - {name: KC_HOSTNAME, value: {{ printf "https://%s" (required "identity.hostname is required (deployment-site file)" .Values.identity.hostname) | quote }}}
             - {name: KC_DB, value: postgres}

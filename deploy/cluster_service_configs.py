@@ -273,6 +273,17 @@ def render(root, stage, private, config, get, kubectl, save):
                 '/api/v1/admin/audit', '/api/v1/me', '/api/v1/site', '/api/v1/admin/site-settings',
                 '/api/v1/feedback', '/api/v1/admin/feedback',
             ]
+            # M12 real client IP (plan 4.3): the public listener requires a PROXY
+            # v2 preamble from the haproxy public-entry nodes (the trusted CIDRs
+            # are the deployment-site node addresses) and reports the parsed
+            # client address in audit and session records; connections that do
+            # not start with a valid PROXY v2 header from a trusted peer are
+            # closed. 8443 keeps serving in-cluster callers and the shared
+            # Gateway's TLS passthrough unchanged.
+            settings.update({
+                'publicBindAddress': '0.0.0.0:8444',
+                'trustedProxyCidrs': [node['address'] + '/32' for node in site.nodes],
+            })
             settings.update({
                 'portalOrigin': portal,
                 'runtimeBaseDomain': profile['runtimeBaseHostname'],
