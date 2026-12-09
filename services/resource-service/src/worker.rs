@@ -737,8 +737,8 @@ impl Worker {
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
-            crate::backup::remove(self, resource.resource_id, resource.project_id).await?;
             self.ensure_volume_unbound(id).await?;
+            crate::backup::remove(self, resource.resource_id, resource.project_id).await?;
         }
         sqlx::query("UPDATE resource.executions SET cancel_requested=true,cancel_reason=COALESCE(cancel_reason,$2),status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE resource_id=$1 AND status IN ('queued','running')").bind(id).bind(request["cancelReason"].as_str().unwrap_or("session_deleted")).execute(&self.store.pool).await?;
         let client = ContainerClient::new(self.kube.clone());

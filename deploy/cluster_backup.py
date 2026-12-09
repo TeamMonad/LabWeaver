@@ -43,10 +43,12 @@ OFFSITE_SCRIPT = '\n'.join((
     'done',
 ))
 
-# The Headscale PVC is mounted read-only; the init container copies the keys and
-# produces a consistent database copy with SQLite's backup API (the same
-# operation as `sqlite3 db ".backup"`), then drops the copied WAL/SHM files so a
-# restored database never pairs a snapshot-consistent main file with a stale log.
+# The init container copies the keys and produces a consistent database copy
+# with SQLite's backup API (the same operation as `sqlite3 db ".backup"`), then
+# drops the copied WAL/SHM files so a restored database never pairs a
+# snapshot-consistent main file with a stale log. The PVC is mounted writable
+# because SQLite requires a writable -shm to attach a WAL database; the
+# control-plane pod is on the same node and only runs the read-only backup API.
 HEADSCALE_SQLITE_SCRIPT = '\n'.join((
     'set -eu',
     'mkdir -p /backup',
@@ -54,7 +56,7 @@ HEADSCALE_SQLITE_SCRIPT = '\n'.join((
     'rm -f /backup/db.sqlite-wal /backup/db.sqlite-shm',
     'python3 - <<\'PY\'',
     'import sqlite3',
-    "source = sqlite3.connect('file:/hs/db.sqlite?mode=ro', uri=True)",
+    "source = sqlite3.connect('/hs/db.sqlite')",
     "target = sqlite3.connect('/backup/db.sqlite')",
     'source.backup(target)',
     'target.close()',
@@ -170,7 +172,7 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
         'initContainers': [{'name': 'sqlite-backup', 'image': sqlite_image, 'command': ['sh', '-c', HEADSCALE_SQLITE_SCRIPT], 'env': [{'name': 'PYTHONDONTWRITEBYTECODE', 'value': '1'}],
             'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
             'resources': {'requests': {'cpu': '100m', 'memory': '128Mi'}, 'limits': {'cpu': '500m', 'memory': '512Mi'}},
-            'volumeMounts': [{'name': 'data', 'mountPath': '/hs', 'readOnly': True}, {'name': 'backup', 'mountPath': '/backup'}]}],
+            'volumeMounts': [{'name': 'data', 'mountPath': '/hs'}, {'name': 'backup', 'mountPath': '/backup'}]}],
         'containers': [{'name': 'restic', 'image': restic, 'command': ['sh', '-c', HEADSCALE_RESTIC_SCRIPT],
             'env': [{'name': 'RESTIC_REPOSITORY', 'value': repository}, {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'lw-headscale-backup', 'key': 'password'}}},
                 {'name': 'AWS_ACCESS_KEY_ID', 'valueFrom': {'secretKeyRef': {'name': 'lw-headscale-backup', 'key': 'access-key'}}},
@@ -180,5 +182,5 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
             'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'}, 'limits': {'cpu': '1', 'memory': '1Gi'}},
             'volumeMounts': [{'name': 'backup', 'mountPath': '/backup', 'readOnly': True}, {'name': 'credentials', 'mountPath': '/etc/labweaver', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}]}],
-        'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data', 'readOnly': True}}, {'name': 'backup', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': 'lw-headscale-backup', 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
+        'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}}, {'name': 'backup', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': 'lw-headscale-backup', 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
     }}}}}})
