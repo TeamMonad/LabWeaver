@@ -481,7 +481,7 @@ pub fn cronjob(
                     }},
                     "spec": {
                         "backoffLimit": 2,
-                        "activeDeadlineSeconds": 3600,
+                        "activeDeadlineSeconds": 10800,
                         "ttlSecondsAfterFinished": 86400,
                         "template": {
                             "metadata": {"labels": {
