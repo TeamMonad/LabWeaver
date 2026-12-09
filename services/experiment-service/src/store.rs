@@ -113,6 +113,11 @@ pub fn score_visible(grade_visibility: &str, grades_released: bool, staff: bool)
 pub fn evaluation_admitted(eval_limit: i64, attempts: i64, staff: bool) -> bool {
     staff || eval_limit <= 0 || attempts < eval_limit
 }
+/// A forced upgrade must announce itself at least a day ahead.
+#[must_use]
+pub fn upgrade_horizon(now: time::OffsetDateTime, execute_at: time::OffsetDateTime) -> bool {
+    execute_at >= now + time::Duration::hours(24)
+}
 impl Store {
     pub async fn read(
         &self,
@@ -1679,7 +1684,7 @@ async fn apply(
                 sqlx::query_scalar("SELECT date_trunc('milliseconds',clock_timestamp())")
                     .fetch_one(&mut **tx)
                     .await?;
-            if b.execute_at.get() < now + time::Duration::hours(24) {
+            if !upgrade_horizon(now, b.execute_at.get()) {
                 return Err(Error::unprocessable(
                     "invalid_argument",
                     "executeAt must be at least 24 hours after now",
@@ -2317,5 +2322,71 @@ impl Store {
             csv.push_str("\r\n");
         }
         Ok(csv)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(value: &str) -> time::OffsetDateTime {
+        value.parse::<contracts::UtcTimestamp>().unwrap().get()
+    }
+
+    #[test]
+    fn after_release_hides_scores_until_the_teacher_releases_them() {
+        // Students: hidden before release, visible after, visible when immediate.
+        assert!(!score_visible("after_release", false, false));
+        assert!(score_visible("after_release", true, false));
+        assert!(score_visible("immediate", false, false));
+        // Course staff always see the score.
+        assert!(score_visible("after_release", false, true));
+    }
+
+    #[test]
+    fn eval_limit_counts_student_attempts_and_never_staff_regrades() {
+        assert!(evaluation_admitted(0, 1000, false), "0 means unlimited");
+        assert!(evaluation_admitted(2, 1, false));
+        assert!(!evaluation_admitted(2, 2, false));
+        assert!(!evaluation_admitted(1, 1, false));
+        assert!(evaluation_admitted(1, 1000, true), "staff regrades are free");
+    }
+
+    #[test]
+    fn force_upgrade_needs_a_full_day_of_notice() {
+        let now = at("2026-01-01T00:00:00.000Z");
+        assert!(upgrade_horizon(now, at("2026-01-02T00:00:00.000Z")));
+        assert!(!upgrade_horizon(now, at("2026-01-01T23:59:59.999Z")));
+    }
+
+    #[test]
+    fn roster_csv_accepts_a_header_quotes_and_both_role_spellings() {
+        let rows = roster_rows(
+            "学号,姓名,班级,角色\n2024001,张三,1班,学生\n2024002,\"李,四\",2班,助教\n2024003,王五,,\n",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].role, "student");
+        assert_eq!(rows[0].section.as_deref(), Some("1班"));
+        assert_eq!(rows[1].name, "李,四");
+        assert_eq!(rows[1].role, "assistant");
+        assert_eq!(rows[2].section, None);
+        assert_eq!(rows[2].role, "student");
+        assert!(roster_rows("2024001,a,1班\n2024001,b,1班\n").is_err());
+        assert!(roster_rows("2024001,a,1班,校长\n").is_err());
+        assert!(roster_rows("2024001,a\n").is_err());
+    }
+
+    #[test]
+    fn project_dns_labels_are_deterministic_and_platform_safe() {
+        let label = dns_label("Algorithms & Data  Structures", "issuer:abc-123");
+        assert_eq!(
+            label,
+            dns_label("Algorithms & Data  Structures", "issuer:abc-123")
+        );
+        assert!(label.len() <= 63);
+        assert!(label
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'));
+        assert!(!label.starts_with('-') && !label.ends_with('-'));
     }
 }
