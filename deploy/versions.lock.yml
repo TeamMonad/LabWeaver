@@ -323,12 +323,12 @@ platform_container_images:
   # import. Digest-pinned because the upstream tag is mutable.
   trivy: docker.io/aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56
   # M10 experiment access network: the Headscale coordination server and the
-  # official Tailscale client (access-router). Nodes pull docker.io directly
-  # (the workers' /etc/containerd/certs.d already configures docker.io), so no
-  # Harbor mirror is required; the digests are pinned because both upstream
-  # tags are mutable.
-  headscale: docker.io/headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970
-  tailscale: docker.io/tailscale/tailscale:stable@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+  # official Tailscale client (access-router). The nodes run CRI-O without a
+  # docker.io mirror, so these are the Harbor-published copies; the digests are
+  # pinned because both upstream tags are mutable and a republished manifest
+  # digest is not the upstream multi-arch digest.
+  headscale: harbor.labweaver.2018wzh.top/labweaver/headscale@sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37
+  tailscale: harbor.labweaver.2018wzh.top/labweaver/tailscale@sha256:91b7c58cbce2f1273f1d76046892fcd45b8cdd5efe70a45c8ede53d041e89688
   # M12 backup infrastructure (plan 4.4): restic writes the encrypted platform
   # backup repository on the lw-backup local-path volume; the MinIO client is
   # pinned for the S3 mirror/copy steps (offsite repository copy and Barman
