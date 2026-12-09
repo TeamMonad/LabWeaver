@@ -21,10 +21,12 @@ RUN test -n "${UBUNTU_SNAPSHOT}" \
     && rm /tmp/bootstrap-ca.crt \
     && apt-get update \
     && apt-get install -y --no-install-recommends sudo curl git bash tmux \
-       python3 python3-venv python3-pip fonts-noto-cjk locales \
+       python3 python3-venv python3-pip fonts-noto-cjk locales openssh-server \
     && rm -rf /var/lib/apt/lists/* \
     && test "$(id -u ubuntu)" = 1000 \
-    && test -u /usr/bin/sudo && test "$(stat -c %u /usr/bin/sudo)" = 0
+    && test -u /usr/bin/sudo && test "$(stat -c %u /usr/bin/sudo)" = 0 \
+    && test -x /usr/sbin/sshd && command -v ssh-keygen >/dev/null \
+    && test "$(stat -c %u /usr/sbin/sshd)" = 0
 COPY runtime-images/ubuntu-24.04/requirements.lock /usr/local/share/labweaver/requirements.lock
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes \

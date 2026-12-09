@@ -5,6 +5,7 @@ mod grade;
 use sandbox_runtime::protocol;
 mod security;
 mod space;
+mod ssh;
 mod terminal;
 mod toolbox;
 mod user;
@@ -113,6 +114,7 @@ fn serve() -> Result<()> {
     security::chown(Path::new(WORK), user::UID, gid)?;
     fs::create_dir_all("/run/labweaver/activity")?;
     security::chown(Path::new("/run/labweaver/activity"), user::UID, gid)?;
+    ssh::start(gid, context.no_new_privs())?;
     if context.docker != user::DockerMode::None {
         docker::start()?;
     }
