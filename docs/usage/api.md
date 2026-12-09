@@ -43,9 +43,9 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 
 ## 端点列表
 
-共 209 个端点，按服务标签分组。
+共 258 个端点，按服务标签分组。
 
-### Supervisor（67）
+### Supervisor（68）
 
 | 方法 | 路径 | 操作 | 说明 |
 | --- | --- | --- | --- |
@@ -98,6 +98,7 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | DELETE | `/api/v1/me/ssh-keys/{id}` | `deleteSshKey` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | GET | `/api/v1/notifications` | `listNotifications` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | POST | `/api/v1/notifications/read` | `markNotificationsRead` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
+| GET | `/api/v1/organizations/{id}/usage` | `getOrganizationUsage` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | POST | `/api/v1/policies/accept` | `acceptPolicies` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | GET | `/api/v1/policies/current` | `getCurrentPolicies` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | GET | `/api/v1/projects` | `listPlatformProjects` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
@@ -117,7 +118,7 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | GET | `/api/v1/site/logo` | `getSiteLogo` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 | GET | `/api/v1/user-operations` | `listUserOperations` | Current project membership is checked on every request. Invisible objects return 404; visible objects with an unauthorized action return 403. Mutations atomi… |
 
-### Resource（80）
+### Resource（84）
 
 | 方法 | 路径 | 操作 | 说明 |
 | --- | --- | --- | --- |
@@ -126,6 +127,7 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | POST | `/api/v1/admin/credits/batch` | `batchCredits` | — |
 | GET | `/api/v1/admin/credits/operations` | `listCreditOperations` | — |
 | POST | `/api/v1/admin/credits/operations` | `createCreditOperation` | — |
+| GET | `/api/v1/admin/devices` | `listAdminDevices` | — |
 | GET | `/api/v1/admin/egress-policies` | `listEgressPolicies` | — |
 | POST | `/api/v1/admin/egress-policies` | `createEgressPolicy` | — |
 | DELETE | `/api/v1/admin/egress-policies/{name}` | `deleteEgressPolicy` | — |
@@ -161,10 +163,13 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | POST | `/api/v1/consoles/{consoleId}/connect` | `connectConsole` | — |
 | GET | `/api/v1/egress-policies` | `listEgressPolicySummaries` | — |
 | GET | `/api/v1/images` | `listImages` | — |
+| GET | `/api/v1/me/devices` | `listMyDevices` | — |
+| DELETE | `/api/v1/me/devices/{deviceId}` | `deleteMyDevice` | — |
 | GET | `/api/v1/node-groups` | `listNodeGroups` | — |
 | GET | `/api/v1/pools` | `listPools` | — |
 | GET | `/api/v1/pools/{id}` | `getPool` | — |
 | PATCH | `/api/v1/pools/{id}` | `updatePool` | — |
+| GET | `/api/v1/pools/{id}/allocation` | `getPoolAllocation` | — |
 | GET | `/api/v1/project-limits/{projectId}` | `getProjectLimits` | — |
 | GET | `/api/v1/reservations` | `listReservations` | — |
 | POST | `/api/v1/reservations` | `createReservation` | — |
@@ -230,17 +235,28 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | POST | `/api/v1/sandboxes/{id}/renew` | `renewSandbox` | — |
 | POST | `/api/v1/sandboxes/{id}/terminals` | `createSandboxTerminal` | — |
 
-### Experiment（29）
+### Experiment（44）
 
 | 方法 | 路径 | 操作 | 说明 |
 | --- | --- | --- | --- |
 | POST | `/api/v1/appeals/{id}/resolve` | `experimentResolveAppeal` | — |
+| GET | `/api/v1/assignments/{id}` | `experimentGetAssignment` | — |
+| POST | `/api/v1/assignments/{id}/reset` | `experimentResetAssignment` | — |
 | GET | `/api/v1/courses` | `experimentListCourses` | — |
 | POST | `/api/v1/courses` | `experimentCreateCourse` | — |
+| GET | `/api/v1/courses/{id}` | `experimentGetCourse` | — |
+| POST | `/api/v1/courses/{id}/archive` | `experimentArchiveCourse` | — |
+| POST | `/api/v1/courses/{id}/copy` | `experimentCopyCourse` | — |
+| POST | `/api/v1/courses/{id}/force-upgrade` | `experimentForceUpgrade` | — |
 | GET | `/api/v1/courses/{id}/groups` | `experimentListGroups` | — |
 | POST | `/api/v1/courses/{id}/groups` | `experimentCreateGroup` | — |
+| GET | `/api/v1/courses/{id}/invite` | `experimentGetInvite` | — |
+| POST | `/api/v1/courses/{id}/invite` | `experimentSetInvite` | — |
 | GET | `/api/v1/courses/{id}/members` | `experimentListMembers` | — |
 | POST | `/api/v1/courses/{id}/members` | `experimentSetMember` | — |
+| POST | `/api/v1/courses/{id}/roster/import` | `experimentImportRoster` | — |
+| GET | `/api/v1/courses/{id}/sections` | `experimentListSections` | — |
+| POST | `/api/v1/courses/{id}/sections` | `experimentCreateSection` | — |
 | GET | `/api/v1/evaluations` | `experimentListEvaluations` | — |
 | POST | `/api/v1/evaluations` | `experimentEvaluate` | — |
 | GET | `/api/v1/evaluations/{id}` | `experimentGetEvaluation` | — |
@@ -252,12 +268,16 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | GET | `/api/v1/experiments/{id}` | `experimentGet` | — |
 | GET | `/api/v1/experiments/{id}/assignments` | `experimentListAssignments` | — |
 | POST | `/api/v1/experiments/{id}/assignments` | `experimentCreateAssignment` | — |
+| GET | `/api/v1/experiments/{id}/extensions` | `experimentListExtensions` | — |
+| POST | `/api/v1/experiments/{id}/extensions` | `experimentGrantExtension` | — |
 | GET | `/api/v1/experiments/{id}/gradebook` | `experimentGradebook` | — |
 | GET | `/api/v1/experiments/{id}/gradebook/export` | `experimentExportGradebook` | — |
 | POST | `/api/v1/experiments/{id}/gradebook/{attemptId}` | `experimentAdjustGrade` | — |
+| POST | `/api/v1/experiments/{id}/grades/release` | `experimentReleaseGrades` | — |
 | POST | `/api/v1/experiments/{id}/preview` | `experimentPreview` | — |
 | GET | `/api/v1/experiments/{id}/releases` | `experimentListReleases` | — |
 | POST | `/api/v1/experiments/{id}/releases` | `experimentPublishRelease` | — |
+| POST | `/api/v1/experiments/{id}/rubric-scores` | `experimentSetRubricScores` | — |
 | GET | `/api/v1/experiments/{id}/submissions` | `experimentListSubmissions` | — |
 | POST | `/api/v1/experiments/{id}/submissions` | `experimentSubmit` | — |
 | GET | `/api/v1/submissions/{id}` | `experimentGetSubmission` | — |
@@ -278,5 +298,39 @@ HTTP 状态码表达大类（400 请求无效、401 未认证、403 无权限、
 | GET | `/auth/login` | `loginBrowserSession` | — |
 | POST | `/auth/logout` | `logoutBrowserSession` | — |
 | GET | `/auth/tokens/callback` | `completePersonalTokenGrant` | — |
+
+### Workspace（29）
+
+| 方法 | 路径 | 操作 | 说明 |
+| --- | --- | --- | --- |
+| DELETE | `/api/v1/pi-sessions/{id}` | `deletePiSession` | — |
+| GET | `/api/v1/pi-sessions/{id}` | `getPiSession` | — |
+| POST | `/api/v1/pi-sessions/{id}/resume` | `resumePiSession` | — |
+| GET | `/api/v1/templates` | `listTemplates` | — |
+| POST | `/api/v1/templates` | `createTemplate` | — |
+| POST | `/api/v1/templates/{id}/versions` | `createTemplateVersion` | — |
+| GET | `/api/v1/templates/{id}/versions/{version}` | `getTemplateVersion` | — |
+| GET | `/api/v1/templates/{id}/versions/{version}/export` | `exportTemplateVersion` | — |
+| GET | `/api/v1/workspaces` | `listWorkspaces` | — |
+| POST | `/api/v1/workspaces` | `createWorkspace` | — |
+| GET | `/api/v1/workspaces/operations/{id}` | `getWorkspaceOperation` | — |
+| POST | `/api/v1/workspaces/operations/{id}/retry` | `retryWorkspaceOperation` | — |
+| DELETE | `/api/v1/workspaces/{id}` | `deleteWorkspace` | — |
+| GET | `/api/v1/workspaces/{id}` | `getWorkspace` | — |
+| PATCH | `/api/v1/workspaces/{id}` | `updateWorkspace` | — |
+| GET | `/api/v1/workspaces/{id}/pi-sessions` | `listWorkspacePiSessions` | — |
+| POST | `/api/v1/workspaces/{id}/pi-sessions` | `createWorkspacePiSession` | — |
+| POST | `/api/v1/workspaces/{id}/resources` | `addWorkspaceResource` | — |
+| DELETE | `/api/v1/workspaces/{id}/resources/{resourceId}` | `deleteWorkspaceResource` | — |
+| PATCH | `/api/v1/workspaces/{id}/resources/{resourceId}` | `updateWorkspaceResource` | — |
+| POST | `/api/v1/workspaces/{id}/resources/{resourceId}/cancel` | `cancelWorkspaceTask` | — |
+| GET | `/api/v1/workspaces/{id}/resources/{resourceId}/manifest` | `getWorkspaceResourceManifest` | — |
+| PUT | `/api/v1/workspaces/{id}/resources/{resourceId}/manifest` | `putWorkspaceResourceManifest` | — |
+| POST | `/api/v1/workspaces/{id}/resources/{resourceId}/start` | `startWorkspaceResource` | — |
+| POST | `/api/v1/workspaces/{id}/resources/{resourceId}/stop` | `stopWorkspaceResource` | — |
+| POST | `/api/v1/workspaces/{id}/start` | `startWorkspace` | — |
+| POST | `/api/v1/workspaces/{id}/stop` | `stopWorkspace` | — |
+| POST | `/api/v1/workspaces/{id}/upgrade` | `upgradeWorkspace` | — |
+| POST | `/api/v1/workspaces/{id}/upgrade-preview` | `previewWorkspaceUpgrade` | — |
 
 <!-- /generated:api -->
