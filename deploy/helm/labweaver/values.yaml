@@ -7,6 +7,7 @@ sourceCommit: ""
 # deployment-site file via `cargo xtask cluster apply` (site-values.json).
 portalHostname: ""
 runtimeBaseHostname: ""
+vpnHostname: ""
 gatewayTlsSecretName: access-gateway-public-tls
 issuer: ""
 registryHost: ""
