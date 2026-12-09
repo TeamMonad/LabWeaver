@@ -17,7 +17,7 @@ pub const USER_RUNTIME_CLASS: &str = "labweaver-user";
 const NESTED_SECCOMP: &str = "labweaver/user-nested.json";
 const NESTED_APPARMOR: &str = "labweaver-user-nested";
 const ENV_FILE_KEY: &str = "env.json";
-const EPHEMERAL_LIMIT: &str = "10Gi";
+pub const EPHEMERAL_LIMIT: &str = "10Gi";
 pub const ENV_VALUE_BUDGET: usize = 64 * 1024;
 const SUDO_CAPABILITIES: [&str; 12] = [
     "AUDIT_WRITE",

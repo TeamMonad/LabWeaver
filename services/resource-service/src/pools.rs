@@ -888,7 +888,7 @@ pub fn window_active(
     lead_seconds: i64,
 ) -> bool {
     let today = i64::from(local.weekday().number_days_from_monday());
-    let previous = (today + 6) % 7;
+    let next = (today + 1) % 7;
     let now = wall_seconds(local.time());
     let start = wall_seconds(start);
     let end = wall_seconds(end);
@@ -897,8 +897,9 @@ pub fn window_active(
     if lead >= 0 {
         selected(today) && now >= lead && now < end
     } else {
-        // The lead begins yesterday, before midnight; the window itself is today.
-        (selected(previous) && now >= lead + 86_400) || (selected(today) && now < end)
+        // The lead begins yesterday, before midnight; the window itself is
+        // tomorrow, so yesterday's hold belongs to tomorrow's weekday bit.
+        (selected(next) && now >= lead + 86_400) || (selected(today) && now < end)
     }
 }
 
@@ -1105,4 +1106,48 @@ pub async fn delete_internal(
     let pool = pool_from(&deleted)?;
     tx.commit().await?;
     Ok(Json(pool))
+}
+
+#[cfg(test)]
+mod reservation_window_tests {
+    use super::window_active;
+    use time::{Date, Month, OffsetDateTime, Time};
+
+    fn monday(hour: u8, minute: u8) -> OffsetDateTime {
+        Date::from_calendar_date(2026, Month::December, 7)
+            .unwrap()
+            .with_hms(hour, minute, 0)
+            .unwrap()
+            .assume_utc()
+    }
+
+    fn sunday(hour: u8, minute: u8) -> OffsetDateTime {
+        Date::from_calendar_date(2026, Month::December, 6)
+            .unwrap()
+            .with_hms(hour, minute, 0)
+            .unwrap()
+            .assume_utc()
+    }
+
+    #[test]
+    fn window_uses_monday_first_bits_and_excludes_the_end() {
+        let start = Time::from_hms(9, 0, 0).unwrap();
+        let end = Time::from_hms(11, 0, 0).unwrap();
+        assert!(window_active(1 << 0, start, end, monday(9, 0), 0));
+        assert!(window_active(1 << 0, start, end, monday(10, 59), 0));
+        assert!(!window_active(1 << 0, start, end, monday(11, 0), 0));
+        assert!(!window_active(1 << 1, start, end, monday(9, 30), 0));
+    }
+
+    #[test]
+    fn lead_crossing_midnight_belongs_to_the_next_day() {
+        let start = Time::from_hms(0, 5, 0).unwrap();
+        let end = Time::from_hms(2, 0, 0).unwrap();
+        assert!(window_active(1 << 0, start, end, sunday(23, 55), 600));
+        assert!(!window_active(1 << 0, start, end, sunday(23, 54), 600));
+        assert!(window_active(1 << 0, start, end, monday(0, 4), 600));
+        assert!(!window_active(1 << 0, start, end, monday(2, 0), 600));
+        // Sunday's own window must not hold on Sunday night; its lead is Saturday.
+        assert!(!window_active(1 << 6, start, end, sunday(23, 55), 600));
+    }
 }
