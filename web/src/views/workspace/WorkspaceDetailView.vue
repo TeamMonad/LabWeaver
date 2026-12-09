@@ -56,6 +56,7 @@
                       <button v-if="row.resource?.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
                       <button v-if="row.resource?.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
                       <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
+                      <button v-if="row.resource?.kind === 'container' && row.resource?.status === 'ready'" type="button" class="text-button small" :data-testid="`ws-member-desktop-${row.binding.logicalName}`" @click="desktopMember = row">桌面</button>
                     </template>
                     <span v-else class="hint">viewer 不能操作</span>
                   </span>
@@ -125,6 +126,11 @@
         <button type="button" class="filled-button danger-button" :disabled="deleteBusy || !!deleteMismatch || !workspaceName" data-testid="ws-delete-confirm" @click="runDelete">删除</button>
       </div>
     </FormDialog>
+
+    <FormDialog :open="!!desktopMember" :title="desktopMember ? `桌面 · ${desktopMember.binding.logicalName}` : ''" data-testid="ws-desktop-dialog" @close="desktopMember = null">
+      <p class="hint">图形桌面控制台连接容器的 VNC 显示器；只有内置桌面服务的镜像才能连接，连接失败说明镜像没有提供桌面。</p>
+      <VmConsolePanel v-if="desktopMember?.resource" :key="desktopMember.resource.resourceId" :resource-id="desktopMember.resource.resourceId" kind="vnc" :can-open="true" :disabled-reason="''" />
+    </FormDialog>
   </div>
 </template>
 <script setup lang="ts">
@@ -151,6 +157,7 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
@@ -207,6 +214,7 @@ const deleteOpen = ref(false)
 const deleteBusy = ref(false)
 const deleteConfirmName = ref('')
 const deleteDiagnostic = ref<DiagnosticViewModel | null>(null)
+const desktopMember = ref<MemberRow | null>(null)
 const workspaceName = computed(() => (workspace.value.kind === 'success' ? workspace.value.data.name : null))
 const deleteMismatch = computed(() => (workspaceName.value ? workspaceNameMismatch(workspaceName.value, deleteConfirmName.value) : null))
 const memberColumns: DataTableColumn[] = [

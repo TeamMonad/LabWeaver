@@ -55,12 +55,6 @@
             <span v-if="errors.egressPolicy" class="field-error" data-testid="vm-error-egressPolicy">{{ errors.egressPolicy }}</span>
           </label>
         </div>
-        <label class="field">
-          <span class="field-label">SSH 公钥（每行一个，可选）</span>
-          <textarea v-model="form.sshKeys" class="text-input mono" rows="3" placeholder="ssh-ed25519 AAAA… user@host" data-testid="vm-ssh-keys" />
-          <span class="hint">公钥在创建时由 cloud-init 写入镜像的默认用户；之后修改需要重建 VM。</span>
-          <span v-if="errors.sshKeys" class="field-error" data-testid="vm-error-sshKeys">{{ errors.sshKeys }}</span>
-        </label>
         <fieldset class="field">
           <legend class="field-label">网卡</legend>
           <span class="hint">第一块网卡始终接入 Pod 网络，出网按所选策略控制。可以再接入本项目的子网（桥接，无 NAT 和出网）。链路不在这里选择：在“网络”页的拓扑中连接两台机器，链路网卡在下次启动时自动出现。</span>

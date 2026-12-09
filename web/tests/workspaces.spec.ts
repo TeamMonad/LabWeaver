@@ -25,6 +25,8 @@ const sdk = vi.hoisted(() => ({
   deleteWorkspace: vi.fn(),
   getWorkspaceOperation: vi.fn(),
   listClusters: vi.fn(),
+  createResourceConsole: vi.fn(),
+  connectConsole: vi.fn(),
 }))
 const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
 const authState = vi.hoisted(() => ({ roles: ['editor'] as string[] }))
@@ -303,6 +305,22 @@ describe('WorkspaceDetailView', () => {
       headers: { 'Idempotency-Key': expect.any(String) },
     })
     expect(sdk.getWorkspaceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    wrapper.unmount()
+  })
+
+  it('opens the desktop console for a ready container member', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    mockMembers()
+    sdk.createResourceConsole.mockResolvedValue({ data: { consoleId: 'c-1', connectUrl: '/connect/consoles/c-1' }, error: undefined })
+    sdk.connectConsole.mockResolvedValue({ data: { connectUrl: '/connect/consoles/c-1' }, error: undefined })
+    const wrapper = mount(WorkspaceDetailView, { attachTo: document.body, global: { stubs: { NoVncConsole: true, XtermConsole: true } } })
+    await flushPromises()
+    await wrapper.get('[data-testid="ws-member-desktop-dev"]').trigger('click')
+    await flushPromises()
+    clickBody('console-open-vnc')
+    await flushPromises()
+    expect(sdk.createResourceConsole).toHaveBeenCalledWith({ path: { id: RES_CONTAINER }, headers: { 'Idempotency-Key': expect.any(String) }, body: { kind: 'vnc' } })
+    expect(sdk.connectConsole).toHaveBeenCalledWith({ path: { consoleId: 'c-1' }, headers: { 'Idempotency-Key': expect.any(String) } })
     wrapper.unmount()
   })
 

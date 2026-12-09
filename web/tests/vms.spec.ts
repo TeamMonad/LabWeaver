@@ -6,7 +6,7 @@ import type { NodeGroup, Resource } from '@labweaver/client-sdk'
 import VmListView from '@/views/resources/VmListView.vue'
 import VmDetailView from '@/views/resources/VmDetailView.vue'
 import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
-import { passthroughGroups, validSshKey, validateVmForm, emptyVmForm, vmCapacitySummary, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
+import { passthroughGroups, validateVmForm, emptyVmForm, vmCapacitySummary, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -100,16 +100,14 @@ describe('vm helpers', () => {
   const valid: VmForm = { ...emptyVmForm(), imageId: IMAGE, egressPolicy: 'public-web' }
 
   it('applies the server shape rules', () => {
-    expect(validSshKey('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host')).toBe(true)
-    expect(validSshKey('ssh-dss AAAA')).toBe(false)
-    const result = validateVmForm({ ...valid, cpu: '0', memory: '4GB', systemDiskGiB: '5000', sshKeys: 'not a key' })
-    expect(Object.keys('errors' in result ? result.errors : {}).sort()).toEqual(['cpu', 'memory', 'sshKeys', 'systemDiskGiB'])
+    const result = validateVmForm({ ...valid, cpu: '0', memory: '4GB', systemDiskGiB: '5000' })
+    expect(Object.keys('errors' in result ? result.errors : {}).sort()).toEqual(['cpu', 'memory', 'systemDiskGiB'])
   })
 
   it('builds a VM spec with the Pod network first and passthrough only when asked', () => {
     expect(validateVmForm({ ...valid, networks: ['n1'], gpuPassthrough: true, nodeGroup: 'gpu-v100' })).toEqual({
       spec: {
-        imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', start: true, nodeGroup: 'gpu-v100', sshAuthorizedKeys: [],
+        imageId: IMAGE, cpu: 2, memory: '4Gi', systemDiskGiB: 20, egressPolicy: 'public-web', start: true, nodeGroup: 'gpu-v100',
         interfaces: [{ name: 'default' }, { name: 'net1', networkId: 'n1' }],
         gpu: { mode: 'vm_passthrough', count: 1 },
       },
@@ -226,7 +224,6 @@ describe('VmListView', () => {
     view.form.imageId = IMAGE
     view.form.egressPolicy = 'public-web'
     await wrapper.get('[data-testid="vm-cpu"]').setValue('2')
-    await wrapper.get('[data-testid="vm-ssh-keys"]').setValue('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host')
     await wrapper.get('[data-testid="vm-submit"]').trigger('click')
     await flushPromises()
 
@@ -237,7 +234,7 @@ describe('VmListView', () => {
         clusterId: CLUSTER,
         kind: 'vm',
         owner: { projectId: PROJECT, ownerService: 'project', ownerId: PROJECT },
-        spec: expect.objectContaining({ imageId: IMAGE, cpu: 2, sshAuthorizedKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq user@host'], gpu: null, interfaces: [] }),
+        spec: expect.objectContaining({ imageId: IMAGE, cpu: 2, gpu: null, interfaces: [] }),
       },
     })
     expect(wrapper.get('[data-testid="vm-error-egressPolicy"]').text()).toContain('没有可以直连出网的节点')

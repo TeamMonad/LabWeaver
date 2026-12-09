@@ -7,7 +7,6 @@ export interface VmSpec {
   systemDiskGiB: number
   firmware?: 'bios' | 'uefi'
   interfaces?: { name: string; networkId?: string | null }[]
-  sshAuthorizedKeys?: string[]
   gpu?: { mode: 'vm_passthrough'; count: number } | null
   nodeGroup?: string | null
   egressPolicy: string
@@ -18,7 +17,6 @@ export interface VmForm {
   cpu: string
   memory: string
   systemDiskGiB: string
-  sshKeys: string
   networks: string[]
   nodeGroup: string
   egressPolicy: string
@@ -27,13 +25,7 @@ export interface VmForm {
 }
 export type VmErrors = Partial<Record<keyof VmForm, string>>
 export function emptyVmForm(): VmForm {
-  return { imageId: '', cpu: '2', memory: '4Gi', systemDiskGiB: '20', sshKeys: '', networks: [], nodeGroup: '', egressPolicy: '', gpuPassthrough: false, start: true }
-}
-const SSH_KEY_TYPES = ['ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com']
-export function validSshKey(line: string): boolean {
-  const [kind, body] = line.split(' ')
-  // eslint-disable-next-line no-control-regex
-  return line.length <= 16 * 1024 && !/[\u0000-\u001f\u007f]/.test(line) && SSH_KEY_TYPES.includes(kind ?? '') && /^[A-Za-z0-9+/=]+$/.test(body ?? '')
+  return { imageId: '', cpu: '2', memory: '4Gi', systemDiskGiB: '20', networks: [], nodeGroup: '', egressPolicy: '', gpuPassthrough: false, start: true }
 }
 export function passthroughGroups(groups: readonly NodeGroup[], nodeGroup: string): string[] {
   return groups
@@ -48,12 +40,6 @@ export function validateVmForm(form: VmForm): { spec: VmSpec } | { errors: VmErr
   if (!validMemoryQuantity(form.memory)) errors.memory = '内存为正整数，可带 Ki/Mi/Gi/Ti，例如 4Gi。'
   const disk = /^\d+$/.test(form.systemDiskGiB) ? Number(form.systemDiskGiB) : NaN
   if (!(disk >= 1 && disk <= 4096)) errors.systemDiskGiB = '系统盘为 1–4096 的整数 GiB，且不小于镜像的虚拟大小。'
-  const keys = form.sshKeys.split('\n').map((line) => line.trim()).filter(Boolean)
-  if (keys.length > 32) errors.sshKeys = '最多 32 个公钥。'
-  else {
-    const bad = keys.findIndex((key) => !validSshKey(key))
-    if (bad >= 0) errors.sshKeys = `第 ${bad + 1} 个公钥格式不正确，应为“类型 base64 [注释]”，例如 ssh-ed25519 AAAA… user@host。`
-  }
   if (!form.egressPolicy) errors.egressPolicy = '请选择出网策略。'
   if (Object.keys(errors).length > 0) return { errors }
   return {
@@ -65,7 +51,6 @@ export function validateVmForm(form: VmForm): { spec: VmSpec } | { errors: VmErr
       interfaces: form.networks.length > 0
         ? [{ name: 'default' }, ...form.networks.map((networkId, index) => ({ name: `net${index + 1}`, networkId }))]
         : [],
-      sshAuthorizedKeys: keys,
       gpu: form.gpuPassthrough ? { mode: 'vm_passthrough', count: 1 } : null,
       nodeGroup: form.nodeGroup || null,
       egressPolicy: form.egressPolicy,
