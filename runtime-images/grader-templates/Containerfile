@@ -1,7 +1,6 @@
 # VM probe grader (M11). Runs the same trusted lw-runtime supervisor as
 # grader-reference and writes the identical version-1 result protocol, but its
 # rubric connects to one lab VM over SSH instead of executing student code locally.
-# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 FROM rust:1.97.1-bookworm@sha256:408fe88047cef61a2087653b0c5255fa51c0f2d6d94ddedd7a2562a9b91a46f6 AS builder
 ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
 WORKDIR /build
