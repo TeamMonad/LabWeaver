@@ -15,8 +15,13 @@ const sdk = vi.hoisted(() => ({
   experimentCreateAssignment: vi.fn(),
   experimentResetAssignment: vi.fn(),
   experimentListExtensions: vi.fn(),
+  experimentListSubmissions: vi.fn(),
   experimentGrantExtension: vi.fn(),
   experimentListMembers: vi.fn(),
+  experimentGradebook: vi.fn(),
+  experimentReleaseGrades: vi.fn(),
+  experimentExportGradebook: vi.fn(),
+  experimentSetRubricScores: vi.fn(),
 }))
 const meState = vi.hoisted(() => ({
   value: {
@@ -80,6 +85,7 @@ const release = {
 }
 const assignment = { id: ASSIGNMENT, releaseId: RELEASE, projectId: PROJECT, clusterId: 'primary', workspaceId: null, preview: false, status: 'ready', createdAt: '2026-02-02T00:00:00.000Z' }
 const extension = { id: '0198f3a4-0000-7000-8000-0000000000x1', releaseId: RELEASE, issuer: 'keycloak', subjectId: 'student-1', groupId: null, dueAt: '2026-02-21T00:00:00.000Z', reason: '病假', grantedBy: 'teacher-1', grantedByIssuer: 'keycloak', createdAt: '2026-02-03T00:00:00.000Z' }
+const grade = { assignmentId: ASSIGNMENT, submissionId: 'sub-1', attemptId: 'attempt-1', score: { earned: '8', max: '10' }, adjustmentId: null, supersededAdjustmentIds: [], pending: false, released: false, manual: null }
 const member = { id: '0198f3a4-0000-7000-8000-0000000000m1', courseId: COURSE, issuer: 'keycloak', subjectId: 'teacher-1', role: 'teacher', createdAt: '2026-01-01T00:00:00.000Z' }
 
 const problem = (status: number, diagnosticCode: string, detail: string) =>
@@ -94,6 +100,8 @@ function mockExperimentDetail(staff = true) {
   sdk.experimentListReleases.mockResolvedValue({ data: { items: [release], nextCursor: null }, error: undefined })
   sdk.experimentListAssignments.mockResolvedValue({ data: { items: [assignment], nextCursor: null }, error: undefined })
   sdk.experimentListExtensions.mockResolvedValue({ data: { items: [extension], nextCursor: null }, error: undefined })
+  sdk.experimentListSubmissions.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+  sdk.experimentGradebook.mockResolvedValue({ data: { items: [grade], nextCursor: null }, error: undefined })
 }
 
 afterEach(() => {
@@ -158,6 +166,8 @@ describe('ExperimentDetailView', () => {
 
   it('shows the release, assignment and extension lists to course staff', async () => {
     const wrapper = await mountDetail(true)
+    await wrapper.get('[data-testid="experiment-tab-releases"]').trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('xv6 系统调用')
     expect(wrapper.find('[data-testid="experiment-tab-releases"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="experiment-tab-assignments"]').exists()).toBe(true)
@@ -178,6 +188,8 @@ describe('ExperimentDetailView', () => {
 
   it('validates the publish-release dialog before calling the API', async () => {
     const wrapper = await mountDetail(true)
+    await wrapper.get('[data-testid="experiment-tab-releases"]').trigger('click')
+    await flushPromises()
     await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-testid="release-title"]')).toBeTruthy()
@@ -212,6 +224,40 @@ describe('ExperimentDetailView', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('student-1')
     expect(wrapper.text()).toContain('病假')
+    wrapper.unmount()
+  })
+
+  it('releases grades only after double confirmation', async () => {
+    const wrapper = await mountDetail(true)
+    sdk.experimentReleaseGrades.mockResolvedValue({ data: { experimentId: EXPERIMENT, releasedAt: '2026-03-01T00:00:00.000Z' }, error: undefined })
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('8')
+    await wrapper.get('[data-testid="gradebook-release"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('.confirm-dialog__description')?.textContent).toContain('发布后学生将看到')
+    document.body.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')?.click()
+    await flushPromises()
+    expect(sdk.experimentReleaseGrades).toHaveBeenCalledWith({
+      path: { id: EXPERIMENT },
+      headers: { 'Idempotency-Key': expect.any(String) },
+    })
+    wrapper.unmount()
+  })
+
+  it('saves manual rubric scores for an attempt', async () => {
+    const wrapper = await mountDetail(true)
+    sdk.experimentSetRubricScores.mockResolvedValue({ data: { attemptId: 'attempt-1', items: [], manual: '7' }, error: undefined })
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="rubric-score-attempt-1-style"]').setValue('7')
+    await wrapper.get(`[data-testid="rubric-save-${ASSIGNMENT}"]`).trigger('click')
+    await flushPromises()
+    expect(sdk.experimentSetRubricScores).toHaveBeenCalledWith({
+      path: { id: EXPERIMENT },
+      headers: { 'Idempotency-Key': expect.any(String) },
+      body: { attemptId: 'attempt-1', items: [{ rubricItemId: 'style', score: '7' }] },
+    })
     wrapper.unmount()
   })
 })

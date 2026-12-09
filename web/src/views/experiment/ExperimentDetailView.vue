@@ -19,7 +19,7 @@
             </dl>
           </section>
 
-          <nav v-if="isStaff" class="lw-tabs" role="tablist" aria-label="实验页签">
+          <nav class="lw-tabs" role="tablist" aria-label="实验页签">
             <button
               v-for="t in tabs"
               :key="t.id"
@@ -91,11 +91,102 @@
               </template>
             </AsyncStateView>
           </section>
+
+          <section v-else-if="tab === 'submissions'" class="md-card lw-card" aria-labelledby="experiment-submissions-title">
+            <div class="section-header">
+              <h2 id="experiment-submissions-title">提交</h2>
+              <button type="button" class="filled-button small" data-testid="submission-create-open" @click="submitOpen = true">提交作业</button>
+            </div>
+            <p class="lw-hint">提交会冻结你环境中指定路径的文件，评测次数上限由 Release 决定；迟交只标记不扣分。点开一条提交可查看评测与申诉。</p>
+            <AsyncStateView :state="submissions" empty-text="还没有提交。" @retry="loadSubmissions">
+              <template #success="{ data }">
+                <DataTable :columns="submissionColumns" :rows="data" aria-label="提交列表" interactive @row-click="openSubmission">
+                  <template #id="{ row }"><code class="lw-mono">{{ shortId(row.id) }}</code></template>
+                  <template #status="{ row }">
+                    <GcpStatusPill :state="row.status" :label="SUBMISSION_STATUS_LABEL[row.status] ?? row.status" size="sm" />
+                  </template>
+                  <template #late="{ row }">{{ row.late ? '迟交' : '准时' }}</template>
+                  <template #manifest="{ row }">{{ row.manifest.length }} 个文件</template>
+                  <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
+                </DataTable>
+              </template>
+            </AsyncStateView>
+          </section>
+
+          <section v-else-if="tab === 'gradebook'" class="md-card lw-card" aria-labelledby="experiment-gradebook-title">
+            <div class="section-header">
+              <h2 id="experiment-gradebook-title">成绩册</h2>
+              <div class="lw-actions">
+                <button type="button" class="outlined-button small" :disabled="exporting" data-testid="gradebook-export" @click="exportGradebook">导出 CSV</button>
+                <button type="button" class="filled-button small" data-testid="gradebook-release" @click="releaseConfirm = true">发布成绩</button>
+              </div>
+            </div>
+            <p class="lw-hint">总分 = 自动分 + 人工评分项。发布前学生看不到分数（由 Release 的成绩可见性决定）。人工评分项按最新 Release 的评分项填写。</p>
+            <AsyncStateView :state="gradebook" empty-text="还没有成绩。" @retry="loadGradebook">
+              <template #success="{ data }">
+                <div v-for="grade in data" :key="`${grade.assignmentId}:${grade.attemptId ?? 'none'}`" class="grade-row" :data-testid="`gradebook-row-${grade.assignmentId}`">
+                  <div class="grade-summary">
+                    <span>作业 <code class="lw-mono">{{ shortId(grade.assignmentId) }}</code></span>
+                    <span v-if="grade.attemptId">尝试 <code class="lw-mono">{{ shortId(grade.attemptId) }}</code></span>
+                    <span>自动分：{{ scoreText(grade.score) }}</span>
+                    <span>人工分：{{ grade.manual ?? '—' }}</span>
+                    <span data-testid="gradebook-total">总分：{{ gradeTotalText(grade) }}</span>
+                    <GcpStatusPill :state="grade.pending ? 'pending' : 'active'" :label="grade.pending ? '待评' : grade.released ? '已发布' : '未发布'" size="sm" />
+                  </div>
+                  <div v-if="grade.attemptId && latestRubric.length" class="grade-rubric">
+                    <label v-for="item in latestRubric" :key="item.id" class="grade-rubric-field">
+                      <span class="lw-field-label">{{ item.label }}（满分 {{ item.max }}）</span>
+                      <input
+                        class="text-input"
+                        inputmode="decimal"
+                        :data-testid="`rubric-score-${grade.attemptId}-${item.id}`"
+                        :value="rubricDraft[`${grade.attemptId}:${item.id}`] ?? ''"
+                        @input="rubricDraft[`${grade.attemptId}:${item.id}`] = ($event.target as HTMLInputElement).value"
+                      />
+                    </label>
+                    <button type="button" class="text-button small" :data-testid="`rubric-save-${grade.assignmentId}`" @click="saveRubricScores(grade)">保存评分项</button>
+                  </div>
+                </div>
+              </template>
+            </AsyncStateView>
+          </section>
         </div>
       </template>
     </AsyncStateView>
 
     <PublishReleaseDialog :open="publishOpen" :busy="publishBusy" @close="publishOpen = false" @publish="publishRelease" />
+
+    <FormDialog :open="submitOpen" title="提交作业" :busy="submitBusy" @close="submitOpen = false">
+      <p class="lw-hint">填写你的作业 ID 与环境资源 ID，并列出要冻结的路径。提交内容由后端按路径冻结。</p>
+      <label class="lw-field">
+        <span class="lw-field-label">作业 ID</span>
+        <input v-model.trim="submitForm.assignmentId" class="text-input lw-mono" data-testid="submit-assignment" />
+      </label>
+      <label class="lw-field">
+        <span class="lw-field-label">环境资源 ID</span>
+        <input v-model.trim="submitForm.resourceId" class="text-input lw-mono" data-testid="submit-resource" />
+      </label>
+      <label class="lw-field">
+        <span class="lw-field-label">要冻结的路径（每行一个）</span>
+        <textarea v-model="submitForm.paths" class="text-input lw-mono" rows="3" data-testid="submit-paths"></textarea>
+      </label>
+      <template #actions>
+        <button type="button" class="text-button" @click="submitOpen = false">取消</button>
+        <button type="button" class="filled-button" :disabled="submitBusy" data-testid="submit-confirm" @click="createSubmission">提交</button>
+      </template>
+    </FormDialog>
+
+    <SubmissionDetailDialog :open="selectedSubmission !== null" :submission="selectedSubmission" :is-staff="isStaff" @close="selectedSubmission = null" @resolved="loadGradebook" />
+
+    <ConfirmDialog
+      :open="releaseConfirm"
+      title="发布成绩"
+      description="发布后学生将看到本次实验的成绩（受 Release 的成绩可见性约束）。请确认人工评分项已填写完毕。此操作需要二次确认。"
+      confirm-text="发布成绩"
+      severity="warning"
+      @confirm="releaseGrades"
+      @cancel="releaseConfirm = false"
+    />
 
     <FormDialog :open="assignmentOpen" title="创建作业" :busy="assignmentBusy" @close="assignmentOpen = false">
       <p class="lw-hint">为指定 Release 创建学生作业环境。课程内可省略项目，平台会为学生建隐藏项目。</p>
@@ -162,15 +253,21 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   experimentCreateAssignment,
+  experimentExportGradebook,
   experimentGet,
+  experimentGradebook,
   experimentGrantExtension,
   experimentListAssignments,
   experimentListExtensions,
   experimentListReleases,
+  experimentListSubmissions,
   experimentPublishRelease,
+  experimentReleaseGrades,
   experimentResetAssignment,
+  experimentSetRubricScores,
+  experimentSubmit,
 } from '@labweaver/client-sdk'
-import type { Assignment, Experiment, Extension, ExperimentPublishRelease, Release } from '@labweaver/client-sdk'
+import type { Assignment, Experiment, Extension, ExperimentPublishRelease, Grade, Release, Submission } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
@@ -182,9 +279,11 @@ import { useMe } from '@/composables/useAccount'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { GRADER_TEMPLATE_LABEL, GRADE_VISIBILITY_LABEL } from './labels'
+import { downloadBlob } from '@/utils/sandbox'
+import { GRADER_TEMPLATE_LABEL, GRADE_VISIBILITY_LABEL, SUBMISSION_STATUS_LABEL, gradeTotalText, scoreText } from './labels'
 import { useCourseRole } from './useCourseRole'
 import PublishReleaseDialog from './components/PublishReleaseDialog.vue'
+import SubmissionDetailDialog from './components/SubmissionDetailDialog.vue'
 
 const route = useRoute()
 const experimentId = computed(() => (typeof route.params.experimentId === 'string' ? route.params.experimentId : null))
@@ -197,7 +296,7 @@ const releases = ref<AsyncState<Release[]>>({ kind: 'idle' })
 const assignments = ref<AsyncState<Assignment[]>>({ kind: 'idle' })
 const extensions = ref<AsyncState<Extension[]>>({ kind: 'idle' })
 const actionDiagnostic = ref<(DiagnosticViewModel & { severity?: 'error' | 'warning' | 'info' }) | null>(null)
-const tab = ref<'releases' | 'assignments' | 'extensions'>('releases')
+const tab = ref<'submissions' | 'releases' | 'assignments' | 'extensions' | 'gradebook'>('submissions')
 
 const publishOpen = ref(false)
 const publishBusy = ref(false)
@@ -209,12 +308,29 @@ const extensionBusy = ref(false)
 const extensionForm = ref({ subjectId: '', groupId: '', dueAt: '', reason: '' })
 const extensionError = ref('')
 const resetTarget = ref<Assignment | null>(null)
+const submissions = ref<AsyncState<Submission[]>>({ kind: 'idle' })
+const submitOpen = ref(false)
+const submitBusy = ref(false)
+const submitForm = ref({ assignmentId: '', resourceId: '', paths: '' })
+const selectedSubmission = ref<Submission | null>(null)
+const gradebook = ref<AsyncState<Grade[]>>({ kind: 'idle' })
+const releaseConfirm = ref(false)
+const releasing = ref(false)
+const exporting = ref(false)
+const rubricDraft = ref<Record<string, string>>({})
 
-const tabs = [
-  { id: 'releases', label: '发布' },
-  { id: 'assignments', label: '作业' },
-  { id: 'extensions', label: '延期' },
-] as const
+const tabs = computed(() => {
+  const all: { id: typeof tab.value; label: string }[] = [{ id: 'submissions', label: '提交' }]
+  if (isStaff.value) {
+    all.push(
+      { id: 'releases', label: '发布' },
+      { id: 'assignments', label: '作业' },
+      { id: 'extensions', label: '延期' },
+      { id: 'gradebook', label: '成绩册' },
+    )
+  }
+  return all
+})
 
 const platformIsTeacher = computed(() => {
   if (me.value.kind !== 'success') return false
@@ -245,6 +361,13 @@ const extensionColumns: DataTableColumn[] = [
   { key: 'dueAt', title: '新截止时间' },
   { key: 'reason', title: '原因' },
   { key: 'grantedBy', title: '登记人' },
+]
+const submissionColumns: DataTableColumn[] = [
+  { key: 'id', title: '提交 ID' },
+  { key: 'status', title: '状态' },
+  { key: 'late', title: '迟交' },
+  { key: 'manifest', title: '文件' },
+  { key: 'createdAt', title: '提交时间' },
 ]
 
 async function loadExperiment() {
@@ -297,11 +420,129 @@ async function loadExtensions() {
   }
 }
 
+async function loadSubmissions() {
+  const id = experimentId.value
+  if (!id) return
+  submissions.value = { kind: 'loading' }
+  try {
+    const page = await readCursorPage((cursor) => experimentListSubmissions({ path: { id }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }))
+    submissions.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
+  } catch (error) {
+    submissions.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'EXPERIMENT_SUBMISSIONS_FAILED', '加载提交失败。') }
+  }
+}
+async function loadGradebook() {
+  const id = experimentId.value
+  if (!id) return
+  gradebook.value = { kind: 'loading' }
+  try {
+    const page = await readCursorPage((cursor) => experimentGradebook({ path: { id }, query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
+    gradebook.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
+    rubricDraft.value = {}
+  } catch (error) {
+    gradebook.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'EXPERIMENT_GRADEBOOK_FAILED', '加载成绩册失败。') }
+  }
+}
+
 async function loadAll() {
   await loadExperiment()
   await loadMe()
   if (experiment.value?.courseId) await loadRole()
-  if (isStaff.value) await Promise.all([loadReleases(), loadAssignments(), loadExtensions()])
+  await loadSubmissions()
+  if (isStaff.value) await Promise.all([loadReleases(), loadAssignments(), loadExtensions(), loadGradebook()])
+}
+
+const latestRubric = computed(() => {
+  if (releases.value.kind !== 'success') return []
+  const newest = [...releases.value.data].sort((a, b) => b.version - a.version)[0]
+  return newest?.snapshot.rubric ?? []
+})
+
+function openSubmission(submission: Submission) {
+  selectedSubmission.value = submission
+}
+async function createSubmission() {
+  const id = experimentId.value
+  if (!id || !submitForm.value.assignmentId.trim() || !submitForm.value.resourceId.trim()) return
+  submitBusy.value = true
+  try {
+    const paths = submitForm.value.paths.split('\n').map((line) => line.trim()).filter(Boolean)
+    const result = await experimentSubmit({
+      path: { id },
+      headers: { 'Idempotency-Key': idempotencyKey() },
+      body: { assignmentId: submitForm.value.assignmentId.trim(), resourceId: submitForm.value.resourceId.trim(), paths },
+    })
+    if (result.error) {
+      actionDiagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_SUBMIT_FAILED', '提交失败。')
+      return
+    }
+    submitOpen.value = false
+    submitForm.value = { assignmentId: '', resourceId: '', paths: '' }
+    actionDiagnostic.value = ok('提交已受理，评测已开始。')
+    await loadSubmissions()
+  } finally {
+    submitBusy.value = false
+  }
+}
+async function releaseGrades() {
+  const id = experimentId.value
+  releaseConfirm.value = false
+  if (!id) return
+  releasing.value = true
+  try {
+    const result = await experimentReleaseGrades({ path: { id }, headers: { 'Idempotency-Key': idempotencyKey() } })
+    if (result.error) {
+      actionDiagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_RELEASE_FAILED', '发布成绩失败。')
+      return
+    }
+    actionDiagnostic.value = ok(`成绩已于 ${formatTimestamp(result.data.releasedAt)} 发布。`)
+    await loadGradebook()
+  } finally {
+    releasing.value = false
+  }
+}
+async function exportGradebook() {
+  const id = experimentId.value
+  if (!id) return
+  exporting.value = true
+  try {
+    const result = await experimentExportGradebook({ path: { id }, responseType: 'text' })
+    if (result.error) {
+      actionDiagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_EXPORT_FAILED', '导出成绩册失败。')
+      return
+    }
+    const body: unknown = result.data
+    if (typeof body !== 'string') {
+      actionDiagnostic.value = makeDiagnostic('EXPERIMENT_EXPORT_INVALID', '平台没有返回 CSV 内容。', false)
+      return
+    }
+    downloadBlob(new Blob([body], { type: 'text/csv;charset=utf-8' }), `gradebook-${id}.csv`)
+  } finally {
+    exporting.value = false
+  }
+}
+async function saveRubricScores(grade: Grade) {
+  const id = experimentId.value
+  if (!id || !grade.attemptId) return
+  const prefix = `${grade.attemptId}:`
+  const items = Object.entries(rubricDraft.value)
+    .filter(([key, score]) => key.startsWith(prefix) && score.trim() !== '')
+    .map(([key, score]) => ({ rubricItemId: key.slice(prefix.length), score: score.trim() }))
+  if (items.length === 0) {
+    actionDiagnostic.value = makeDiagnostic('EXPERIMENT_RUBRIC_EMPTY', '请至少填写一项评分项分数。', false)
+    return
+  }
+  const result = await experimentSetRubricScores({
+    path: { id },
+    headers: { 'Idempotency-Key': idempotencyKey() },
+    body: { attemptId: grade.attemptId, items },
+  })
+  if (result.error) {
+    actionDiagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_RUBRIC_FAILED', '保存评分项失败。')
+    return
+  }
+  actionDiagnostic.value = ok(`人工评分已保存（合计 ${result.data.manual}）。`)
+  await loadGradebook()
 }
 
 function ok(message: string): DiagnosticViewModel & { severity: 'info' } {
@@ -429,4 +670,8 @@ onMounted(() => void loadAll())
 .experiment-overview dd { margin: 0; font: var(--md-sys-body-medium); }
 .section-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .section-header h2 { font: var(--md-sys-title-medium); margin-right: auto; }
+.grade-row { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-medium); }
+.grade-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font: var(--md-sys-body-medium); }
+.grade-rubric { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.grade-rubric-field { display: grid; gap: var(--space-1); min-width: 140px; }
 </style>

@@ -10,6 +10,7 @@ export type NavigationItemId =
   | 'workspace-templates'
   | 'experiment-courses'
   | 'experiment-experiments'
+  | 'experiment-evaluations'
   | 'supervisor-sandboxes'
   | 'supervisor-sandbox-profiles'
   | 'supervisor-projects'
@@ -108,6 +109,7 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
     items: [
       { id: 'experiment-courses', label: '课程', description: '我加入或任教的课程：成员、小组、分班、邀请码、名单导入与课程实验', path: '/experiments/courses', icon: 'assignment', keywords: ['course', '课程', '教学', '成员', '小组', '分班', '邀请', '名单'] },
       { id: 'experiment-experiments', label: '实验', description: '实验的发布、作业、延期与成绩册；学生在此提交并查看评测', path: '/experiments/experiments', icon: 'play_circle', keywords: ['experiment', '实验', '发布', '作业', '延期', '成绩', '提交', '评测'] },
+      { id: 'experiment-evaluations', label: '评测', description: '全平台评测记录：查看判定与证据、触发重评、取消排队中的评测', path: '/experiments/evaluations', icon: 'monitoring', keywords: ['evaluation', '评测', '判定', '证据', '重评', '取消', 'verdict'] },
     ],
   },
   {
