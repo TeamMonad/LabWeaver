@@ -319,7 +319,10 @@ impl DigestManifest {
             return Err(invalid("invalid digest manifest identity/components"));
         }
         for (component, reference) in &self.images {
+            // Runtime images and the full-product services are components too;
+            // a mask that only knew COMPONENTS rejected every full manifest.
             if !COMPONENTS.contains(&component.as_str())
+                && !RUNTIME_COMPONENTS.contains(&component.as_str())
                 && !["workspace-service", "experiment-service"].contains(&component.as_str())
             {
                 return Err(invalid("unknown image component"));
