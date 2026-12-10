@@ -997,6 +997,42 @@ pub async fn ensure_access(
 }
 /// Kube-OVN allocates a private subnet's addresses only for pods whose namespace
 /// the VPC lists, so bind the project namespace to the shared access VPC.
+/// Drop deleted project namespaces from the shared access VPC; stale entries
+/// make Kube-OVN reconcile non-existent namespaces on every update.
+pub async fn unbind_access_vpc(
+    client: Client,
+    stage: Stage,
+    namespaces: &[String],
+) -> Result<(), CoreError> {
+    if namespaces.is_empty() {
+        return Ok(());
+    }
+    let vpc = format!("lw-{}-access", stage.as_str());
+    let resource = api_resource("kubeovn.io/v1", "Vpc");
+    let api: Api<DynamicObject> = Api::all_with(client, &resource);
+    let Some(existing) = api.get_opt(&vpc).await? else {
+        return Ok(());
+    };
+    let mut current: Vec<String> = existing
+        .data
+        .get("spec")
+        .and_then(|spec| spec.get("namespaces"))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    let before = current.len();
+    current.retain(|name| !namespaces.contains(name));
+    if current.len() == before {
+        return Ok(());
+    }
+    let patch = json!({"spec": {"namespaces": current}});
+    api.patch(
+        &vpc,
+        &PatchParams::default(),
+        &Patch::Merge(&patch),
+    )
+    .await?;
+    Ok(())
+}
 async fn bind_access_vpc(
     client: Client,
     stage: Stage,

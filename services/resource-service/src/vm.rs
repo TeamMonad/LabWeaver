@@ -761,6 +761,10 @@ pub async fn complete_create(
         .bind(&primary.api_version)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("UPDATE resource.resource_projection SET status='ready',last_observed_at=now() WHERE resource_id=$1")
+        .bind(primary.resource_id)
+        .execute(&mut *tx)
+        .await?;
     finish(
         &mut tx,
         operation,

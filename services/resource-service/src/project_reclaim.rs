@@ -90,5 +90,13 @@ pub async fn reconcile(worker: &Worker) -> Result<Vec<Uuid>, Error> {
             Err(e) => return Err(CoreError::from(e).into()),
         }
     }
+    if !reclaimed.is_empty() {
+        let namespaces: Vec<String> = reclaimed
+            .iter()
+            .map(|project| network::namespace_name(worker.stage, *project))
+            .collect();
+        crate::attached_network::unbind_access_vpc(worker.kube.clone(), worker.stage, &namespaces)
+            .await?;
+    }
     Ok(reclaimed)
 }

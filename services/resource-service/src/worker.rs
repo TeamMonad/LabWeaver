@@ -703,6 +703,10 @@ impl Worker {
         }
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version='v1' WHERE resource_id=$1").bind(id).bind(target.uid).bind(target.name).bind(target.namespace).execute(&mut *tx).await?;
+        sqlx::query("UPDATE resource.resource_projection SET status='ready',last_observed_at=now() WHERE resource_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         finish(&mut tx, operation, &json!({"resourceId":id})).await?;
         tx.commit().await?;
         Ok(())
@@ -1306,6 +1310,12 @@ impl Worker {
         }
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version=$5 WHERE resource_id=$1 AND lifecycle='creating'").bind(id).bind(&target.uid).bind(&target.name).bind(&target.namespace).bind(&target.api_version).execute(&mut *tx).await?;
+        // The create itself is the authoritative readiness evidence; the
+        // informer projection can miss the fresh namespace's first event.
+        sqlx::query("UPDATE resource.resource_projection SET status='ready',last_observed_at=now() WHERE resource_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         finish(&mut tx, operation, &json!({"resourceId":id})).await?;
         tx.commit().await?;
         Ok(())
