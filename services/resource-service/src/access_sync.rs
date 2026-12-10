@@ -167,11 +167,12 @@ async fn apply_subjects(
             .account_status
             .and_then(|s| json!(s).as_str().map(str::to_owned));
         sqlx::query(
-            "INSERT INTO resource.access_subjects(issuer,subject_id,account_status) VALUES($1,$2,$3)",
+            "INSERT INTO resource.access_subjects(issuer,subject_id,account_status,email) VALUES($1,$2,$3,$4)",
         )
         .bind(&subject.issuer)
         .bind(&subject.subject_id)
         .bind(status)
+        .bind(&subject.email)
         .execute(&mut **tx)
         .await?;
         let (ids, keys, fingerprints): (Vec<Uuid>, Vec<&str>, Vec<&str>) = subject

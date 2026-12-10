@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
 
-const ROUTER_USER: &str = "lw-router";
+// Headscale 0.29 policy usernames must contain "@" (ErrInvalidUsername).
+const ROUTER_USER: &str = "lw-router@labweaver.internal";
 const ROUTER_TAG: &str = "tag:lw-router";
 const PLACEHOLDER: &str = "pending-resource-tailnet-loop";
 const ADMIN_GROUP: &str = "group:lw-platform-admin";
@@ -215,9 +216,11 @@ impl<'a> Headscale<'a> {
             )
             .await?;
         if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            let body = body.chars().take(400).collect::<String>();
             return Err(Error::unavailable(format!(
-                "Headscale policy update returned HTTP {}",
-                response.status().as_u16()
+                "Headscale policy update returned HTTP {status}: {body}"
             )));
         }
         Ok(())
@@ -513,23 +516,24 @@ async fn set_policy(
         sqlx::query_as("SELECT project_id,cidr::text FROM resource.access_subnets ORDER BY project_id")
             .fetch_all(pool)
             .await?;
-    let members: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
-        "SELECT m.project_id,s.username,m.subject_id FROM resource.access_members m \
+    let members: Vec<(Uuid, Option<String>, Option<String>, String)> = sqlx::query_as(
+        "SELECT m.project_id,s.username,s.email,m.subject_id FROM resource.access_members m \
          LEFT JOIN resource.access_subjects s ON s.issuer=m.issuer AND s.subject_id=m.subject_id",
     )
     .fetch_all(pool)
     .await?;
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (project, _, subject) in members {
+    for (project, username, email, subject) in members {
         let group = format!("group:lw-{}", project.simple());
-        let name = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT username FROM resource.access_subjects WHERE subject_id=$1 LIMIT 1",
-        )
-        .bind(&subject)
-        .fetch_optional(pool)
-        .await?
-        .flatten()
-        .unwrap_or(subject);
+        // Headscale 0.29 names OIDC users by their email and requires policy
+        // usernames to contain '@'; fall back to the display name only when
+        // the snapshot has no address yet.
+        let mut name = email.or(username).unwrap_or(subject);
+        // Headscale 0.29's policy parser rejects usernames without '@'; the
+        // router account is created without an address, so qualify it.
+        if !name.contains('@') {
+            name.push('@');
+        }
         groups.entry(group).or_default().push(name);
     }
     let admin_names: Vec<String> = if admins.is_empty() {
@@ -538,7 +542,7 @@ async fn set_policy(
         let mut names = Vec::new();
         for admin in admins {
             let name = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT username FROM resource.access_subjects WHERE issuer=$1 AND subject_id=$2",
+                "SELECT email FROM resource.access_subjects WHERE issuer=$1 AND subject_id=$2",
             )
             .bind(&admin.issuer)
             .bind(&admin.subject_id)
@@ -559,13 +563,13 @@ async fn set_policy(
     for (project, cidr) in &projects {
         grants.push(json!({
             "src": [format!("group:lw-{}", project.simple())],
-            "dst": [format!("{cidr}:*")],
+            "dst": [cidr.to_string()],
             "ip": ["*"]
         }));
     }
     grants.push(json!({
         "src": [ADMIN_GROUP],
-        "dst": [format!("{}:*", access.network)],
+        "dst": [access.network.clone()],
         "ip": ["*"]
     }));
     let tag_owners = json!({ROUTER_TAG: [ROUTER_USER]});

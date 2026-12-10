@@ -933,6 +933,9 @@ pub struct SubjectAccessState {
     /// Keycloak's username, which Headscale uses as its OIDC user name.
     #[serde(default)]
     pub username: Option<String>,
+    /// Keycloak's email; Headscale's OIDC policy groups use this address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

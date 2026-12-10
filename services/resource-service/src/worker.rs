@@ -269,7 +269,7 @@ impl Worker {
             && let Err(e) = crate::tailnet::tick(self).await
         {
             tracing::warn!(
-                event = "resource.tailnet.failed",
+                event = %format!("resource.tailnet.failed {}", e),
                 diagnostic_code = e.code
             );
         }

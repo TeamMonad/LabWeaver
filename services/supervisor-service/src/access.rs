@@ -119,16 +119,18 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
                     account_status: None,
                     ssh_keys: Vec::new(),
                     username: None,
+                    email: None,
                 },
             )
         })
         .collect();
-    for row in sqlx::query("SELECT a.issuer,a.subject,a.status,a.username FROM platform.accounts a JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON a.issuer=s.issuer AND a.subject=s.subject")
+    for row in sqlx::query("SELECT a.issuer,a.subject,a.status,a.username,a.email FROM platform.accounts a JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON a.issuer=s.issuer AND a.subject=s.subject")
         .bind(&issuers).bind(&subject_ids).fetch_all(&mut *tx).await?
     {
         if let Some(state) = subject_states.get_mut(&(row.try_get("issuer")?, row.try_get("subject")?)) {
             state.account_status = Some(serde_json::from_value(json!(row.try_get::<String, _>("status")?))?);
             state.username = row.try_get("username")?;
+            state.email = row.try_get("email")?;
         }
     }
     for row in sqlx::query("SELECT k.id,k.issuer,k.subject,k.public_key,k.fingerprint FROM platform.ssh_keys k JOIN unnest($1::text[],$2::text[]) AS s(issuer,subject) ON k.issuer=s.issuer AND k.subject=s.subject ORDER BY k.created_at,k.id")
