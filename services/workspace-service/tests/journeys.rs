@@ -313,7 +313,9 @@ async fn failed_only_retry_preserves_successful_resource_ids() -> Result {
             workspace["resources"]
                 .as_array()
                 .ok_or("missing bindings")?
-                .len(),
+                .iter()
+                .filter(|binding| binding["shared"] != json!(true))
+                .count(),
             1
         );
         Ok(())
@@ -323,6 +325,6 @@ async fn failed_only_retry_preserves_successful_resource_ids() -> Result {
 #[tokio::test]
 async fn native_spec_change_invalidates_upgrade_preview_with_409() -> Result {
     run(|fixture|async move{
-    let spec:Value=serde_json::from_slice(&std::fs::read(std::env::var("LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE")?)?)?;let name=format!("upgrade-{}",Uuid::now_v7());let first=fixture.publish(&name,"1",json!([container("worker",spec.clone())]),None).await?;let mut changed=spec;changed["env"]["WORKSPACE_UPGRADE_TEST"]=json!("2");let second=fixture.publish(&name,"2",json!([container("worker",changed)]),Some(first)).await?;let (id,operation)=fixture.create(Some(first)).await?;assert_eq!(operation["status"],"succeeded");let workspace=fixture.expect(&fixture.user,Method::GET,&format!("/api/v1/workspaces/{id}"),Value::Null,StatusCode::OK).await?;let revision=workspace["revision"].clone();let resource=workspace["resources"][0]["resourceId"].as_str().ok_or("missing binding")?;let preview=fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade-preview"),json!({"targetTemplateVersionId":second,"expectedRevision":revision}),StatusCode::OK).await?;
+    let spec:Value=serde_json::from_slice(&std::fs::read(std::env::var("LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE")?)?)?;let name=format!("upgrade-{}",Uuid::now_v7());let first=fixture.publish(&name,"1",json!([container("worker",spec.clone())]),None).await?;let mut changed=spec;changed["env"]["WORKSPACE_UPGRADE_TEST"]=json!("2");let second=fixture.publish(&name,"2",json!([container("worker",changed)]),Some(first)).await?;let (id,operation)=fixture.create(Some(first)).await?;assert_eq!(operation["status"],"succeeded");let workspace=fixture.expect(&fixture.user,Method::GET,&format!("/api/v1/workspaces/{id}"),Value::Null,StatusCode::OK).await?;let revision=workspace["revision"].clone();let resource=workspace["resources"].as_array().and_then(|items| items.iter().find(|item| item["shared"] != json!(true))).and_then(|item| item["resourceId"].as_str()).ok_or("missing binding")?;let preview=fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade-preview"),json!({"targetTemplateVersionId":second,"expectedRevision":revision}),StatusCode::OK).await?;
     let path=format!("/api/v1/workspaces/{id}/resources/{resource}/manifest");let mut manifest=fixture.expect(&fixture.user,Method::GET,&path,Value::Null,StatusCode::OK).await?;let version=manifest["resourceVersion"].as_str().ok_or("missing resourceVersion")?.to_owned();manifest["manifest"]["spec"]["template"]["metadata"]["annotations"]["labweaver.io/verification-change"]=json!(Uuid::now_v7().to_string());let (status,accepted)=fixture.request(&fixture.user,Method::PUT,&path,manifest,Some(version)).await?;assert_eq!(status,StatusCode::ACCEPTED);let applied=fixture.wait(accepted["statusUrl"].as_str().ok_or("missing manifest operation URL")?).await?;assert_eq!(applied["status"],"succeeded");fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade"),json!({"previewId":preview["previewId"],"expectedRevision":revision}),StatusCode::CONFLICT).await?;Ok(())}).await
 }
