@@ -93,4 +93,17 @@ def verification_environment():
                 'LABWEAVER_TEST_KEYCLOAK_ADMIN_CLIENT_ID': 'labweaver-supervisor-admin',
                 'LABWEAVER_TEST_KEYCLOAK_ADMIN_SECRET_FILE': '/etc/labweaver/keycloak-admin-client-secret',
             })
+        # Native container spec fixture for the workspace journeys (M10): a valid
+        # Resource profile naming the builtin pi image, which Resource resolves to
+        # its catalog id at create time.
+        spec = {
+            'profile': {
+                'name': 'pi-agent', 'imageId': '00000000-0000-0000-0000-000000000000',
+                'imageName': 'pi', 'cpu': '2', 'memory': '4Gi', 'diskGiB': 20,
+                'sudo': False, 'dockerMode': 'none', 'gpu': None, 'nodeGroup': None,
+                'egressPolicy': 'workspace-agent', 'maxTimeoutSeconds': 86400,
+            },
+            'env': {}, 'ports': [], 'volumes': [], 'maxExpiresAt': None,
+        }
+        env['LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE'] = token_file('WORKSPACE_CONTAINER_SPEC', json.dumps(spec))
         yield env
