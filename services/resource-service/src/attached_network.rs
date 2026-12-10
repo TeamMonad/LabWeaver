@@ -936,7 +936,7 @@ pub fn compile_access(
     let nad = dynamic(
         "k8s.cni.cncf.io/v1",
         "NetworkAttachmentDefinition",
-        json!({"metadata":{"name":"access","namespace":namespace,"labels":labels},"spec":{
+        json!({"metadata":{"name":name,"namespace":namespace,"labels":labels},"spec":{
             "config":json!({"cniVersion":"0.3.1","type":"kube-ovn","server_socket":"/run/openvswitch/kube-ovn-daemon.sock","provider":provider}).to_string()
         }}),
     )?;
@@ -983,25 +983,59 @@ pub async fn ensure_access(
     for object in compile_access(worker.stage, project_id, &access.network, &cidr)? {
         apply_step(worker.kube.clone(), object, None).await?;
     }
+    bind_access_vpc(worker.kube.clone(), worker.stage, project_id).await?;
     Ok(())
 }
-/// Merge the access interface into an existing Multus networks annotation.
+/// Kube-OVN allocates a private subnet's addresses only for pods whose namespace
+/// the VPC lists, so bind the project namespace to the shared access VPC.
+async fn bind_access_vpc(
+    client: Client,
+    stage: Stage,
+    project_id: Uuid,
+) -> Result<(), CoreError> {
+    let vpc = format!("lw-{}-access", stage.as_str());
+    let resource = api_resource("kubeovn.io/v1", "Vpc");
+    let api: Api<DynamicObject> = Api::all_with(client, &resource);
+    if let Some(existing) = api.get_opt(&vpc).await? {
+        let namespace = namespace_name(stage, project_id);
+        let mut namespaces = existing
+            .data
+            .get("spec")
+            .and_then(|spec| spec.get("namespaces"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !namespaces
+            .iter()
+            .any(|value| value.as_str() == Some(namespace.as_str()))
+        {
+            namespaces.push(json!(namespace));
+            let patch = json!({"spec":{"namespaces":namespaces}});
+            api.patch(&vpc, &PatchParams::default(), &Patch::Merge(&patch))
+                .await?;
+        }
+    }
+    Ok(())
+}
+/// Merge the access interface into an existing Multus networks annotation. The
+/// address is bare: the subnet carries the prefix, and kube-ovn rejects a
+/// prefixed static address for an attached network while pinning the pod.
 pub fn add_access_network(
     annotations: &mut BTreeMap<String, String>,
     stage: Stage,
     project_id: Uuid,
     ip: &str,
-    prefix: &str,
 ) {
     let namespace = namespace_name(stage, project_id);
-    let entry = json!({"name":"access","namespace":namespace,"ips":[format!("{ip}/{prefix}")]});
+    let subnet = access_subnet_name(stage, project_id);
+    let entry = json!({"name":subnet,"namespace":namespace,"ips":[ip]});
     let mut networks = annotations
         .get("k8s.v1.cni.cncf.io/networks")
         .and_then(|value| serde_json::from_str::<Vec<Value>>(value).ok())
         .unwrap_or_default();
     if networks
         .iter()
-        .any(|network| network["name"] == "access" && network["namespace"] == namespace.as_str())
+        .any(|network| network["name"] == subnet.as_str() && network["namespace"] == namespace.as_str())
     {
         return;
     }

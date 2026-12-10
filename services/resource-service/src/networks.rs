@@ -682,13 +682,12 @@ pub async fn container_annotations(
         &all,
         true,
     );
-    if let Some((ip, prefix)) = an::access_binding(&worker.store.pool, plan.resource_id).await? {
+    if let Some((ip, _prefix)) = an::access_binding(&worker.store.pool, plan.resource_id).await? {
         an::add_access_network(
             &mut annotations,
             plan.stage,
             plan.owner.project_id,
             &ip,
-            &prefix,
         );
     }
     Ok(Some(annotations))
@@ -698,7 +697,7 @@ pub async fn apply_vm_access(
     id: Uuid,
     plan: &mut crate::kubevirt::VmPlan,
 ) -> Result<(), Error> {
-    let Some((ip, prefix)) = an::access_binding(&worker.store.pool, id).await? else {
+    let Some((ip, _prefix)) = an::access_binding(&worker.store.pool, id).await? else {
         return Ok(());
     };
     let project_id = plan.context.owner.project_id;
@@ -708,12 +707,12 @@ pub async fn apply_vm_access(
         plan.context.stage,
         project_id,
         &ip,
-        &prefix,
     );
     plan.bindings.access = Some(crate::kubevirt::VmAccess {
         network_name: format!(
-            "{}/access",
-            network::namespace_name(plan.context.stage, project_id)
+            "{}/{}",
+            network::namespace_name(plan.context.stage, project_id),
+            an::access_subnet_name(plan.context.stage, project_id)
         ),
     });
     Ok(())
@@ -772,7 +771,7 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         let nad_missing = !existing_nads
             .items
             .iter()
-            .any(|object| object.name_any() == "access" && object.namespace().as_deref() == Some(namespace.as_str()));
+            .any(|object| object.name_any() == name && object.namespace().as_deref() == Some(namespace.as_str()));
         if subnet_missing || nad_missing {
             for object in an::compile_access(worker.stage, *project_id, &access.network, cidr)? {
                 if object.types.as_ref().is_some_and(|types| {
