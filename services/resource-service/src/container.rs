@@ -500,51 +500,12 @@ pub fn validate_manifest(
     }
     expected_spec["replicas"] = actual_spec["replicas"].clone();
     if actual_spec != expected_spec {
-        let mut paths = Vec::new();
-        diff_paths(&actual_spec, &expected_spec, "spec", &mut paths);
-        tracing::warn!(
-            event = %format!("resource.manifest.diff {}", paths.join(",")),
-            "manifest spec differs from the authorized profile"
-        );
+        tracing::warn!(event = "resource.manifest.diff");
         return Err(CoreError::Invalid(
             "manifest contains fields outside authorized profile",
         ));
     }
     Ok(updated)
-}
-/// Collect the JSON paths where the live spec differs from the canonical one.
-/// Only the paths are recorded, never the values, because the spec may carry
-/// resolved secret environment entries.
-fn diff_paths(actual: &Value, expected: &Value, path: &str, out: &mut Vec<String>) {
-    if out.len() >= 16 {
-        return;
-    }
-    match (actual, expected) {
-        (Value::Object(actual), Value::Object(expected)) => {
-            let mut keys: Vec<&String> = actual.keys().chain(expected.keys()).collect();
-            keys.sort();
-            keys.dedup();
-            for key in keys {
-                diff_paths(
-                    actual.get(key).unwrap_or(&Value::Null),
-                    expected.get(key).unwrap_or(&Value::Null),
-                    &format!("{path}.{key}"),
-                    out,
-                );
-            }
-        }
-        (Value::Array(actual), Value::Array(expected)) if actual.len() == expected.len() => {
-            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-                diff_paths(actual, expected, &format!("{path}[{index}]"), out);
-            }
-        }
-        _ if actual != expected => {
-            if !out.iter().any(|entry| entry == path) {
-                out.push(path.to_owned());
-            }
-        }
-        _ => {}
-    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
