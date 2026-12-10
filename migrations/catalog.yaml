@@ -43,6 +43,9 @@ domains:
       - id: 12
         file: platform/0012_workspace_clients.sql
         sha256: d86aec46a2cedd58abef305514b15ae608da80312a48d8c7ce99be71f76a180a
+      - id: 13
+        file: platform/0013_organization_references.sql
+        sha256: 7f24486945d303495b7c48a2bb8b13bad834adec3ba10042636c022e3b379f67
   - name: resource
     migrations:
       - id: 1
