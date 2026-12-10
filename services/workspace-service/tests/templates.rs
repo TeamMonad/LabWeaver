@@ -21,7 +21,7 @@ fn template() -> TemplateInput {
             TemplateResource {
                 name: "disk".into(),
                 kind: ResourceKind::Volume,
-                spec: json!({"diskGib":5}),
+                spec: json!({"diskGiB":5}),
                 depends_on: vec![],
                 delete_policy: DeletePolicy::Retain,
                 guest_supports_virtiofs: false,

@@ -416,7 +416,7 @@ impl Worker {
                             &["project-work".to_owned()],
                         ));
                     }
-                    if observed.spec["diskGib"].as_u64().unwrap_or(0)
+                    if observed.spec["diskGiB"].as_u64().unwrap_or(0)
                         < job.request["sizeGiB"].as_u64().unwrap_or(5)
                     {
                         return Err(Error::conflict(
@@ -725,7 +725,7 @@ impl Worker {
                 owner_id: job.workspace.id,
             },
             kind: ResourceKind::Volume,
-            spec: json!({"shared":shared,"private":private,"diskGib":size,"backing":backing,"deletePolicy":if shared{"retain"}else{"delete"}}),
+            spec: json!({"shared":shared,"private":private,"diskGiB":size,"backing":backing,"deletePolicy":if shared{"retain"}else{"delete"}}),
         }
     }
     fn mount(
