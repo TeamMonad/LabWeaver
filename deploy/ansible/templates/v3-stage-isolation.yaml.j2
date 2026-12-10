@@ -140,11 +140,19 @@ rules:
   - apiGroups: [""]
     resources: [persistentvolumes]
     verbs: [get, list]
-  # Kube-OVN objects are cluster-scoped (vpcs, subnets, ips); NADs are namespaced and live
-  # in lw-resource-project. worker-boundary limits writes to lw-<stage>- names with the stage label.
+  # Kube-OVN objects are cluster-scoped (vpcs, subnets, ips); NAD writes are namespaced and live
+  # in lw-resource-project, while the access-network reconcile lists them across namespaces.
+  # worker-boundary limits writes to lw-<stage>- names with the stage label.
   - apiGroups: [kubeovn.io]
     resources: [vpcs, subnets, ips]
     verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [k8s.cni.cncf.io]
+    resources: [network-attachment-definitions]
+    verbs: [get, list, watch]
+  # The access-network reconcile projects kube-ovn addresses from live pods.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
   - apiGroups: [kueue.x-k8s.io]
     resources: [clusterqueues, resourceflavors]
     verbs: [get, list, watch, create, update, patch, delete]

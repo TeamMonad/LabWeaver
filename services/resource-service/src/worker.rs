@@ -261,7 +261,7 @@ impl Worker {
             && let Err(e) = crate::networks::reconcile_access(self).await
         {
             tracing::warn!(
-                event = "resource.access_network.reconcile_failed",
+                event = %format!("resource.access_network.reconcile_failed {}", e),
                 diagnostic_code = e.code
             );
         }

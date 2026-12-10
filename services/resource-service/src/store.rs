@@ -306,6 +306,7 @@ impl Store {
                     create.owner.owner_service,
                     contracts::resource::OwnerService::Workspace
                         | contracts::resource::OwnerService::Experiment
+                        | contracts::resource::OwnerService::Sandbox
                 )
             {
                 crate::attached_network::allocate_access(

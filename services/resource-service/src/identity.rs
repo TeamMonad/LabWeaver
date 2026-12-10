@@ -136,10 +136,10 @@ impl Identity {
                     "Invalid continuation service credentials",
                 )
             })?;
-        let endpoint = self
-            .scenarios
-            .get(&service.client_id)
-            .ok_or_else(Error::forbidden)?;
+        let endpoint = self.scenarios.get(&service.client_id).ok_or_else(|| {
+            tracing::warn!(event = "resource.continuation.rejected.scenario");
+            Error::forbidden()
+        })?;
         let operation: Uuid = headers
             .get("x-labweaver-on-behalf-of-operation")
             .and_then(|v| v.to_str().ok())
@@ -154,6 +154,7 @@ impl Identity {
             )
             .map_err(|_| Error::invalid("Invalid scenario operation URL"))?;
         if target.scheme() != "https" || target.origin() != endpoint.base_url.origin() {
+            tracing::warn!(event = "resource.continuation.rejected.target");
             return Err(Error::forbidden());
         }
         let mut auth_headers = HeaderMap::new();
@@ -167,6 +168,8 @@ impl Identity {
             .map_err(|_| Error::unavailable("Scenario authentication unavailable"))?;
         let response = self.http.get(target).headers(auth_headers).send().await?;
         if !response.status().is_success() {
+            let status = response.status().as_u16();
+            tracing::warn!(event = %format!("resource.continuation.rejected.fetch.{status}"));
             return Err(Error::forbidden());
         }
         let facts: Value = response.json().await?;
@@ -174,6 +177,11 @@ impl Identity {
             || !["accepted", "running", "succeeded"]
                 .contains(&facts["status"].as_str().unwrap_or(""))
         {
+            tracing::warn!(event = %format!(
+                "resource.continuation.rejected.facts.{operation}.{}.{}",
+                facts["operationId"].as_str().unwrap_or("-"),
+                facts["status"].as_str().unwrap_or("-")
+            ));
             return Err(Error::forbidden());
         }
         Self::continuation_actor(service.client_id, facts)
