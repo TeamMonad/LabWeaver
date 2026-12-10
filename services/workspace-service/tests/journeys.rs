@@ -171,7 +171,7 @@ impl Fixture {
             .lock()
             .map_err(|_| "fixture lock poisoned")?
             .clone();
-        for id in ids {
+        for id in &ids {
             let value = self
                 .expect(
                     &self.user,
@@ -204,27 +204,38 @@ impl Fixture {
             )
             .await?;
         for item in volumes["items"].as_array().cloned().unwrap_or_default() {
-            let Some(id) = item["resourceId"].as_str() else {
+            let Some(volume) = item["resourceId"].as_str() else {
                 continue;
             };
-            let value = self
-                .expect(
-                    &self.user,
-                    Method::DELETE,
-                    &format!("/api/v1/resources/{id}"),
-                    Value::Null,
-                    StatusCode::ACCEPTED,
-                )
-                .await?;
-            let operation = self
-                .wait(
-                    value["statusUrl"]
-                        .as_str()
-                        .ok_or("missing volume cleanup statusUrl")?,
-                )
-                .await?;
-            if operation["status"] != "succeeded" {
-                return Err(format!("Project volume cleanup failed: {operation}").into());
+            // A retained shared directory is owned by its workspace, so only the
+            // workspace resource action may reclaim it once no workspace uses it.
+            for id in &ids {
+                let (status, value) = self
+                    .request(
+                        &self.user,
+                        Method::DELETE,
+                        &format!("/api/v1/workspaces/{id}/resources/{volume}"),
+                        Value::Null,
+                        None,
+                    )
+                    .await?;
+                if status == StatusCode::NOT_FOUND {
+                    continue;
+                }
+                if status != StatusCode::ACCEPTED {
+                    return Err(format!("Project volume reclaim failed: {status}: {value}").into());
+                }
+                let operation = self
+                    .wait(
+                        value["statusUrl"]
+                            .as_str()
+                            .ok_or("missing volume cleanup statusUrl")?,
+                    )
+                    .await?;
+                if operation["status"] != "succeeded" {
+                    return Err(format!("Project volume cleanup failed: {operation}").into());
+                }
+                break;
             }
         }
         let project = self

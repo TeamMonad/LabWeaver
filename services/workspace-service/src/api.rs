@@ -826,6 +826,21 @@ async fn batch(
     {
         step_request["ifMatch"] = json!(version);
     }
+    if action == "delete"
+        && let Some(resource) = only
+        && let Some(binding) = current
+            .resources
+            .iter()
+            .find(|binding| binding.resource_id == resource && binding.shared)
+    {
+        steps.push(Step {
+            name: binding.logical_name.clone(),
+            action: action.into(),
+            resource_id: Some(resource),
+            request: step_request.clone(),
+            before: None,
+        });
+    }
     for index in order {
         let name = &graph.resources[index].name;
         let binding = current
