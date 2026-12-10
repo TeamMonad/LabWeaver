@@ -204,7 +204,7 @@ impl Fixture {
             )
             .await?;
         for item in volumes["items"].as_array().cloned().unwrap_or_default() {
-            let Some(id) = item["id"].as_str() else {
+            let Some(id) = item["resourceId"].as_str() else {
                 continue;
             };
             let value = self
