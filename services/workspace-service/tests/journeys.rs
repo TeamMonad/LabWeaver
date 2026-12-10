@@ -176,7 +176,7 @@ impl Fixture {
                 .expect(
                     &self.user,
                     Method::DELETE,
-                    &format!("/api/v1/workspaces/{id}"),
+                    &format!("/api/v1/workspaces/{id}?confirmName=verification"),
                     Value::Null,
                     StatusCode::ACCEPTED,
                 )

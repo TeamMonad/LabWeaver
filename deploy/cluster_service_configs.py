@@ -328,7 +328,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                     'labweaver-experiment', 'labweaver-resource',
                     'labweaver-supervisor', 'labweaver-access-gateway',
                 ],
-                'resourceClientId': outgoing,
+                'resourceClientId': 'labweaver-resource',
                 'continuationSources': {'labweaver-experiment': service_url('experiment-service')},
                 'supervisorBase': service_url('supervisor-service'),
                 'resourceBase': service_url('resource-service'),
