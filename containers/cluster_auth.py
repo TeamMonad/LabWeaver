@@ -106,4 +106,5 @@ def verification_environment():
             'env': {}, 'ports': [], 'volumes': [], 'maxExpiresAt': None,
         }
         env['LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE'] = token_file('WORKSPACE_CONTAINER_SPEC', json.dumps(spec))
+        env['LABWEAVER_TEST_CLUSTER_ID'] = auth['defaultClusterId']
         yield env
