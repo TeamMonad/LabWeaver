@@ -243,7 +243,7 @@ fn container(name: &str, spec: Value) -> Value {
 async fn template_errors_are_422_with_paths_and_viewer_pi_start_is_403() -> Result {
     run(|fixture|async move{
     let invalid=json!({"name":format!("invalid-{}",Uuid::now_v7()),"version":"1","parameters":{},"sharedDirectory":null,"resources":[{"name":"worker","kind":"container","spec":{},"dependsOn":["missing"],"deletePolicy":"delete","guestSupportsVirtiofs":false}]});
-    let error=fixture.expect(&fixture.admin,Method::POST,"/api/v1/templates",invalid,StatusCode::UNPROCESSABLE_ENTITY).await?;assert_eq!(error["violations"][0]["path"],"/resources/0/dependsOn/0");
+    let error=fixture.expect(&fixture.admin,Method::POST,"/api/v1/templates",invalid,StatusCode::UNPROCESSABLE_ENTITY).await?;assert_eq!(error["violations"][0]["field"],"/resources/0/dependsOn/0");
     fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/projects/{}/members",fixture.project),json!({"issuer":fixture.issuer,"subjectId":fixture.viewer_sub,"role":"viewer"}),StatusCode::OK).await?;
     let (id,operation)=fixture.create(None).await?;assert_eq!(operation["status"],"succeeded");fixture.expect(&fixture.viewer,Method::POST,&format!("/api/v1/workspaces/{id}/pi-sessions"),json!({"mode":"rpc"}),StatusCode::FORBIDDEN).await?;Ok(())}).await
 }

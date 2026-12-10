@@ -536,7 +536,7 @@ async fn create_workspace(
         return response(replay);
     }
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,shared_directory_backing) VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).bind(json!(backing)).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,shared_directory_backing) VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).bind(match backing { VolumeBacking::Local => "local", VolumeBacking::Network => "network" }).execute(&mut *tx).await?;
     sqlx::query("UPDATE workspace.workspaces SET origin_service_client=$2,origin_operation_id=$3 WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).execute(&mut *tx).await?;
     let mut steps = vec![Step {
         name: "$cluster".into(),
