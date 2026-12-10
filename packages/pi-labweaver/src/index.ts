@@ -66,7 +66,7 @@ export default function extension(pi: ExtensionAPI): void {
       if (method === "post" && !key) throw new Error("LabWeaver mutation requires the native session/tool-call identity");
       const config = await credentials();
       const client = createClient({ baseURL: config.baseUrl });
-      const response = await client.request({ method, url: path, body, query, signal, throwOnError: true, headers: { Authorization: `Bearer ${await accessToken(config)}`, ...(key ? { "Idempotency-Key": key } : {}) } });
+      const response = await client.request({ method: method.toUpperCase() as "GET" | "POST", url: path, body, query, signal, throwOnError: true, headers: { Authorization: `Bearer ${await accessToken(config)}`, ...(key ? { "Idempotency-Key": key } : {}) } });
       return response.data;
     } catch (error) {
       // Never return Axios/fetch config/request objects, which can contain credentials.
