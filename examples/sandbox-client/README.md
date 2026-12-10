@@ -52,6 +52,7 @@ lw task get RESOURCE_UUID
 lw task logs RESOURCE_UUID --tail 200
 lw task cancel RESOURCE_UUID --wait
 lw images list --kind container --project PROJECT_UUID
+lw images upload --file ./image.tar --format docker_archive --name my-image --project PROJECT_UUID
 lw devices list
 lw devices list --json
 lw devices delete DEVICE_ID

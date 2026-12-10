@@ -101,7 +101,7 @@ def backup(apply, namespace, secret, credentials, lock, config, site, private_fi
         'securityContext': {'runAsUser': 0, 'runAsGroup': 0, 'seccompProfile': {'type': 'RuntimeDefault'}}, 'containers': [{'name': 'restic', 'image': restic, 'command': ['sh', '-c', script], 'env': env, 'volumeMounts': [{'name': 'backup-repo', 'mountPath': '/repo'}, *mounts], 'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}}, 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL'], 'add': ['DAC_OVERRIDE']}}}], 'volumes': [{'name': 'backup-repo', 'persistentVolumeClaim': {'claimName': 'backup-repo'}}, *volumes]}}}}}}
 
     apply(cronjob('lw-backup-daily', '17 3 * * *', RESTIC_SCRIPT, [
-        {'name': 'RESTIC_REPOSITORY', 'value': 'file:/repo'},
+        {'name': 'RESTIC_REPOSITORY', 'value': 'local:/repo'},
         {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'lw-backup-restic', 'key': 'password'}}},
     ], [{'name': 'nfs-data', 'nfs': {'server': data_node['address'], 'path': NFS_SHARE_PATH, 'readOnly': True}}], [{'name': 'nfs-data', 'mountPath': '/nfs-data', 'readOnly': True}]))
     # The offsite copy exists only when both deployment inputs are present;
@@ -122,7 +122,7 @@ def backup(apply, namespace, secret, credentials, lock, config, site, private_fi
     secret_key = private_file(secret_key_file).read_text().strip()
     secret('lw-backup-offsite', 'lw-backup', {'endpoint': endpoint, 'bucket': bucket, 'access-key': access_key, 'secret-key': secret_key})
     apply(cronjob('lw-backup-offsite', '43 4 * * *', OFFSITE_SCRIPT, [
-        {'name': 'RESTIC_REPOSITORY', 'value': 'file:/repo'},
+        {'name': 'RESTIC_REPOSITORY', 'value': 'local:/repo'},
         {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'lw-backup-restic', 'key': 'password'}}},
         {'name': 'RESTIC_PASSWORD2', 'valueFrom': {'secretKeyRef': {'name': 'lw-backup-restic', 'key': 'password'}}},
         {'name': 'OFFSITE_ENDPOINT', 'valueFrom': {'secretKeyRef': {'name': 'lw-backup-offsite', 'key': 'endpoint'}}},

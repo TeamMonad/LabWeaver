@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { client } from '@labweaver/client-sdk/client.gen';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:os';
@@ -258,7 +258,24 @@ async function main(): Promise<unknown> {
     return { deleted: true, deviceId: target.id };
   }
   if (group === 'images' && action === 'list') return request('get', '/api/v1/images', undefined, { kind: flags.get('kind'), projectId: flags.get('project') });
-  throw new Error('Commands: login/logout; ssh RESOURCE_ID [-- ssh arguments]; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; devices list|delete; images list. See README.md for arguments.');
+  if (group === 'images' && action === 'upload') {
+    const file = required('--file', flags.get('file'));
+    const format = required('--format', flags.get('format'));
+    if (!['docker_archive', 'oci_archive', 'qcow2', 'raw'].includes(format)) throw new Error('--format is docker_archive, oci_archive, qcow2 or raw');
+    const project = required('--project', flags.get('project'));
+    const kind = flags.get('kind') ?? (format === 'qcow2' || format === 'raw' ? 'vm_disk' : 'container');
+    if (kind !== 'container' && kind !== 'vm_disk') throw new Error('--kind is container or vm_disk');
+    const name = flags.get('name') ?? file.split('/').pop()!;
+    const { size } = await stat(file);
+    const digest = createHash('sha256');
+    for await (const chunk of createReadStream(file)) digest.update(chunk as Buffer);
+    const sha256 = digest.digest('hex');
+    const created = await request('post', '/api/v1/images', { name, kind, projectId: project, source: { upload: { format, sha256, sizeBytes: size } } }) as { image: { imageId: string }; upload?: { url: string; requiredHeaders: Record<string, string> } };
+    if (!created.upload) throw new Error('The platform did not return an upload target; the image waits for its file');
+    await client.request<unknown, unknown, true>({ method: 'PUT', url: created.upload.url, data: createReadStream(file), headers: { ...created.upload.requiredHeaders, 'Content-Type': 'application/octet-stream', 'Content-Length': String(size) }, throwOnError: true, maxBodyLength: Infinity, maxContentLength: Infinity });
+    return request('post', `/api/v1/images/${created.image.imageId}/complete`);
+  }
+  throw new Error('Commands: login/logout; ssh RESOURCE_ID [-- ssh arguments]; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; devices list|delete; images list|upload. See README.md for arguments.');
 }
 try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {
