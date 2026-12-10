@@ -323,7 +323,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
             pi_profile = json.loads((private / ('workspace-pi-profile-' + stage + '.json')).read_text())
             settings.update({
                 'clientId': outgoing,
-                'serviceClientSecretRef': base + 'service-client-secret',
+                'clientSecretRef': base + 'service-client-secret',
                 'allowedServiceClientIds': [
                     'labweaver-experiment', 'labweaver-resource',
                     'labweaver-supervisor', 'labweaver-access-gateway',
