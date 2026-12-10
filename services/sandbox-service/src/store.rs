@@ -318,12 +318,12 @@ impl Store {
             if !consumer.settings.allowed_profiles.contains(&profile.name) {
                 return Err(Error::forbidden());
             }
-            let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE binding_consumer=$1 AND status<>'deleted'").bind(&actor.consumer_key).fetch_one(&mut *tx).await?;
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE binding_consumer=$1 AND status NOT IN ('deleted','failed')").bind(&actor.consumer_key).fetch_one(&mut *tx).await?;
             if count >= i64::from(consumer.settings.max_active_sandboxes) {
                 return Err(quota());
             }
         }
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE status<>'deleted' AND subject_id=$3 AND (($4::uuid IS NULL AND consumer_id IS NULL AND issuer=$5) OR ($4 IS NOT NULL AND binding_consumer=$1 AND binding_tenant=$2))").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(actor.consumer.as_ref().map(|c|c.consumer_id)).bind(&actor.issuer).fetch_one(&mut *tx).await?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM sandbox.sessions WHERE status NOT IN ('deleted','failed') AND subject_id=$3 AND (($4::uuid IS NULL AND consumer_id IS NULL AND issuer=$5) OR ($4 IS NOT NULL AND binding_consumer=$1 AND binding_tenant=$2))").bind(&actor.consumer_key).bind(&actor.tenant).bind(&actor.subject).bind(actor.consumer.as_ref().map(|c|c.consumer_id)).bind(&actor.issuer).fetch_one(&mut *tx).await?;
         if count >= i64::from(profile.max_active_per_subject) {
             return Err(quota());
         }
