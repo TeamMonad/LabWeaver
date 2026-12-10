@@ -849,10 +849,21 @@ impl Worker {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        crate::attached_network::release_access(&mut tx, id).await?;
+        let released = crate::attached_network::release_access(&mut tx, id).await?;
         sqlx::query("UPDATE resource.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
         finish(&mut tx, operation, &json!({"resourceId":id,"deleted":true})).await?;
         tx.commit().await?;
+        if let Some((project, _cidr)) = released
+            && let Err(error) =
+                crate::attached_network::delete_access_objects(self.kube.clone(), self.stage, project)
+                    .await
+        {
+            tracing::warn!(
+                event = "resource.access.release_objects_failed",
+                %project,
+                error = %error
+            );
+        }
         Ok(())
     }
     async fn fail(

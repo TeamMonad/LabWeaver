@@ -849,7 +849,7 @@ pub async fn allocate_access(
 pub async fn release_access(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource_id: Uuid,
-) -> Result<Option<String>, crate::Error> {
+) -> Result<Option<(Uuid, String)>, crate::Error> {
     let project: Option<Uuid> =
         sqlx::query_scalar("SELECT project_id FROM resource.access_addresses WHERE resource_id=$1")
             .bind(resource_id)
@@ -882,9 +882,41 @@ pub async fn release_access(
             .bind(project)
             .execute(&mut **tx)
             .await?;
-        return Ok(Some(cidr));
+        return Ok(Some((project, cidr)));
     }
     Ok(None)
+}
+/// Remove the Kube-OVN objects of a released project access network. A project
+/// that reuses the /27 before these objects disappear would collide with the
+/// stale Subnet, so the release path calls this right after its commit.
+pub async fn delete_access_objects(
+    client: Client,
+    stage: Stage,
+    project_id: Uuid,
+) -> Result<(), CoreError> {
+    let namespace = namespace_name(stage, project_id);
+    let name = access_subnet_name(stage, project_id);
+    let subnet: Api<DynamicObject> = Api::all_with(
+        client.clone(),
+        &api_resource("kubeovn.io/v1", "Subnet"),
+    );
+    delete_ignoring_missing(&subnet, &name).await?;
+    let nad: Api<DynamicObject> = Api::namespaced_with(
+        client,
+        &namespace,
+        &api_resource("k8s.cni.cncf.io/v1", "NetworkAttachmentDefinition"),
+    );
+    delete_ignoring_missing(&nad, &name).await
+}
+async fn delete_ignoring_missing(
+    api: &Api<DynamicObject>,
+    name: &str,
+) -> Result<(), CoreError> {
+    match api.delete(name, &kube::api::DeleteParams::default()).await {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(error)) if error.code == 404 => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 /// The Kube-OVN Subnet and the project namespace's `access` NAD.
 pub fn compile_access(
@@ -942,29 +974,6 @@ pub fn compile_access(
     )?;
     Ok(vec![subnet_object, nad])
 }
-/// The address/prefix of a resource on the project's access subnet.
-pub async fn access_binding(
-    pool: &sqlx::PgPool,
-    resource_id: Uuid,
-) -> Result<Option<(String, String)>, crate::Error> {
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT host(a.ip) AS ip,s.cidr::text AS cidr FROM resource.access_addresses a JOIN resource.access_subnets s USING(project_id) WHERE a.resource_id=$1",
-    )
-    .bind(resource_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let ip: String = row.try_get("ip")?;
-    let cidr: String = row.try_get("cidr")?;
-    let prefix = cidr
-        .split_once('/')
-        .map(|(_, prefix)| prefix.to_owned())
-        .ok_or_else(|| crate::Error::invalid("Stored access subnet is invalid"))?;
-    Ok(Some((ip, prefix)))
-}
 pub async fn ensure_access(
     worker: &crate::worker::Worker,
     project_id: Uuid,
@@ -1018,17 +1027,17 @@ async fn bind_access_vpc(
     Ok(())
 }
 /// Merge the access interface into an existing Multus networks annotation. The
-/// address is bare: the subnet carries the prefix, and kube-ovn rejects a
-/// prefixed static address for an attached network while pinning the pod.
+/// address stays dynamic: this kube-ovn daemon panics when a static address is
+/// pinned through the attachment, and the observed address is projected back
+/// into `resource.access_addresses` by the reconciler.
 pub fn add_access_network(
     annotations: &mut BTreeMap<String, String>,
     stage: Stage,
     project_id: Uuid,
-    ip: &str,
 ) {
     let namespace = namespace_name(stage, project_id);
     let subnet = access_subnet_name(stage, project_id);
-    let entry = json!({"name":subnet,"namespace":namespace,"ips":[ip]});
+    let entry = json!({"name":subnet,"namespace":namespace});
     let mut networks = annotations
         .get("k8s.v1.cni.cncf.io/networks")
         .and_then(|value| serde_json::from_str::<Vec<Value>>(value).ok())

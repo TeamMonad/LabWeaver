@@ -119,7 +119,8 @@ impl From<crate::PersistenceError> for HttpError {
     }
 }
 impl From<serde_json::Error> for HttpError {
-    fn from(_: serde_json::Error) -> Self {
+    fn from(error: serde_json::Error) -> Self {
+        tracing::warn!(event = "service.contract.decode_failed", error = %error);
         Self::invalid("Invalid contract JSON")
     }
 }

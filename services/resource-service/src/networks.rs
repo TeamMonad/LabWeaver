@@ -682,31 +682,20 @@ pub async fn container_annotations(
         &all,
         true,
     );
-    if let Some((ip, _prefix)) = an::access_binding(&worker.store.pool, plan.resource_id).await? {
-        an::add_access_network(
-            &mut annotations,
-            plan.stage,
-            plan.owner.project_id,
-            &ip,
-        );
-    }
+    an::add_access_network(&mut annotations, plan.stage, plan.owner.project_id);
     Ok(Some(annotations))
 }
 pub async fn apply_vm_access(
     worker: &Worker,
-    id: Uuid,
+    _id: Uuid,
     plan: &mut crate::kubevirt::VmPlan,
 ) -> Result<(), Error> {
-    let Some((ip, _prefix)) = an::access_binding(&worker.store.pool, id).await? else {
-        return Ok(());
-    };
     let project_id = plan.context.owner.project_id;
     an::ensure_access(worker, project_id).await?;
     an::add_access_network(
         &mut plan.bindings.template_annotations,
         plan.context.stage,
         project_id,
-        &ip,
     );
     plan.bindings.access = Some(crate::kubevirt::VmAccess {
         network_name: format!(
@@ -790,6 +779,62 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
             .and_then(|value| value.parse::<Uuid>().ok());
         if project.is_none_or(|project| !expected.contains_key(&project)) {
             an::delete_observed(worker.kube.clone(), object).await?;
+        }
+    }
+    // Project the addresses kube-ovn assigned to live pods back into the access
+    // table so DNS and console endpoints follow what the pod actually holds.
+    let pods: Api<DynamicObject> =
+        Api::all_with(worker.kube.clone(), &network::api_resource("v1", "Pod"));
+    let pods = pods
+        .list(&kube::api::ListParams::default().labels("labweaver.io/resource-id"))
+        .await
+        .map_err(CoreError::from)?;
+    let prefix = format!("lw-{}-access-", worker.stage.as_str());
+    for pod in pods.items {
+        let Some(resource) = pod
+            .labels()
+            .get("labweaver.io/resource-id")
+            .and_then(|value| value.parse::<Uuid>().ok())
+        else {
+            continue;
+        };
+        let Some(status) = pod.annotations().get("k8s.v1.cni.cncf.io/network-status") else {
+            continue;
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<Value>>(status) else {
+            continue;
+        };
+        let Some(ip) = entries
+            .iter()
+            .filter(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(&prefix))
+            })
+            .filter_map(|entry| {
+                entry["ips"]
+                    .as_array()
+                    .and_then(|ips| ips.first())
+                    .and_then(Value::as_str)
+            })
+            .map(|ip| ip.split('/').next().unwrap_or(ip).to_owned())
+            .next()
+        else {
+            continue;
+        };
+        if let Err(error) = sqlx::query(
+            "UPDATE resource.access_addresses SET ip=$2::text::inet WHERE resource_id=$1 AND host(ip)<>$2",
+        )
+        .bind(resource)
+        .bind(&ip)
+        .execute(&worker.store.pool)
+        .await
+        {
+            tracing::debug!(
+                event = "resource.access.address_sync_failed",
+                resource = %resource,
+                error = %error
+            );
         }
     }
     Ok(())
