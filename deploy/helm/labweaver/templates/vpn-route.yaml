@@ -7,4 +7,4 @@ spec:
   parentRefs: [{name: labweaver-public, namespace: lw-ingress, sectionName: "vpn-{{ .Values.stage }}"}]
   hostnames: [{{ required "vpnHostname is required (deployment-site file)" .Values.vpnHostname | quote }}]
   rules:
-    - backendRefs: [{name: headscale, port: 8443}]
+    - backendRefs: [{name: headscale, namespace: "lw-{{ .Values.stage }}-vpn", port: 8443}]
