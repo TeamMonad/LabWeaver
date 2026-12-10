@@ -1016,7 +1016,17 @@ elif args.action == 'vpn':
     # the labelled backup CronJob Pod (headscale SQLite + object store
     # upload). Any other image is still refused.
     restic_image = lock['platform_container_images']['restic']
+    # The SQLite copy runs from an image the nodes can actually pull: the
+    # stage's migration image (Harbor) when the release manifest is available,
+    # else the locked upstream python image.
     sqlite_image = lock['platform_container_images']['pi_base']
+    stage_manifest = ROOT / '.tmp/cluster' / STAGE / 'digests.json'
+    if stage_manifest.exists():
+        migration_image = json.loads(stage_manifest.read_text()).get('images', {}).get('migration')
+        if migration_image:
+            sqlite_image = migration_image
+        else:
+            print('warning: the stage manifest has no migration image; the headscale backup uses the upstream python image', file=sys.stderr)
     vpn_images = [headscale_image, tailscale_image]
     vpn_fence = ('variables.containers.all(c, c.image in ' + json.dumps(vpn_images) + ') || '
                  "(has(object.metadata.labels) && 'labweaver.io/backup' in object.metadata.labels && "
@@ -1083,7 +1093,8 @@ elif args.action == 'vpn':
     # the backup node's local-path repository).
     from cluster_backup import headscale_backup
     headscale_backup(apply, secret, lock, STAGE, vpn_ns, NS, control['name'],
-                     credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'], get)
+                     credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'], get,
+                     sqlite_image=sqlite_image)
 
     # The tailnet loop reads the Headscale API key from the Resource
     # configuration file. Create it once; the loop rotates it every 60 days

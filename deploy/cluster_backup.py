@@ -132,7 +132,7 @@ def backup(apply, namespace, secret, credentials, lock, config, site, private_fi
     ]))
 
 
-def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace, control_node, restic_password, get):
+def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace, control_node, restic_password, get, sqlite_image=None):
     """Pins one daily consistent SQLite backup of the VPN namespace to the
     control-plane node and uploads it to the stage object store.
 
@@ -142,7 +142,7 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
     namespace.
     """
     restic = lock['platform_container_images']['restic']
-    sqlite_image = lock['platform_container_images']['pi_base']
+    sqlite_image = sqlite_image or lock['platform_container_images']['pi_base']
     stage_ca = get('secret', 'stage-ca', stage_namespace)
     artifact = get('secret', 'lw-artifact-store', stage_namespace)
     if not stage_ca or not artifact:
