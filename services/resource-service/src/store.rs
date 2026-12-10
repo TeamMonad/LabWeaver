@@ -304,7 +304,8 @@ impl Store {
                 && matches!(create.kind, ResourceKind::Container | ResourceKind::Vm)
                 && matches!(
                     create.owner.owner_service,
-                    contracts::resource::OwnerService::Workspace
+                    contracts::resource::OwnerService::Project
+                        | contracts::resource::OwnerService::Workspace
                         | contracts::resource::OwnerService::Experiment
                         | contracts::resource::OwnerService::Sandbox
                 )
