@@ -165,7 +165,8 @@ pub struct UpgradePreview {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceResult {
     pub logical_name: String,
-    pub resource_id: Uuid,
+    /// Null while the step has not created its resource yet.
+    pub resource_id: Option<Uuid>,
     pub status: String,
     pub operation_id: Option<Uuid>,
     pub diagnostic: Option<Value>,
