@@ -451,6 +451,11 @@ pub async fn publish(
         &raw,
         r.owner.owner_id,
     )?;
+    let submission = s
+        .identity
+        .experiment_operation(&a)
+        .map(|facts| crate::identity::fact_id(&facts["objectId"]))
+        .transpose()?;
     if body.paths.is_empty() || body.paths.len() > 100 {
         return Err(Error::invalid("Publish requires 1..100 paths"));
     }
@@ -489,7 +494,7 @@ pub async fn publish(
             id,
             r.project_id,
             "artifactPublish",
-            &json!({"files":staged}),
+            &json!({"files":staged,"experimentSubmissionId":submission}),
             201,
             serde_json::to_value(&published)?,
         )
@@ -573,13 +578,23 @@ async fn discard_objects(s: &ApiState, keys: Vec<String>) -> Result<(), Error> {
     }
     Ok(())
 }
+fn check_result_access(resource: &Resource) -> Result<(), Error> {
+    if resource.owner.owner_service == OwnerService::Experiment
+        && resource.kind == contracts::resource::ResourceKind::Task
+        && resource.observation.as_ref().and_then(|o| o.phase.as_deref()) != Some("succeeded")
+    {
+        return Err(Error::not_found());
+    }
+    Ok(())
+}
 pub async fn artifacts(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Artifact>>, Error> {
-    authorized(&s, &a, id, Access::View, false).await?;
+    let source = authorized(&s, &a, id, Access::View, false).await?;
+    check_result_access(&source)?;
     let limit = q.limit().map_err(Error::invalid)?;
     let pos = q
         .cursor
@@ -619,7 +634,11 @@ async fn artifact_authorized(
         .await?
         .ok_or_else(Error::not_found)?;
     let artifact = artifact_row(&row)?;
-    authorized(s, a, artifact.resource_id, Access::View, false).await?;
+    let source = authorized(s, a, artifact.resource_id, Access::View, false).await?;
+    if source.project_id != artifact.project_id {
+        return Err(Error::not_found());
+    }
+    check_result_access(&source)?;
     if artifact.expires_at <= now()? || row.try_get::<String, _>("state")? == "expired" {
         return Err(Error::new(
             StatusCode::GONE,
@@ -649,6 +668,37 @@ pub async fn download(
     Path(id): Path<Uuid>,
 ) -> Result<Response, Error> {
     let (artifact, key, version) = artifact_authorized(&s, &a, id).await?;
+    if s.identity.experiment_operation(&a).is_some() {
+        // Keep grading results on the internal authenticated connection. Never
+        // hand out a bearer URL for a result, even to the evaluation worker.
+        if !(1..=crate::tasks::MAX_RESULT_BYTES).contains(&artifact.size) {
+            return Err(Error::conflict("Invalid evaluation result size"));
+        }
+        let reference = contracts::ArtifactRef {
+            artifact_id: id.to_string().parse().map_err(|_| Error::not_found())?,
+            store_binding: s.worker.artifacts.binding().into(),
+            object_version: version,
+            size_bytes: artifact.size,
+            media_type: artifact.media_type,
+        };
+        let file = s
+            .worker
+            .artifacts
+            .read_verified_file(&key, &reference)
+            .await
+            .map_err(crate::object_store)?;
+        if file.sha256() != artifact.sha256 {
+            return Err(Error::conflict("Evaluation result integrity check failed"));
+        }
+        return Ok((
+            [
+                (http::header::CONTENT_TYPE, "application/json"),
+                (http::header::CACHE_CONTROL, "no-store"),
+            ],
+            tokio::fs::read(file.path()).await?,
+        )
+            .into_response());
+    }
     let signed = s
         .worker
         .artifacts
@@ -668,7 +718,7 @@ pub async fn delete_artifact(
     let idempotency = key(&h)?;
     let params = json!({"artifactId":id});
     let row =
-        sqlx::query("SELECT project_id,source_resource_id FROM resource.artifacts WHERE id=$1")
+        sqlx::query("SELECT a.project_id,a.source_resource_id FROM resource.artifacts a LEFT JOIN resource.operations o ON o.operation_id=a.operation_id WHERE a.id=$1 AND o.request->>'experimentSubmissionId' IS NULL")
             .bind(id)
             .fetch_optional(&s.store.pool)
             .await?

@@ -4,14 +4,14 @@ use crate::{
     catalog_import::{Download, Upload},
     container::{self, CoreError, ResourceRef},
     controllers::{ObservedStatus, ProjectionUpdate},
-    identity::Actor,
+    identity::{Actor, fact_id},
     kubevirt::{self, ResourceContext},
     network,
     profile::{self, NodeFacts},
     store::finish,
     task::{
-        self, BUILD_OUTPUT, BUILDKIT_CONFIG_KEY, InputArtifact, RUNSC_LABEL, TaskBindings,
-        TaskCancelProgress, TaskClient, TaskPhase, TaskPlan, TaskResources, TaskSpec,
+        self, BUILD_OUTPUT, BUILDKIT_CONFIG_KEY, InputArtifact, PrivateMaterials, RUNSC_LABEL,
+        TaskBindings, TaskCancelProgress, TaskClient, TaskPhase, TaskPlan, TaskSpec,
     },
     vm,
     worker::Worker,
@@ -23,7 +23,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use contracts::resource::{
-    CreateResource, EgressMode, ResourceKind, ResourceObservation, TaskClass, TaskResourceSpec,
+    CreateResource, EgressMode, ImageKind, OwnerService, ResourceKind, ResourceObservation, TaskClass,
+    TaskResourceSpec,
 };
 use http::StatusCode;
 use k8s_openapi::api::core::v1::{Node, Pod};
@@ -43,6 +44,9 @@ use uuid::Uuid;
 pub const GPU_UNAVAILABLE: &str = "GPU tasks are unavailable on this platform: the gVisor GPU proxy fails on the P40; use a GPU container or VM";
 const EGRESS_DIRECT: &str = "labweaver.io/egress-direct";
 const TRANSFER_REFRESH_SECONDS: i64 = 30 * 60;
+pub(crate) const MAX_RESULT_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(test)]
+mod evaluation_tests;
 pub const PROJECTED_KINDS: [&str; 3] = ["Job", "Workload", "Pod"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,12 +169,156 @@ pub fn placement(
     }
     Ok(selector)
 }
-pub async fn authorize_create(
+struct AuthorizedTask {
+    spec: TaskSpec,
+    class: TaskClass,
+    image_name: Option<String>,
+    node_group: Option<String>,
+    egress_policy: String,
+    materials: Option<PrivateMaterials>,
+}
+
+// Never treat the result of another evaluation as an ordinary input, even if
+// the requesting student owns the project and knows the artifact UUID.
+async fn input_rows(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<sqlx::postgres::PgRow>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT a.id,a.name,a.size,a.sha256,a.source_resource_id,a.object_key,a.object_version, \
+         o.request->>'experimentSubmissionId' AS submission \
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS i(id,n) \
+         JOIN resource.artifacts a ON a.id=i.id \
+         JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id AND l.project_id=a.project_id \
+         LEFT JOIN resource.operations o ON o.operation_id=a.operation_id \
+         WHERE a.project_id=$2 AND a.state='ready' AND a.expires_at>now() AND a.object_version IS NOT NULL \
+         AND NOT (l.kind='task' AND l.owner_service='experiment') ORDER BY i.n",
+    )
+    .bind(ids)
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    if rows.len() != ids.len() {
+        return Err(Error::not_found());
+    }
+    Ok(rows)
+}
+fn input_artifact(row: &sqlx::postgres::PgRow, path: String) -> Result<InputArtifact, Error> {
+    Ok(InputArtifact {
+        artifact_id: row.try_get("id")?,
+        path,
+        size: u64::try_from(row.try_get::<i64, _>("size")?)
+            .map_err(|_| Error::invalid("Invalid artifact size"))?,
+        sha256: row.try_get("sha256")?,
+    })
+}
+fn approved_grader(
+    images: &[crate::settings::BuiltinImage],
+    spec: &TaskSpec,
+    materials: &[InputArtifact],
+) -> Result<(), Error> {
+    let approved = images.iter().find(|image| {
+        image.kind == ImageKind::Container
+            && matches!(image.name.as_str(), "grader-reference" | "grader-templates")
+            && image.reference == spec.image
+    });
+    let Some(image) = approved else {
+        return Err(Error::unprocessable(
+            "invalid_argument",
+            "Grader digest is not approved in this deployment; publish a release with an approved image",
+        ));
+    };
+    // The argv is executed as root by the trusted supervisor. Approving the
+    // image alone must not authorize a shell, python -c or a student script.
+    let valid = match image.name.as_str() {
+        "grader-reference" => {
+            (spec.argv == ["python3", "/opt/lw-grader.py"]
+                || spec.argv == ["python3", "/opt/lw-grader.py", "main.c"]
+                || spec.argv == ["python3", "/opt/lw-grader.py", "main.cpp"])
+                && (materials.is_empty()
+                    || matches!(materials, [file] if file.path == "cases.json"))
+        }
+        "grader-templates" => {
+            spec.argv == ["python3", "/opt/lw-probe.py"]
+                && spec.output_paths == ["result.json"]
+                && matches!(materials, [file] if file.path == "probe.json")
+        }
+        _ => false,
+    };
+    if !valid || !spec.env.is_empty() {
+        return Err(Error::invalid("Unapproved grader command, environment or private materials"));
+    }
+    Ok(())
+}
+async fn evaluation_spec(
     s: &ApiState,
-    id: Uuid,
+    actor: &Actor,
     body: &CreateResource,
-) -> Result<(Value, Value), Error> {
-    let spec: TaskResourceSpec = serde_json::from_value(body.spec.clone())?;
+) -> Result<AuthorizedTask, Error> {
+    let facts = s.identity.experiment_operation(actor).ok_or_else(Error::forbidden)?;
+    let intent = &facts["intent"];
+    let spec = TaskSpec::deserialize(&body.spec)?;
+    let evaluation = spec.evaluation.as_ref().ok_or_else(Error::forbidden)?;
+    if !matches!(facts["action"].as_str(), Some("experimentEvaluate" | "experimentRegrade"))
+        || fact_id(&facts["objectId"])? != evaluation.attempt_id
+        || body.owner.owner_id != evaluation.attempt_id
+        || fact_id(&facts["projectId"])? != body.project_id
+    {
+        return Err(Error::forbidden());
+    }
+    if spec.resources.gpu.is_some() {
+        return Err(Error::capability(GPU_UNAVAILABLE));
+    }
+    if !(1..=100).contains(&spec.input_artifacts.len()) || evaluation.materials.len() > 1 {
+        return Err(Error::invalid("Invalid submission or grader material count"));
+    }
+    let source = fact_id(&intent["resourceId"])?;
+    let submission = fact_id(&intent["submissionId"])?.to_string();
+    let ids: Vec<_> = spec.input_artifacts.iter().map(|i| i.artifact_id).collect();
+    let rows = input_rows(&s.store.pool, body.project_id, &ids).await?;
+    for (row, input) in rows.iter().zip(&spec.input_artifacts) {
+        if row.try_get::<Uuid, _>("source_resource_id")? != source
+            || row.try_get::<Option<&str>, _>("submission")? != Some(submission.as_str())
+            || row.try_get::<&str, _>("name")? != input.path
+            || row.try_get::<&str, _>("sha256")? != input.sha256
+            || u64::try_from(row.try_get::<i64, _>("size")?).ok() != Some(input.size)
+        {
+            return Err(Error::not_found());
+        }
+    }
+    // The lab's project is derived by Experiment at release authorization,
+    // not provided by a student, the submission, or the public Task API.
+    let materials = if evaluation.materials.is_empty() {
+        None
+    } else {
+        let project_id = fact_id(&intent["materialProjectId"])?;
+        let files = input_rows(&s.store.pool, project_id, &evaluation.materials)
+            .await?
+            .iter()
+            .map(|row| input_artifact(row, row.try_get("name")?))
+            .collect::<Result<_, Error>>()?;
+        Some(PrivateMaterials { project_id, files })
+    };
+    approved_grader(
+        &s.platform.builtin_images,
+        &spec,
+        materials.as_ref().map_or(&[], |m| m.files.as_slice()),
+    )?;
+    Ok(AuthorizedTask {
+        spec,
+        class: TaskClass::Batch,
+        image_name: None,
+        node_group: None,
+        egress_policy: "offline".into(),
+        materials,
+    })
+}
+async fn ordinary_spec(s: &ApiState, body: &CreateResource) -> Result<AuthorizedTask, Error> {
+    let spec = TaskResourceSpec::deserialize(&body.spec)?;
     check_spec(&spec)?;
     let pool = &s.store.pool;
     let image = match (spec.class, spec.image_id) {
@@ -209,20 +357,65 @@ pub async fn authorize_create(
                 .with_field("imageId", "batch tasks need an imageId, build tasks none"));
         }
     };
-    let (egress, egress_revision) = profile::egress_mode(pool, &spec.egress_policy)
+    let build = spec.class == TaskClass::Build;
+    let ids: Vec<_> = spec.input_artifacts.iter().map(|i| i.artifact_id).collect();
+    let rows = input_rows(pool, body.project_id, &ids).await?;
+    let inputs = rows.iter().zip(spec.input_artifacts)
+        .map(|(row, input)| input_artifact(row, input.path))
+        .collect::<Result<_, _>>()?;
+    Ok(AuthorizedTask {
+        spec: TaskSpec {
+            image,
+            argv: spec.argv,
+            env: spec.env,
+            resources: contracts::experiment::TaskResources {
+                cpu: spec.cpu,
+                memory: spec.memory,
+                gpu: None,
+            },
+            timeout_seconds: spec.timeout_seconds,
+            input_artifacts: inputs,
+            output_paths: if build { vec![BUILD_OUTPUT.into()] } else { spec.output_paths },
+            queue: if build { "build" } else { "batch" }.into(),
+            evaluation: None,
+        },
+        class: spec.class,
+        image_name: spec.image_name,
+        node_group: spec.node_group,
+        egress_policy: spec.egress_policy,
+        materials: None,
+    })
+}
+pub async fn authorize_create(
+    s: &ApiState,
+    actor: &Actor,
+    id: Uuid,
+    body: &CreateResource,
+) -> Result<(Value, Value), Error> {
+    let experiment = body.owner.owner_service == OwnerService::Experiment;
+    let AuthorizedTask { spec, class, image_name, node_group, egress_policy, materials } = if experiment {
+        evaluation_spec(s, actor, body).await?
+    } else {
+        ordinary_spec(s, body).await?
+    };
+    let pool = &s.store.pool;
+    let (egress, egress_revision) = profile::egress_mode(pool, &egress_policy)
         .await?
         .ok_or_else(|| {
             Error::unprocessable("invalid_argument", "Egress policy does not exist")
                 .with_field("egressPolicy", "unknown egress policy")
         })?;
+    if experiment && egress != EgressMode::None {
+        return Err(Error::capability("Evaluation requires an offline egress policy"));
+    }
     let (limits, _) =
         crate::limits::effective(pool, &s.platform.project_defaults, body.project_id).await?;
     let exceeds = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a > b);
     if exceeds(
-        profile::cpu_millis(&spec.cpu),
+        profile::cpu_millis(&spec.resources.cpu),
         profile::cpu_millis(&limits.cpu),
     ) || exceeds(
-        profile::memory_bytes(&spec.memory),
+        profile::memory_bytes(&spec.resources.memory),
         profile::memory_bytes(&limits.memory),
     ) {
         return Err(Error::new(
@@ -232,22 +425,6 @@ pub async fn authorize_create(
         )
         .with_field("cpu", "cpu or memory exceeds the project limits"));
     }
-    let mut inputs = Vec::with_capacity(spec.input_artifacts.len());
-    for input in &spec.input_artifacts {
-        let row = sqlx::query("SELECT project_id,size,sha256 FROM resource.artifacts WHERE id=$1 AND state='ready' AND expires_at>now() AND object_version IS NOT NULL")
-            .bind(input.artifact_id)
-            .fetch_optional(pool)
-            .await?
-            .filter(|row| row.try_get::<Uuid, _>("project_id").ok() == Some(body.project_id))
-            .ok_or_else(Error::not_found)?;
-        inputs.push(InputArtifact {
-            artifact_id: input.artifact_id,
-            path: input.path.clone(),
-            size: u64::try_from(row.try_get::<i64, _>("size")?)
-                .map_err(|_| Error::invalid("Invalid artifact size"))?,
-            sha256: row.try_get("sha256")?,
-        });
-    }
     let nodes: Vec<NodeFacts> = Api::<Node>::all(s.worker.kube.clone())
         .list(&ListParams::default())
         .await
@@ -256,11 +433,7 @@ pub async fn authorize_create(
         .iter()
         .map(NodeFacts::from_node)
         .collect();
-    let node_selector = placement(
-        &nodes,
-        spec.node_group.as_deref(),
-        egress != EgressMode::None,
-    )?;
+    let node_selector = placement(&nodes, node_group.as_deref(), egress != EgressMode::None)?;
     let context = ResourceContext {
         resource_id: id,
         cluster_id: body.cluster_id,
@@ -275,32 +448,15 @@ pub async fn authorize_create(
         in_course_window: false,
     };
     let name = context.name();
-    let build = spec.class == TaskClass::Build;
     let plan = TaskPlan {
         context,
-        spec: TaskSpec {
-            image: image.clone(),
-            argv: spec.argv.clone(),
-            env: spec.env.clone(),
-            resources: TaskResources {
-                cpu: spec.cpu.clone(),
-                memory: spec.memory.clone(),
-            },
-            timeout_seconds: spec.timeout_seconds,
-            input_artifacts: inputs,
-            output_paths: if build {
-                vec![BUILD_OUTPUT.into()]
-            } else {
-                spec.output_paths.clone()
-            },
-            queue: if build { "build" } else { "batch" }.into(),
-            evaluation: None,
-        },
+        spec,
         bindings: TaskBindings {
             task_io_image: s.platform.task_io_image.clone(),
             transfer_secret: format!("{name}-transfer"),
-            experiment_authorized: false,
-            build_authorized: build,
+            experiment_authorized: experiment,
+            materials,
+            build_authorized: class == TaskClass::Build,
             ca_bundle_config_map: s
                 .platform
                 .transfer_ca_file
@@ -309,27 +465,23 @@ pub async fn authorize_create(
             node_selector,
         },
     };
-    let job = if build {
-        task::render_build(&plan, &image)?
-    } else {
-        plan.render()?
-    };
-    crate::queues::check_admissible(&s.worker, spec.node_group.as_deref(), &job).await?;
-    crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
     let record = TaskRecord {
         plan,
-        egress_policy: spec.egress_policy.clone(),
-        class: spec.class,
-        image_name: spec.image_name.clone(),
+        egress_policy,
+        class,
+        image_name,
         cancel_requested: false,
         settled: false,
         built_image_id: None,
         publish_failure: None,
         transfer_signed_at: None,
     };
+    let job = job(&record)?;
+    crate::queues::check_admissible(&s.worker, node_group.as_deref(), &job).await?;
+    crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
     Ok((
-        serde_json::to_value(record)?,
-        json!({"egressPolicy":spec.egress_policy,"egressPolicyRevision":egress_revision}),
+        serde_json::to_value(&record)?,
+        json!({"egressPolicy":record.egress_policy,"egressPolicyRevision":egress_revision}),
     ))
 }
 fn output_key(worker: &Worker, id: Uuid, index: usize) -> Result<String, Error> {
@@ -344,14 +496,16 @@ pub fn policy(
     egress: &network::EgressDefinition,
 ) -> Result<DynamicObject, Error> {
     let context = &record.plan.context;
+    let evaluation = record.plan.spec.evaluation.is_some();
+    let offline = network::EgressDefinition::none();
     let mut policy = network::sandbox_policy(
         context.stage,
         context.owner.project_id,
         context.resource_id,
         &worker.facts,
-        &worker.endpoints,
+        if evaluation { &[] } else { &worker.endpoints },
         &worker.platform.model_endpoints,
-        egress,
+        if evaluation { &offline } else { egress },
         record.class == TaskClass::Build,
     )?;
     policy.data["spec"]["egress"]
@@ -377,26 +531,22 @@ async fn ca_config_map(worker: &Worker, plan: &TaskPlan) -> Result<Option<Dynami
         json!({"metadata":plan.context.metadata(name),"data":{"ca.crt":pem}}),
     )?))
 }
-async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<DynamicObject, Error> {
-    let plan = &record.plan;
-    let at = crate::now()?;
-    let mut inputs = Vec::with_capacity(plan.spec.input_artifacts.len());
-    for input in &plan.spec.input_artifacts {
-        let row = sqlx::query("SELECT object_key,object_version FROM resource.artifacts WHERE id=$1 AND project_id=$2 AND state='ready'")
-            .bind(input.artifact_id)
-            .bind(plan.context.owner.project_id)
-            .fetch_optional(&worker.store.pool)
-            .await?
-            .ok_or_else(|| {
-                Error::unprocessable("invalid_argument", "An input artifact expired or was removed")
-            })?;
-        let version: Option<String> = row.try_get("object_version")?;
-        let version = version.ok_or_else(|| Error::conflict("Input artifact not frozen"))?;
+async fn downloads(
+    worker: &Worker,
+    project: Uuid,
+    files: &[InputArtifact],
+    at: contracts::UtcTimestamp,
+) -> Result<Vec<Download>, Error> {
+    let ids: Vec<_> = files.iter().map(|i| i.artifact_id).collect();
+    let rows = input_rows(&worker.store.pool, project, &ids).await?;
+    let mut inputs = Vec::with_capacity(files.len());
+    for (row, input) in rows.iter().zip(files) {
+        let version: &str = row.try_get("object_version")?;
         let signed = worker
             .artifacts
             .presign_transfer_download(
-                &row.try_get::<String, _>("object_key")?,
-                &version,
+                row.try_get("object_key")?,
+                version,
                 MAX_TRANSFER_LIFETIME_SECONDS,
                 at,
             )
@@ -410,6 +560,12 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
             redirect_hosts: vec![],
         });
     }
+    Ok(inputs)
+}
+async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<DynamicObject, Error> {
+    let plan = &record.plan;
+    let at = crate::now()?;
+    let inputs = downloads(worker, plan.context.owner.project_id, &plan.spec.input_artifacts, at).await?;
     let mut outputs = Vec::with_capacity(plan.spec.output_paths.len());
     for (index, path) in plan.spec.output_paths.iter().enumerate() {
         let signed = worker
@@ -424,10 +580,18 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
         outputs.push(Upload {
             path: path.clone(),
             url: signed.url,
-            max_bytes: worker.artifacts.max_object_bytes(),
+            max_bytes: if plan.spec.evaluation.is_some() {
+                MAX_RESULT_BYTES.min(worker.artifacts.max_object_bytes())
+            } else {
+                worker.artifacts.max_object_bytes()
+            },
         });
     }
     let mut data = json!({"inputs.json":serde_json::to_string(&inputs)?,"outputs.json":serde_json::to_string(&outputs)?});
+    if let Some(materials) = &plan.bindings.materials {
+        let files = downloads(worker, materials.project_id, &materials.files, at).await?;
+        data["materials.json"] = json!(serde_json::to_string(&files)?);
+    }
     if record.class == TaskClass::Build {
         data[BUILDKIT_CONFIG_KEY] = json!(task::buildkit_config(&worker.platform.docker_mirror));
     }
@@ -523,8 +687,13 @@ pub async fn project(worker: &Worker, update: &ProjectionUpdate) -> Result<(), E
     else {
         return Ok(());
     };
+    let record: TaskRecord = serde_json::from_value(row.try_get("plan")?)?;
+    let evaluation = record.plan.spec.evaluation.is_some();
+    if evaluation && (record.settled || record.cancel_requested) {
+        return Ok(());
+    }
     if update.status == ObservedStatus::Unknown {
-        if update.resource.kind == "Job" {
+        if update.resource.kind == "Job" && !evaluation {
             sqlx::query(
                 "UPDATE resource.resource_projection SET status='unknown' WHERE resource_id=$1",
             )
@@ -534,7 +703,6 @@ pub async fn project(worker: &Worker, update: &ProjectionUpdate) -> Result<(), E
         }
         return Ok(());
     }
-    let record: TaskRecord = serde_json::from_value(row.try_get("plan")?)?;
     let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
     let Some(job_ref) = refs.iter().find(|r| r.kind == "Job") else {
         return Ok(());
@@ -558,6 +726,24 @@ pub async fn project(worker: &Worker, update: &ProjectionUpdate) -> Result<(), E
     let workloads = client.workloads(job_ref).await?;
     let pods = pods(worker, job_ref).await?;
     let observed = task::observe_task(&job, workloads.first(), &pods, record.cancel_requested);
+    if evaluation && matches!(observed.phase, TaskPhase::Succeeded | TaskPhase::Failed) {
+        // Job Complete precedes version, digest and protocol checks. Only the
+        // settlement transaction may expose a terminal evaluation to Experiment.
+        return write_projection(
+            worker,
+            id,
+            &TaskPhase::Running,
+            None,
+            json!([]),
+            Some(ResourceObservation {
+                phase: Some("running".into()),
+                reason: Some("Finalizing".into()),
+                ..ResourceObservation::default()
+            }),
+            Some(&job_ref.uid),
+        )
+        .await;
+    }
     let message = record
         .publish_failure
         .clone()
@@ -603,7 +789,7 @@ async fn write_projection(
             ..ResourceObservation::default()
         },
     };
-    sqlx::query("UPDATE resource.resource_projection p SET status=$2,conditions=$3,last_observed_at=now(),resource_version=COALESCE($4,p.resource_version),native_config=COALESCE($5,p.native_config),observation=$6 FROM resource.resource_locations l WHERE p.resource_id=$1 AND l.resource_id=p.resource_id AND l.kind='task' AND l.cluster_id=$7 AND ($8::text IS NULL OR l.uid IS NULL OR l.uid=$8)")
+    sqlx::query("UPDATE resource.resource_projection p SET status=$2,conditions=$3,last_observed_at=now(),resource_version=COALESCE($4,p.resource_version),native_config=COALESCE($5,p.native_config),observation=$6 FROM resource.resource_locations l WHERE p.resource_id=$1 AND l.resource_id=p.resource_id AND l.kind='task' AND l.cluster_id=$7 AND ($8::text IS NULL OR l.uid IS NULL OR l.uid=$8) AND (l.owner_service<>'experiment' OR COALESCE(p.observation->>'phase','') NOT IN ('succeeded','failed','cancelled'))")
         .bind(id)
         .bind(task_status(phase))
         .bind(conditions)
@@ -677,7 +863,7 @@ pub async fn cancel(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
         .await?;
     sqlx::query("UPDATE resource.resource_projection SET status='stopped',observation=$2,last_observed_at=now() WHERE resource_id=$1")
         .bind(id)
-        .bind(json!({"phase":"cancelled","reason":null,"message":null,"nodeName":null,"ipAddresses":[]}))
+        .bind(json!({"phase":"cancelled","reason":"Cancelled","message":null,"nodeName":null,"ipAddresses":[]}))
         .execute(&mut *tx)
         .await?;
     finish(
@@ -746,7 +932,7 @@ pub async fn delete(
     Ok(true)
 }
 pub async fn tick(worker: &Worker) -> Result<(), Error> {
-    let rows = sqlx::query("SELECT resource_id,plan,refs FROM resource.resource_locations WHERE cluster_id=$1 AND ($2::uuid IS NULL OR project_id=$2) AND kind='task' AND lifecycle='ready' AND COALESCE((plan->>'settled')::boolean,false)=false AND COALESCE((plan->>'cancelRequested')::boolean,false)=false ORDER BY resource_id LIMIT 20")
+    let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs FROM resource.resource_locations l JOIN resource.resource_projection p USING(resource_id) WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='task' AND l.lifecycle='ready' AND COALESCE((l.plan->>'settled')::boolean,false)=false AND COALESCE((l.plan->>'cancelRequested')::boolean,false)=false ORDER BY COALESCE(p.observation->>'reason'='Finalizing',false) DESC,l.resource_id LIMIT 20")
         .bind(worker.cluster_id)
         .bind(worker.project_scope)
         .fetch_all(&worker.store.pool)
@@ -764,6 +950,83 @@ pub async fn tick(worker: &Worker) -> Result<(), Error> {
     }
     Ok(())
 }
+fn evaluation_failure(job: &DynamicObject, pods: &[DynamicObject]) -> &'static str {
+    let mut failed = false;
+    let mut invalid_result = false;
+    for status in pods
+        .iter()
+        .filter_map(|pod| pod.data["status"]["containerStatuses"].as_array())
+        .flatten()
+    {
+        if status["name"] == "task" {
+            let terminated = &status["state"]["terminated"];
+            if terminated["reason"] == "OOMKilled" {
+                return "OOMKilled";
+            }
+            failed |= terminated["exitCode"].as_i64().is_some_and(|code| code != 0);
+        } else if status["name"] == "results" {
+            invalid_result |= crate::diagnostics::task_io_message(
+                &status["state"]["terminated"],
+                &["task_io_integrity_failed", "task_io_failed"],
+            )
+            .is_some();
+        }
+    }
+    if job.data["status"]["conditions"].as_array().is_some_and(|items| {
+        items.iter().any(|c| c["status"] == "True" && c["reason"] == "DeadlineExceeded")
+    }) {
+        "DeadlineExceeded"
+    } else if failed {
+        "NonZeroExit"
+    } else if invalid_result {
+        "protocol_failed"
+    } else {
+        "JobFailed"
+    }
+}
+async fn finish_evaluation(
+    worker: &Worker,
+    job_ref: &ResourceRef,
+    job: Option<&DynamicObject>,
+    failure: Option<&str>,
+) -> Result<(), Error> {
+    let mut tx = worker.store.pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE resource.resource_locations SET plan=plan||'{\"settled\":true}'::jsonb \
+         WHERE resource_id=$1 AND uid=$2 AND lifecycle='ready' AND owner_service='experiment' \
+         AND NOT (plan->>'settled')::boolean AND NOT (plan->>'cancelRequested')::boolean",
+    )
+    .bind(job_ref.resource_id)
+    .bind(&job_ref.uid)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 1 {
+        let (phase, condition) = if failure.is_some() {
+            (TaskPhase::Failed, "Failed")
+        } else {
+            (TaskPhase::Succeeded, "Complete")
+        };
+        let observation = ResourceObservation {
+            phase: Some(phase_text(&phase)?),
+            reason: failure.map(str::to_owned),
+            ..ResourceObservation::default()
+        };
+        sqlx::query(
+            "UPDATE resource.resource_projection SET status=$2,conditions=$3,observation=$4, \
+             native_config=$5,resource_version=$6,last_observed_at=now() WHERE resource_id=$1",
+        )
+        .bind(job_ref.resource_id)
+        .bind(task_status(&phase))
+        .bind(json!([{"type":condition,"status":"True","reason":failure,"message":null}]))
+        .bind(serde_json::to_value(observation)?)
+        .bind(job.map(serde_json::to_value).transpose()?)
+        .bind(job.and_then(ResourceExt::resource_version))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
 async fn settle(
     worker: &Worker,
     id: Uuid,
@@ -773,15 +1036,19 @@ async fn settle(
     let Some(job_ref) = refs.iter().find(|r| r.kind == "Job") else {
         return Ok(());
     };
+    let evaluation = record.plan.spec.evaluation.is_some();
     let Some(job) = TaskClient::new(worker.kube.clone())
         .observe(job_ref)
         .await?
     else {
+        if evaluation {
+            return finish_evaluation(worker, job_ref, None, Some("JobMissing")).await;
+        }
         return Ok(());
     };
-    let pods = pods(worker, job_ref).await?;
-    match task::observe_task(&job, None, &pods, false).phase {
+    match task::observe_task(&job, None, &[], false).phase {
         TaskPhase::Succeeded => {
+            let pods = pods(worker, job_ref).await?;
             let outcome = match pods
                 .iter()
                 .find_map(|pod| task::output_receipts(&record.plan, &job, pod).ok())
@@ -792,12 +1059,36 @@ async fn settle(
                     "Task output receipts are missing",
                 )),
             };
+            if evaluation {
+                let failure = match outcome {
+                    Ok(()) => None,
+                    Err(error) if error.status.is_server_error() => {
+                        // The collector has completed; a permanently missing
+                        // object must not strand the attempt in running.
+                        let completed = job.data["status"]["completionTime"]
+                            .as_str()
+                            .and_then(|s| crate::parse_time(s).ok());
+                        if completed.is_some_and(|t| {
+                            time::OffsetDateTime::now_utc() - t.get() < time::Duration::minutes(2)
+                        }) {
+                            return Err(error);
+                        }
+                        Some("ArtifactUnavailable")
+                    }
+                    Err(_) => Some("protocol_failed"),
+                };
+                return finish_evaluation(worker, job_ref, Some(&job), failure).await;
+            }
             let failure = match outcome {
                 Ok(()) => None,
                 Err(error) if error.status.is_server_error() => return Err(error),
                 Err(error) => Some(format!("{}: {}", error.code, error.detail)),
             };
             merge_plan(worker, id, json!({"settled":true,"publishFailure":failure})).await
+        }
+        TaskPhase::Failed if evaluation => {
+            let reason = evaluation_failure(&job, &pods(worker, job_ref).await?);
+            finish_evaluation(worker, job_ref, Some(&job), Some(reason)).await
         }
         TaskPhase::Failed => merge_plan(worker, id, json!({"settled":true})).await,
         _ => {
@@ -818,7 +1109,11 @@ async fn verified_output(
     worker: &Worker,
     key: &str,
     receipt: &task::OutputReceipt,
+    evaluation: bool,
 ) -> Result<(String, String), Error> {
+    if evaluation && !(1..=MAX_RESULT_BYTES).contains(&receipt.size) {
+        return Err(Error::unprocessable("protocol_failed", "Invalid grader result size"));
+    }
     let (version, size, media) = worker
         .artifacts
         .head_current(key)
@@ -853,6 +1148,14 @@ async fn verified_output(
             "Staged output hash differs from its receipt",
         ));
     }
+    if evaluation {
+        let bytes = tokio::fs::read(verified.path()).await?;
+        let result = contracts::parse_strict_json::<contracts::experiment::EvaluationResult>(&bytes)
+            .map_err(|_| Error::unprocessable("protocol_failed", "Invalid grader result"))?;
+        if result.version != "1" {
+            return Err(Error::unprocessable("protocol_failed", "Unknown grader result version"));
+        }
+    }
     Ok((version, media))
 }
 async fn publish(
@@ -867,7 +1170,8 @@ async fn publish(
     }
     for (index, receipt) in receipts.iter().enumerate() {
         let key = output_key(worker, id, index)?;
-        let (version, media) = verified_output(worker, &key, receipt).await?;
+        let (version, media) =
+            verified_output(worker, &key, receipt, record.plan.spec.evaluation.is_some()).await?;
         sqlx::query("INSERT INTO resource.artifacts(id,project_id,source_resource_id,name,media_type,size,sha256,object_key,created_at,expires_at,state,object_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),now()+interval '7 days','ready',$9) ON CONFLICT (object_key) DO NOTHING")
             .bind(Uuid::now_v7())
             .bind(project)
@@ -902,7 +1206,7 @@ async fn publish_build(
         image_id
     };
     let key = output_key(worker, id, 0)?;
-    let (version, _) = verified_output(worker, &key, receipt).await?;
+    let (version, _) = verified_output(worker, &key, receipt, false).await?;
     let url = worker
         .artifacts
         .presign_transfer_download(&key, &version, 600, crate::now()?)

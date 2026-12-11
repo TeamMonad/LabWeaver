@@ -180,7 +180,7 @@ impl Store {
             .map(serde_json::to_value)
             .transpose()?
             .and_then(|v| v.as_str().map(str::to_owned));
-        let rows=sqlx::query("SELECT l.*,p.native_config,p.conditions,p.status AS observed_status,p.last_observed_at,p.observation FROM resource.resource_locations l LEFT JOIN resource.resource_projection p USING(resource_id) WHERE l.project_id=ANY($1) AND ($2::uuid IS NULL OR l.project_id=$2) AND ($3::uuid IS NULL OR l.cluster_id=$3) AND ($4::uuid IS NULL OR l.owner_id=$4) AND ($5::text IS NULL OR l.kind=$5) AND ($6::timestamptz IS NULL OR (l.created_at,l.resource_id)<($6,$7)) ORDER BY l.created_at DESC,l.resource_id DESC LIMIT $8")
+        let rows=sqlx::query("SELECT l.*,p.native_config,p.conditions,p.status AS observed_status,p.last_observed_at,p.observation FROM resource.resource_locations l LEFT JOIN resource.resource_projection p USING(resource_id) WHERE l.project_id=ANY($1) AND NOT (l.kind='task' AND l.owner_service='experiment') AND ($2::uuid IS NULL OR l.project_id=$2) AND ($3::uuid IS NULL OR l.cluster_id=$3) AND ($4::uuid IS NULL OR l.owner_id=$4) AND ($5::text IS NULL OR l.kind=$5) AND ($6::timestamptz IS NULL OR (l.created_at,l.resource_id)<($6,$7)) ORDER BY l.created_at DESC,l.resource_id DESC LIMIT $8")
             .bind(projects).bind(q.project_id).bind(q.cluster_id).bind(q.owner_id).bind(kind).bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
         page(rows, usize::from(limit), resource_row, |r| {
             (r.created_at, r.resource_id)

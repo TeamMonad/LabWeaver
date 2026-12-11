@@ -15,12 +15,6 @@ pub const TASK_RUNTIME_CLASS: &str = "labweaver-task";
 pub const RUNSC_LABEL: &str = "labweaver.io/runsc-verified";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaskResources {
-    pub cpu: String,
-    pub memory: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InputArtifact {
     pub artifact_id: Uuid,
     pub path: String,
@@ -43,7 +37,7 @@ pub struct TaskSpec {
     pub argv: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    pub resources: TaskResources,
+    pub resources: contracts::experiment::TaskResources,
     pub timeout_seconds: u32,
     #[serde(default)]
     pub input_artifacts: Vec<InputArtifact>,
@@ -53,10 +47,17 @@ pub struct TaskSpec {
     pub evaluation: Option<Evaluation>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PrivateMaterials {
+    pub project_id: Uuid,
+    pub files: Vec<InputArtifact>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskBindings {
     pub task_io_image: String,
     pub transfer_secret: String,
     pub experiment_authorized: bool,
+    #[serde(default)]
+    pub materials: Option<PrivateMaterials>,
     pub build_authorized: bool,
     #[serde(default)]
     pub ca_bundle_config_map: Option<String>,
@@ -86,8 +87,9 @@ impl TaskPlan {
             || spec.timeout_seconds == 0
             || spec.timeout_seconds > 86400
             || !["batch", "build", "evaluation"].contains(&spec.queue.as_str())
-            || spec.resources.cpu.is_empty()
-            || spec.resources.memory.is_empty()
+            || spec.resources.gpu.is_some()
+            || !crate::profile::valid_quantity(&spec.resources.cpu, false)
+            || !crate::profile::valid_quantity(&spec.resources.memory, true)
             || !names::dns_label(&self.bindings.transfer_secret)
             || self
                 .bindings
@@ -108,7 +110,14 @@ impl TaskPlan {
         }
         let mut paths = BTreeSet::new();
         for artifact in &spec.input_artifacts {
-            if !relative(&artifact.path)
+            let valid_path = if spec.evaluation.is_some() {
+                artifact.path.len() <= 4096
+                    && !artifact.path.chars().any(char::is_control)
+                    && artifact.path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            } else {
+                relative(&artifact.path)
+            };
+            if !valid_path
                 || !paths.insert(&artifact.path)
                 || !crate::images::valid_digest(&format!("sha256:{}", artifact.sha256))
             {
@@ -126,20 +135,32 @@ impl TaskPlan {
             ));
         }
         if let Some(evaluation) = &spec.evaluation {
+            let materials = self.bindings.materials.as_ref().map_or(&[][..], |m| m.files.as_slice());
             if !self.bindings.experiment_authorized
+                || self.bindings.build_authorized
+                || !spec.env.is_empty()
+                || !materials.iter().map(|m| m.artifact_id).eq(evaluation.materials.iter().copied())
+                || materials.iter().any(|m| !matches!(m.path.as_str(), "cases.json" | "probe.json"))
                 || self.context.owner.owner_service != OwnerService::Experiment
                 || self.context.owner.owner_id != evaluation.attempt_id
                 || evaluation.student_uid != 1000
                 || evaluation.backoff_limit != 0
                 || !relative(&evaluation.result_path)
+                || evaluation.result_path.starts_with(".lw-")
+                || evaluation.result_path.chars().any(char::is_control)
+                || evaluation.result_path.split('/').any(|part| matches!(part, "" | "." | ".."))
                 || spec.queue != "evaluation"
-                || spec.output_paths != [evaluation.result_path.clone()]
+                || spec.output_paths.as_slice() != std::slice::from_ref(&evaluation.result_path)
             {
                 return Err(CoreError::Invalid(
                     "evaluation must belong to authenticated Experiment attempt",
                 ));
             }
-        } else if spec.queue == "evaluation" {
+        } else if spec.queue == "evaluation"
+            || self.bindings.experiment_authorized
+            || self.bindings.materials.is_some()
+            || self.context.owner.owner_service == OwnerService::Experiment
+        {
             return Err(CoreError::Invalid(
                 "evaluation queue requires evaluation contract",
             ));
@@ -181,30 +202,44 @@ impl TaskPlan {
         let mut collector_mounts =
             vec![json!({"name":"outputs","mountPath":"/outputs","readOnly":true})];
         let (command, main_security) = if let Some(evaluation) = evaluation {
-            volumes.extend([
-                json!({"name":"private","emptyDir":{}}),
-                json!({"name":"results","emptyDir":{}}),
-                secret("materials", "materials.json"),
-            ]);
+            volumes.push(json!({"name":"results","emptyDir":{}}));
             init.push(json!({"name":"protect-grader","image":self.bindings.task_io_image,
-                "command":["lw-task-io","prepare-private","/grader/private","/grader/results"],
+                "command":["lw-task-io","prepare-private","/grader/results"],
                 "securityContext":{"runAsUser":0,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
-                "volumeMounts":[{"name":"private","mountPath":"/grader/private"},{"name":"results","mountPath":"/grader/results"}]}));
-            init.push(json!({"name":"materials","image":self.bindings.task_io_image,
-                "command":["lw-task-io","download","/materials/manifest.json","/grader/private"],
-                "securityContext":{"runAsUser":0,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
-                "volumeMounts":[{"name":"materials","mountPath":"/materials","readOnly":true},{"name":"private","mountPath":"/grader/private"}]}));
-            main_mounts.extend([
-                json!({"name":"private","mountPath":"/grader/private","readOnly":true}),
-                json!({"name":"results","mountPath":"/grader/results"}),
-            ]);
+                "volumeMounts":[{"name":"results","mountPath":"/grader/results"}]}));
+            if let Some(materials) = &self.bindings.materials {
+                volumes.push(json!({"name":"private","emptyDir":{}}));
+                volumes.push(secret("materials", "materials.json"));
+                init.push(json!({"name":"materials","image":self.bindings.task_io_image,
+                    "command":["lw-task-io","download","/materials/manifest.json","/grader/private"],
+                    "securityContext":{"runAsUser":0,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+                    "volumeMounts":[{"name":"materials","mountPath":"/materials","readOnly":true},{"name":"private","mountPath":"/grader/private"}]}));
+                // lw-runtime must chmod/chown the parent to root:0700. Mount
+                // only the verified files read-only; never mask image defaults
+                // when a release uses the built-in rubric.
+                for file in &materials.files {
+                    main_mounts.push(json!({"name":"private","mountPath":format!("/grader/private/{}",file.path),
+                        "subPath":file.path,"readOnly":true}));
+                }
+            }
+            main_mounts.push(json!({"name":"results","mountPath":"/grader/results"}));
             collector_mounts
                 .push(json!({"name":"results","mountPath":"/grader/results","readOnly":true}));
             env.push(json!({"name":"LW_GRADER_RESULT_PATH","value":evaluation.result_path}));
+            env.push(json!({"name":"LW_POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}));
+            for container in &mut init {
+                container["resources"] = json!({"requests":{"cpu":"100m","memory":"64Mi"},
+                    "limits":{"cpu":"250m","memory":"128Mi"}});
+            }
             (
-                vec!["lw-runtime".to_owned(), "grade".into(), "--".into()],
-                json!({"runAsUser":0,"allowPrivilegeEscalation":false,
-                "capabilities":{"drop":["ALL"],"add":["SETUID","SETGID","KILL","CHOWN"]}}),
+                vec![
+                    "/lw-task-bin/lw-task-io".to_owned(),
+                    "grade".into(),
+                    self.spec.timeout_seconds.to_string(),
+                    "--".into(),
+                ],
+                json!({"runAsUser":0,"runAsGroup":0,"allowPrivilegeEscalation":false,
+                "capabilities":{"drop":["ALL"],"add":["SETUID","SETGID","KILL","CHOWN","DAC_OVERRIDE","FOWNER"]}}),
             )
         } else {
             collector_mounts.push(json!({"name":"work","mountPath":"/workspace","readOnly":true}));
@@ -475,6 +510,14 @@ pub fn output_receipts(
         .pointer("/status/containerStatuses")
         .and_then(Value::as_array)
         .ok_or(CoreError::Invalid("missing Task container status"))?;
+    if plan.spec.evaluation.is_some()
+        && (pod.data["status"]["phase"] != "Succeeded"
+            || !statuses.iter().any(|status| {
+                status["name"] == "task" && status["state"]["terminated"]["exitCode"] == 0
+            }))
+    {
+        return Err(CoreError::Invalid("Trusted grader did not complete"));
+    }
     let collector = statuses
         .iter()
         .find(|status| status["name"] == "results")
@@ -501,38 +544,6 @@ pub fn output_receipts(
         ));
     }
     Ok(receipts)
-}
-pub fn validate_evaluation_result(result: &Value) -> Result<(), CoreError> {
-    let earned = result.pointer("/score/earned").and_then(Value::as_f64);
-    let max = result.pointer("/score/max").and_then(Value::as_f64);
-    if result["version"] != "1"
-        || !["accepted", "wrong_answer", "partial", "runtime_error"]
-            .iter()
-            .any(|verdict| result["verdict"] == *verdict)
-        || !earned.zip(max).is_some_and(|(earned, max)| {
-            earned.is_finite() && max.is_finite() && earned >= 0.0 && max >= earned
-        })
-        || result["feedback"].as_str().is_none()
-        || result["tests"].as_array().is_none_or(|tests| {
-            tests.iter().any(|test| {
-                test["name"].as_str().is_none()
-                    || !["passed", "failed", "skipped"]
-                        .iter()
-                        .any(|status| test["status"] == *status)
-            })
-        })
-        || result["artifacts"].as_array().is_none_or(|artifacts| {
-            artifacts.iter().any(|artifact| {
-                artifact["path"].as_str().is_none_or(|path| !relative(path))
-                    || artifact["mediaType"].as_str().is_none()
-            })
-        })
-    {
-        return Err(CoreError::Invalid(
-            "protocol_failed: invalid evaluation result",
-        ));
-    }
-    Ok(())
 }
 pub const BUILDKIT_CONFIG_KEY: &str = "buildkitd.toml";
 pub const BUILD_OUTPUT: &str = "image.tar";
