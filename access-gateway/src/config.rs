@@ -37,9 +37,8 @@ impl Web {
 }
 
 /// A trusted network for the public PROXY v2 listener (M12 4.3): a base
-/// address plus a prefix length, written as CIDR ("49.52.27.63/32"). Only a
-/// PROXY v2 source address inside one of these belongs to a haproxy
-/// public-entry node; everything else is closed without a response.
+/// address plus a prefix length, written as CIDR ("49.52.27.63/32").
+/// Applies to the TCP peer, never the address reported by that peer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrustedCidr {
     network: IpAddr,
@@ -139,9 +138,7 @@ pub struct Config {
     /// 8443 keeps serving every caller.
     #[serde(default)]
     pub public_bind_address: Option<SocketAddr>,
-    /// Only PROXY v2 source addresses inside these networks (the haproxy
-    /// public-entry nodes) are accepted on the public listener; anything else
-    /// is closed without a response.
+    /// Only TCP peers inside these networks may deliver a PROXY v2 preamble.
     #[serde(default)]
     pub trusted_proxy_cidrs: Vec<TrustedCidr>,
 }

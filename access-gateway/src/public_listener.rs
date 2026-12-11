@@ -1,8 +1,8 @@
 //! The public PROXY v2 listener (M12 4.3). The haproxy public entry
 //! SNI-dispatches portal and Keycloak connections here and announces each one
 //! with a PROXY v2 header carrying the real client address. Every connection
-//! must present a valid preamble whose source address belongs to a configured
-//! haproxy node; anything else is closed without a response, so the listener
+//! must originate from a configured HAProxy node and present a valid preamble;
+//! anything else is closed without a response, so the listener
 //! never speaks first. After the preamble the connection continues as TLS
 //! (haproxy inspects SNI but passes TLS through), and the declared client
 //! address replaces the haproxy TCP peer in `ConnectInfo`, so audit and
@@ -43,9 +43,20 @@ pub async fn serve(
             Ok(connection) => connection,
             Err(error) => return Err(error),
         };
+        // Only the kernel's peer address is authoritative until the proxy is trusted.
+        if !proxy_protocol::trusted(peer, trusted_networks) {
+            tracing::warn!(
+                schema = telemetry::LOG_SCHEMA,
+                event = "http.proxy.untrusted_peer",
+                component = "access-gateway",
+                operation = "proxy.trust",
+                outcome = "rejected",
+                peer = %peer,
+            );
+            continue;
+        }
         let acceptor = acceptor.clone();
         let router = router.clone();
-        let trusted: Vec<TrustedCidr> = trusted_networks.to_vec();
         connections.spawn(async move {
             let mut stream = stream;
             let client = match proxy_protocol::read_proxy_v2(&mut stream).await {
@@ -63,18 +74,6 @@ pub async fn serve(
                     return;
                 }
             };
-            if !proxy_protocol::trusted(client, &trusted) {
-                tracing::warn!(
-                    schema = telemetry::LOG_SCHEMA,
-                    event = "http.proxy.untrusted_peer",
-                    component = "access-gateway",
-                    operation = "proxy.trust",
-                    outcome = "rejected",
-                    peer = %peer,
-                    client = %client,
-                );
-                return;
-            }
             let stream =
                 match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                     Ok(Ok(stream)) => stream,
@@ -138,4 +137,72 @@ pub async fn serve(
     }
     while connections.join_next().await.is_some() {}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, extract::ConnectInfo, routing::get};
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use std::net::SocketAddr;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    #[tokio::test]
+    async fn trusts_the_socket_peer_and_audits_the_forwarded_client() -> test_support::TestResult {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone())?;
+        let tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+            )?;
+        let tls = Arc::new(tls);
+        let client = tokio_rustls::TlsConnector::from(Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        ));
+        let app = Router::new().route(
+            "/",
+            get(|ConnectInfo(client): ConnectInfo<SocketAddr>| async move { client.to_string() }),
+        );
+        for (trusted, allowed) in [("192.0.2.10/32", false), ("127.0.0.1/32", true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let (app, tls) = (app.clone(), tls.clone());
+            let cidr = trusted.parse().unwrap();
+            let server = tokio::spawn(async move { serve(listener, app, tls, &[cidr]).await });
+            let mut stream = TcpStream::connect(addr).await?;
+            if allowed {
+                stream.write_all(&proxy_protocol::SIGNATURE).await?;
+                stream
+                    .write_all(&[
+                        0x21, 0x11, 0, 12, 192, 0, 2, 10, 127, 0, 0, 1, 4, 210, 1, 187,
+                    ])
+                    .await?;
+                let mut stream = client.connect("localhost".try_into()?, stream).await?;
+                stream
+                    .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .await?;
+                let mut response = String::new();
+                tokio::time::timeout(Duration::from_secs(3), stream.read_to_string(&mut response))
+                    .await??;
+                assert!(response.ends_with("192.0.2.10:1234"), "{response}");
+            } else {
+                // An untrusted socket must be dropped without waiting for any header.
+                let mut byte = [0];
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), stream.read(&mut byte)).await??,
+                    0
+                );
+            }
+            server.abort();
+        }
+        Ok(())
+    }
 }

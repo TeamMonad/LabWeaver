@@ -3,8 +3,8 @@
 //! The haproxy public entry SNI-dispatches portal and Keycloak connections to
 //! the public listener and announces each one with a PROXY v2 header carrying
 //! the real client address haproxy observed. [`read_proxy_v2`] reads one
-//! preamble from a connection; [`trusted`] decides whether the declared
-//! source address belongs to a configured haproxy node. The binary module
+//! preamble from a connection; [`trusted`] checks the TCP peer before
+//! accepting a preamble. The binary module
 //! that serves the listener then injects the declared address as the
 //! request's `ConnectInfo`, replacing the haproxy TCP peer in audit and
 //! session records. Connections that send nothing valid are closed without a
@@ -100,7 +100,7 @@ where
     parse_proxy_v2(&preamble)
 }
 
-/// Whether a declared PROXY source address belongs to a trusted haproxy node.
+/// Whether the TCP peer belongs to a trusted HAProxy network.
 #[must_use]
 pub fn trusted(peer: SocketAddr, networks: &[TrustedCidr]) -> bool {
     networks.iter().any(|network| network.contains(peer.ip()))
