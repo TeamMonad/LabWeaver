@@ -5,6 +5,145 @@ use std::time::Duration;
 use test_support::TestResult;
 use uuid::Uuid;
 const READY: Duration = Duration::from_mins(6);
+#[tokio::test]
+async fn mcp_protects_and_replays_project_resource_operations() -> TestResult {
+    let http = test_support::http()?;
+    let base = test_support::https("LABWEAVER_TEST_RESOURCE_BASE_URL")?;
+    let endpoint = base.join("/mcp/resources")?;
+    let metadata: Value = http
+        .get(base.join("/.well-known/oauth-protected-resource/mcp/resources")?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let public = url::Url::parse(metadata["resource"].as_str().ok_or("MCP resource URL")?)?;
+    assert_eq!(public.path(), "/mcp/resources");
+    assert_eq!(metadata["authorization_servers"], json!([test_support::issuer()?]));
+    let challenge = http.post(endpoint.clone()).send().await?;
+    assert_eq!(challenge.status(), 401);
+    assert_eq!(
+        challenge.headers()["www-authenticate"],
+        format!(
+            "Bearer resource_metadata=\"{}\"",
+            public.join("/.well-known/oauth-protected-resource/mcp/resources")?
+        )
+    );
+    common::run("mcp", |c| async move {
+        let (_, discovery) = c
+            .request(
+                common::Principal::UserA,
+                "POST",
+                "/mcp/resources",
+                &[
+                    ("Accept", "application/json, text/event-stream".into()),
+                    ("MCP-Protocol-Version", "2025-06-18".into()),
+                ],
+                Some(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+            )
+            .await?;
+        let creation = discovery["result"]["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "resource_create"))
+            .ok_or("MCP creation tool unavailable")?;
+        assert_eq!(
+            creation["inputSchema"]["properties"]["kind"]["enum"],
+            json!(["container", "task"])
+        );
+        let images = c
+            .mcp("image_list", &json!({"projectId":c.project,"kind":"container"}), false)
+            .await?;
+        let image = images["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|image| image["name"] == "ubuntu-24.04"))
+            .and_then(|image| image["imageId"].as_str())
+            .ok_or("MCP discovery did not return ubuntu-24.04")?
+            .parse()?;
+        let mut create = json!({
+            "projectId":c.project, "clusterId":c.primary, "kind":"container",
+            "spec":Cluster::container_spec(image, &json!([]), None, None),
+            "idempotencyKey":Uuid::now_v7()
+        });
+        let accepted = c.mcp("resource_create", &create, false).await?;
+        let id = c.track_creation("container", &accepted).await?;
+        let replay = c.mcp("resource_create", &create, false).await?;
+        assert_eq!(replay["operationId"], accepted["operationId"]);
+        create["spec"]["profile"]["name"] = json!("changed");
+        let conflict = c.mcp("resource_create", &create, true).await?;
+        assert_eq!(conflict["diagnosticCode"], "idempotency_conflict");
+        let operation = c.mcp("resource_operation_get", &json!({
+            "operationId":accepted["operationId"]
+        }), false).await?;
+        assert_eq!(operation["resourceId"], json!(id));
+        let forbidden: Value = http.post(endpoint)
+            .bearer_auth(test_support::secret("LABWEAVER_TEST_USER_B_TOKEN_FILE")?)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"resource_stop","arguments":{"resourceId":id,"idempotencyKey":Uuid::now_v7()}
+            }}))
+            .send().await?.error_for_status()?.json().await?;
+        assert_eq!(forbidden["result"]["isError"], true);
+        let denial: Value = serde_json::from_str(
+            forbidden["result"]["content"][0]["text"].as_str().ok_or("missing denial")?
+        )?;
+        assert!(matches!(denial["status"].as_u64(), Some(403 | 404)));
+        c.wait_status(id, "ready", READY).await?;
+        for (tool, status) in [("resource_stop", "stopped"), ("resource_start", "ready")] {
+            let receipt = c.mcp(tool, &json!({
+                "resourceId":id,"idempotencyKey":Uuid::now_v7()
+            }), false).await?;
+            c.wait_operation(
+                receipt["operationId"].as_str().ok_or("missing operation receipt")?.parse()?,
+                READY,
+            ).await?;
+            c.wait_status(id, status, READY).await?;
+        }
+        let written = c.mcp("resource_file_write", &json!({
+            "resourceId":id,"path":"mcp.txt","text":"output","idempotencyKey":Uuid::now_v7()
+        }), false).await?;
+        assert_eq!(written["size"], 6);
+        let published = c.mcp("resource_artifact_publish", &json!({
+            "resourceId":id,"paths":["mcp.txt"],"retentionSeconds":600,"idempotencyKey":Uuid::now_v7()
+        }), false).await?;
+        let artifact = &published["items"][0];
+        assert_eq!(artifact["sha256"], written["sha256"]);
+        let submitted = c.mcp("resource_create", &json!({
+            "projectId":c.project,"clusterId":c.primary,"kind":"task",
+            "idempotencyKey":Uuid::now_v7(),
+            "spec":{
+                "imageId":image,"argv":["/bin/cat","mcp.txt"],"cpu":"1","memory":"1Gi",
+                "timeoutSeconds":120,"egressPolicy":"offline",
+                "inputArtifacts":[{"artifactId":artifact["artifactId"],"path":"mcp.txt"}]
+            }
+        }), false).await?;
+        let task = c.track_creation("task", &submitted).await?;
+        c.wait_status(task, "stopped", READY).await?;
+        let state = c.mcp("resource_get", &json!({"resourceId":task}), false).await?;
+        assert_eq!(state["observation"]["phase"], "succeeded");
+        let logs = c.mcp("resource_logs", &json!({"resourceId":task}), false).await?;
+        assert!(logs["text"].as_str().is_some_and(|text| text.contains("output")));
+        let restart = c.mcp("resource_start", &json!({
+            "resourceId":task,"idempotencyKey":Uuid::now_v7()
+        }), true).await?;
+        assert_eq!(restart["diagnosticCode"], "capability_unavailable");
+        let delete = json!({"artifactId":artifact["artifactId"],"idempotencyKey":Uuid::now_v7()});
+        for _ in 0..2 {
+            let receipt = c.mcp("resource_artifact_delete", &delete, false).await?;
+            assert_eq!(receipt["status"], 204);
+        }
+        for resource in [task, id] {
+            let deletion = c.mcp("resource_delete", &json!({
+                "resourceId":resource,"idempotencyKey":Uuid::now_v7()
+            }), false).await?;
+            c.wait_operation(
+                deletion["operationId"].as_str().ok_or("missing deletion receipt")?.parse()?,
+                READY,
+            ).await?;
+        }
+        Ok(())
+    }).await
+}
 async fn address(c: &Cluster, id: Uuid, interface: &str, prefix: &str) -> TestResult<String> {
     let (code, stdout) = c
         .exec(id, &["/usr/bin/python3", "-c", IPV4_OF, interface])

@@ -213,6 +213,34 @@ impl Cluster {
         self.request(Principal::UserA, method, path, &[], body.as_ref())
             .await
     }
+    pub async fn mcp(&self, name: &str, arguments: &Value, failed: bool) -> TestResult<Value> {
+        let (status, reply) = self
+            .request(
+                Principal::UserA,
+                "POST",
+                "/mcp/resources",
+                &[
+                    ("Accept", "application/json, text/event-stream".into()),
+                    ("MCP-Protocol-Version", "2025-06-18".into()),
+                ],
+                Some(&json!({
+                    "jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":arguments}
+                })),
+            )
+            .await?;
+        assert_eq!(status, 200, "MCP {name}");
+        let result = &reply["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .ok_or("MCP tool result missing")?;
+        let body: Value = serde_json::from_str(text)?;
+        assert_eq!(
+            result["isError"].as_bool().unwrap_or(false), failed,
+            "MCP {name}: diagnosticCode={}", body["diagnosticCode"]
+        );
+        Ok(body)
+    }
     pub async fn try_create(&self, kind: &str, spec: Value) -> TestResult<(u16, Value)> {
         let project = self.project;
         let body = json!({"projectId":project,"clusterId":self.primary,"owner":{"projectId":project,"ownerService":"project","ownerId":project},"kind":kind,"spec":spec});
@@ -223,6 +251,9 @@ impl Cluster {
         if status != 202 {
             return Err(format!("Create {kind} returned {status}: {accepted}").into());
         }
+        self.track_creation(kind, &accepted).await
+    }
+    pub async fn track_creation(&self, kind: &str, accepted: &Value) -> TestResult<Uuid> {
         let operation = accepted["operationId"]
             .as_str()
             .ok_or_else(|| format!("Missing operationId: {accepted}"))?;
