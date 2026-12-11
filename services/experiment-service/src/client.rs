@@ -124,6 +124,15 @@ impl Clients {
         }
         Self::decode(r.send().await.map_err(|_| crate::downstream())?).await
     }
+    pub(crate) async fn delete_workspace(&self, id: Uuid, operation: Uuid) -> Result<Value, Error> {
+        let path = format!("/api/v1/workspaces/{id}");
+        let current = self.workspace::<()>(Method::GET, &path, None, operation, None).await?;
+        let name = current["name"].as_str().ok_or_else(crate::downstream)?;
+        self.workspace::<()>(
+            Method::DELETE, &format!("{path}?confirmName={}", urlencoding(name)), None,
+            operation, Some(&operation.to_string()),
+        ).await
+    }
     pub async fn actor(&self, caller: &VerifiedCaller) -> Result<crate::store::Actor, Error> {
         let mut visible = Vec::new();
         let mut writable = Vec::new();
@@ -151,40 +160,16 @@ impl Clients {
                 let id = project.id.as_uuid();
                 visible.push(id);
                 billing.insert(id, project.billing_project_id.as_uuid());
-                if caller.platform_admin() {
-                    writable.push(id);
-                    owned.push(id);
-                    continue;
-                }
-                let mut url = self
-                    .supervisor
-                    .join(&format!("/api/v1/projects/{id}/members/"))
-                    .map_err(|_| Error::invalid("Invalid project URL"))?;
-                url.path_segments_mut()
-                    .map_err(|()| Error::invalid("Invalid project URL"))?
-                    .pop_if_empty()
-                    .push(&caller.claims.sub);
-                let member: contracts::platform::ProjectMember = Self::decode(
-                    self.request(
-                        &self.supervisor,
-                        "labweaver-supervisor",
-                        Method::GET,
-                        url.path(),
-                        Some(caller),
-                        None,
-                    )
-                    .await?
-                    .query(&[("issuer", &caller.issuer)])
-                    .send()
-                    .await
-                    .map_err(|_| crate::downstream())?,
-                )
-                .await?;
-                if member.role != contracts::platform::ProjectRole::Viewer {
-                    writable.push(id);
-                }
-                if member.role == contracts::platform::ProjectRole::Owner {
-                    owned.push(id);
+                // The list already carries Supervisor's effective access. Org
+                // administrators can see projects without a membership row.
+                use contracts::platform::EffectiveProjectRole;
+                match project.access.role {
+                    EffectiveProjectRole::PlatformAdmin | EffectiveProjectRole::Owner => {
+                        writable.push(id);
+                        owned.push(id);
+                    }
+                    EffectiveProjectRole::Editor => writable.push(id),
+                    EffectiveProjectRole::OrgAdmin | EffectiveProjectRole::Viewer => {}
                 }
             }
             match page.next_cursor {

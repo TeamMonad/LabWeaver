@@ -1,7 +1,7 @@
 use crate::{Error, client::Clients, store::Store, validation};
 use contracts::{
     experiment::{EvaluationResult, PublishRelease},
-    resource::{CreateResource, OwnerService, ResourceKind, ResourceOwner},
+    resource::{Artifact, CreateResource, OwnerService, Page, ResourceKind, ResourceOwner},
 };
 use http::Method;
 use resource_client::Authorization;
@@ -15,6 +15,17 @@ pub fn task_request(
     inputs: &Value,
     release: &PublishRelease,
 ) -> Result<CreateResource, Error> {
+    let files = inputs.as_array().ok_or_else(|| Error::conflict("Missing frozen manifest"))?;
+    let mut expected = release.grader.input_paths.iter().map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    if files.is_empty() || files.len() != expected.len() || files.iter().any(|file| {
+        !file["path"].as_str().is_some_and(|path| expected.remove(path))
+            || file["size"].as_u64().is_none_or(|size| size == 0)
+            || uuid(&file["artifactId"]).is_err()
+            || file["sha256"].as_str().is_none_or(|digest| digest.parse::<persistence::Sha256Digest>().is_err())
+    }) {
+        return Err(Error::conflict("Frozen files do not match the release's required inputs"));
+    }
     Ok(CreateResource {
         project_id: project,
         cluster_id: cluster,
@@ -24,8 +35,35 @@ pub fn task_request(
             owner_id: attempt,
         },
         kind: ResourceKind::Task,
-        spec: json!({"image":release.grader.image,"argv":release.grader.argv,"env":{},"resources":release.grader.resources,"timeoutSeconds":release.grader.timeout_seconds,"inputArtifacts":inputs,"outputPaths":[release.grader.result_path],"queue":"evaluation","evaluation":{"attemptId":attempt,"materials":release.materials,"resultPath":release.grader.result_path,"studentUid":1000,"backoffLimit":0}}),
+        spec: json!({"image":release.grader.image,"argv":release.grader.argv,"env":{},
+            "resources":{"cpu":release.grader.resources.cpu,"memory":release.grader.resources.memory},
+            "timeoutSeconds":release.grader.timeout_seconds,"inputArtifacts":inputs,
+            "outputPaths":[release.grader.result_path],"queue":"evaluation",
+            "evaluation":{"attemptId":attempt,"materials":release.materials,
+                "resultPath":release.grader.result_path,"studentUid":1000,"backoffLimit":0}}),
     })
+}
+fn protocol_failed(detail: &'static str) -> Error {
+    Error::new(http::StatusCode::CONFLICT, "protocol_failed", detail)
+}
+fn failure_status(reason: &str) -> &'static str {
+    match reason {
+        "Cancelled" => "cancelled",
+        "DeadlineExceeded" => "timed_out",
+        "OOMKilled" | "NonZeroExit" => "runtime_failed",
+        _ => "infrastructure_failed",
+    }
+}
+fn verified_result(artifact: &Artifact, bytes: &[u8]) -> Result<EvaluationResult, Error> {
+    if bytes.len() as u64 != artifact.size
+        || persistence::Sha256Digest::of_bytes(bytes).to_string() != artifact.sha256
+    {
+        return Err(protocol_failed("Grader result size or checksum mismatch"));
+    }
+    let result = contracts::parse_strict_json(bytes)
+        .map_err(|_| protocol_failed("Missing or malformed result JSON"))?;
+    validation::result(&result).map_err(|_| protocol_failed("Invalid grader result"))?;
+    Ok(result)
 }
 struct Claimed {
     op: Uuid,
@@ -106,7 +144,7 @@ impl Store {
                     .bind(work.id)
                     .execute(&mut *tx)
                     .await?;
-                } else if work.kind == "workspace" {
+                } else if matches!(work.kind.as_str(), "workspace" | "reset") {
                     sqlx::query("UPDATE experiment.assignments SET status='failed' WHERE id=$1 AND status='creating'")
                         .bind(work.id)
                         .execute(&mut *tx)
@@ -212,10 +250,12 @@ impl Store {
             request.paths.iter().map(String::as_str).collect();
         for item in frozen.items {
             if item.resource_id != resource
+                || item.project_id != observed.project_id
+                || item.size == 0
                 || !selected.remove(item.name.as_str())
-                || item.sha256.len() != 64
+                || item.sha256.parse::<persistence::Sha256Digest>().is_err()
             {
-                return Err(Error::conflict("Frozen artifact path or identity mismatch"));
+                return Err(Error::conflict("Frozen file is empty or its identity does not match"));
             }
             manifest.push(json!({"artifactId":item.artifact_id,"path":item.name,"size":item.size,"sha256":item.sha256}));
         }
@@ -250,7 +290,7 @@ impl Store {
         }
         if w.payload["resourceOperationId"].is_null() {
             let request: CreateResource =
-                serde_json::from_value(w.payload["resourceRequest"].clone())?;
+                serde_json::from_value(w.payload["resourceRequests"][0]["body"].clone())?;
             let accepted = c
                 .resources
                 .create(
@@ -289,112 +329,86 @@ impl Store {
             .resources
             .get(resource_id, Authorization::Continuation(w.op))
             .await?;
-        let Some(job) = resource.native_config else {
+        if resource.resource_id != resource_id
+            || resource.kind != ResourceKind::Task
+            || resource.owner.owner_service != OwnerService::Experiment
+            || resource.owner.owner_id != w.id
+            || resource.project_id != uuid(&w.payload["resourceRequests"][0]["body"]["projectId"])?
+        {
+            return Err(Error::not_found());
+        }
+        let observation = resource.observation.as_ref();
+        let phase = observation.and_then(|task| task.phase.as_deref());
+        match phase {
+            Some("succeeded") => {}
+            Some("failed" | "cancelled") => {
+                let reason = if phase == Some("cancelled") {
+                    "Cancelled"
+                } else {
+                    observation.and_then(|task| task.reason.as_deref()).unwrap_or("JobFailed")
+                };
+                let status = failure_status(reason);
+                sqlx::query("UPDATE experiment.evaluation_attempts SET status=$2,diagnostic_code=$3 WHERE id=$1")
+                    .bind(w.id).bind(status).bind(reason).execute(&self.pool).await?;
+                return Ok(Some(json!({"attemptId":w.id,"status":status,"diagnosticCode":reason})));
+            }
+            _ => {
+                sqlx::query("UPDATE experiment.evaluation_attempts SET status=CASE WHEN $2 THEN 'running' ELSE 'queued' END WHERE id=$1 AND status IN ('accepted','queued','running')")
+                    .bind(w.id).bind(phase == Some("running")).execute(&self.pool).await?;
+                return Ok(None);
+            }
+        }
+
+        // Resource publishes outputs after observing Job completion. Never trust
+        // annotations or search by name outside this attempt's own Task.
+        let auth = Authorization::Continuation(w.op);
+        let response = c.resources.request(Method::GET,
+            &format!("/api/v1/resources/{resource_id}/artifacts"), auth)
+            .await?.send().await.map_err(|_| crate::downstream())?;
+        let page: Page<Artifact> = resource_client::ResourceClient::decode(response).await?;
+        if page.items.is_empty() {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            if let Some(start) = w.payload["awaitingOutputSince"].as_i64() {
+                if now - start >= 120 {
+                    return Err(protocol_failed("Completed grader did not publish a result"));
+                }
+            } else {
+                w.payload["awaitingOutputSince"] = json!(now);
+            }
             return Ok(None);
+        }
+        let [artifact] = page.items.as_slice() else {
+            return Err(protocol_failed("Expected exactly one grader result"));
         };
-        let conditions = job["status"]["conditions"].as_array();
-        let complete = conditions.is_some_and(|v| {
-            v.iter()
-                .any(|v| v["type"] == "Complete" && v["status"] == "True")
-        });
-        let failed = conditions.is_some_and(|v| {
-            v.iter()
-                .any(|v| v["type"] == "Failed" && v["status"] == "True")
-        });
-        if !complete && !failed {
-            sqlx::query("UPDATE experiment.evaluation_attempts SET status=CASE WHEN $2 THEN 'running' ELSE 'queued' END WHERE id=$1 AND status IN ('accepted','queued','running')").bind(w.id).bind(job["status"]["active"].as_u64().unwrap_or(0)>0).execute(&self.pool).await?;
-            return Ok(None);
+        let expected = &w.payload["resourceRequests"][0]["body"]["spec"]["evaluation"]["resultPath"];
+        const MAX_RESULT: u64 = 2 * 1024 * 1024;
+        if page.next_cursor.is_some() || artifact.resource_id != resource_id
+            || artifact.project_id != resource.project_id
+            || expected.as_str() != Some(artifact.name.as_str())
+            || !(1..=MAX_RESULT).contains(&artifact.size)
+        {
+            return Err(protocol_failed("Unexpected grader result identity or size"));
         }
-        if failed {
-            let reason = resource
-                .conditions
-                .iter()
-                .filter_map(|v| v.reason.as_deref())
-                .find(|r| ["OOMKilled", "DeadlineExceeded", "Cancelled", "NonZeroExit"].contains(r))
-                .unwrap_or("JobFailed");
-            let status = match reason {
-                "Cancelled" => "cancelled",
-                "DeadlineExceeded" => "timed_out",
-                "OOMKilled" | "NonZeroExit" => "runtime_failed",
-                _ => "infrastructure_failed",
-            };
-            sqlx::query("UPDATE experiment.evaluation_attempts SET status=$2,diagnostic_code=$3 WHERE id=$1").bind(w.id).bind(status).bind(reason).execute(&self.pool).await?;
-            return Ok(Some(
-                json!({"attemptId":w.id,"status":status,"diagnosticCode":reason}),
-            ));
-        }
-        let artifact_id = job["metadata"]["annotations"]["labweaver.io/result-artifact-id"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| {
-                Error::new(
-                    http::StatusCode::CONFLICT,
-                    "protocol_failed",
-                    "Job succeeded without a result artifact",
-                )
-            })?;
-        let response = c
-            .resources
-            .request(
-                Method::GET,
-                &format!("/api/v1/artifacts/{artifact_id}/download"),
-                Authorization::Continuation(w.op),
-            )
-            .await?
-            .send()
-            .await
-            .map_err(|_| crate::downstream())?;
-        let mut response = if response.status() == http::StatusCode::FOUND {
-            let location = response
-                .headers()
-                .get(http::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(crate::downstream)?;
-            let url = reqwest::Url::parse(location).map_err(|_| crate::downstream())?;
-            if url.scheme() != "https" {
+        let mut response = c.resources.request(Method::GET,
+            &format!("/api/v1/artifacts/{}/download", artifact.artifact_id), auth)
+            .await?.send().await.map_err(|_| crate::downstream())?;
+        if response.status() != http::StatusCode::OK {
+            if response.status().is_server_error() {
                 return Err(crate::downstream());
             }
-            c.http
-                .get(url)
-                .timeout(std::time::Duration::from_secs(20))
-                .send()
-                .await
-                .map_err(|_| crate::downstream())?
-        } else {
-            response
-        };
-        if !response.status().is_success() {
-            return Err(crate::downstream());
+            return Err(protocol_failed("Grader result download was not authorized"));
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(artifact.size as usize);
         while let Some(chunk) = response.chunk().await.map_err(|_| crate::downstream())? {
-            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-                return Err(Error::new(
-                    http::StatusCode::CONFLICT,
-                    "protocol_failed",
-                    "Grader result exceeds limit",
-                ));
+            if bytes.len() + chunk.len() > artifact.size as usize {
+                return Err(protocol_failed("Grader result exceeds declared size"));
             }
             bytes.extend_from_slice(&chunk);
         }
-        let result: EvaluationResult = contracts::parse_strict_json(&bytes).map_err(|_| {
-            Error::new(
-                http::StatusCode::CONFLICT,
-                "protocol_failed",
-                "Missing or malformed result JSON",
-            )
-        })?;
-        validation::result(&result).map_err(|_| {
-            Error::new(
-                http::StatusCode::CONFLICT,
-                "protocol_failed",
-                "Invalid grader result",
-            )
-        })?;
-        sqlx::query("UPDATE experiment.evaluation_attempts SET status='valid',result=$2,diagnostic_code=NULL WHERE id=$1").bind(w.id).bind(json!(result)).execute(&self.pool).await?;
-        Ok(Some(
-            json!({"attemptId":w.id,"status":"valid","result":result}),
-        ))
+        let result = verified_result(artifact, &bytes)?;
+        sqlx::query("UPDATE experiment.evaluation_attempts SET status='valid',result=$2,diagnostic_code=NULL WHERE id=$1")
+            .bind(w.id).bind(sqlx::types::Json(result)).execute(&self.pool).await?;
+        Ok(Some(json!({"attemptId":w.id,"status":"valid"})))
     }
     async fn save_payload(&self, w: &Claimed) -> Result<(), Error> {
         let n=sqlx::query("UPDATE experiment.commands SET payload=$3 WHERE operation_id=$1 AND lease_token=$2 AND lease_until>now()").bind(w.op).bind(w.lease).bind(&w.payload).execute(&self.pool).await?.rows_affected();
@@ -404,36 +418,35 @@ impl Store {
         Ok(())
     }
     async fn cancel_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
-        let row=sqlx::query("SELECT e.status,e.resource_id,c.payload FROM experiment.evaluation_attempts e LEFT JOIN experiment.commands c ON c.object_id=e.id AND c.kind='evaluate' WHERE e.id=$1").bind(w.id).fetch_one(&self.pool).await?;
+        let row = sqlx::query("SELECT status,resource_id FROM experiment.evaluation_attempts WHERE id=$1")
+            .bind(w.id).fetch_one(&self.pool).await?;
         let status: String = row.try_get("status")?;
         if !["accepted", "queued", "running", "cancelling"].contains(&status.as_str()) {
             return Ok(Some(json!({"attemptId":w.id,"status":status})));
         }
-        let original: Value = row.try_get("payload")?;
-        if original["resourceOperationId"].is_null() {
+        let Some(resource) = row.try_get::<Option<Uuid>, _>("resource_id")? else {
             return Ok(None);
+        };
+        if w.payload["stopOperationId"].is_null() {
+            w.payload["resourceId"] = json!(resource);
+            w.payload["resourceRequests"] = json!([{"method":"POST","routeTemplate":"/api/v1/resources/{id}/stop","pathParameters":{"id":resource},"body":null}]);
+            self.save_payload(w).await?;
+            let response = c.resources.request(Method::POST,
+                &format!("/api/v1/resources/{resource}/stop"), Authorization::Continuation(w.op))
+                .await?.header("Idempotency-Key", w.op.to_string()).send().await
+                .map_err(|_| crate::downstream())?;
+            let stop: contracts::resource::AcceptedOperation =
+                resource_client::ResourceClient::decode(response).await?;
+            w.payload["stopOperationId"] = json!(stop.operation_id);
+            self.save_payload(w).await?;
         }
-        let op = uuid(&original["resourceOperationId"])?;
-        let path = format!("/api/v1/resources/operations/{op}/cancel");
-        w.payload["resourceRequests"] = json!([{"method":"POST","routeTemplate":"/api/v1/resources/operations/{id}/cancel","pathParameters":{"id":op},"body":null}]);
-        self.save_payload(w).await?;
-        let response = c
-            .resources
-            .request(Method::POST, &path, Authorization::Continuation(w.op))
-            .await?
-            .header("Idempotency-Key", w.op.to_string())
-            .send()
-            .await
-            .map_err(|_| crate::downstream())?;
-        let _: Value = resource_client::ResourceClient::decode(response).await?;
-        let original_op = c
-            .resources
-            .operation(op, Authorization::Continuation(w.op))
-            .await?;
-        if original_op.status == contracts::platform::OperationStatus::Cancelled {
-            sqlx::query("UPDATE experiment.evaluation_attempts SET status='cancelled',diagnostic_code='cancelled' WHERE id=$1 AND status IN ('accepted','queued','running','cancelling')").bind(w.id).execute(&self.pool).await?;
-            return Ok(Some(json!({"attemptId":w.id,"status":"cancelled"})));
+        let stop = c.resources.operation(uuid(&w.payload["stopOperationId"])?,
+            Authorization::Continuation(w.op)).await?;
+        if stop.status == contracts::platform::OperationStatus::Failed {
+            return Err(Error::conflict("Evaluation task could not be stopped"));
         }
+        // evaluation_tick observes the Task's actual terminal phase. A task
+        // that completed before the stop won the race must keep its result.
         Ok(None)
     }
     async fn expire_previews(&self) -> Result<(), Error> {
@@ -462,15 +475,7 @@ impl Store {
     ) -> Result<Option<Value>, Error> {
         let id = uuid(&w.payload["workspaceId"])?;
         if w.payload["deleteOperationId"].is_null() {
-            let result = c
-                .workspace::<()>(
-                    Method::DELETE,
-                    &format!("/api/v1/workspaces/{id}"),
-                    None,
-                    w.op,
-                    Some(&w.op.to_string()),
-                )
-                .await?;
+            let result = c.delete_workspace(id, w.op).await?;
             w.payload["deleteOperationId"] = result["operationId"].clone();
             self.save_payload(w).await?;
             return Ok(None);
@@ -512,15 +517,7 @@ impl Store {
         if !w.payload["oldWorkspaceId"].is_null() {
             if w.payload["deleteOperationId"].is_null() {
                 let id = uuid(&w.payload["oldWorkspaceId"])?;
-                let deleted = c
-                    .workspace::<()>(
-                        Method::DELETE,
-                        &format!("/api/v1/workspaces/{id}"),
-                        None,
-                        w.op,
-                        Some(&w.op.to_string()),
-                    )
-                    .await;
+                let deleted = c.delete_workspace(id, w.op).await;
                 match deleted {
                     Ok(result) => {
                         w.payload["deleteOperationId"] = result["operationId"].clone();
@@ -666,4 +663,39 @@ fn uuid(v: &Value) -> Result<Uuid, Error> {
     v.as_str()
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| Error::conflict("Downstream identity is missing"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_requires_frozen_bytes_and_a_valid_protocol() -> test_support::TestResult {
+        let now = "2026-01-01T00:00:00.000Z".parse()?;
+        let bytes = br#"{"version":"1","verdict":"wrong_answer","score":{"earned":"0","max":"10"},"tests":[{"name":"sum","status":"failed"}],"artifacts":[],"feedback":"Output differs"}"#;
+        let mut artifact = Artifact {
+            artifact_id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
+            resource_id: Uuid::now_v7(),
+            name: "result.json".into(),
+            size: bytes.len() as u64,
+            sha256: persistence::Sha256Digest::of_bytes(bytes).to_string(),
+            media_type: "application/json".into(),
+            created_at: now,
+            expires_at: "2026-01-08T00:00:00.000Z".parse()?,
+            download_url: String::new(),
+        };
+        assert_eq!(verified_result(&artifact, bytes)?.score.earned, "0");
+        let mut tampered = *bytes;
+        let at = tampered.iter().position(|c| *c == b'0').unwrap();
+        tampered[at] = b'9';
+        assert_eq!(verified_result(&artifact, &tampered).unwrap_err().code, "protocol_failed");
+        let invalid = b"{}";
+        artifact.size = invalid.len() as u64;
+        artifact.sha256 = persistence::Sha256Digest::of_bytes(invalid).to_string();
+        assert_eq!(verified_result(&artifact, invalid).unwrap_err().code, "protocol_failed");
+        assert_eq!(failure_status("DeadlineExceeded"), "timed_out");
+        assert_eq!(failure_status("OOMKilled"), "runtime_failed");
+        assert_eq!(failure_status("protocol_failed"), "infrastructure_failed");
+        Ok(())
+    }
 }

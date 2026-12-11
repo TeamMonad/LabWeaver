@@ -47,6 +47,13 @@ pub struct MembershipQuery {
     issuer: String,
     subject_id: String,
 }
+async fn experiment_service(s: &ApiState, h: &HeaderMap) -> Result<ServiceIdentity, Error> {
+    let caller = crate::foundation_api::service(s, h).await?;
+    if s.operation_sources.get(&caller.client_id).map(String::as_str) != Some("experiment") {
+        return Err(Error::forbidden());
+    }
+    Ok(caller)
+}
 fn service_actor(service: &ServiceIdentity) -> Actor {
     Actor {
         issuer: service.issuer.clone(),
@@ -184,7 +191,7 @@ pub async fn organization_member(
     Path(organization): Path<Uuid>,
     Query(query): Query<MembershipQuery>,
 ) -> Result<Json<OrganizationMembership>, Error> {
-    crate::foundation_api::service(&s, &h).await?;
+    experiment_service(&s, &h).await?;
     store::valid_subject(&query.issuer)?;
     store::valid_subject(&query.subject_id)?;
     let row = sqlx::query(
@@ -213,7 +220,7 @@ pub async fn create_payer_project(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<CreateCoursePayerProject>,
 ) -> Result<Response, Error> {
-    let actor = service_actor(&crate::foundation_api::service(&s, &h).await?);
+    let actor = service_actor(&experiment_service(&s, &h).await?);
     let payer = s
         .store
         .change(
@@ -241,7 +248,7 @@ pub async fn create_student_project(
     h: HeaderMap,
     MutationJson { typed: body, .. }: MutationJson<CreateCourseStudentProject>,
 ) -> Result<Response, Error> {
-    let actor = service_actor(&crate::foundation_api::service(&s, &h).await?);
+    let actor = service_actor(&experiment_service(&s, &h).await?);
     let members = unique_members(&body.members)?;
     // The member list and the DNS label are derived by experiment from data that
     // may change (a later assistant, a label collision between students), so
@@ -274,12 +281,12 @@ pub async fn resolve_directory(
     h: HeaderMap,
     MutationJson { typed: body, .. }: MutationJson<ResolveDirectoryUsers>,
 ) -> Result<Json<ResolvedDirectoryUsers>, Error> {
-    crate::foundation_api::service(&s, &h).await?;
+    experiment_service(&s, &h).await?;
     let usernames = unique_usernames(&body.usernames)?;
     let lowered: Vec<String> = usernames.iter().map(|name| name.to_lowercase()).collect();
     let rows = sqlx::query(
         "SELECT username,issuer,subject,display_name,email FROM platform.accounts \
-         WHERE issuer=$1 AND status='active' AND lower(username)=ANY($2)",
+         WHERE issuer=$1 AND status='active' AND subject IS NOT NULL AND lower(username)=ANY($2)",
     )
     .bind(&s.directory.issuer)
     .bind(&lowered)
@@ -315,10 +322,10 @@ pub async fn purge_project(
     h: HeaderMap,
     Path(value): Path<Uuid>,
 ) -> Result<Response, Error> {
-    let actor = service_actor(&crate::foundation_api::service(&s, &h).await?);
+    let actor = service_actor(&experiment_service(&s, &h).await?);
     let project = crate::api::id(value)?;
     let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND hidden AND billing_project_id<>id AND deleted_at IS NULL)",
     )
     .bind(project)
     .fetch_one(&s.store.pool)

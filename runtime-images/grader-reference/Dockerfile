@@ -15,10 +15,10 @@ COPY runtime-images/sandbox-runtime ./runtime-images/sandbox-runtime
 COPY runtime-images/task-io ./runtime-images/task-io
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/build/target cargo build --release --locked -p sandbox-runtime && cp target/release/lw-runtime /usr/local/bin/lw-runtime
 FROM python:3.13.9-slim-bookworm@sha256:8cdd496996889eef0a8a7921c152c0a4a9f18a26c7a5e7257d3c90b431891894
-RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251118T000000Z bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20251118T000000Z bookworm-security main\n' > /etc/apt/sources.list && rm /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends bash coreutils && rm -rf /var/lib/apt/lists/* && mkdir -p /workspace /grader/private /grader/results /var/lib/lw-runtime /run/labweaver && chown 1000:1000 /workspace && chmod 0700 /grader/private /grader/results /var/lib/lw-runtime
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251118T000000Z bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20251118T000000Z bookworm-security main\n' > /etc/apt/sources.list && rm /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends bash coreutils gcc g++ libc6-dev && rm -rf /var/lib/apt/lists/* && mkdir -p /workspace /grader/private /grader/results /var/lib/lw-runtime /run/labweaver && chown 1000:1000 /workspace && chmod 0700 /grader/private /grader/results /var/lib/lw-runtime
 COPY --from=builder /usr/local/bin/lw-runtime /usr/local/bin/lw-runtime
-COPY runtime-images/grader-reference/grader.py /opt/lw-grader.py
-COPY runtime-images/grader-reference/cases.json /grader/private/cases.json
+COPY --chmod=0400 runtime-images/grader-reference/grader.py /opt/lw-grader.py
+COPY --chmod=0400 runtime-images/grader-reference/cases.json /opt/default-cases.json
 WORKDIR /workspace
 USER 0:0
 ENTRYPOINT ["lw-runtime", "grade", "--", "python3", "/opt/lw-grader.py"]
