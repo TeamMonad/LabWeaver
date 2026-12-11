@@ -10,7 +10,7 @@ use contracts::resource::{CreateExecution, ResourceKind};
 use k8s_openapi::{
     api::{
         coordination::v1::{Lease, LeaseSpec},
-        core::v1::{Namespace, Pod},
+        core::v1::{Namespace, Pod, ResourceQuota},
     },
     apimachinery::pkg::apis::meta::v1::MicroTime,
 };
@@ -1276,6 +1276,9 @@ impl Worker {
                 .execute(&self.store.pool)
                 .await?;
         }
+        if !refs.iter().any(|r| r.kind == "StatefulSet") {
+            self.admit_project_quota(&plan).await?;
+        }
         for object in container::plan_create(
             &plan,
             &self.facts,
@@ -1318,6 +1321,73 @@ impl Worker {
             .await?;
         finish(&mut tx, operation, &json!({"resourceId":id})).await?;
         tx.commit().await?;
+        Ok(())
+    }
+    /// Fail a create the project's ResourceQuota cannot admit instead of
+    /// leaving the session in `creating` while the StatefulSet controller
+    /// retries the forbidden pod forever.
+    async fn admit_project_quota(&self, plan: &ContainerPlan) -> Result<(), Error> {
+        let namespace = plan.namespace();
+        let quotas: Api<ResourceQuota> = Api::namespaced(self.kube.clone(), namespace.as_str());
+        let Some(quota) = quotas
+            .get_opt("project")
+            .await
+            .map_err(container::CoreError::from)?
+        else {
+            return Ok(());
+        };
+        let Some(status) = quota.status else {
+            return Ok(());
+        };
+        let hard = status.hard.unwrap_or_default();
+        let used = status.used.unwrap_or_default();
+        let rendered = container::render_container(plan)?;
+        let pod = &rendered.data["spec"]["template"]["spec"];
+        let mut cpu_requested = 0_i64;
+        let mut memory_requested = 0_i64;
+        let mut ephemeral_requested = 0_i64;
+        for item in pod["containers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(pod["initContainers"].as_array().into_iter().flatten())
+        {
+            let requested = &item["resources"]["requests"];
+            cpu_requested += crate::pools::cpu_milli(requested["cpu"].as_str().unwrap_or("0"))?;
+            memory_requested +=
+                crate::pools::memory_bytes(requested["memory"].as_str().unwrap_or("0"))?;
+            ephemeral_requested +=
+                crate::pools::memory_bytes(requested["ephemeral-storage"].as_str().unwrap_or("0"))?;
+        }
+        for (key, requested) in [
+            ("requests.cpu", cpu_requested),
+            ("requests.memory", memory_requested),
+            ("requests.ephemeral-storage", ephemeral_requested),
+        ] {
+            let (Some(hard_value), Some(used_value)) = (hard.get(key), used.get(key)) else {
+                continue;
+            };
+            let (hard_amount, used_amount) = if key == "requests.cpu" {
+                (
+                    crate::pools::cpu_milli(&hard_value.0)?,
+                    crate::pools::cpu_milli(&used_value.0)?,
+                )
+            } else {
+                (
+                    crate::pools::memory_bytes(&hard_value.0)?,
+                    crate::pools::memory_bytes(&used_value.0)?,
+                )
+            };
+            if used_amount.saturating_add(requested) > hard_amount {
+                return Err(Error::new(
+                    http::StatusCode::CONFLICT,
+                    "quota_exceeded",
+                    format!(
+                        "Project resource quota {key} would be exceeded: {used_amount} used + {requested} requested > {hard_amount} allowed"
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
     async fn container_env(

@@ -138,6 +138,20 @@ pub fn project_objects(
         "baseline"
     };
     let storage = format!("{}Gi", limits.storage_gib);
+    // Every workload container asks for EPHEMERAL_LIMIT of scratch, so a quota
+    // equal to the volume storage would refuse the pod as soon as the project
+    // runs storage_gib / 10 concurrent environments. The CPU ceiling bounds
+    // that concurrency, so the scratch allowance is one EPHEMERAL_LIMIT per CPU.
+    let quantities = crate::pools::Quantities::parse(
+        &limits.cpu,
+        &limits.memory,
+        i64::from(limits.storage_gib),
+        &limits.gpu.to_string(),
+        i64::from(limits.vm_count),
+    )
+    .map_err(|_| CoreError::Invalid("invalid project limits"))?;
+    let ephemeral_gib = i64::from(limits.storage_gib) + (quantities.cpu_milli * 10 + 999) / 1000;
+    let ephemeral = format!("{ephemeral_gib}Gi");
     Ok(vec![
         dynamic(
             "v1",
@@ -163,7 +177,7 @@ pub fn project_objects(
             json!({"metadata":{"name":"project","namespace":name,"labels":labels},
             "spec":{"hard":{"requests.cpu":limits.cpu,"limits.cpu":limits.cpu,
             "requests.memory":limits.memory,"limits.memory":limits.memory,"requests.storage":storage,
-            "requests.ephemeral-storage":storage,
+            "requests.ephemeral-storage":ephemeral,
             "requests.nvidia.com/gpu":limits.gpu.to_string(),"requests.nvidia.com/gpu.shared":limits.gpu.to_string(),
             "count/virtualmachines.kubevirt.io":limits.vm_count.to_string()}}}),
         )?,
