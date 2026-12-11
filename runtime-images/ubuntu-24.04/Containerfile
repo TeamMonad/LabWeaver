@@ -6,23 +6,32 @@ ARG CA_BUNDLE_IMAGE
 FROM ${CA_BUNDLE_IMAGE} AS ca
 
 FROM ${UBUNTU_BASE}
+ARG UBUNTU_APT_MIRROR
 ARG UBUNTU_SNAPSHOT
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 # snapshot.ubuntu.com is HTTPS-only and the base has no CA store, so the first fetch
 # trusts the locked Alpine base's bundle; packages are still archive-key verified.
 COPY --from=ca /etc/ssl/certs/ca-certificates.crt /tmp/bootstrap-ca.crt
+# snapshot.ubuntu.com throttles bursts with 502/503; retry the bulk install with backoff.
+# UBUNTU_APT_MIRROR overrides the snapshot URI with a signed archive mirror
+# (versions.lock.yml); archive-key verification is unchanged either way.
 RUN test -n "${UBUNTU_SNAPSHOT}" \
+    && repo="${UBUNTU_APT_MIRROR:-https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}}" \
     && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources \
-    && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
-       "${UBUNTU_SNAPSHOT}" > /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt update \
-    && apt-get -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt install -y --no-install-recommends ca-certificates \
+    && printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+       "$repo" > /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::Retries=8 -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt update \
+    && apt-get -o Acquire::Retries=8 -o Acquire::https::CAInfo=/tmp/bootstrap-ca.crt install -y --no-install-recommends ca-certificates \
     && rm /tmp/bootstrap-ca.crt \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends sudo curl git bash tmux \
-       python3 python3-venv python3-pip fonts-noto-cjk locales openssh-server \
-    && rm -rf /var/lib/apt/lists/* \
+    && for attempt in 1 2 3 4 5 6 7 8; do \
+         apt-get -o Acquire::Retries=5 -o Acquire::http::Pipeline-Depth=0 update \
+         && apt-get -o Acquire::Retries=5 -o Acquire::http::Pipeline-Depth=0 install -y \
+            --no-install-recommends sudo curl git bash tmux \
+            python3 python3-venv python3-pip fonts-noto-cjk locales openssh-server \
+         && rm -rf /var/lib/apt/lists/* && break; \
+         [ "$attempt" = 8 ] && exit 1; sleep 20; \
+       done \
     && test "$(id -u ubuntu)" = 1000 \
     && test -u /usr/bin/sudo && test "$(stat -c %u /usr/bin/sudo)" = 0 \
     && test -x /usr/sbin/sshd && command -v ssh-keygen >/dev/null \

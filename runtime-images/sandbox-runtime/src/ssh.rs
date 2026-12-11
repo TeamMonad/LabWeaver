@@ -46,6 +46,12 @@ StrictModes yes
 LogLevel INFO
 ";
 pub fn start(gid: u32, no_new_privs: bool) -> Result<()> {
+    if !Path::new(SSHD).is_file() || !Path::new(SSH_KEYGEN).is_file() {
+        // Workload images opt into the built-in sshd by shipping openssh; the
+        // exec/file APIs still work without it.
+        eprintln!("lw-runtime: image has no openssh; container ssh disabled");
+        return Ok(());
+    }
     prepare(gid)?;
     thread::spawn(move || supervise(gid, no_new_privs));
     Ok(())

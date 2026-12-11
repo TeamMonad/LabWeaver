@@ -40,7 +40,10 @@ pub fn root_caps() -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("serve requires UID0".into());
     }
-    caps((1 << 0) | (1 << 5) | (1 << 6) | (1 << 7)) // CHOWN,KILL,SETGID,SETUID
+    // DAC_OVERRIDE/FOWNER keep root-style fs operations working after the
+    // capability narrowing: workspace/PVC directories may belong to UID 1000.
+    caps((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7))
+    // CHOWN,DAC_OVERRIDE,FOWNER,KILL,SETGID,SETUID
 }
 fn no_new_privileges() -> Result<()> {
     // SAFETY: fixed prctl argument.

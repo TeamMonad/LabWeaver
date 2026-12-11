@@ -12,6 +12,9 @@ use uuid::Uuid;
 use super::network::{self, ClusterNetworkFacts, ModelEndpoint, PlatformEndpoint};
 pub const METADATA_MANAGER: &str = "labweaver-platform-metadata";
 pub const SPEC_MANAGER: &str = "labweaver-resource-spec";
+/// The runtime binary: shipped inside the toolbox image (init container source)
+/// and visible at the same path in the workload container because the toolbox
+/// emptyDir is mounted at /opt/labweaver.
 pub const RUNTIME_BINARY: &str = "/opt/labweaver/bin/lw-runtime";
 pub const USER_RUNTIME_CLASS: &str = "labweaver-user";
 const NESTED_SECCOMP: &str = "labweaver/user-nested.json";
@@ -317,7 +320,7 @@ fn runtime_security(profile: &AuthorizedProfile) -> Value {
             let (escalate, add): (bool, &[&str]) = if profile.sudo {
                 (true, &SUDO_CAPABILITIES)
             } else {
-                (false, &["CHOWN", "KILL", "SETGID", "SETUID"])
+                (false, &["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"])
             };
             security["privileged"] = json!(false);
             security["allowPrivilegeEscalation"] = json!(escalate);

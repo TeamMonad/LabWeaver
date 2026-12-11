@@ -131,6 +131,10 @@ fn runtime_image(
                 "UBUNTU_SNAPSHOT",
                 lock(&["runtime_images", "ubuntu_snapshot"])?,
             ),
+            (
+                "UBUNTU_APT_MIRROR",
+                lock(&["runtime_images", "ubuntu_apt_mirror"])?,
+            ),
         ],
         "ubuntu-24.04-docker" => vec![
             (
