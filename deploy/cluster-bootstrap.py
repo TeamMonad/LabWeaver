@@ -522,6 +522,14 @@ def alertmanager_configuration():
                       'repeat_interval': '12h', 'receiver': receivers[0]['name'], 'routes': routes},
             'receivers': receivers}
 
+ENTRY = 'labweaver-public-entry'
+PORTALS = ('dev', 'test', 'prod')
+
+def entry_target(key):
+    if key == 'keycloak':
+        return 'lw-identity', 'keycloak', 8443
+    return 'lw-' + key, 'access-gateway', 8444
+
 def entry_vips():
     """M12 public-entry VIPs (plan 4.3): the fixed MetalLB addresses the haproxy
     public entry SNI-dispatches portal and Keycloak traffic to. Deployment
@@ -531,7 +539,7 @@ def entry_vips():
     if not isinstance(gateways, dict) or keycloak is None:
         raise ValueError('the ingress action requires accessGatewayVip (map of stage to IP) and keycloakVip (IP)')
     vips = {}
-    for stage in ('dev', 'test', 'prod'):
+    for stage in PORTALS:
         try:
             vips[stage] = str(ipaddress.IPv4Address(str(gateways[stage])))
         except (KeyError, ValueError):
@@ -543,17 +551,202 @@ def entry_vips():
     values = list(vips.values())
     if len(set(values)) != len(values) or config['gatewayVip'] in values:
         raise ValueError('entry VIPs must be distinct from each other and from gatewayVip')
-    # MetalLB refuses to hand one address to two Services; fail early naming
-    # the current owner instead of fighting the controller at apply time.
-    services = json.loads(kubectl('get', 'svc', '-A', '-o', 'json'))['items']
-    for service in services:
-        external = {str(item.get('ip')) for item in service['spec'].get('externalIPs', [])}
-        external |= {str(ingress.get('ip')) for ingress in (service.get('status', {}).get('loadBalancer', {}).get('ingress') or [])}
-        clash = external & set(values)
-        if clash:
-            meta = service['metadata']
-            raise ValueError('service ' + str(meta.get('namespace', '')) + '/' + meta['name'] + ' already uses entry VIP ' + ', '.join(sorted(clash)))
+    # Include pending MetalLB requests as well as assignments. Only the
+    # managed Service for this exact VIP may already own it on a re-run.
+    owners = {}
+    for key, vip in vips.items():
+        ns, app, _ = entry_target(key)
+        owners[ns, app + '-public'] = vip
+    for service in json.loads(kubectl('get', 'svc', '-A', '-o', 'json'))['items']:
+        meta, spec = service['metadata'], service['spec']
+        owner = (meta['namespace'], meta['name'])
+        requested = meta.get('annotations', {}).get('metallb.io/loadBalancerIPs', '')
+        external = {ip.strip() for ip in requested.split(',') if ip.strip()}
+        external.update(spec.get('externalIPs', []))
+        if spec.get('loadBalancerIP'):
+            external.add(spec['loadBalancerIP'])
+        external.update(item['ip'] for item in service.get('status', {}).get('loadBalancer', {}).get('ingress', []) if 'ip' in item)
+        if owner in owners:
+            adoptable(service, service)
+            if spec['type'] != 'LoadBalancer' or external != {owners[owner]}:
+                raise ValueError('refusing to repurpose entry Service ' + '/'.join(owner))
+        elif external.intersection(values):
+            raise ValueError('service ' + '/'.join(owner) + ' already uses an entry VIP')
     return vips
+
+def entry_config(stages, vips, source):
+    from jinja2 import Environment, StrictUndefined
+    template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
+    render = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(template).render
+    routes = [(SITE.portal(stage), 'portal_' + stage) for stage in PORTALS] + [(SITE.keycloak, 'keycloak')]
+    def render_stages(enabled):
+        backends = [('portal_' + stage, vips[stage] if stage in enabled else SITE.gateway_vip, stage in enabled)
+                    for stage in PORTALS] + [('keycloak', vips['keycloak'], True)]
+        return render(gateway_vip=SITE.gateway_vip, sni_routes=routes, backends=backends, source=source).rstrip('\n') + '\n'
+    # Compare directives, not the stale Pod-template checksum. The retained
+    # configuration predates the explicit source bind. Don't discard unknown
+    # listeners or advance by several stages on a single operator action.
+    def directives(text):
+        return [line.strip().removesuffix(' source ' + source) for line in text.splitlines()
+                if line.strip() and not line.lstrip().startswith('#')]
+    cm = get('configmap', ENTRY, ENTRY)
+    if not cm:
+        raise ValueError('preserved public-entry ConfigMap is required')
+    adoptable(cm, cm)
+    current = directives(cm['data']['haproxy.cfg'])
+    for count in range(len(PORTALS) + 1):
+        if current == directives(render_stages(PORTALS[:count])):
+            if len(stages) > count + 1:
+                raise ValueError('enable only one more portal after validating the previous stage')
+            return cm, count, render_stages(stages)
+    raise ValueError('unrecognized public-entry directives; review drift before changing traffic')
+
+def entry_service(key, vip, source, prepare):
+    ns, app, port = entry_target(key)
+    # The retained HAProxy runs in the control-plane host network, not as
+    # a Cilium Pod endpoint. Cilium policyCIDRMatchMode=nodes is required.
+    cidr = source + '/32'
+    selector = {'app': app}
+    policy = {'podSelector': {'matchLabels': selector}, 'policyTypes': ['Ingress'],
+              'ingress': [{'from': [{'ipBlock': {'cidr': cidr}}], 'ports': [{'port': port, 'protocol': 'TCP'}]}]}
+    # Local prevents external SNAT. Cilium still routes connections from
+    # the entry node to the workers via the internal Cluster policy.
+    name = app + '-public'
+    spec = {'type': 'LoadBalancer', 'selector': selector, 'allocateLoadBalancerNodePorts': False,
+            'externalTrafficPolicy': 'Local', 'internalTrafficPolicy': 'Cluster',
+            'loadBalancerSourceRanges': [cidr],
+            'ports': [{'name': 'https', 'port': 443, 'targetPort': port, 'protocol': 'TCP'}]}
+    if prepare:
+        # Setting allocateLoadBalancerNodePorts=false alone does not remove a
+        # previously assigned forwarding port. Leave the health port to K8s.
+        apply({'apiVersion': 'v1', 'kind': 'Service',
+               'metadata': {'name': name, 'namespace': ns, 'annotations': {'metallb.io/loadBalancerIPs': vip}},
+               'spec': {**spec, 'ports': [{**spec['ports'][0], 'nodePort': 0}]}})
+        apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
+               'metadata': {'name': 'public-entry-source', 'namespace': ns}, 'spec': policy})
+    service = get('service', name, ns)
+    allowed = get('networkpolicy', 'public-entry-source', ns)
+    if (not service or any(service['spec'].get(k) != v for k, v in spec.items())
+            or not allowed or allowed['spec'] != policy
+            or not any(i.get('ip') == vip for i in service.get('status', {}).get('loadBalancer', {}).get('ingress', []))):
+        raise ValueError('entry VIP or source policy not ready: ' + ns + '/' + name)
+
+def entry_handshake(host, vip, source, proxy):
+    # The preflight must take the same path as HAProxy. A non-node client
+    # distinguishes a gateway trusting the TCP peer from one trusting the
+    # unverified address in the preamble. No cookies or identity grants.
+    with socket.create_connection((vip, 443), timeout=5, source_address=(source, 0)) as stream:
+        if proxy:
+            stream.sendall(b'\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c' + socket.inet_aton('192.0.2.1')
+                           + socket.inet_aton(source) + b'\xc0\x00\x01\xbb')
+        with ssl.create_default_context().wrap_socket(stream, server_hostname=host) as tls:
+            if host != SITE.keycloak:
+                tls.sendall(('GET /readyz HTTP/1.1\r\nHost: ' + host + '\r\nConnection: close\r\n\r\n').encode())
+                with tls.makefile('rb') as response:
+                    if response.readline(256).split()[1:2] != [b'200']:
+                        raise ValueError('portal readiness preflight failed: ' + host)
+
+def public_entry():
+    # No declaration means no mutation of the retained entry, even after a
+    # previous cutover. [] explicitly requests the shared portal route.
+    if 'publicEntryProxyStages' not in config:
+        return
+    stages = config['publicEntryProxyStages']
+    if not isinstance(stages, list) or stages != list(PORTALS[:len(stages)]):
+        raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
+    source = str(ipaddress.IPv4Address(SITE.local_node['address']))
+    vips = entry_vips()
+    cm, current, text = entry_config(stages, vips, source)
+    daemon = get('daemonset', ENTRY, ENTRY)
+    if not daemon:
+        raise ValueError('preserved public entry DaemonSet missing')
+    adoptable(daemon, daemon)
+    pods = json.loads(kubectl('-n', ENTRY, 'get', 'pods', '-o', 'json'))['items']
+    owned = [pod for pod in pods if any(owner['uid'] == daemon['metadata']['uid']
+                                        for owner in pod['metadata'].get('ownerReferences', []))]
+    if (len(owned) != 1 or not owned[0]['spec'].get('hostNetwork') or owned[0]['spec'].get('hostPID')
+            or owned[0]['status'].get('podIP') != source or owned[0]['spec']['nodeName'] != SITE.local_node['name']):
+        raise ValueError('expected a single hostNetwork public entry on the control-plane node')
+    if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
+        raise ValueError('public entry requires node CIDR policies')
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    previous = cm['data']['haproxy.cfg']
+    changed = previous != text
+    active = cm['metadata'].get('annotations', {}).get('labweaver.io/reloaded-sha256')
+    if len(stages) > current and active != hashlib.sha256(previous.encode()).hexdigest():
+        raise ValueError('prepare and confirm the current publicEntryProxyStages before advancing')
+    reload_needed = changed or active != digest
+    if not reload_needed and stages:
+        return
+    exec_entry = ('-n', ENTRY, 'exec', '-i', owned[0]['metadata']['name'], '-c', 'haproxy', '--', 'sh', '-ec')
+    if reload_needed:
+        kubectl(*exec_entry, r'''
+            test "$(cat /proc/1/comm)" = haproxy
+            tr '\000' '\n' </proc/1/cmdline | grep -Eq '^-Ws?$'
+            f=$(mktemp)
+            trap 'rm -f "$f"' EXIT
+            cat >"$f"
+            haproxy -c -f "$f"
+        ''', data=text.encode())
+    if len(stages) < current:
+        # Recovery must not depend on the failing PROXY listener.
+        for stage in PORTALS[len(stages):current]:
+            entry_handshake(SITE.portal(stage), SITE.gateway_vip, source, False)
+    else:
+        # Only an explicit preparation phase writes Services and policies.
+        # Every subsequent step, including a retry after a failed reload,
+        # checks the actual endpoints before changing HAProxy.
+        for stage in PORTALS:
+            ns = 'lw-' + stage
+            default = get('networkpolicy', 'stage-services', ns)
+            proxy = get('ciliumnetworkpolicy', 'gateway-public-proxy-v2', ns)
+            if (not default or default['spec'].get('ingress') or not proxy or not proxy['spec'].get('ingressDeny')
+                    or not any(c['type'] == 'Valid' and c['status'] == 'True' for c in proxy.get('status', {}).get('conditions', []))):
+                raise ValueError('install the restricted gateway and service policies first: ' + ns)
+        prepare = not stages
+        identity_running = get('deployment', 'keycloak', 'lw-identity') is not None
+        if prepare and identity_running:
+            entry_handshake(SITE.keycloak, vips['keycloak'], source, True)
+        for key, vip in vips.items():
+            entry_service(key, vip, source, prepare)
+        if identity_running or stages:
+            entry_handshake(SITE.keycloak, vips['keycloak'], source, True)
+        if stages:
+            for stage in PORTALS:
+                kubectl('-n', 'lw-' + stage, 'rollout', 'status', 'deployment/access-gateway', '--timeout=1m')
+                entry_handshake(SITE.portal(stage), vips[stage], source, True)
+    if not reload_needed:
+        return
+    if changed:
+        if get('configmap', ENTRY, ENTRY)['metadata']['resourceVersion'] != cm['metadata']['resourceVersion']:
+            raise ValueError('public entry changed during preflight')
+        apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': ENTRY, 'namespace': ENTRY},
+               'data': {'haproxy.cfg': text}})
+    # Never roll the single hostNetwork Pod. Wait for the actual projection,
+    # revalidate, then ask the HAProxy master to drain its previous worker.
+    version = get('configmap', ENTRY, ENTRY)['metadata']['resourceVersion']
+    kubectl(*exec_entry, r'''
+        cfg=/usr/local/etc/haproxy/haproxy.cfg
+        for i in $(seq 1 150); do
+            if [ "$(sha256sum "$cfg" | cut -d' ' -f1)" = "$1" ]; then
+                haproxy -c -f "$cfg"
+                old=$(cat /proc/1/task/1/children)
+                kill -USR2 1
+                for j in $(seq 1 10); do
+                    sleep 1
+                    for pid in $(cat /proc/1/task/1/children); do
+                        case " $old " in *" $pid "*) continue;; esac
+                        test "$(cat /proc/$pid/comm)" = haproxy && exit 0
+                    done
+                done
+                exit 1
+            fi
+            sleep 1
+        done
+        exit 1
+    ''', 'reload', digest)
+    kubectl('-n', ENTRY, 'annotate', 'configmap', ENTRY, '--overwrite', '--resource-version=' + version,
+            'labweaver.io/reloaded-sha256=' + digest)
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
@@ -718,6 +911,7 @@ elif args.action == 'operators':
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 8443, 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
 
 elif args.action == 'ingress':
+    public_entry()
     token = public_dns(SITE.public_hostnames())
     # Namespaced issuer credentials must live beside the Issuer.
     secret('lw-cloudflare', 'lw-ingress', {'api-token': token})
@@ -732,43 +926,6 @@ elif args.action == 'ingress':
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})
-    # M12 real client IP (plan 4.3): portal and Keycloak SNI now land on
-    # dedicated MetalLB LoadBalancers whose backends speak PROXY v2, so the
-    # access-gateway and Keycloak record the real client address. Everything
-    # else keeps the shared Gateway TLS-passthrough path without PROXY headers.
-    vips = entry_vips()
-    for stage in ('dev', 'test', 'prod'):
-        apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-gateway-public', 'namespace': 'lw-' + stage, 'annotations': {'metallb.io/loadBalancerIPs': vips[stage]}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'access-gateway'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8444, 'protocol': 'TCP'}]}})
-    apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'keycloak-public', 'namespace': 'lw-identity', 'annotations': {'metallb.io/loadBalancerIPs': vips['keycloak']}}, 'spec': {'type': 'LoadBalancer', 'selector': {'app': 'keycloak'}, 'ports': [{'name': 'https', 'port': 443, 'targetPort': 8443, 'protocol': 'TCP'}]}})
-    # Reuse the existing hostNetwork listener and its exact UID, never delete/recreate it.
-    entry = get('configmap', 'labweaver-public-entry', 'labweaver-public-entry')
-    if not entry:
-        raise ValueError('preserved public-entry ConfigMap is required')
-    adoptable(entry, entry)
-    # The complete haproxy.cfg renders from the reviewed template instead of
-    # patching the preserved ConfigMap in place, so the live object can never
-    # drift away from what this repository reviews.
-    from jinja2 import Environment, StrictUndefined
-    template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
-    config_text = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True,
-                              keep_trailing_newline=True).from_string(template).render(
-        gateway_vip=config['gatewayVip'],
-        sni_routes=[(SITE.portal(stage), 'portal_' + stage) for stage in ('dev', 'test', 'prod')] + [(SITE.keycloak, 'keycloak')],
-        proxied_backends=[('portal_' + stage, vips[stage] + ':443') for stage in ('dev', 'test', 'prod')] + [('keycloak', vips['keycloak'] + ':443')])
-    # haproxy refuses a config whose last line has no LF, and Jinja's default
-    # trims the template's final newline.
-    if not config_text.endswith('\n'):
-        config_text += '\n'
-    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'labweaver-public-entry', 'namespace': 'labweaver-public-entry'}, 'data': {'haproxy.cfg': config_text}})
-    daemon = get('daemonset', 'labweaver-public-entry', 'labweaver-public-entry')
-    if not daemon:
-        raise ValueError('preserved public entry DaemonSet missing')
-    adoptable(daemon, daemon)
-    desired = {key: daemon[key] for key in ('apiVersion', 'kind', 'metadata', 'spec')}
-    desired['metadata'] = {key: daemon['metadata'][key] for key in ('name', 'namespace')}
-    desired['spec']['template'].setdefault('metadata', {}).setdefault('annotations', {})['labweaver.io/config-sha256'] = hashlib.sha256(config_text.encode()).hexdigest()
-    apply(desired)
-    kubectl('-n', 'labweaver-public-entry', 'rollout', 'status', 'daemonset/labweaver-public-entry', '--timeout=5m')
 
 elif args.action == 'harbor':
     harbor = lock['harbor']

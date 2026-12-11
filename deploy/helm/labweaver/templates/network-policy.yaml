@@ -1,9 +1,83 @@
+# Pod selectors without a namespaceSelector are confined to this release.
+# Both Resource roles use the Resource service identity. Workspace looks up
+# Experiment continuation operations; Experiment calls Workspace in return.
+{{- $managed := keys .Values.services | sortAlpha }}
+{{- $callers := dict
+  "supervisor-service" (list "access-gateway" "resource-service" "resource-worker" "sandbox-service" "workspace-service" "experiment-service")
+  "resource-service" (list "access-gateway" "supervisor-service" "sandbox-service" "workspace-service" "experiment-service")
+  "sandbox-service" (list "access-gateway" "resource-service" "resource-worker" "supervisor-service")
+  "workspace-service" (list "access-gateway" "resource-service" "resource-worker" "supervisor-service" "experiment-service")
+  "experiment-service" (list "access-gateway" "resource-service" "resource-worker" "supervisor-service" "workspace-service")
+  "web" (list "access-gateway")
+}}
+{{- range $target, $apps := $callers }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $target }}-clients}
+spec:
+  podSelector: {matchLabels: {app: {{ $target }}}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app, operator: In, values: {{ $apps | toJson }}}]
+      ports: [{protocol: TCP, port: {{ (index $.Values.services $target).port }}}]
+    {{- if eq $target "supervisor-service" }}
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lw-monitoring}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: alertmanager}}
+      ports: [{protocol: TCP, port: 8443}]
+    {{- else if eq $target "resource-service" }}
+    # Both selectors belong to the same peer: not other stages' routers,
+    # nor other VPN Pods such as the Headscale backup CronJob.
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ printf "%s-vpn" $.Release.Namespace | quote }}}
+          podSelector:
+            matchLabels: {labweaver.io/stage: {{ $.Values.stage | quote }}}
+            matchExpressions: [{key: app, operator: In, values: [headscale, access-router]}]
+      ports: [{protocol: TCP, port: 8443}]
+    {{- end }}
+{{- end }}
+{{- if ne .Values.stage "prod" }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: verification-service-clients}
+spec:
+  endpointSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [supervisor-service, resource-service, sandbox-service, workspace-service, experiment-service]}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {"k8s:io.cilium.k8s.policy.serviceaccount": test-runner}
+      toPorts:
+        - ports: [{port: "8443", protocol: TCP}]
+{{- end }}
+---
+# Keep the existing same-namespace path for infrastructure, Jobs and the
+# unlabelled cross-worker probes without opening them to other stages. CNPG
+# (including temporary restore clusters) and the dedicated Barman object
+# store have their own policies; a namespace-wide grant would override them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: stage-infrastructure}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: NotIn, values: {{ append $managed "barman-minio" | toJson }}}
+      - {key: cnpg.io/cluster, operator: DoesNotExist}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {}}]
+---
+# Install the targeted grants before removing the old namespace-wide grant.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: stage-services}
 spec:
-  podSelector: {}
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: {{ $managed | toJson }}}]
   policyTypes: [Ingress]
-  ingress:
-    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}}}}]
-    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lw-ingress}}}]
+  ingress: []

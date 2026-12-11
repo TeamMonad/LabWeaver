@@ -16,6 +16,16 @@ gatewayVip: 198.51.100.140                            # MetalLB address of the s
 # and free (the ingress action refuses a VIP another Service already owns).
 # accessGatewayVip: {dev: 198.51.100.141, test: 198.51.100.142, prod: 198.51.100.143}
 # keycloakVip: 198.51.100.144
+# Optional, shared ingress only. Omitting this key leaves the live entry
+# untouched; [] explicitly routes all portals through gatewayVip. Prepare
+# with [] and all three stage charts installed. After all gateways trust only
+# the control-plane TCP peer and pass the PROXY v2 readiness check, advance
+# one step at a time: [dev], [dev, test], [dev, test, prod]. Confirm external
+# login and terminal audit IPs before advancing. Roll back to a shorter list
+# while the shared portal TLSRoutes are still healthy. Keycloak always uses
+# its own PROXY v2 VIP. A change requires a projected HAProxy configuration
+# and master-worker mode for a soft reload; it never restarts the DaemonSet.
+# publicEntryProxyStages: []
 # M12 backup (4.4): the node whose local-path disk holds the encrypted restic
 # repository (the daily CronJob's nodeSelector pins the volume there);
 # backupStorage: optional PVC size, default 100Gi.
