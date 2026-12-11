@@ -880,7 +880,7 @@ impl Worker {
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE resource.operations SET status='failed',diagnostic_code=$2,detail=$3,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).bind(&error.code).bind(&error.detail).execute(&mut *tx).await?;
         if action == "create" {
-            sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code='resource_creation_failed' WHERE resource_id=$1").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code=$2 WHERE resource_id=$1").bind(id).bind(&error.code).execute(&mut *tx).await?;
             sqlx::query("UPDATE resource.executions SET status='failed',diagnostic_code='resource_creation_failed',finished_at=now() WHERE resource_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
@@ -1353,11 +1353,18 @@ impl Worker {
             .chain(pod["initContainers"].as_array().into_iter().flatten())
         {
             let requested = &item["resources"]["requests"];
-            cpu_requested += crate::pools::cpu_milli(requested["cpu"].as_str().unwrap_or("0"))?;
-            memory_requested +=
-                crate::pools::memory_bytes(requested["memory"].as_str().unwrap_or("0"))?;
-            ephemeral_requested +=
-                crate::pools::memory_bytes(requested["ephemeral-storage"].as_str().unwrap_or("0"))?;
+            if let Some(value) = requested["cpu"].as_str().filter(|value| *value != "0") {
+                cpu_requested += crate::pools::cpu_milli(value)?;
+            }
+            if let Some(value) = requested["memory"].as_str().filter(|value| *value != "0") {
+                memory_requested += crate::pools::memory_bytes(value)?;
+            }
+            if let Some(value) = requested["ephemeral-storage"]
+                .as_str()
+                .filter(|value| *value != "0")
+            {
+                ephemeral_requested += crate::pools::memory_bytes(value)?;
+            }
         }
         for (key, requested) in [
             ("requests.cpu", cpu_requested),
