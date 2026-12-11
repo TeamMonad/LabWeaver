@@ -815,8 +815,11 @@ async fn get_operation(
     }
     let c = s.context(&h).await?;
     if let Some(project) = operation["projectId"].as_str() {
-        let id = Uuid::parse_str(project).map_err(|_| Error::not_found())?;
-        s.project(&c, id, Access::View).await?;
+        let project = Uuid::parse_str(project).map_err(|_| Error::not_found())?;
+        let sandbox = serde_json::from_value(operation["objectId"].clone())?;
+        if s.authorized(&c, sandbox, Access::View).await?.project_id != project {
+            return Err(Error::not_found());
+        }
     } else if !c.actor.admin {
         return Err(Error::not_found());
     }

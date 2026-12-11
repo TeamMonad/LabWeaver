@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use contracts::resource::{
-    CreateResource, LinkEndpointRef, NetworkResourceSpec, Resource, ResourceKind, ResourceRef,
-    ResourceStatus, SubnetSpec,
+    CreateResource, LinkEndpointRef, NetworkResourceSpec, OwnerService, Resource, ResourceKind,
+    ResourceRef, ResourceStatus, SubnetSpec,
 };
 use kube::api::{DeleteParams, Preconditions};
 use kube::core::DynamicObject;
@@ -16,7 +16,7 @@ use crate::api::ApiState;
 use crate::attached_network::{
     self as an, Attachment, EndpointLocation, Link, LinkEndpoint, Network, NetworkStoreError, Route,
 };
-use crate::container::CoreError;
+use crate::container::{self, ContainerClient, ContainerPlan, CoreError};
 use crate::network::{self, ClusterNetworkFacts};
 use crate::worker::Worker;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,6 +123,15 @@ async fn names_in_use<'e>(
     names.extend(links);
     Ok(names)
 }
+/// Only machines join the project access network. A sandbox also uses a
+/// StatefulSet, but is an execution session, not a project machine.
+pub(crate) const fn access_machine(kind: ResourceKind, owner: OwnerService) -> bool {
+    matches!(kind, ResourceKind::Container | ResourceKind::Vm)
+        && matches!(
+            owner,
+            OwnerService::Project | OwnerService::Workspace | OwnerService::Experiment
+        )
+}
 async fn check_endpoint(
     s: &ApiState,
     body: &CreateResource,
@@ -131,7 +140,7 @@ async fn check_endpoint(
     let resource = s.store.resource(endpoint.resource_id).await?;
     if resource.project_id != body.project_id
         || resource.cluster_id != body.cluster_id
-        || !matches!(resource.kind, ResourceKind::Container | ResourceKind::Vm)
+        || !access_machine(resource.kind, resource.owner.owner_service)
         || matches!(
             resource.status,
             ResourceStatus::Deleting | ResourceStatus::Deleted | ResourceStatus::Failed
@@ -257,7 +266,7 @@ async fn persist(
                 routes: vec![],
             };
             for endpoint in endpoints {
-                let row = sqlx::query("SELECT kind,lifecycle,spec FROM resource.resource_locations WHERE resource_id=$1 AND project_id=$2 AND cluster_id=$3 FOR SHARE")
+                let row = sqlx::query("SELECT kind,lifecycle,spec FROM resource.resource_locations WHERE resource_id=$1 AND project_id=$2 AND cluster_id=$3 AND owner_service IN ('project','workspace','experiment') FOR SHARE")
                     .bind(endpoint.resource_id)
                     .bind(resource.project_id)
                     .bind(resource.cluster_id)
@@ -670,10 +679,12 @@ pub async fn container_annotations(
     worker: &Worker,
     plan: &crate::container::ContainerPlan,
 ) -> Result<Option<BTreeMap<String, String>>, Error> {
+    if !plan.access_machine() {
+        return Ok(Some(BTreeMap::new()));
+    }
     if !subnets_ready(worker, &plan.interfaces).await? {
         return Ok(None);
     }
-    an::ensure_access(worker, plan.owner.project_id).await?;
     let mut all = plan.interfaces.clone();
     all.extend(link_attachments(worker, plan.resource_id).await?);
     let mut annotations = an::endpoint_annotations(
@@ -682,7 +693,10 @@ pub async fn container_annotations(
         &all,
         true,
     );
-    an::add_access_network(&mut annotations, plan.stage, plan.owner.project_id);
+    if worker.platform.access.is_some() {
+        an::ensure_access(worker, plan.owner.project_id).await?;
+        an::add_access_network(&mut annotations, plan.stage, plan.owner.project_id);
+    }
     Ok(Some(annotations))
 }
 pub async fn apply_vm_access(
@@ -706,6 +720,81 @@ pub async fn apply_vm_access(
     });
     Ok(())
 }
+/// StatefulSets created before session isolation can recreate an attached Pod
+/// even without an API restart. Detach first, then wait for the old Pod to go
+/// before returning its address. Failed/deleting sessions use normal cleanup.
+async fn detach_legacy_sessions(worker: &Worker) -> Result<(), Error> {
+    let rows = sqlx::query(
+        "SELECT l.resource_id,l.project_id,l.owner_id,l.plan,l.refs FROM resource.resource_locations l \
+         WHERE l.cluster_id=$1 AND l.kind='container' AND l.owner_service='sandbox' \
+         AND l.lifecycle IN ('ready','stopped') AND (l.plan->'network_annotations'<>'{}'::jsonb \
+           OR EXISTS (SELECT 1 FROM resource.access_addresses a WHERE a.resource_id=l.resource_id))",
+    )
+    .bind(worker.cluster_id)
+    .fetch_all(&worker.store.pool)
+    .await?;
+    let client = ContainerClient::new(worker.kube.clone());
+    for row in rows {
+        let id: Uuid = row.try_get("resource_id")?;
+        let result = async {
+            let mut plan: ContainerPlan = serde_json::from_value(row.try_get("plan")?)?;
+            let refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+            let target = refs.iter().find(|r| r.kind == "StatefulSet").ok_or_else(Error::not_found)?;
+            if plan.resource_id != id || plan.stage != worker.stage || plan.cluster_id != worker.cluster_id
+                || plan.owner.owner_service != OwnerService::Sandbox
+                || plan.owner.project_id != row.try_get::<Uuid, _>("project_id")?
+                || plan.owner.owner_id != row.try_get::<Uuid, _>("owner_id")?
+                || target.resource_id != id || target.name != plan.name() || target.namespace != plan.namespace()
+            {
+                return Err(Error::forbidden());
+            }
+            let actual = client.observe(target).await?.ok_or_else(Error::not_found)?;
+            if container::has_project_access(&actual.data["spec"]["template"]) {
+                plan.network_annotations.clear();
+                let mut rendered = container::render_container(&plan)?;
+                rendered.data["spec"]["replicas"] = actual.data["spec"]["replicas"].clone();
+                let version = actual.resource_version().ok_or(CoreError::IdentityChanged)?;
+                client.manifest_put(target, &plan, &rendered, &version).await?;
+                return Ok(());
+            }
+            if actual.data["status"]["observedGeneration"].as_i64() != actual.metadata.generation {
+                return Ok(());
+            }
+            let pods: Api<DynamicObject> = Api::namespaced_with(
+                worker.kube.clone(), &target.namespace, &network::api_resource("v1", "Pod"),
+            );
+            let listed = pods.list(&kube::api::ListParams::default()
+                .labels(&format!("labweaver.io/resource-id={id}")))
+                .await.map_err(CoreError::from)?;
+            for pod in listed.items {
+                if pod.annotations().contains_key("k8s.v1.cni.cncf.io/networks")
+                    || container::has_project_access(&pod.data)
+                {
+                    return Ok(());
+                }
+            }
+            let mut tx = worker.store.pool.begin().await?;
+            let detached = sqlx::query(
+                "UPDATE resource.resource_locations SET plan=jsonb_set(plan,'{network_annotations}','{}'::jsonb) \
+                 WHERE resource_id=$1 AND lifecycle IN ('ready','stopped') AND uid=$2",
+            )
+            .bind(id)
+            .bind(&target.uid)
+            .execute(&mut *tx)
+            .await?;
+            if detached.rows_affected() != 0 {
+                // reconcile_access below also removes newly empty project networks.
+                an::release_access(&mut tx, id).await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        }.await;
+        if let Err(error) = result {
+            tracing::warn!(event = "resource.access.session_detach_failed", resource_id = %id, diagnostic_code = %error.code);
+        }
+    }
+    Ok(())
+}
 static ACCESS_RECONCILE_NEXT: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(0);
 /// Create missing access Subnets/NADs and remove the objects of projects that
@@ -723,6 +812,7 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         return Ok(());
     }
     ACCESS_RECONCILE_NEXT.store(now + 60, std::sync::atomic::Ordering::Relaxed);
+    detach_legacy_sessions(worker).await?;
     let rows = sqlx::query("SELECT project_id,cidr::text FROM resource.access_subnets ORDER BY project_id")
         .fetch_all(&worker.store.pool)
         .await?;
@@ -789,8 +879,16 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         .list(&kube::api::ListParams::default().labels("labweaver.io/resource-id"))
         .await
         .map_err(CoreError::from)?;
-    let prefix = format!("lw-{}-access-", worker.stage.as_str());
     for pod in pods.items {
+        let Some(project) = pod.labels().get("labweaver.io/project-id")
+            .and_then(|value| value.parse::<Uuid>().ok())
+        else {
+            continue;
+        };
+        let namespace = network::namespace_name(worker.stage, project);
+        if !expected.contains_key(&project) || pod.metadata.namespace.as_deref() != Some(namespace.as_str()) {
+            continue;
+        }
         let Some(resource) = pod
             .labels()
             .get("labweaver.io/resource-id")
@@ -804,13 +902,11 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         let Ok(entries) = serde_json::from_str::<Vec<Value>>(status) else {
             continue;
         };
+        let name = an::access_subnet_name(worker.stage, project);
+        let qualified = format!("{namespace}/{name}");
         let Some(ip) = entries
             .iter()
-            .filter(|entry| {
-                entry["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(&prefix))
-            })
+            .filter(|entry| entry["name"] == name || entry["name"] == qualified)
             .filter_map(|entry| {
                 entry["ips"]
                     .as_array()
@@ -823,10 +919,16 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
             continue;
         };
         if let Err(error) = sqlx::query(
-            "UPDATE resource.access_addresses SET ip=$2::text::inet WHERE resource_id=$1 AND host(ip)<>$2",
+            "UPDATE resource.access_addresses a SET ip=$2::text::inet \
+             FROM resource.resource_locations l JOIN resource.access_subnets s ON s.project_id=l.project_id \
+             WHERE a.resource_id=$1 AND a.project_id=$3 AND l.project_id=$3 AND l.resource_id=a.resource_id \
+               AND l.kind IN ('container','vm') AND l.owner_service IN ('project','workspace','experiment') \
+               AND l.cluster_id=$4 AND $2::text::inet << s.cidr AND host(a.ip)<>$2",
         )
         .bind(resource)
         .bind(&ip)
+        .bind(project)
+        .bind(worker.cluster_id)
         .execute(&worker.store.pool)
         .await
         {

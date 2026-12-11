@@ -1,7 +1,7 @@
 
 use std::collections::BTreeMap;
 use base64::Engine;
-use contracts::resource::{DockerMode, GpuRequest, GpuShareMode};
+use contracts::resource::{DockerMode, GpuRequest, GpuShareMode, ResourceKind};
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::core::DynamicObject;
 use kube::{Api, Client, ResourceExt};
@@ -216,6 +216,9 @@ pub struct ContainerPlan {
     pub in_course_window: bool,
 }
 impl ContainerPlan {
+    pub(crate) fn access_machine(&self) -> bool {
+        crate::networks::access_machine(ResourceKind::Container, self.owner.owner_service)
+    }
     #[must_use]
     pub fn name(&self) -> String {
         format!("r-{}", self.resource_id.simple())
@@ -355,8 +358,19 @@ fn runtime_resources(profile: &AuthorizedProfile) -> Value {
     }
     json!({"requests":quantities.clone(),"limits":quantities})
 }
+pub(crate) fn has_project_access(template: &Value) -> bool {
+    template["metadata"]["annotations"].get("k8s.v1.cni.cncf.io/networks").is_some()
+        || template["spec"]["volumes"].as_array().is_some_and(|volumes| {
+            volumes.iter().any(|volume| volume["secret"]["secretName"] == crate::keys::SECRET_NAME)
+        })
+}
 fn template_annotations(plan: &ContainerPlan) -> BTreeMap<String, String> {
-    let mut annotations = plan.network_annotations.clone();
+    // A plan persisted by an older worker can still contain Multus annotations.
+    let mut annotations = if plan.access_machine() {
+        plan.network_annotations.clone()
+    } else {
+        BTreeMap::new()
+    };
     annotations.insert(
         "labweaver.io/env-revision".into(),
         plan.env_revision.to_string(),
@@ -381,11 +395,19 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
         json!({"name":"data","mountPath":"/workspace","subPath":"workspace"}),
         json!({"name":"data","mountPath":"/var/lib/lw-runtime","subPath":".lw-runtime"}),
         json!({"name":"env","mountPath":"/run/labweaver/env","readOnly":true}),
-        // Public keys of the project's owners and editors; lw-runtime copies them
-        // into the root-owned sshd state. World-readable (0444) because the Pod
-        // sets no fsGroup, and an fsGroup would recursively chown the workspace PVC.
-        json!({"name":"ssh-keys","mountPath":"/var/lib/lw-runtime/ssh-keys","readOnly":true}),
     ];
+    let mut volumes = vec![
+        json!({"name":"data","persistentVolumeClaim":{"claimName":plan.name()}}),
+        json!({"name":"toolbox","emptyDir":{}}),
+    ];
+    if plan.access_machine() {
+        // Public keys of project owners and editors. No fsGroup: recursively
+        // changing ownership of the workspace PVC would corrupt user files.
+        mounts.push(json!({"name":"ssh-keys","mountPath":"/var/lib/lw-runtime/ssh-keys","readOnly":true}));
+        volumes.push(json!({"name":"ssh-keys","secret":{"secretName":crate::keys::SECRET_NAME,
+            "optional":true,"defaultMode":292}}));
+    }
+    volumes.push(json!({"name":"env","secret":{"secretName":plan.env_secret_name(),"defaultMode":256}}));
     if profile.docker_mode != DockerMode::None {
         mounts.push(json!({"name":"data","mountPath":"/var/lib/lw-docker","subPath":".docker"}));
     }
@@ -421,11 +443,7 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
                         "resources":init_resources(),
                         "volumeMounts":[{"name":"toolbox","mountPath":"/toolbox"}]}],
                     "containers":[runtime],
-                    "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":plan.name()}},
-                        {"name":"toolbox","emptyDir":{}},
-                        {"name":"ssh-keys","secret":{"secretName":crate::keys::SECRET_NAME,
-                            "optional":true,"defaultMode":292}},
-                        {"name":"env","secret":{"secretName":plan.env_secret_name(),"defaultMode":256}}]
+                    "volumes":volumes
                 }}}
         }),
     )?;
@@ -858,6 +876,80 @@ fn verify_labels(plan: &ContainerPlan, object: &DynamicObject) -> Result<(), Cor
         return Err(CoreError::IdentityChanged);
     }
     Ok(())
+}
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn stale_session_plan_cannot_attach_multus_or_project_ssh_keys() -> Result<(), CoreError> {
+        let project = Uuid::now_v7();
+        let image = format!("registry.example/ubuntu@sha256:{}", "a".repeat(64));
+        let mut plan = ContainerPlan {
+            resource_id: Uuid::now_v7(),
+            cluster_id: Uuid::now_v7(),
+            stage: Stage::Test,
+            owner: ResourceOwner {
+                project_id: project,
+                owner_id: Uuid::now_v7(),
+                owner_service: OwnerService::Sandbox,
+            },
+            profile: AuthorizedProfile {
+                name: "ubuntu".into(),
+                image_id: Uuid::now_v7(),
+                image: image.clone(),
+                cpu: "1".into(),
+                memory: "1Gi".into(),
+                disk_gib: 5,
+                storage_class: "local".into(),
+                sudo: false,
+                docker_mode: DockerMode::None,
+                gpu: None,
+                node_group: None,
+                egress_policy: "public-web".into(),
+                egress_direct: false,
+                runtime_node_selector: BTreeMap::from([("labweaver.io/user-runtime".into(), "true".into())]),
+                max_timeout_seconds: 60,
+                toolbox_image: image,
+                docker_mirror: "registry.example".into(),
+            },
+            spec: ContainerSpec::default(),
+            max_expires_at: OffsetDateTime::UNIX_EPOCH,
+            mounts: vec![],
+            env_revision: 3,
+            interfaces: vec![],
+            network_annotations: BTreeMap::new(),
+            in_course_window: false,
+        };
+        crate::attached_network::add_access_network(&mut plan.network_annotations, plan.stage, project);
+        let networks = "k8s.v1.cni.cncf.io/networks";
+        for service in [OwnerService::Sandbox, OwnerService::Project, OwnerService::Workspace, OwnerService::Experiment] {
+            plan.owner.owner_service = service;
+            let machine = service != OwnerService::Sandbox;
+            assert!(!crate::networks::access_machine(ResourceKind::Task, service));
+            assert_eq!(crate::networks::access_machine(ResourceKind::Vm, service), machine);
+            let mut object = render_container(&plan)?;
+            let template = &mut object.data["spec"]["template"];
+            assert_eq!(template["metadata"]["annotations"].get(networks).is_some(), machine);
+            assert_eq!(template["metadata"]["annotations"]["labweaver.io/env-revision"], "3");
+            let pod = &template["spec"];
+            let mounted = pod["containers"][0]["volumeMounts"].as_array().is_some_and(|mounts| {
+                mounts.iter().any(|mount| mount["mountPath"] == "/var/lib/lw-runtime/ssh-keys")
+            });
+            let published = pod["volumes"].as_array().is_some_and(|volumes| {
+                volumes.iter().any(|volume| volume["secret"]["secretName"] == crate::keys::SECRET_NAME)
+            });
+            assert_eq!((mounted, published), (machine, machine));
+            assert_eq!(pod["hostUsers"], false);
+            assert_eq!(has_project_access(template), machine);
+            if !machine {
+                template["metadata"]["annotations"][networks] = json!(plan.network_annotations[networks]);
+                assert!(has_project_access(template));
+                assert!(validate_manifest(&plan, &object).is_err());
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum DeletePhase {

@@ -47,7 +47,12 @@ pub async fn sync_project_secrets(
     stage: Stage,
 ) -> Result<(), Error> {
     let rows = sqlx::query(
-        "SELECT m.project_id,k.public_key FROM resource.access_members m JOIN resource.access_ssh_keys k ON k.issuer=m.issuer AND k.subject_id=m.subject_id WHERE m.role IN ('owner','editor') ORDER BY m.project_id,k.id",
+        "SELECT m.project_id,k.public_key FROM resource.access_members m \
+         JOIN resource.access_ssh_keys k ON k.issuer=m.issuer AND k.subject_id=m.subject_id \
+         WHERE m.role IN ('owner','editor') AND EXISTS (\
+           SELECT 1 FROM resource.resource_locations l WHERE l.project_id=m.project_id \
+           AND l.kind IN ('container','vm') AND l.owner_service IN ('project','workspace','experiment') \
+           AND l.lifecycle IN ('creating','ready','stopped')) ORDER BY m.project_id,k.id",
     )
     .fetch_all(pool)
     .await?;
