@@ -294,6 +294,90 @@ async fn template_errors_are_422_with_paths_and_viewer_pi_start_is_403() -> Resu
     let (id,operation)=fixture.create(None).await?;assert_eq!(operation["status"],"succeeded");fixture.expect(&fixture.viewer,Method::POST,&format!("/api/v1/workspaces/{id}/pi-sessions"),json!({"mode":"rpc"}),StatusCode::FORBIDDEN).await?;Ok(())}).await
 }
 #[tokio::test]
+async fn same_named_project_templates_have_isolated_versions_and_destinations() -> Result {
+    run(|first| async move {
+        run(|second| async move {
+            let name = format!("private-{}", Uuid::now_v7());
+            let publish = |owner| json!({
+                "name":name,"version":"1","resources":[],
+                "visibility":"project","ownerId":owner
+            });
+            let versions = "/api/v1/templates";
+            first.expect(&first.user, Method::POST, versions,
+                json!({"name":name,"version":"1","resources":[]}), StatusCode::FORBIDDEN).await?;
+            let a = first.expect(&first.user, Method::POST, versions,
+                publish(first.project), StatusCode::CREATED).await?;
+            let b = second.expect(&second.user, Method::POST, versions,
+                publish(second.project), StatusCode::CREATED).await?;
+            let a_id: Uuid = serde_json::from_value(a["id"].clone())?;
+            let b_id: Uuid = serde_json::from_value(b["id"].clone())?;
+            let a_path = format!("{versions}/{a_id}/versions");
+            let b_path = format!("{versions}/{b_id}/versions");
+            let mut moved = publish(second.project);
+            moved["version"] = json!("2");
+            first.expect(&first.user, Method::POST, &a_path, moved, StatusCode::CONFLICT).await?;
+            let next = json!({"name":name,"version":"2","resources":[]});
+            let a2 = first.expect(&first.user, Method::POST, &a_path,
+                next.clone(), StatusCode::CREATED).await?;
+            assert_eq!(a2["ownerId"], json!(first.project));
+            assert_eq!(a2["visibility"], "project");
+            first.expect(&first.user, Method::POST, versions,
+                json!({"name":name,"version":"3","resources":[],
+                       "visibility":"project","ownerId":first.project}), StatusCode::CONFLICT).await?;
+            let b2 = second.expect(&second.user, Method::POST, &b_path,
+                next.clone(), StatusCode::CREATED).await?;
+            first.expect(&first.user, Method::POST,
+                &format!("/api/v1/projects/{}/members", first.project),
+                json!({"issuer":first.issuer,"subjectId":first.viewer_sub,"role":"viewer"}),
+                StatusCode::OK).await?;
+            first.expect(&first.viewer, Method::POST, &a_path, next.clone(), StatusCode::FORBIDDEN).await?;
+            first.expect(&first.viewer, Method::POST, &b_path, next, StatusCode::NOT_FOUND).await?;
+            let read = first.expect(&first.viewer, Method::GET, &format!("{a_path}/2"),
+                Value::Null, StatusCode::OK).await?;
+            assert_eq!(read["id"], a2["id"]);
+            for suffix in ["2", "2/export"] {
+                first.expect(&first.viewer, Method::GET, &format!("{b_path}/{suffix}"),
+                    Value::Null, StatusCode::NOT_FOUND).await?;
+            }
+            let exported = first.http.get(first.base.join(&format!("{a_path}/2/export"))?)
+                .bearer_auth(&first.viewer).send().await?;
+            assert_eq!(exported.status(), StatusCode::OK);
+            let yaml: contracts::workspace::TemplateInput = serde_yaml::from_slice(&exported.bytes().await?)?;
+            assert_eq!(yaml.owner_id, Some(first.project));
+            let mut page = format!("{versions}?limit=1");
+            let mut seen = Vec::new();
+            loop {
+                let response = first.expect(&first.viewer, Method::GET, &page,
+                    Value::Null, StatusCode::OK).await?;
+                let item = &response["items"][0];
+                assert_ne!(item["id"], b["id"]);
+                assert_ne!(item["id"], b2["id"]);
+                if item["name"] == name {
+                    seen.push(item["id"].clone());
+                }
+                if item["id"] == a["id"] {
+                    break;
+                }
+                let cursor = response["nextCursor"].as_str().ok_or("visible version was skipped")?;
+                page = format!("{versions}?limit=1&cursor={cursor}");
+            }
+            assert_eq!(seen, vec![a2["id"].clone(), a["id"].clone()]);
+            // Even an editor of both projects may not instantiate B in A.
+            first.expect(&first.user, Method::POST, "/api/v1/workspaces",
+                json!({"name":"verification","projectId":first.project,
+                    "clusterId":first.cluster,"templateVersionId":b_id}), StatusCode::NOT_FOUND).await?;
+            let (id, operation) = first.create(Some(a_id)).await?;
+            assert_eq!(operation["status"], "succeeded");
+            let ws = first.expect(&first.user, Method::GET,
+                &format!("/api/v1/workspaces/{id}"), Value::Null, StatusCode::OK).await?;
+            first.expect(&first.user, Method::POST, &format!("/api/v1/workspaces/{id}/upgrade-preview"),
+                json!({"targetTemplateVersionId":b_id,"expectedRevision":ws["revision"]}),
+                StatusCode::NOT_FOUND).await?;
+            Ok(())
+        }).await
+    }).await
+}
+#[tokio::test]
 async fn failed_only_retry_preserves_successful_resource_ids() -> Result {
     run(|fixture| async move {
         let spec: Value = serde_json::from_slice(&std::fs::read(std::env::var(

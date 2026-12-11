@@ -118,6 +118,17 @@ pub async fn get_pi_session(
 ) -> Result<Json<PiSession>, Error> {
     Ok(Json(session(&state, &context, id, false).await?))
 }
+pub(crate) fn require_pi_enabled(workspace: &Workspace) -> Result<(), Error> {
+    if workspace.pi_enabled {
+        Ok(())
+    } else {
+        Err(Error::new(
+            http::StatusCode::FORBIDDEN,
+            "forbidden",
+            "Native pi is disabled for this assignment",
+        ))
+    }
+}
 pub async fn create_pi_session(
     State(state): State<Arc<ApiState>>,
     Extension(context): Extension<Context>,
@@ -127,6 +138,7 @@ pub async fn create_pi_session(
 ) -> Result<Response, Error> {
     let workspace = workspace(&state, &context, id, true).await?;
     caller(&context)?;
+    require_pi_enabled(&workspace)?;
     let payer = billing(&state, &context, workspace.project_id).await?;
     if workspace.status != "ready" {
         return Err(Error::conflict(
@@ -227,6 +239,9 @@ async fn change(
 ) -> Result<Response, Error> {
     let session = session(state, context, id, true).await?;
     let workspace = workspace(state, context, session.workspace_id, true).await?;
+    if resume {
+        require_pi_enabled(&workspace)?;
+    }
     let payer = billing(state, context, workspace.project_id).await?;
     let route = if resume {
         "/api/v1/pi-sessions/{id}/resume"

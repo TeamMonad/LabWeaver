@@ -47,6 +47,7 @@ pub struct Context {
     pub actor: Actor,
     pub caller: Option<VerifiedCaller>,
     pub continuation_project: Option<Uuid>,
+    pub restricted_workspace: Option<Uuid>,
     pub admin: bool,
     pub continuation: Value,
     pub source_client: Option<String>,
@@ -185,54 +186,22 @@ async fn authenticate(
             .authenticate_with_permission(headers, "invoke")
             .await
             .map_err(|_| unauthenticated())?;
-        let base = state
-            .continuation_sources
-            .get(&identity.client_id)
-            .ok_or_else(Error::forbidden)?;
+        if identity.client_id != "labweaver-experiment"
+            || headers.contains_key(auth::caller::CALLER_TOKEN)
+        {
+            return Err(Error::forbidden());
+        }
         let operation: Uuid = operation
             .to_str()
             .map_err(|_| Error::invalid("Invalid continuation ID"))?
             .parse()
             .map_err(|_| Error::invalid("Invalid continuation ID"))?;
-        let url = base
-            .join(&format!("/api/v1/experiments/operations/{operation}"))
-            .map_err(|_| Error::invalid("Invalid continuation source"))?;
-        if url.scheme() != "https" {
-            return Err(Error::invalid("Continuation source requires TLS"));
-        }
-        let mut outgoing = HeaderMap::new();
-        state
-            .supervisor
-            .tokens
-            .bearer_auth_for(
-                &mut outgoing,
-                "labweaver-experiment",
-                &std::collections::BTreeSet::from(["invoke".into()]),
-            )
-            .await
-            .map_err(|_| Error::unavailable("Continuation authentication failed"))?;
-        let response = state
-            .supervisor
-            .http
-            .get(url)
-            .headers(outgoing)
-            .send()
-            .await
-            .map_err(|_| Error::unavailable("Continuation operation lookup failed"))?;
-        if !response.status().is_success() {
-            return Err(Error::forbidden());
-        }
-        let value: Value = response.json().await.map_err(|_| Error::forbidden())?;
+        let value: Value = state
+            .experiment_get(&format!("/api/v1/experiments/operations/{operation}"), None)
+            .await?;
         if value["operationId"] != json!(operation)
             || !matches!(value["status"].as_str(), Some("accepted" | "running"))
-        {
-            return Err(Error::forbidden());
-        }
-        if request.method() != http::Method::GET
-            && !(request.method() == http::Method::POST
-                && request.uri().path() == "/api/v1/workspaces")
-            && !(request.method() == http::Method::DELETE
-                && request.uri().path().split('/').count() == 5)
+            || !continuation_allowed(request.method(), request.uri().path(), &value)
         {
             return Err(Error::forbidden());
         }
@@ -255,6 +224,7 @@ async fn authenticate(
             },
             caller: None,
             continuation_project: Some(project),
+            restricted_workspace: None,
             admin: false,
             continuation: value,
             source_client: Some(identity.client_id),
@@ -299,6 +269,7 @@ async fn authenticate(
             actor,
             caller: Some(caller),
             continuation_project: None,
+            restricted_workspace: policy.workspace_id,
             admin: policy.platform_admin,
             continuation: Value::Null,
             source_client: None,
@@ -307,6 +278,59 @@ async fn authenticate(
     };
     request.extensions_mut().insert(context);
     Ok(next.run(request).await)
+}
+fn continuation_allowed(method: &http::Method, path: &str, operation: &Value) -> bool {
+    let action = operation["action"].as_str();
+    let reset = matches!(action, Some("experimentResetAssignment" | "experimentForceUpgrade"));
+    let create = reset || matches!(action, Some("experimentCreateAssignment" | "experimentPreview"));
+    let expire = action == Some("expirePreview");
+    let intent = &operation["intent"];
+    if method == http::Method::POST {
+        return create && path == "/api/v1/workspaces" && intent["workspaceRequest"].is_object();
+    }
+    let Some(target) = path.strip_prefix("/api/v1/workspaces/") else {
+        return false;
+    };
+    if let Some(id) = target.strip_prefix("operations/") {
+        return method == http::Method::GET && (reset || expire)
+            && intent["deleteOperationId"].as_str() == Some(id);
+    }
+    if method == http::Method::DELETE {
+        return (expire && intent["workspaceId"].as_str() == Some(target))
+            || (reset && intent["oldWorkspaceId"].as_str() == Some(target));
+    }
+    // The workspace handler additionally binds the ID to the assignment or
+    // the persisted origin, including the first read after a lost create reply.
+    method == http::Method::GET && (create || expire) && !target.contains('/')
+}
+#[cfg(test)]
+#[test]
+fn assignment_continuations_only_permit_the_bound_lifecycle() {
+    use http::Method;
+    let old = Uuid::now_v7();
+    let current = Uuid::now_v7();
+    let deletion = Uuid::now_v7();
+    let mut operation = json!({
+        "action":"experimentResetAssignment",
+        "intent":{"workspaceRequest":{}, "oldWorkspaceId":old,
+                  "workspaceId":current, "deleteOperationId":deletion}
+    });
+    let old_path = format!("/api/v1/workspaces/{old}");
+    let path = format!("/api/v1/workspaces/{current}");
+    let poll = format!("/api/v1/workspaces/operations/{deletion}");
+    assert!(continuation_allowed(&Method::GET, &old_path, &operation));
+    assert!(continuation_allowed(&Method::DELETE, &old_path, &operation));
+    assert!(!continuation_allowed(&Method::DELETE, &path, &operation));
+    assert!(continuation_allowed(&Method::GET, &poll, &operation));
+    operation["action"] = json!("experimentCreateAssignment");
+    assert!(continuation_allowed(&Method::POST, "/api/v1/workspaces", &operation));
+    assert!(continuation_allowed(&Method::GET, &path, &operation));
+    assert!(!continuation_allowed(&Method::GET, &poll, &operation));
+    assert!(!continuation_allowed(&Method::GET, "/api/v1/templates", &operation));
+    assert!(!continuation_allowed(&Method::DELETE, &path, &operation));
+    operation["action"] = json!("expirePreview");
+    assert!(continuation_allowed(&Method::DELETE, &path, &operation));
+    assert!(!continuation_allowed(&Method::POST, "/api/v1/workspaces", &operation));
 }
 fn unauthenticated() -> Error {
     Error::new(
@@ -340,23 +364,13 @@ pub(crate) async fn workspace(
 ) -> Result<Workspace, Error> {
     let workspace = state.store.workspace(id).await?;
     authorize(state, context, workspace.project_id, write).await?;
-    if let Some(caller) = &context.caller {
-        let access: Value = state
-            .supervisor
-            .call::<(), _>(
-                http::Method::GET,
-                &format!(
-                    "/internal/v1/projects/{}/authorization",
-                    workspace.project_id
-                ),
-                None,
-                Some(caller),
-            )
-            .await?;
-        if !access["workspaceId"].is_null() && access["workspaceId"] != json!(id) {
-            return Err(Error::not_found());
-        }
-    } else if context.continuation["intent"]["workspaceId"] != json!(id) {
+    if context.restricted_workspace.is_some_and(|bound| bound != id) {
+        return Err(Error::not_found());
+    }
+    if context.source_operation.is_some()
+        && context.continuation["intent"]["workspaceId"] != json!(id)
+        && context.continuation["intent"]["oldWorkspaceId"] != json!(id)
+    {
         let matches:bool=sqlx::query_scalar("SELECT COALESCE(origin_service_client=$2 AND origin_operation_id=$3,false) FROM workspace.workspaces WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).fetch_one(&state.store.pool).await?;
         if !matches {
             return Err(Error::not_found());
@@ -415,22 +429,7 @@ async fn list_workspaces(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Page<Workspace>>, Error> {
     let projects = state.supervisor.projects(caller(&context)?).await?;
-    let mut only = None;
-    for project in &projects {
-        let access: Value = state
-            .supervisor
-            .call::<(), _>(
-                http::Method::GET,
-                &format!("/internal/v1/projects/{project}/authorization"),
-                None,
-                Some(caller(&context)?),
-            )
-            .await?;
-        if !access["workspaceId"].is_null() {
-            only = Some(serde_json::from_value(access["workspaceId"].clone())?);
-        }
-    }
-    Ok(Json(state.store.list(&projects, only, &query).await?))
+    Ok(Json(state.store.list(&projects, context.restricted_workspace, &query).await?))
 }
 async fn get_workspace(
     State(state): State<Arc<ApiState>>,
@@ -462,6 +461,48 @@ pub(crate) fn create_step(
         request: json!({"resource":CreateResource{project_id:project,cluster_id:cluster,owner:ResourceOwner{project_id:project,owner_service:OwnerService::Workspace,owner_id:workspace},kind:resource_kind(resource.kind),spec:resource.spec.clone()},"dependsOn":resource.depends_on,"deletePolicy":resource.delete_policy,"guestSupportsVirtiofs":resource.guest_supports_virtiofs}),
     })
 }
+// Only the authenticated Experiment operation may grant access to a release's
+// source project or course. None of these grants come from CreateWorkspace.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspacePolicy {
+    template_project_id: Option<Uuid>,
+    course_id: Option<Uuid>,
+    #[serde(default)]
+    pi_enabled: bool,
+}
+fn release_policy(intent: &Value, request: &Value, payer: Uuid) -> Result<WorkspacePolicy, Error> {
+    if &intent["workspaceRequest"] != request || intent["billingProjectId"] != json!(payer) {
+        return Err(Error::forbidden());
+    }
+    serde::Deserialize::deserialize(intent).map_err(|_| Error::forbidden())
+}
+
+#[cfg(test)]
+#[test]
+fn release_grants_are_bound_to_the_exact_create_and_payer() -> Result<(), Error> {
+    let payer = Uuid::now_v7();
+    let project = Uuid::now_v7();
+    let course = Uuid::now_v7();
+    let mut request = json!({
+        "projectId": Uuid::now_v7(), "templateVersionId": Uuid::now_v7(),
+        "parameters": {"piEnabled":true,"courseId":Uuid::now_v7()}
+    });
+    let mut intent = json!({
+        "workspaceRequest":request, "billingProjectId":payer,
+        "courseId":course, "templateProjectId":project
+    });
+    let policy = release_policy(&intent, &request, payer)?;
+    assert_eq!(policy.course_id, Some(course));
+    assert_eq!(policy.template_project_id, Some(project));
+    assert!(!policy.pi_enabled);
+    intent["piEnabled"] = json!(true);
+    assert!(release_policy(&intent, &request, payer)?.pi_enabled);
+    assert!(release_policy(&intent, &request, project).is_err());
+    request["templateVersionId"] = json!(Uuid::now_v7());
+    assert!(release_policy(&intent, &request, payer).is_err());
+    Ok(())
+}
 async fn create_workspace(
     State(state): State<Arc<ApiState>>,
     Extension(context): Extension<Context>,
@@ -471,26 +512,28 @@ async fn create_workspace(
     let body: CreateWorkspace = serde_json::from_value(raw.clone())?;
     authorize(&state, &context, body.project_id, true).await?;
     let payer = billing(&state, &context, body.project_id).await?;
-    if let Some(caller) = &context.caller {
-        let access: Value = state
-            .supervisor
-            .call::<(), _>(
-                http::Method::GET,
-                &format!("/internal/v1/projects/{}/authorization", body.project_id),
-                None,
-                Some(caller),
-            )
-            .await?;
-        if !access["workspaceId"].is_null() {
-            return Err(Error::forbidden());
-        }
-    } else if context.continuation["intent"]["workspaceRequest"] != raw {
+    if context.restricted_workspace.is_some() {
         return Err(Error::forbidden());
     }
+    let policy = if let Some(operation) = context.source_operation {
+        if key(&headers)? != operation.to_string() {
+            return Err(Error::forbidden());
+        }
+        release_policy(&context.continuation["intent"], &raw, payer)?
+    } else {
+        WorkspacePolicy {
+            template_project_id: Some(body.project_id),
+            course_id: None,
+            pi_enabled: true,
+        }
+    };
     validate_name(&body.name)?;
     verify_ssh(&body.ssh_endpoints).await?;
     let (resources, directory) = if let Some(id) = body.template_version_id {
-        let version = state.store.template(id).await?;
+        let version = state
+            .store
+            .template(id, policy.template_project_id, policy.course_id)
+            .await?;
         (
             template::instantiate(&version.template, &body.parameters)?,
             version.template.shared_directory,
@@ -536,8 +579,28 @@ async fn create_workspace(
         return response(replay);
     }
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,shared_directory_backing) VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8)").bind(id).bind(body.project_id).bind(body.cluster_id).bind(body.name).bind(body.template_version_id).bind(json!(body.parameters)).bind(json!(body.ssh_endpoints)).bind(match backing { VolumeBacking::Local => "local", VolumeBacking::Network => "network" }).execute(&mut *tx).await?;
-    sqlx::query("UPDATE workspace.workspaces SET origin_service_client=$2,origin_operation_id=$3 WHERE id=$1").bind(id).bind(&context.source_client).bind(context.source_operation).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO workspace.workspaces
+         (id,project_id,cluster_id,name,template_version_id,parameters,status,ssh_endpoints,
+          shared_directory_backing,origin_service_client,origin_operation_id,pi_enabled)
+         VALUES($1,$2,$3,$4,$5,$6,'creating',$7,$8,$9,$10,$11)",
+    )
+    .bind(id)
+    .bind(body.project_id)
+    .bind(body.cluster_id)
+    .bind(body.name)
+    .bind(body.template_version_id)
+    .bind(sqlx::types::Json(&body.parameters))
+    .bind(sqlx::types::Json(&body.ssh_endpoints))
+    .bind(match backing {
+        VolumeBacking::Local => "local",
+        VolumeBacking::Network => "network",
+    })
+    .bind(&context.source_client)
+    .bind(context.source_operation)
+    .bind(policy.pi_enabled)
+    .execute(&mut *tx)
+    .await?;
     let mut steps = vec![Step {
         name: "$cluster".into(),
         action: "validateCluster".into(),
@@ -794,6 +857,8 @@ async fn batch(
     let graph = TemplateInput {
         name: "bindings".into(),
         version: "1".into(),
+        visibility: TemplateVisibility::Platform,
+        owner_id: None,
         parameters: BTreeMap::new(),
         shared_directory: None,
         resources: current
@@ -1214,6 +1279,8 @@ async fn add_resource(
     template::validate(&TemplateInput {
         name: "binding-validation".into(),
         version: "1".into(),
+        visibility: TemplateVisibility::Platform,
+        owner_id: None,
         parameters: BTreeMap::new(),
         shared_directory: None,
         resources: all,
@@ -1356,7 +1423,10 @@ async fn retry_operation(
     _body: EmptyMutation,
 ) -> Result<Response, Error> {
     let (authorization, _) = state.store.operation(id).await?;
-    workspace(&state, &context, authorization.workspace_id, true).await?;
+    let workspace = workspace(&state, &context, authorization.workspace_id, true).await?;
+    if matches!(authorization.action.as_str(), "pi_create" | "pi_resume") {
+        require_pi_enabled(&workspace)?;
+    }
     let (mut tx, replay) = state
         .store
         .begin(

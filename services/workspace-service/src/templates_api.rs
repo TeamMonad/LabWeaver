@@ -12,16 +12,93 @@ use contracts::{
 };
 use http::HeaderMap;
 use resource_client::Authorization;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
-fn admin(context: &Context) -> Result<(), Error> {
-    if context.admin {
-        Ok(())
-    } else {
-        Err(Error::forbidden())
+async fn course_access(
+    state: &ApiState,
+    context: &Context,
+) -> Result<contracts::experiment::TemplateCourses, Error> {
+    state
+        .experiment_get("/internal/v1/template-courses", Some(caller(context)?))
+        .await
+}
+
+async fn authorize_scope(
+    state: &ApiState,
+    context: &Context,
+    visibility: TemplateVisibility,
+    owner: Option<Uuid>,
+    write: bool,
+) -> Result<(), Error> {
+    let caller = caller(context)?;
+    if write && context.restricted_workspace.is_some() {
+        return Err(Error::forbidden());
     }
+    match (visibility, owner) {
+        (TemplateVisibility::Platform, None) if !write || context.admin => Ok(()),
+        (TemplateVisibility::Platform, None) => Err(Error::new(
+            http::StatusCode::FORBIDDEN,
+            "forbidden",
+            "Only platform administrators may publish platform templates",
+        )),
+        (TemplateVisibility::Project, Some(id)) => {
+            state.supervisor.authorize(caller, id, write).await
+        }
+        (TemplateVisibility::Course, Some(id)) => {
+            let access = course_access(state, context).await?;
+            if !access.readable.contains(&id) {
+                return Err(Error::not_found());
+            }
+            if write && !access.writable.contains(&id) {
+                return Err(Error::new(
+                    http::StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "Publishing requires permission to manage this active course",
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(Error::invalid("Only project and course templates require an ownerId")),
+    }
+}
+
+async fn readable_version(
+    state: &ApiState,
+    context: &Context,
+    id: Uuid,
+    version: &str,
+) -> Result<TemplateVersion, Error> {
+    let result = state.store.template_version(id, version).await?;
+    authorize_scope(state, context, result.template.visibility, result.template.owner_id, false)
+        .await?;
+    Ok(result)
+}
+
+fn upgrade_resources(
+    workspace: &Workspace,
+    target: &TemplateVersion,
+) -> Result<Vec<TemplateResource>, Error> {
+    let mut resources = template::instantiate(&target.template, &workspace.parameters)?;
+    check_upgrade_placement(workspace, target, &resources)?;
+    // New members get the binding in the worker. Existing members receive a
+    // full spec patch, so compare and apply the actual mounted spec here.
+    if let Some(shared) = workspace.resources.iter().find(|binding| binding.shared) {
+        for resource in &mut resources {
+            if workspace.resources.iter().any(|b| b.logical_name == resource.name) {
+                crate::worker::Worker::mount(
+                    resource.kind,
+                    &mut resource.spec,
+                    shared.resource_id,
+                    "/workspace",
+                    resource.guest_supports_virtiofs,
+                )?;
+            }
+        }
+    }
+    Ok(resources)
 }
 fn check_upgrade_placement(
     workspace: &Workspace,
@@ -57,24 +134,36 @@ pub async fn list_templates(
     Extension(context): Extension<Context>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Page<TemplateVersion>>, Error> {
-    caller(&context)?;
-    Ok(Json(state.store.templates(&query).await?))
+    let caller = caller(&context)?;
+    let courses = async {
+        let has_courses: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workspace.template_versions
+             WHERE visibility='course' AND template_id=id)",
+        )
+        .fetch_one(&state.store.pool)
+        .await?;
+        if has_courses {
+            Ok::<_, Error>(course_access(&state, &context).await?.readable)
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    let (projects, courses) = tokio::try_join!(state.supervisor.projects(caller), courses)?;
+    Ok(Json(state.store.templates(&query, &projects, &courses).await?))
 }
 pub async fn get_template_version(
     State(state): State<Arc<ApiState>>,
     Extension(context): Extension<Context>,
     Path((id, version)): Path<(Uuid, String)>,
 ) -> Result<Json<TemplateVersion>, Error> {
-    caller(&context)?;
-    Ok(Json(state.store.template_version(id, &version).await?))
+    Ok(Json(readable_version(&state, &context, id, &version).await?))
 }
 pub async fn export_template(
     State(state): State<Arc<ApiState>>,
     Extension(context): Extension<Context>,
     Path((id, version)): Path<(Uuid, String)>,
 ) -> Result<axum::response::Response, Error> {
-    caller(&context)?;
-    let version = state.store.template_version(id, &version).await?;
+    let version = readable_version(&state, &context, id, &version).await?;
     let yaml = serde_yaml::to_string(&version.template)
         .map_err(|_| Error::invalid("Template YAML export failed"))?;
     Ok(([(http::header::CONTENT_TYPE, "application/yaml")], yaml).into_response())
@@ -103,19 +192,46 @@ async fn publish(
     bytes: &[u8],
     family: Option<Uuid>,
 ) -> Result<axum::response::Response, Error> {
-    admin(context)?;
     let raw: Value = if headers
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
             value.starts_with("application/yaml") || value.starts_with("text/yaml")
         }) {
-        serde_yaml::from_slice(bytes).map_err(|_| Error::invalid("Invalid template YAML"))?
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_slice(bytes).map_err(|_| Error::invalid("Invalid template YAML"))?;
+        serde_json::to_value(yaml)?
     } else {
         contracts::parse_strict_json(bytes)
             .map_err(|_| Error::invalid("Invalid or duplicate-key template JSON"))?
     };
-    let template: TemplateInput = serde_json::from_value(raw.clone())?;
+    let mut template = TemplateInput::deserialize(&raw)?;
+    // Check the persisted scope, not the requested one, before reporting a
+    // mismatch or replaying an old publication receipt. Family rows never change.
+    let id = Uuid::now_v7();
+    let root = if let Some(existing) = family {
+        let row = sqlx::query(
+            "SELECT template_id,name,visibility,owner_id FROM workspace.template_versions WHERE id=$1",
+        )
+        .bind(existing)
+        .fetch_one(&state.store.pool)
+        .await?;
+        let visibility = serde_json::from_value(Value::String(row.try_get("visibility")?))?;
+        let owner = row.try_get("owner_id")?;
+        authorize_scope(state, context, visibility, owner, true).await?;
+        if row.try_get::<String, _>("name")? != template.name
+            || (raw.get("visibility").is_some() && template.visibility != visibility)
+            || (raw.get("ownerId").is_some() && template.owner_id != owner)
+        {
+            return Err(Error::conflict("Template family name, visibility and owner are immutable"));
+        }
+        template.visibility = visibility;
+        template.owner_id = owner;
+        row.try_get("template_id")?
+    } else {
+        authorize_scope(state, context, template.visibility, template.owner_id, true).await?;
+        id
+    };
     template::validate(&template)?;
     let route = if family.is_some() {
         "/api/v1/templates/{id}/versions"
@@ -136,21 +252,26 @@ async fn publish(
     if let Some(replay) = replay {
         return response(replay);
     }
-    let id = Uuid::now_v7();
-    let family = if let Some(existing) = family {
-        let row =
-            sqlx::query("SELECT template_id,name FROM workspace.template_versions WHERE id=$1")
-                .bind(existing)
-                .fetch_one(&mut *tx)
-                .await?;
-        if row.try_get::<String, _>("name")? != template.name {
-            return Err(Error::conflict("Template family name is immutable"));
-        }
-        row.try_get("template_id")?
-    } else {
-        id
-    };
-    let created:time::OffsetDateTime=sqlx::query_scalar("INSERT INTO workspace.template_versions(id,template_id,name,version,parameters,shared_directory,resources) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING created_at").bind(id).bind(family).bind(&template.name).bind(&template.version).bind(json!(template.parameters)).bind(json!(template.shared_directory)).bind(json!(template.resources)).fetch_one(&mut *tx).await?;
+    let created = sqlx::query_scalar(
+        "INSERT INTO workspace.template_versions
+         (id,template_id,name,version,parameters,shared_directory,resources,visibility,owner_id)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING created_at",
+    )
+    .bind(id)
+    .bind(root)
+    .bind(&template.name)
+    .bind(&template.version)
+    .bind(sqlx::types::Json(&template.parameters))
+    .bind(sqlx::types::Json(&template.shared_directory))
+    .bind(sqlx::types::Json(&template.resources))
+    .bind(match template.visibility {
+        TemplateVisibility::Platform => "platform",
+        TemplateVisibility::Project => "project",
+        TemplateVisibility::Course => "course",
+    })
+    .bind(template.owner_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let operation = Store::accept(
         &mut tx,
         &context.actor,
@@ -170,8 +291,6 @@ async fn publish(
         body: json!(TemplateVersion {
             id,
             template,
-            visibility: None,
-            owner_id: None,
             created_at: timestamp(created)?
         }),
     };
@@ -204,10 +323,9 @@ pub async fn preview_upgrade(
     }
     let target = state
         .store
-        .template(body.target_template_version_id)
+        .template(body.target_template_version_id, Some(workspace.project_id), None)
         .await?;
-    let resources = template::instantiate(&target.template, &workspace.parameters)?;
-    check_upgrade_placement(&workspace, &target, &resources)?;
+    let resources = upgrade_resources(&workspace, &target)?;
     let mut fingerprints = BTreeMap::new();
     let mut changes = Vec::new();
     for binding in workspace.resources.iter().filter(|binding| !binding.shared) {
@@ -354,6 +472,10 @@ pub async fn upgrade(
     .fetch_one(&state.store.pool)
     .await?;
     let preview: UpgradePreview = serde_json::from_value(row.try_get("diff")?)?;
+    let target = state
+        .store
+        .template(preview.target_template_version_id, Some(workspace.project_id), None)
+        .await?;
     let (tx, replay) = state
         .store
         .begin(
@@ -396,12 +518,7 @@ pub async fn upgrade(
             ));
         }
     }
-    let target = state
-        .store
-        .template(preview.target_template_version_id)
-        .await?;
-    let resources = template::instantiate(&target.template, &workspace.parameters)?;
-    check_upgrade_placement(&workspace, &target, &resources)?;
+    let resources = upgrade_resources(&workspace, &target)?;
     let mut steps = Vec::new();
     for resource in &resources {
         if let Some(change) = preview
