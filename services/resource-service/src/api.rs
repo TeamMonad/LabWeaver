@@ -25,7 +25,7 @@ use contracts::resource::{
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 mod mcp;
@@ -584,7 +584,9 @@ async fn create(
             json!({"storageClass":class,"accessMode":mode,"backing":spec.backing}),
         )
     };
-    admit_credits(&s.store.pool, billing, &kind_text, &spec_value).await?;
+    admit_credits(
+        &s.worker, billing, &kind_text, &spec_value, crate::billing::gpu::Placement::New(&plan),
+    ).await?;
     let mut request =
         json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
     if let (Some(target), Some(extra)) = (request.as_object_mut(), storage.as_object()) {
@@ -646,13 +648,24 @@ async fn record_activity(
 /// everything and still records real usage. Existing resources keep running into a
 /// negative balance; only new allocations and restarts are refused.
 pub(crate) async fn admit_credits(
-    pool: &PgPool,
+    worker: &Worker,
     payer: Uuid,
     kind: &str,
     spec: &Value,
+    placement: crate::billing::gpu::Placement<'_>,
 ) -> Result<(), Error> {
-    let meters = crate::billing::meters_for(kind, spec);
-    if meters.is_empty() {
+    let pool = &worker.store.pool;
+    let mut meters = crate::billing::meters_for(kind, spec);
+    let profile = if kind == "container" { &spec["profile"] } else { spec };
+    if profile["gpu"].is_object() {
+        if !crate::billing::BillingStore::new(pool.clone()).settings().await
+            .map_err(crate::requests::billing_error)?.is_some_and(|s| s.billing_enabled)
+        {
+            return Ok(());
+        }
+        meters.extend(crate::billing::gpu::candidates(worker, kind, profile, placement).await?);
+    }
+    if kind == "network" {
         return Ok(());
     }
     let mut tx = pool.begin().await?;
@@ -730,16 +743,12 @@ async fn change(
     if action == "start" {
         // A restart is a new allocation of compute, so it faces the same Credits and
         // rate gate as a create; a running resource is never stopped by a deficit.
-        let payer = s
-            .identity
-            .authorize(a, r.project_id, Access::View)
-            .await?
-            .billing;
         admit_credits(
-            &s.store.pool,
-            payer,
+            &s.worker,
+            r.billing_project_id,
             &crate::store::enum_text(&r.kind)?,
             &r.spec,
+            crate::billing::gpu::Placement::Existing(id),
         )
         .await?;
     }
@@ -1216,10 +1225,11 @@ async fn retry_operation(
         // Retrying a failed start is another allocation of compute, so it faces the
         // same Credits and rate gate as a fresh start.
         admit_credits(
-            &s.store.pool,
+            &s.worker,
             resource.billing_project_id,
             &crate::store::enum_text(&resource.kind)?,
             &resource.spec,
+            crate::billing::gpu::Placement::Existing(resource.resource_id),
         )
         .await?;
     }

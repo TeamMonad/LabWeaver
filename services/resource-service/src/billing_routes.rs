@@ -10,7 +10,8 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
-use contracts::platform::{ListQuery, Page};
+use contracts::platform::{ListQuery, Page, PagePosition};
+use persistence::mutation;
 use contracts::resource::{
     BalanceAlert, BillingSettings, CreditAccount, PublishRateVersion, RateVersion,
     UpdateBalanceAlertThreshold, UpdateBillingSettings,
@@ -113,25 +114,36 @@ pub async fn list_operations(
     if !a.admin {
         return Err(Error::forbidden());
     }
-    // Administrator operations are project-agnostic; expose them per project the
-    // administrator can see, newest first.
-    let rows = sqlx::query(
+    let limit = query.limit().map_err(|_| Error::invalid("Invalid limit"))?;
+    let position = query.cursor.as_deref().map(mutation::decode_position)
+        .transpose().map_err(|_| Error::invalid("Invalid cursor"))?;
+    let mut rows = sqlx::query(
         "SELECT jsonb_build_object('id',id,'projectId',project_id,'sourceProjectId',source_project_id,\
          'operationId',operation_id,'chargeId',charge_id,'kind',kind,'amount',amount::text,'reason',reason,\
          'reversesEntryId',reverses_entry_id,'createdAt',created_at) AS body,created_at,id \
-         FROM resource.credit_entries ORDER BY created_at DESC,id DESC LIMIT $1",
+         FROM resource.credit_entries WHERE $1::timestamptz IS NULL OR (created_at,id)<($1,$2) \
+         ORDER BY created_at DESC,id DESC LIMIT $3",
     )
-    .bind(i64::from(query.limit().map_err(|_| Error::invalid("Invalid limit"))?))
+    .bind(position.as_ref().map(|p| p.created_at.get()))
+    .bind(position.as_ref().map(|p| p.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(&s.store.pool)
     .await?;
+    let mut next_cursor = None;
+    if rows.len() > usize::from(limit) {
+        rows.pop();
+        if let Some(last) = rows.last() {
+            next_cursor = Some(mutation::encode_position(&PagePosition {
+                created_at: crate::timestamp(last.try_get("created_at")?)?,
+                id: last.try_get("id")?,
+            }).map_err(|_| Error::unavailable("Cannot encode Credits cursor"))?);
+        }
+    }
     let items = rows
         .iter()
         .map(|row| row.try_get::<Value, _>("body"))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(Page {
-        items,
-        next_cursor: None,
-    }))
+    Ok(Json(Page { items, next_cursor }))
 }
 
 pub async fn create_operation(
@@ -228,7 +240,7 @@ fn billing_error_ref(error: &crate::billing::BillingError) -> String {
         BillingError::Forbidden => "forbidden",
         BillingError::NotFound => "not_found",
         BillingError::InsufficientCredits => "insufficient_credits",
-        BillingError::RateMissing => "rate_missing",
+        BillingError::RateMissing | BillingError::MissingMeter { .. } => "rate_missing",
         BillingError::IdempotencyConflict => "idempotency_conflict",
         BillingError::Conflict => "conflict",
         BillingError::Invalid | BillingError::Json(_) => "invalid_argument",
@@ -422,11 +434,11 @@ pub async fn admin_usage(
         return Err(Error::forbidden());
     }
     let group_by = query.get("groupBy").map(String::as_str).unwrap_or("project");
-    let (group_column, group_id) = match group_by {
-        "organization" => ("COALESCE(p.organization_id::text,'-')", "organization"),
-        "project" => ("u.project_id::text", "project"),
-        "course" => ("COALESCE(l.owner_id::text,'-')", "course"),
-        "user" => ("COALESCE(l.actor->>'subject','-')", "user"),
+    let group_column = match group_by {
+        "organization" => "COALESCE(p.organization_id::text,'-')",
+        "project" => "u.project_id::text",
+        "course" => "CASE WHEN l.owner_service='experiment' THEN l.owner_id::text ELSE '-' END",
+        "user" => "COALESCE(l.actor->>'subject','-')",
         _ => return Err(Error::invalid("groupBy must be organization, project, course or user")),
     };
     let sql = format!(
@@ -437,7 +449,7 @@ pub async fn admin_usage(
                 COALESCE(sum(u.quantity) FILTER (WHERE u.meter='gpu_hour'),0)::text AS gpu_hours, \
                 COALESCE(sum(c.amount),0)::text AS credits \
          FROM resource.usage_intervals u \
-         LEFT JOIN resource.charges c ON c.interval_id=u.id \
+         LEFT JOIN LATERAL (SELECT sum(amount) AS amount FROM resource.charges WHERE interval_id=u.id) c ON true \
          LEFT JOIN resource.access_projects p ON p.project_id=u.project_id \
          LEFT JOIN resource.resource_locations l ON l.resource_id=u.resource_id \
          WHERE ($1::timestamptz IS NULL OR u.starts_at>=$1) AND ($2::timestamptz IS NULL OR u.ends_at<=$2) \
@@ -471,6 +483,5 @@ pub async fn admin_usage(
             "credits": row.try_get::<String, _>("credits")?,
         }));
     }
-    let _ = group_id;
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
 }
