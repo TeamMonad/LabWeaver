@@ -15,6 +15,16 @@ async fn vm_from_catalog_disk_console_stop_delete() -> TestResult {
             )
             .await?;
         c.wait_status(vm, "ready", Duration::from_mins(15)).await?;
+        for tool in ["resource_start", "resource_stop", "resource_delete"] {
+            let denial = c
+                .mcp(
+                    tool,
+                    &json!({"resourceId":vm,"idempotencyKey":uuid::Uuid::now_v7()}),
+                    true,
+                )
+                .await?;
+            assert_eq!(denial["diagnosticCode"], "vm_not_available_via_mcp");
+        }
         let (status, console) = c
             .json(
                 "POST",

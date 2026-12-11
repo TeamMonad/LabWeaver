@@ -137,7 +137,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ca_pem: ca.clone(),
         experiment_base: config.experiment_base,
     });
-    let application = with_readiness(state, pool, expected);
+    let public_base = url::Url::parse(&config.access_base_url)?;
+    if public_base.scheme() != "https" {
+        return Err("Resource accessBaseUrl must be HTTPS".into());
+    }
+    let application = with_readiness(router(state, &public_base, &config.issuer), pool, expected);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
@@ -239,11 +243,11 @@ async fn selected_cluster(config: &Config) -> Result<ClusterClients, Box<dyn std
     Ok(ClusterClients::new(connection)?)
 }
 fn with_readiness(
-    state: Arc<ApiState>,
+    application: axum::Router,
     pool: sqlx::PgPool,
     expected: persistence::CatalogDomain,
 ) -> axum::Router {
-    router(state).route(
+    application.route(
         "/readyz",
         axum::routing::get(move || {
             let pool = pool.clone();

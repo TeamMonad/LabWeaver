@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
+mod mcp;
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
@@ -41,8 +42,8 @@ pub struct ApiState {
     pub ca_pem: Vec<u8>,
     pub experiment_base: url::Url,
 }
-pub fn router(state: Arc<ApiState>) -> Router {
-    Router::new()
+pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Router {
+    let rest = Router::new()
         .route("/api/v1/clusters", get(list_clusters))
         .route("/api/v1/clusters/{id}", get(get_cluster))
         .route("/api/v1/resources", get(list).post(create))
@@ -164,7 +165,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
             authenticate,
         ))
         .route("/healthz", get(|| async { Json(json!({"service":"resource-service","status":"ok"})) }))
-        .with_state(state)
+        .with_state(Arc::clone(&state));
+    mcp::mount(rest, state, public_base, issuer)
 }
 const SERVICE_ONLY: [&str; 9] = [
     "/internal/v1/images/builtin/",

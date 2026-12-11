@@ -24,8 +24,10 @@ kube = { version = "=0.99.0", default-features = false, features = ["client", "r
 persistence = { path = "../../crates/persistence" }
 reqwest.workspace = true
 rand.workspace = true
+rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 rustls.workspace = true
 rustls-pemfile.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sandbox-runtime = { path = "../../runtime-images/sandbox-runtime", default-features = false }
@@ -40,6 +42,7 @@ tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 tokio-tungstenite = { version = "=0.26.2", default-features = false, features = ["handshake"] }
 tokio-rustls.workspace = true
+tower.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 url.workspace = true
@@ -48,7 +51,6 @@ url.workspace = true
 workspace = true
 
 [dev-dependencies]
-tower.workspace = true
 supervisor-service = { path = "../supervisor-service" }
 rcgen.workspace = true
 test-support = { path = "../../crates/test-support" }
