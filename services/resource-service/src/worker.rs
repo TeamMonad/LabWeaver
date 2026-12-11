@@ -1400,29 +1400,47 @@ impl Worker {
         let used = status.used.unwrap_or_default();
         let rendered = container::render_container(plan)?;
         let pod = &rendered.data["spec"]["template"]["spec"];
-        let mut cpu_requested = 0_i64;
-        let mut memory_requested = 0_i64;
-        let mut ephemeral_requested = 0_i64;
-        for item in pod["containers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(pod["initContainers"].as_array().into_iter().flatten())
-        {
+        // The quota controller charges a pod max(sum(containers), max(initContainers))
+        // per resource, not the sum of both.
+        let mut cpu_sum = 0_i64;
+        let mut memory_sum = 0_i64;
+        let mut ephemeral_sum = 0_i64;
+        let mut cpu_init = 0_i64;
+        let mut memory_init = 0_i64;
+        let mut ephemeral_init = 0_i64;
+        for item in pod["containers"].as_array().into_iter().flatten() {
             let requested = &item["resources"]["requests"];
             if let Some(value) = requested["cpu"].as_str().and_then(quota_cpu) {
-                cpu_requested += value;
+                cpu_sum += value;
             }
             if let Some(value) = requested["memory"].as_str().and_then(quota_bytes) {
-                memory_requested += value;
+                memory_sum += value;
             }
             if let Some(value) = requested["ephemeral-storage"]
                 .as_str()
                 .and_then(quota_bytes)
             {
-                ephemeral_requested += value;
+                ephemeral_sum += value;
             }
         }
+        for item in pod["initContainers"].as_array().into_iter().flatten() {
+            let requested = &item["resources"]["requests"];
+            if let Some(value) = requested["cpu"].as_str().and_then(quota_cpu) {
+                cpu_init = cpu_init.max(value);
+            }
+            if let Some(value) = requested["memory"].as_str().and_then(quota_bytes) {
+                memory_init = memory_init.max(value);
+            }
+            if let Some(value) = requested["ephemeral-storage"]
+                .as_str()
+                .and_then(quota_bytes)
+            {
+                ephemeral_init = ephemeral_init.max(value);
+            }
+        }
+        let cpu_requested = cpu_sum.max(cpu_init);
+        let memory_requested = memory_sum.max(memory_init);
+        let ephemeral_requested = ephemeral_sum.max(ephemeral_init);
         for (key, requested) in [
             ("requests.cpu", cpu_requested),
             ("requests.memory", memory_requested),
