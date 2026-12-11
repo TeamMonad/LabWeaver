@@ -29,7 +29,10 @@ parser.add_argument('--lw', default='lw')
 parser.add_argument('--stage', choices=('dev', 'test'), default='dev', help='non-production stage whose portal LABWEAVER_BASE_URL must equal')
 parser.add_argument('--project', type=uuid.UUID, help='project of the task/VM resources; default: the project the consumer credential is mapped to (the sandbox projectId)')
 parser.add_argument('--vm-image', type=uuid.UUID, help='ready vm_disk catalog image (cloud-init Ubuntu, login user ubuntu); without it VM coverage is skipped and the run is not passed')
+parser.add_argument('--resources-only', action='store_true', help='run the task and VM scenarios only, with an explicit --project and --vm-image')
 args = parser.parse_args()
+if args.resources_only and not (args.project and args.vm_image):
+    parser.error('--resources-only requires --project and --vm-image')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cluster_site import load_file
 
@@ -74,22 +77,24 @@ if os.environ.get('NODE_EXTRA_CA_CERTS'):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
 
 
-def fetch(url, form=None, headers=None):
+def fetch(url, form=None, headers=None, method=None):
     if not url.startswith('https://'):
         raise ValueError('only HTTPS endpoints are used')
     request = urllib.request.Request(
-        url, data=None if form is None else urllib.parse.urlencode(form).encode(),
+        url, method=method, data=None if form is None else urllib.parse.urlencode(form).encode(),
         headers={**(headers or {}), **({} if form is None else {'Content-Type': 'application/x-www-form-urlencoded'})})
     try:
         with opener.open(request, timeout=30) as response:
+            if method == 'DELETE':
+                return response.status
             return json.load(response)
     except urllib.error.HTTPError as error:
         # Never echo the body of a token response.
         raise RuntimeError(f'HTTP {error.code} from {urllib.parse.urlsplit(url).path}') from None
 
 
-def rest_get(path):
-    """GET a public route lw has no command for, with the same client-credentials grant lw uses."""
+def rest(path, method='GET'):
+    """Call a public route lw has no command for, with the same client-credentials grant lw uses."""
     credential_path = Path(os.environ['LABWEAVER_CREDENTIALS_FILE'])
     if credential_path.stat().st_mode & 0o077:
         raise RuntimeError('credential file must have mode 0600')
@@ -98,7 +103,10 @@ def rest_get(path):
     if discovery['issuer'] != credentials['issuer']:
         raise RuntimeError('OIDC issuer mismatch')
     token = fetch(discovery['token_endpoint'], {'grant_type': 'client_credentials', 'client_id': credentials['clientId'], 'client_secret': credentials['clientSecret'], 'audience': 'labweaver-api'})['access_token']
-    return fetch(os.environ['LABWEAVER_BASE_URL'] + path, headers={'Authorization': 'Bearer ' + token})
+    headers = {'Authorization': 'Bearer ' + token}
+    if method == 'DELETE':
+        headers['Idempotency-Key'] = str(uuid.uuid4())
+    return fetch(os.environ['LABWEAVER_BASE_URL'] + path, method=method, headers=headers)
 
 
 def poll(read, done, seconds, what):
@@ -369,7 +377,7 @@ def task_scenario(record):
         record['logsContainTaskOk'] = 'task-ok' in logs
         assert record['logsContainTaskOk'], 'task logs lack task-ok'
         # lw has no resource-artifact list command; this is the documented Resource route.
-        items = poll(lambda: rest_get('/api/v1/resources/' + task + '/artifacts')['items'], bool, 180, 'task output artifact was not published within 180 s')
+        items = poll(lambda: rest('/api/v1/resources/' + task + '/artifacts')['items'], bool, 180, 'task output artifact was not published within 180 s')
         record['artifacts'] = [{'artifactId': item['artifactId'], 'name': item['name'], 'sha256': item['sha256']} for item in items]
         assert [item['name'] for item in items] == ['out/result.txt'], record['artifacts']
         target = Path(tempfile.mkdtemp(prefix='task-artifact-', dir=private)) / 'result.txt'
@@ -400,7 +408,14 @@ def task_scenario(record):
         record['failure'] = str(error)
         raise
     finally:
-        delete_resources(record, created)
+        try:
+            # Published artifacts have their own retention, independent of the task.
+            for artifact in record.get('artifacts', []):
+                artifact['deleteStatus'] = rest('/api/v1/artifacts/' + artifact['artifactId'], 'DELETE')
+                if artifact['deleteStatus'] != 204:
+                    raise RuntimeError('task artifact cleanup failed')
+        finally:
+            delete_resources(record, created)
 
 
 def vm_scenario(record):
@@ -427,9 +442,20 @@ def vm_scenario(record):
         ready = poll(lambda: cli('vm', 'get', vm), lambda r: r['status'] in ('ready', 'failed'), 1200, 'VM did not become ready within 1200 s')
         record['ready'] = task_summary(ready) | {'nodeName': (ready.get('observation') or {}).get('nodeName')}
         assert ready['status'] == 'ready', record['ready']
-        command = [args.lw, 'vm', 'ssh', vm, '--', '-i', str(key), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+        probe = '''uname -a && python3 -c '
+import json, os, subprocess
+print(json.dumps({
+    "sumOfSquares": sum(i*i for i in range(1, 101)),
+    "serverAddress": os.environ["SSH_CONNECTION"].split()[2],
+    "guestAgentInstalled": subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status}", "qemu-guest-agent"], capture_output=True).stdout == b"installed",
+    "guestAgentRunning": subprocess.run(["systemctl", "is-active", "--quiet", "qemu-guest-agent"]).returncode == 0,
+}))' '''
+        # Neither the operator's ssh config nor an agent may supply another
+        # identity, reuse a connection, forward credentials or run a local hook.
+        command = [args.lw, 'vm', 'ssh', vm, '--', '-F', '/dev/null', '-i', str(key), '-o', 'IdentitiesOnly=yes',
+                   '-o', 'IdentityAgent=none', '-o', 'PreferredAuthentications=publickey', '-o', 'BatchMode=yes',
                    '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + str(keys / 'known_hosts'),
-                   '-o', 'ConnectTimeout=20', '-l', 'ubuntu', 'uname', '-a']
+                   '-o', 'ConnectTimeout=20', '-l', 'ubuntu', probe]
         deadline = time.monotonic() + 300
         attempts = 0
         while True:
@@ -448,13 +474,25 @@ def vm_scenario(record):
             except ProcessLookupError:
                 pass
             scan(('vm', 'ssh'), stdout, stderr)
-            if last.get('exitCode') == 0 and 'Linux' in stdout:
+            if last.get('exitCode') == 0:
+                lines = stdout.splitlines()
+                if len(lines) != 2 or not lines[0].startswith('Linux '):
+                    raise RuntimeError('unexpected uname or Python output over SSH')
+                guest = json.loads(lines[1])
+                if guest['sumOfSquares'] != 338350:
+                    raise RuntimeError('unexpected Python sum of squares over SSH')
+                record['ssh'] = {'attempts': attempts, 'exitCode': 0, 'unameContainsLinux': True,
+                                 'uname': lines[0], 'sumOfSquares': guest['sumOfSquares'],
+                                 'serverAddress': guest['serverAddress'], 'guestAgentInstalled': guest['guestAgentInstalled'],
+                                 'guestAgentRunning': guest['guestAgentRunning']}
                 break
+            if last.get('exitCode') not in (None, 255):
+                record['sshLastAttempt'] = last
+                raise RuntimeError('lw vm ssh remote command failed')
             if time.monotonic() >= deadline:
                 record['sshLastAttempt'] = last
-                raise TimeoutError('lw vm ssh produced no Linux uname within 5 minutes after %d attempts' % attempts)
+                raise TimeoutError('lw vm ssh could not run uname and Python within 5 minutes after %d attempts' % attempts)
             time.sleep(10)
-        record['ssh'] = {'attempts': attempts, 'exitCode': 0, 'unameContainsLinux': True, 'uname': stdout.strip()}
         stopped = cli('vm', 'stop', vm, '--wait', '--wait-timeout', '900')
         record['stop'] = {'operationId': stopped['operationId'], 'status': stopped['status']}
         assert stopped['status'] == 'succeeded', record['stop']
@@ -468,7 +506,8 @@ def vm_scenario(record):
         delete_resources(record, created)
 
 
-result = {'baseUrl': os.environ['LABWEAVER_BASE_URL'], 'scenario': 'v0-cli-sandbox-env-task-vm'}
+scenarios = ('task', 'vm') if args.resources_only else ('sandbox', 'env', 'csv', 'task', 'vm')
+result = {'baseUrl': os.environ['LABWEAVER_BASE_URL'], 'scenario': 'cli-task-vm' if args.resources_only else 'v0-cli-sandbox-env-task-vm'}
 state = {'sandbox': None, 'project': str(args.project) if args.project else None}
 if args.project:
     result['project'] = {'projectId': str(args.project), 'source': 'argument'}
@@ -477,11 +516,12 @@ secret = secrets.token_urlsafe(16)
 secret_exposures = []
 private = Path(tempfile.mkdtemp(prefix='lw-cli-verification-'))
 try:
-    secret_file = private / 'token'
-    descriptor = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, 'w') as stream:
-        stream.write(secret)
-    scenario('sandbox', sandbox_scenario)
+    if not args.resources_only:
+        secret_file = private / 'token'
+        descriptor = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w') as stream:
+            stream.write(secret)
+        scenario('sandbox', sandbox_scenario)
     scenario('task', task_scenario)
     if args.vm_image:
         scenario('vm', vm_scenario)
@@ -493,7 +533,7 @@ finally:
     result['cliOutputOmitsSecret'] = not secret_exposures
     if secret_exposures:
         result['secretExposedBy'] = sorted(set(secret_exposures))
-    result['passed'] = result['cliOutputOmitsSecret'] and all(result.get(name, {}).get('passed') is True for name in ('sandbox', 'env', 'csv', 'task', 'vm'))
+    result['passed'] = result['cliOutputOmitsSecret'] and all(result.get(name, {}).get('passed') is True for name in scenarios)
     serialized = json.dumps(result, indent=2)
     if secret in serialized:
         result = {'baseUrl': result['baseUrl'], 'scenario': result['scenario'], 'passed': False,
@@ -503,7 +543,7 @@ finally:
     with os.fdopen(descriptor, 'w') as output:
         output.write(serialized)
     print(json.dumps({'evidence': str(args.output), 'sandboxId': state['sandbox'], 'passed': result['passed'],
-                      'scenarios': {name: result.get(name, {}).get('passed', 'skipped' if name == 'vm' and result.get('vmCoverage') else False) for name in ('sandbox', 'env', 'csv', 'task', 'vm')}}))
+                      'scenarios': {name: result.get(name, {}).get('passed', 'skipped' if name == 'vm' and result.get('vmCoverage') else False) for name in scenarios}}))
 if result.get('vmCoverage') == 'skipped':
     sys.exit('VM coverage was skipped: pass --vm-image VM_IMAGE_UUID for a complete V0 CLI run')
 if not result['passed']:
