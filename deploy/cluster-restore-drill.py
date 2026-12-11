@@ -269,10 +269,12 @@ class Drill:
             'restic restore latest --no-lock --target /restore',
         ))
         check_script = '\n'.join((
-            'import json, os, sqlite3',
+            'import json, os, shutil, sqlite3',
             "path = '/restore/backup/db.sqlite'",
             "assert os.path.exists(path), 'restored Headscale database is missing'",
-            "db = sqlite3.connect('file:' + path + '?mode=ro', uri=True)",
+            "copy = '/tmp/headscale.sqlite'",
+            "shutil.copyfile(path, copy)",
+            "db = sqlite3.connect(copy)",
             "result = {'integrity': db.execute('PRAGMA integrity_check').fetchone()[0], 'tables': db.execute(\"SELECT count(*) FROM sqlite_master WHERE type='table'\").fetchone()[0]}",
             "print('LW_RESULT ' + json.dumps(result))",
         ))
