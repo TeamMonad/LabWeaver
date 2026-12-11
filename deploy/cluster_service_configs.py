@@ -24,6 +24,8 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
     lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
     runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check', 'buildkit']
+    if features == 'full':
+        runtime_images.extend(['pi', 'grader-reference', 'grader-templates'])
     if any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
         raise ValueError('stage runtime image digest receipt required')
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
@@ -219,7 +221,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 'builtinImages': [
                     {'name': name, 'kind': 'container', 'reference': images[name]}
                     for name in (['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
-                                 + (['pi'] if features == 'full' else []))
+                                 + (['pi', 'grader-reference', 'grader-templates'] if features == 'full' else []))
                 ],
                 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
                 # The pause image a classroom reservation hold runs. It is not built by
@@ -249,6 +251,13 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 },
             })
             settings['s3']['presignEndpoint'] = 'https://' + profile['minio']['publicHostname']
+            if features == 'full':
+                settings['scenarios']['labweaver-experiment'] = {
+                    'ownerService': 'experiment',
+                    'baseUrl': service_url('experiment-service'),
+                    'audience': 'labweaver-experiment',
+                    'operationPath': '/api/v1/experiments/operations/{id}',
+                }
         elif domain == 'sandbox':
             files.update({'sandbox-keyring': identity['sandboxSecretKey'], 'idempotency-hmac-key': identity['sandboxIdempotencyKey']})
             settings.update({
@@ -288,6 +297,11 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 # stage and its Supervisor rejects node operations closed.
                 'platformStage': 'node_admin' if node_admin_stage == stage else stage,
             })
+            if features == 'full':
+                settings['operationSources'].update({
+                    'labweaver-workspace': 'workspace',
+                    'labweaver-experiment': 'experiment',
+                })
             smtp = smtp_settings(config, site, stage, private)
             if smtp:
                 files['smtp-password'] = smtp['password']
@@ -313,6 +327,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                     'labweaver-supervisor', 'labweaver-access-gateway',
                 ],
                 'resourceServiceClientId': 'labweaver-resource',
+                'workspaceServiceClientId': 'labweaver-workspace',
                 'supervisorBaseUrl': service_url('supervisor-service'),
                 'resourceBaseUrl': service_url('resource-service'),
                 'workspaceBaseUrl': service_url('workspace-service'),
@@ -350,13 +365,12 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 '/api/v1/admin/credits', '/api/v1/admin/rates',
                 '/api/v1/admin/billing-settings', '/api/v1/billing',
                 '/api/v1/admin/usage',
+                '/api/v1/me/devices', '/api/v1/admin/devices',
+                '/mcp/resources', '/.well-known/oauth-protected-resource/mcp/resources',
             ]
             sandbox_prefixes = [
                 '/api/v1/sandboxes', '/api/v1/sandbox-profiles',
                 '/api/v1/sandbox-usage', '/api/v1/admin/sandbox-usage',
-                # Tailnet devices: '/api/v1/me' belongs to Supervisor, so the
-                # device tree needs its longer prefix to reach Resource.
-                '/api/v1/me/devices', '/api/v1/admin/devices',
                 '/mcp/sandbox', '/.well-known/oauth-protected-resource',
             ]
             # /api/v1/me/tokens[/...] is served by the gateway itself before this routing table.
@@ -378,6 +392,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
             workspace_prefixes = [
                 '/api/v1/workspaces', '/api/v1/templates',
                 '/api/v1/pi-sessions', '/mcp/workspaces',
+                '/.well-known/oauth-protected-resource/mcp/workspaces',
             ]
             experiment_prefixes = [
                 '/api/v1/courses', '/api/v1/experiments', '/api/v1/assignments',
@@ -394,15 +409,15 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                     ('experiment-service', 'labweaver-experiment', experiment_prefixes),
                 ]
             # M12 real client IP (plan 4.3): the public listener requires a PROXY
-            # v2 preamble from the haproxy public-entry nodes (the trusted CIDRs
-            # are the deployment-site node addresses) and reports the parsed
+            # v2 preamble from the host-networked public entry on the
+            # control plane and reports the parsed
             # client address in audit and session records; connections that do
             # not start with a valid PROXY v2 header from a trusted peer are
             # closed. 8443 keeps serving in-cluster callers and the shared
             # Gateway's TLS passthrough unchanged.
             settings.update({
                 'publicBindAddress': '0.0.0.0:8444',
-                'trustedProxyCidrs': [node['address'] + '/32' for node in site.nodes],
+                'trustedProxyCidrs': [site.local_node['address'] + '/32'],
             })
             settings.update({
                 'portalOrigin': portal,

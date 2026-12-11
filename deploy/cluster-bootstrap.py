@@ -1260,7 +1260,7 @@ elif args.action == 'stage':
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
-        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
+        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource', 'experiment'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
         audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']

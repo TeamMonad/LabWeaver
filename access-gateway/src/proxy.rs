@@ -83,7 +83,7 @@ pub async fn forward(
     let public_metadata = (path.starts_with("/.well-known/oauth-protected-resource")
         || matches!(path, "/api/v1/site" | "/api/v1/site/logo"))
         && request.method() == http::Method::GET;
-    let anonymous_mcp = path == "/mcp/sandbox"
+    let anonymous_mcp = matches!(path, "/mcp/sandbox" | "/mcp/workspaces" | "/mcp/resources")
         && !request.headers().contains_key(header::AUTHORIZATION)
         && browser::cookie_value(request.headers(), browser::SESSION_COOKIE).is_err();
     let identity = if public_metadata || anonymous_mcp {

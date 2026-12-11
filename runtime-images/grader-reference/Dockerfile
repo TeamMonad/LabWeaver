@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
-FROM rust:bookworm@sha256:544d4010f765adba2f996d292a7c7e17ba6e980e9e55752568d861fa292bd601 AS builder
-ENV RUSTUP_TOOLCHAIN=${RUST_VERSION} CARGO_NET_GIT_FETCH_WITH_CLI=true
+ARG RUST_BUILDER=docker.io/library/rust:bookworm@sha256:544d4010f765adba2f996d292a7c7e17ba6e980e9e55752568d861fa292bd601
+FROM ${RUST_BUILDER} AS builder
+ARG RUST_TOOLCHAIN=${RUST_VERSION}
+ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN} CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY access-gateway ./access-gateway

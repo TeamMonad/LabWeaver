@@ -38,6 +38,7 @@ const RUNTIME_COMPONENTS: &[&str] = &[
     "task-io",
     "buildkit",
     "pi",
+    "grader-reference",
     "grader-templates",
 ];
 fn is_false(value: &bool) -> bool {
@@ -50,7 +51,7 @@ fn known_components(features: Features) -> Vec<&'static str> {
         // The Agent runtime and the VM-probe grader only exist for the full
         // product; a sandbox-only stage has no Workspace or evaluation path.
         all.push("pi");
-        all.push("grader-templates");
+        all.extend(["grader-reference", "grader-templates"]);
     }
     all
 }
@@ -172,16 +173,14 @@ fn runtime_image(
             "BUILDKIT_ROOTLESS",
             lock(&["platform_foundation", "buildkit_rootless"])?,
         )],
-        "pi" | "grader-templates" => vec![(
+        "pi" | "grader-reference" | "grader-templates" => vec![(
             "RUST_BUILDER",
             lock(&["platform_images", "bases", "rust_builder"])?,
         )],
         _ => return Ok(None),
     };
-    Ok(Some((
-        format!("runtime-images/{component}/Containerfile"),
-        args,
-    )))
+    let file = if component == "grader-reference" { "Dockerfile" } else { "Containerfile" };
+    Ok(Some((format!("runtime-images/{component}/{file}"), args)))
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -853,7 +852,7 @@ fn build(
                 "--metadata-file",
             ])
             .arg(&metadata);
-            if matches!(*component, "toolbox" | "task-io" | "pi" | "grader-templates")
+            if matches!(*component, "toolbox" | "task-io" | "pi" | "grader-reference" | "grader-templates")
                 || (runtime.is_none() && !matches!(*component, "web" | "web-test-runner"))
             {
                 c.args(["--build-arg", concat!("RUST_TOOLCHAIN=", env!("LW_RUST_RELEASE"))]);
@@ -1003,7 +1002,7 @@ fn apply(
         return Err(invalid("apply stage mismatch"));
     }
     if matches!(features, Features::Full)
-        && !["workspace-service", "experiment-service"]
+        && !["workspace-service", "experiment-service", "pi", "grader-reference", "grader-templates"]
             .iter()
             .all(|name| manifest.images.contains_key(*name))
     {
