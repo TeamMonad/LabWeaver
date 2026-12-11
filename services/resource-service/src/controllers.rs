@@ -40,6 +40,10 @@ pub struct ProjectionUpdate {
     pub last_observed_at: OffsetDateTime,
     pub resource_version: String,
     pub disconnect_reason: Option<String>,
+    // Keep only the timing/allocation evidence, never a Pod spec, credentials,
+    // termination message or environment, even for a last DELETE event.
+    #[serde(skip)]
+    pub meter: Option<Arc<crate::billing::Sample>>,
 }
 #[derive(Clone)]
 pub struct NamespaceSet {
@@ -158,6 +162,8 @@ impl WatchState {
             } else {
                 let mut deleted = previous.clone();
                 deleted.status = ObservedStatus::Deleted;
+                // Absence on relist is not a fresh observation of the old object.
+                deleted.meter = None;
                 deleted.disconnect_reason = None;
                 deleted.resource_version.clone_from(&resource_version);
                 deleted.last_observed_at = OffsetDateTime::now_utc();
@@ -240,6 +246,7 @@ fn projection(
             .resource_version()
             .ok_or(CoreError::Invalid("resourceVersion missing"))?,
         disconnect_reason: None,
+        meter: crate::billing::Sample::capture(kind, object, deleted).map(Arc::new),
     })
 }
 fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {

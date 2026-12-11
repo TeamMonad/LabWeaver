@@ -425,6 +425,7 @@ impl Worker {
             projections,
             operations,
             namespace_tracking,
+            crate::billing::run(self),
             async {
                 if self.project_scope.is_none() {
                     crate::catalog::run(self, stop).await;
@@ -435,6 +436,7 @@ impl Worker {
         Ok(())
     }
     async fn project(&self, update: controllers::ProjectionUpdate) -> Result<(), Error> {
+        crate::billing::project(self, &update).await;
         if crate::vm::PROJECTED_KINDS.contains(&update.resource.kind.as_str()) {
             return crate::vm::project(self, &update).await;
         }
@@ -516,6 +518,9 @@ impl Worker {
         namespaces: &watch::Sender<controllers::NamespaceSet>,
     ) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
+        if matches!(action, "stop" | "delete") && resource.kind != ResourceKind::Network {
+            crate::billing::before_release(self, id).await;
+        }
         if action == "create" {
             if resource.status != contracts::resource::ResourceStatus::Creating {
                 sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).execute(&self.store.pool).await?;
@@ -1535,7 +1540,9 @@ impl Worker {
             let billing: Uuid = row.try_get("billing_project_id")?;
             let spec: Value = row.try_get("spec")?;
             if let Err(error) =
-                crate::api::admit_credits(&self.store.pool, billing, &kind, &spec).await
+                crate::api::admit_credits(
+                    self, billing, &kind, &spec, crate::billing::gpu::Placement::Existing(resource_id),
+                ).await
             {
                 tracing::warn!(
                     event = "resource.course_queue.admission_refused",

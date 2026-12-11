@@ -108,6 +108,9 @@ domains:
       - id: 20
         file: resource/0020_access_subject_email.sql
         sha256: af5bef46c20688a4a9015f0a3c5247b798e94de1341437ff44af3d1559acdad8
+      - id: 21
+        file: resource/0021_runtime_metering.sql
+        sha256: fd9dceb0700f49f5ed4f97286ed734d6465fdb8f97bde2f4b43db92996439b8c
   - name: sandbox
     migrations:
       - id: 1

@@ -401,7 +401,12 @@ pub fn billing_error(error: crate::billing::BillingError) -> Error {
         BillingError::InsufficientCredits => Error::new(
             StatusCode::CONFLICT,
             "insufficient_credits",
-            "The source account has no balance for this transfer",
+            "The paying account has insufficient Credits for this allocation or transfer",
+        ),
+        BillingError::MissingMeter { meter, class } => Error::new(
+            StatusCode::CONFLICT,
+            "rate_missing",
+            format!("No effective rate exists for {meter} / {class}"),
         ),
         BillingError::RateMissing => Error::new(
             StatusCode::CONFLICT,

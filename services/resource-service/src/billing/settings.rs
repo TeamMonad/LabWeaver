@@ -77,7 +77,22 @@ impl BillingStore {
         sqlx::query("SELECT id FROM resource.billing_configuration_lock FOR UPDATE")
             .fetch_one(&mut *tx)
             .await?;
-        let invalid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.rate_versions WHERE meter=$1 AND resource_class=$2 AND effective_from>=$3) OR EXISTS(SELECT 1 FROM resource.usage_intervals WHERE meter=$1 AND resource_class=$2 AND settled AND ends_at>$3)").bind(&rate.meter).bind(&rate.resource_class).bind(rate.effective_from).fetch_one(&mut *tx).await?;
+        // A missing rate can be supplied, but a price which already applied
+        // to measured usage cannot be changed, even during a settlement lag.
+        // Usage while billing was off must not prevent the first publication.
+        let invalid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM resource.rate_versions \
+               WHERE meter=$1 AND resource_class=$2 AND effective_from>=$3) \
+             OR EXISTS(SELECT 1 FROM resource.usage_intervals u \
+               WHERE u.meter=$1 AND u.resource_class=$2 AND u.ends_at>$3 \
+               AND u.measurement_status='known' AND EXISTS(SELECT 1 FROM resource.billing_slices(u.id) s \
+                 WHERE s.enabled AND s.rate_id IS NOT NULL AND s.ends_at>$3))",
+        )
+        .bind(&rate.meter)
+        .bind(&rate.resource_class)
+        .bind(rate.effective_from)
+        .fetch_one(&mut *tx)
+        .await?;
         if invalid {
             return Err(BillingError::Conflict);
         }
@@ -94,7 +109,7 @@ impl BillingStore {
         clients: &BindingClients,
     ) -> Result<Value, BillingError> {
         actor.admin()?;
-        let setting: BillingSettings =
+        let mut setting: BillingSettings =
             serde_json::from_value(raw.clone()).map_err(|_| BillingError::Invalid)?;
         let route = "/api/v1/admin/billing-settings";
         let mut probe = self.pool.begin().await?;
@@ -108,7 +123,6 @@ impl BillingStore {
         } else {
             Vec::new()
         };
-        let body = serde_json::to_value(&setting)?;
         let mut tx = self.pool.begin().await?;
         if let Some(replay) = reserve(&mut tx, actor, key, route, raw).await? {
             return Ok(replay);
@@ -116,36 +130,68 @@ impl BillingStore {
         sqlx::query("SELECT id FROM resource.billing_configuration_lock FOR UPDATE")
             .fetch_one(&mut *tx)
             .await?;
-        let valid:bool=sqlx::query_scalar("SELECT $1=COALESCE(max(version),0)+1 AND $2>=clock_timestamp() FROM resource.billing_settings").bind(setting.version).bind(setting.effective_from).fetch_one(&mut *tx).await?;
-        if !valid {
+        // The admin picker is minute-precision. "Now" takes effect no
+        // earlier than publication, never at the beginning of that minute.
+        let (next, effective): (i64, OffsetDateTime) = sqlx::query_as(
+            "SELECT COALESCE(max(version),0)+1, \
+             greatest($1::timestamptz,clock_timestamp())::timestamptz(3) FROM resource.billing_settings",
+        )
+        .bind(setting.effective_from)
+        .fetch_one(&mut *tx)
+        .await?;
+        if setting.version != next {
             return Err(BillingError::Conflict);
         }
+        setting.effective_from = effective;
+        let body = serde_json::to_value(&setting)?;
         if setting.billing_enabled {
             let mut missing = Vec::new();
-            let funded: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM resource.credit_accounts WHERE balance>0)",
+            // Match the administration checklist. Unrelated, unfunded or
+            // disabled consumers must not veto billing for a funded pool.
+            // Their own create/start requests still face the payer gate.
+            let (root, bound, funded): (bool, bool, bool) = sqlx::query_as(
+                "SELECT EXISTS(SELECT 1 FROM resource.pools WHERE kind='platform' \
+                     AND (cpu<>'0' OR memory<>'0' OR storage_gib>0 OR gpu<>'0' OR vm_count>0)), \
+                 EXISTS(SELECT 1 FROM resource.pools WHERE credits_account_project_id IS NOT NULL), \
+                 EXISTS(SELECT 1 FROM resource.pools p JOIN resource.credit_accounts a \
+                     ON a.project_id=p.credits_account_project_id WHERE a.balance>0)",
             )
             .fetch_one(&mut *tx)
             .await?;
+            if !root {
+                missing.push("root_pool".into());
+            }
             if !funded {
                 missing.push("funded_account".into());
             }
-            let rates:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('vcpu_hour','container'),('gib_memory_hour','container'),('gib_storage_hour','volume'),('vcpu_hour','vm'),('gib_memory_hour','vm'),('vcpu_hour','task'),('gib_memory_hour','task')) AS required(meter,class) WHERE resource.billing_rate_id(required.meter,required.class,$1) IS NULL) AND NOT EXISTS(SELECT 1 FROM resource.billing_observations o CROSS JOIN LATERAL jsonb_array_elements(o.allocation) a WHERE resource.billing_rate_id(a->>'meter',a->>'resourceClass',$1) IS NULL)").bind(setting.effective_from).fetch_one(&mut *tx).await?;
-            if !rates {
-                missing.push("valid_rates".into());
-            }
-            if bindings.is_empty() {
+            let courses = bindings.iter().filter(|b| b.enabled && matches!(
+                b.source_kind, contracts::platform::BillingBindingKind::Course
+            )).map(|b| (b.source_id, b.billing_project_id)).collect::<std::collections::BTreeMap<_, _>>();
+            let course_pools: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+                "SELECT owner_id,credits_account_project_id FROM resource.pools WHERE kind='course' AND owner_id IS NOT NULL",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            if !bound || course_pools.iter().any(|(id, payer)| {
+                courses.get(id).is_some_and(|expected| Some(expected) != payer.as_ref())
+            }) {
                 missing.push("payer_bindings".into());
             }
-            let payers = bindings
-                .iter()
-                .map(|b| b.billing_project_id)
-                .collect::<std::collections::BTreeSet<_>>();
-            for payer in payers {
-                let funded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource.credit_accounts WHERE project_id=$1 AND balance>0)").bind(payer).fetch_one(&mut *tx).await?;
-                if !funded {
-                    missing.push(format!("funded_payer:{payer}"));
-                }
+            let unpriced: Vec<String> = sqlx::query_scalar(
+                "WITH required(meter,class) AS (VALUES \
+                    ('vcpu_hour','container'),('gib_memory_hour','container'),('gib_storage_hour','volume'), \
+                    ('vcpu_hour','vm'),('gib_memory_hour','vm'),('vcpu_hour','task'),('gib_memory_hour','task') \
+                  UNION SELECT a->>'meter',a->>'resourceClass' FROM resource.billing_observations o \
+                    CROSS JOIN LATERAL jsonb_array_elements(o.allocation) a \
+                    WHERE o.allocation<>'[]'::jsonb AND a->>'meter'='gpu_hour') \
+                 SELECT meter || '/' || class FROM required \
+                 WHERE resource.billing_rate_id(meter,class,$1) IS NULL ORDER BY 1",
+            )
+            .bind(effective)
+            .fetch_all(&mut *tx)
+            .await?;
+            if !unpriced.is_empty() {
+                missing.push(format!("valid_rates: {}", unpriced.join(", ")));
             }
             if !missing.is_empty() {
                 return Err(BillingError::EnablePrerequisites(missing));

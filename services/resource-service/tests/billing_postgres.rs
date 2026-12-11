@@ -103,6 +103,47 @@ async fn exact_allocation_charge_replay_unknown_and_existing_debt() -> TestResul
     }).await
 }
 #[tokio::test]
+async fn gaps_never_block_deletion_but_pending_known_usage_freezes_its_price() -> TestResult {
+    postgres::run(|pool| async move {
+        let actor = actor().await?;
+        let project = project(&pool).await?;
+        let store = BillingStore::new(pool.clone());
+        let id = resource(&pool, project, project).await?;
+        let at = OffsetDateTime::now_utc();
+        enable_fixture(&pool, at).await?;
+        store.observe(&observation(id, at)).await?;
+        store.observe(&observation(id, at + Duration::seconds(46))).await?;
+        store.observe(&observation(id, at + Duration::seconds(76))).await?;
+        let pending = "SELECT count(*) FROM resource.project_references \
+                       WHERE project_id=$1 AND kind='usage_interval'";
+        assert_eq!(sqlx::query_scalar::<_, i64>(pending).bind(project).fetch_one(&pool).await?, 1);
+        let repricing = billing::RateVersion {
+            id: Uuid::now_v7(),
+            meter: "vcpu_hour".into(),
+            resource_class: "container".into(),
+            credits_per_unit: "2".into(),
+            unit: "vcpu_hour".into(),
+            effective_from: at + Duration::seconds(60),
+            effective_until: None,
+        };
+        assert!(matches!(
+            store.publish_rate(&actor, "reprice", &serde_json::to_value(repricing)?).await,
+            Err(BillingError::Conflict)
+        ));
+        store.settle_pending(100).await?;
+        store.settle_pending(100).await?;
+        assert_eq!(store.account(project).await?.spent, "0.016666");
+        assert_eq!(sqlx::query_scalar::<_, i64>(pending).bind(project).fetch_one(&pool).await?, 0);
+        let gaps: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM resource.usage_intervals u LEFT JOIN resource.charges c ON c.interval_id=u.id \
+             WHERE resource_id=$1 AND measurement_status='measurement_unknown' \
+             AND NOT settled AND u.allocated IS NULL AND c.id IS NULL",
+        ).bind(id).fetch_one(&pool).await?;
+        assert_eq!(gaps, 1);
+        Ok(())
+    }).await
+}
+#[tokio::test]
 async fn grant_transfer_replay_and_reverse_append_only() -> TestResult {
     postgres::run(|pool| async move {
         let actor = actor().await?;
@@ -188,7 +229,9 @@ async fn rate_boundaries_and_retained_volume_keep_distinct_cursors() -> TestResu
         let charge_count:i64=sqlx::query_scalar("SELECT count(*) FROM resource.charges c JOIN resource.usage_intervals u ON u.id=c.interval_id WHERE u.resource_id=$1 AND u.meter='vcpu_hour' AND u.sequence=0").bind(id).fetch_one(&pool).await?;assert_eq!(charge_count,2);
         let mut tx=pool.begin().await?;
         let missing=MeterAllocation {meter:"gib_memory_hour".into(),resource_class:"container".into(),allocated:"2.000000".into()};
-        assert!(matches!(billing::admit(&mut tx,project,&[missing],at).await,Err(BillingError::RateMissing)));tx.rollback().await?;
+        assert!(matches!(billing::admit(&mut tx,project,&[missing],at).await,
+            Err(BillingError::MissingMeter { meter, class }) if meter == "gib_memory_hour" && class == "container"));
+        tx.rollback().await?;
         Ok(())
     }).await
 }

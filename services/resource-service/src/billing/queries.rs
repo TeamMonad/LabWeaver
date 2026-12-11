@@ -28,22 +28,22 @@ impl BillingStore {
         let (table, filter, body) = match kind {
             ProjectHistory::Entries => (
                 "resource.credit_entries",
-                "source_project_id",
+                "(source_project_id=$1 OR project_id=$1)",
                 "jsonb_build_object('id',id,'projectId',source_project_id,'billingProjectId',project_id,'operationId',operation_id,'chargeId',charge_id,'kind',kind,'amount',amount::text,'reason',reason,'reversesEntryId',reverses_entry_id,'createdAt',created_at)",
             ),
             ProjectHistory::Usage => (
                 "resource.usage_intervals",
-                "project_id",
+                "project_id=$1",
                 "jsonb_build_object('id',id,'resourceId',resource_id,'projectId',project_id,'billingProjectId',billing_project_id,'resourceUid',resource_uid,'incarnation',incarnation,'sequence',sequence::text,'meter',meter,'resourceClass',resource_class,'allocated',allocated::text,'quantity',quantity::text,'startsAt',starts_at,'endsAt',ends_at,'measurementStatus',measurement_status,'settled',settled,'createdAt',created_at)",
             ),
             ProjectHistory::Charges => (
                 "resource.charges",
-                "project_id",
+                "project_id=$1",
                 "jsonb_build_object('id',id,'intervalId',interval_id,'projectId',project_id,'billingProjectId',billing_project_id,'rateVersionId',rate_version_id,'amount',amount::text,'allocated',allocated::text,'startsAt',starts_at,'endsAt',ends_at,'createdAt',created_at)",
             ),
         };
         let sql = format!(
-            "SELECT {body} AS body,created_at,id FROM {table} WHERE {filter}=$1 AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4"
+            "SELECT {body} AS body,created_at,id FROM {table} WHERE {filter} AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4"
         );
         let mut rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
             .bind(project)

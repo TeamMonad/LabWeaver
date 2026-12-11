@@ -1,7 +1,12 @@
 
 mod bindings;
+pub(crate) mod gpu;
 mod ledger;
 mod metering;
+mod runtime;
+mod sample;
+pub(crate) use runtime::{before_release, project, run};
+pub use sample::Sample;
 mod settings;
 pub use bindings::BindingClients;
 pub use metering::ProjectionObservation;
@@ -60,6 +65,8 @@ pub enum BillingError {
     InsufficientCredits,
     #[error("rate_missing")]
     RateMissing,
+    #[error("rate_missing: {meter} / {class}")]
+    MissingMeter { meter: String, class: String },
     #[error("billing_enable_prerequisites: {0:?}")]
     EnablePrerequisites(Vec<String>),
     #[error(transparent)]
@@ -312,80 +319,67 @@ pub async fn admit(
                 .fetch_one(&mut **tx)
                 .await?;
         if !valid {
-            return Err(BillingError::RateMissing);
+            return Err(BillingError::MissingMeter {
+                meter: meter.meter.clone(),
+                class: meter.resource_class.clone(),
+            });
         }
     }
     Ok(())
 }
 
-/// The meters a resource will be billed on, derived from its stored spec so the
-/// admission gate checks exactly what the projection will later meter. A stopped or
-/// storage-only resource has no compute meters.
+// Round once at the NUMERIC(38,6) boundary. Do not perform billing arithmetic
+// with floats or confuse Kubernetes millicores / binary units with whole units.
+fn allocation(meter: &str, class: &str, amount: u64, unit: u64) -> MeterAllocation {
+    let millionths = (u128::from(amount) * 1_000_000 + u128::from(unit / 2)) / u128::from(unit);
+    MeterAllocation {
+        meter: meter.into(),
+        resource_class: class.into(),
+        allocated: format!("{}.{:06}", millionths / 1_000_000, millionths % 1_000_000),
+    }
+}
+
+fn compute_meters(class: &str, resources: &Value) -> Vec<MeterAllocation> {
+    let mut meters = Vec::with_capacity(2);
+    let cpu = &resources["cpu"];
+    if let Some(millis) = cpu.as_str().and_then(crate::profile::cpu_millis)
+        .or_else(|| cpu.as_u64()?.checked_mul(1000))
+        .filter(|v| *v > 0)
+    {
+        meters.push(allocation("vcpu_hour", class, millis, 1000));
+    }
+    if let Some(bytes) = resources["memory"].as_str()
+        .and_then(crate::profile::memory_bytes).filter(|v| *v > 0)
+    {
+        meters.push(allocation("gib_memory_hour", class, bytes, 1 << 30));
+    }
+    meters
+}
+
+fn gpu_meter(mode: &str, model: &str, count: u64) -> MeterAllocation {
+    allocation("gpu_hour", &format!("gpu:{mode}:{model}"), count, 1)
+}
+
+/// Admission uses the authorized request shape; runtime metering reads the
+/// corresponding native requests, not the desired lifecycle or profile.
 #[must_use]
 pub fn meters_for(kind: &str, spec: &Value) -> Vec<MeterAllocation> {
-    let mut meters = Vec::new();
-    let class = match kind {
-        "container" => "container",
-        "vm" => "vm",
-        "task" => "task",
-        "volume" => "volume",
-        _ => return meters,
+    let resources = match kind {
+        "container" => &spec["profile"],
+        "task" => spec.get("resources").unwrap_or(spec),
+        "vm" | "volume" => spec,
+        _ => return Vec::new(),
     };
-    let decimal6 = |value: f64| format!("{value:.6}");
-    if class == "volume" {
-        let gib = spec
-            .get("diskGiB")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        if gib > 0.0 {
-            meters.push(MeterAllocation {
-                meter: "gib_storage_hour".into(),
-                resource_class: "volume".into(),
-                allocated: decimal6(gib),
-            });
-        }
-        return meters;
-    }
-    if let Some(cpu) = spec.get("cpu").and_then(Value::as_f64)
-        && cpu > 0.0
-    {
-        meters.push(MeterAllocation {
-            meter: "vcpu_hour".into(),
-            resource_class: class.into(),
-            allocated: decimal6(cpu),
-        });
-    }
-    if let Some(memory) = spec.get("memory").and_then(Value::as_str)
-        && let Ok(bytes) = memory.parse::<f64>().or_else(|_| {
-            memory
-                .trim_end_matches("Gi")
-                .parse::<f64>()
-                .map(|gib| gib * 1024.0 * 1024.0 * 1024.0)
-        })
-    {
-        let gib = bytes / (1024.0 * 1024.0 * 1024.0);
-        if gib > 0.0 {
-            meters.push(MeterAllocation {
-                meter: "gib_memory_hour".into(),
-                resource_class: class.into(),
-                allocated: decimal6(gib),
-            });
-        }
-    }
-    if let Some(gpu) = spec.get("gpu")
-        && let Some(count) = gpu.get("count").and_then(Value::as_f64)
-        && count > 0.0
-    {
-        let mode = gpu.get("mode").and_then(Value::as_str).unwrap_or("exclusive");
-        let model = gpu
-            .get("deviceModel")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        meters.push(MeterAllocation {
-            meter: "gpu_hour".into(),
-            resource_class: format!("gpu:{mode}:{model}"),
-            allocated: decimal6(count),
-        });
+    let mut meters = if kind == "volume" {
+        Vec::new()
+    } else {
+        compute_meters(kind, resources)
+    };
+    // A profile supplies GPU mode/count, never a trustworthy model. The
+    // admission path resolves those meters from the permitted placement.
+    let disk = if kind == "vm" { "systemDiskGiB" } else { "diskGiB" };
+    if let Some(gib) = resources[disk].as_u64().filter(|v| *v > 0) {
+        meters.push(allocation("gib_storage_hour", "volume", gib, 1));
     }
     meters
 }
