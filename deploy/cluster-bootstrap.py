@@ -1040,9 +1040,17 @@ elif args.action == 'vpn':
     vpc_spec = {'namespaces': [vpn_ns], 'staticRoutes': []}
     existing = get('vpc', vpc_name)
     if existing:
-        # The API server omits empty lists, so only meaningful keys compare.
-        defaulted = lambda spec: {key: value for key, value in spec.items() if value not in (None, [], {})}
-        if defaulted({key: existing.get('spec', {}).get(key) for key in vpc_spec}) != defaulted(vpc_spec):
+        # Resource binds live project namespaces after bootstrap. Validate those
+        # bindings against stage/project labels without overwriting the list.
+        bound = set(existing['spec'].get('namespaces', []))
+        projects = json.loads(kubectl('get', 'namespaces', '-l', 'labweaver.io/stage=' + STAGE + ',labweaver.io/project-id', '-o', 'json'))
+        permitted = {vpn_ns}
+        for item in projects['items']:
+            metadata = item['metadata']
+            project = uuid.UUID(metadata['labels']['labweaver.io/project-id'])
+            if metadata['name'] == NS + '-p-' + project.hex:
+                permitted.add(metadata['name'])
+        if vpn_ns not in bound or not bound <= permitted or existing['spec'].get('staticRoutes'):
             raise ValueError('existing access Vpc ' + vpc_name + ' diverges from the platform contract; refusing to change it')
     else:
         apply({'apiVersion': 'kubeovn.io/v1', 'kind': 'Vpc', 'metadata': {'name': vpc_name, 'labels': labels}, 'spec': vpc_spec})
@@ -1067,26 +1075,112 @@ elif args.action == 'vpn':
     if get('secret', 'lw-tailnet-router-key', vpn_ns) is None:
         secret('lw-tailnet-router-key', vpn_ns, {'authkey': 'pending-resource-tailnet-loop'})
     secret('headscale-oidc', vpn_ns, {'client-secret': clients['headscale']})
-    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': labels}, 'data': {'config.yaml': yaml.safe_dump({'server_url': 'https://' + vpn_hostname, 'listen_addr': '0.0.0.0:8443', 'noise': {'private_key_path': '/var/lib/headscale/noise_private.key'}, 'prefixes': {'v4': '100.64.0.0/10'}, 'derp': {'server': {'enabled': True, 'region_id': 999, 'region_code': 'labweaver', 'region_name': 'LabWeaver DERP', 'stun_listen_addr': '0.0.0.0:' + str(stun_port), 'ipv4': control['address'], 'private_key_path': '/var/lib/headscale/derp_server_private.key'}}, 'node': {'expiry': '90d'}, 'database': {'type': 'sqlite', 'sqlite': {'path': '/var/lib/headscale/db.sqlite', 'write_ahead_log': True}}, 'policy': {'mode': 'database'}, 'dns': {'magic_dns': True, 'base_domain': base_domain, 'override_local_dns': True, 'nameservers': {'global': ['1.1.1.1']}, 'extra_records_path': '/var/lib/headscale/shared/extra-records.json'}, 'tls_cert_path': '/etc/headscale/tls/tls.crt', 'tls_key_path': '/etc/headscale/tls/tls.key', 'unix_socket': '/var/lib/headscale/headscale.sock', 'oidc': {'only_start_if_oidc_is_available': False, 'issuer': SITE.issuer(STAGE), 'client_id': 'headscale', 'client_secret_path': '/etc/headscale/oidc/client-secret'}}, sort_keys=False)}})
+    headscale_config = yaml.safe_dump({
+        'server_url': 'https://' + vpn_hostname, 'listen_addr': '0.0.0.0:8443',
+        'noise': {'private_key_path': '/var/lib/headscale/noise_private.key'}, 'prefixes': {'v4': '100.64.0.0/10'},
+        'derp': {'server': {'enabled': True, 'region_id': 999, 'region_code': 'labweaver', 'region_name': 'LabWeaver DERP', 'stun_listen_addr': '0.0.0.0:' + str(stun_port), 'ipv4': control['address'], 'private_key_path': '/var/lib/headscale/derp_server_private.key'}},
+        'node': {'expiry': '90d'}, 'database': {'type': 'sqlite', 'sqlite': {'path': '/var/lib/headscale/db.sqlite', 'write_ahead_log': True}},
+        'policy': {'mode': 'database'},
+        'dns': {'magic_dns': True, 'base_domain': base_domain, 'override_local_dns': True, 'nameservers': {'global': ['1.1.1.1']}, 'extra_records_path': '/var/lib/headscale/shared/extra-records.json'},
+        'tls_cert_path': '/etc/headscale/tls/tls.crt', 'tls_key_path': '/etc/headscale/tls/tls.key',
+        'unix_socket': '/var/lib/headscale/headscale.sock',
+        'oidc': {
+            'only_start_if_oidc_is_available': False, 'issuer': SITE.issuer(STAGE), 'client_id': 'headscale',
+            'client_secret_path': '/etc/headscale/oidc/client-secret', 'pkce': {'enabled': True, 'method': 'S256'},
+        },
+    }, sort_keys=False)
+    apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': labels}, 'data': {'config.yaml': headscale_config}})
+    headscale_template = {'labels': {**labels, 'app': 'headscale'}, 'annotations': {'labweaver.io/config-sha256': hashlib.sha256(headscale_config.encode()).hexdigest()}}
     apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'headscale-data', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '2Gi'}}}})
     apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'selector': {'app': 'headscale'}, 'ports': [{'name': 'https', 'port': 8443, 'targetPort': 8443}]}})
-    apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'headscale'}}, 'spec': {'imagePullSecrets': [{'name': 'harbor-pull'}], 'nodeSelector': {'kubernetes.io/hostname': control['name']}, 'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}], 'initContainers': [{'name': 'shared-init', 'image': tailscale_image, 'command': ['sh', '-c', 'test -f /var/lib/headscale/shared/extra-records.json || printf "[]" > /var/lib/headscale/shared/extra-records.json'], 'volumeMounts': [{'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}]}], 'containers': [{'name': 'headscale', 'image': headscale_image, 'args': ['serve'], 'ports': [{'name': 'https', 'containerPort': 8443}, {'name': 'stun', 'containerPort': stun_port, 'hostPort': stun_port, 'protocol': 'UDP'}], 'volumeMounts': [{'name': 'config', 'mountPath': '/etc/headscale', 'readOnly': True}, {'name': 'tls', 'mountPath': '/etc/headscale/tls', 'readOnly': True}, {'name': 'oidc', 'mountPath': '/etc/headscale/oidc', 'readOnly': True}, {'name': 'data', 'mountPath': '/var/lib/headscale'}, {'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}, {'name': 'tmp', 'mountPath': '/tmp'}], 'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}}}], 'volumes': [{'name': 'config', 'configMap': {'name': 'headscale'}}, {'name': 'tls', 'secret': {'secretName': 'headscale-public-tls'}}, {'name': 'oidc', 'secret': {'secretName': 'headscale-oidc', 'defaultMode': 0o400}}, {'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}}, {'name': 'shared', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]}}}})
+    apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': headscale_template, 'spec': {
+        'imagePullSecrets': [{'name': 'harbor-pull'}], 'nodeSelector': {'kubernetes.io/hostname': control['name']},
+        'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}],
+        'initContainers': [{'name': 'shared-init', 'image': tailscale_image, 'command': ['sh', '-c', 'test -f /var/lib/headscale/shared/extra-records.json || printf "[]" > /var/lib/headscale/shared/extra-records.json'], 'volumeMounts': [{'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}]}],
+        'containers': [{
+            'name': 'headscale', 'image': headscale_image, 'args': ['serve'],
+            'ports': [{'name': 'https', 'containerPort': 8443}, {'name': 'stun', 'containerPort': stun_port, 'hostPort': stun_port, 'protocol': 'UDP'}],
+            'volumeMounts': [
+                {'name': 'config', 'mountPath': '/etc/headscale', 'readOnly': True},
+                {'name': 'tls', 'mountPath': '/etc/headscale/tls', 'readOnly': True},
+                {'name': 'oidc', 'mountPath': '/etc/headscale/oidc', 'readOnly': True},
+                {'name': 'data', 'mountPath': '/var/lib/headscale'},
+                {'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}, {'name': 'tmp', 'mountPath': '/tmp'},
+            ],
+            'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
+        }],
+        'volumes': [
+            {'name': 'config', 'configMap': {'name': 'headscale'}}, {'name': 'tls', 'secret': {'secretName': 'headscale-public-tls'}},
+            {'name': 'oidc', 'secret': {'secretName': 'headscale-oidc', 'defaultMode': 0o400}},
+            {'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}},
+            {'name': 'shared', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}},
+        ],
+    }}}})
     apply({'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}})
-    apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}, 'rules': [
-        # RBAC cannot scope create by resourceName (the request URL has no name),
-        # so creation is namespace-wide while reads/updates stay on the state Secret.
-        {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']},
-        {'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['tailscale'], 'verbs': ['get', 'update', 'patch']},
-        {'apiGroups': [''], 'resources': ['events'], 'verbs': ['get', 'create', 'patch']},
-    ]})
-    apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}, 'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'access-router'}, 'subjects': [{'kind': 'ServiceAccount', 'name': 'access-router', 'namespace': vpn_ns}]})
+    # An existing pair used one shared machine identity. Keep that identity
+    # on ordinal zero only. New installations need no Kubernetes state access.
+    previous_router = get('statefulset', 'access-router', vpn_ns)
+    legacy_state = previous_router is not None and any(
+        env['name'] == 'TS_KUBE_SECRET' and env.get('value') == 'tailscale'
+        for container in previous_router['spec']['template']['spec']['containers']
+        if container['name'] == 'tailscale' for env in container.get('env', [])
+    )
+    if legacy_state:
+        apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}, 'rules': [
+            {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']},
+            {'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['tailscale'], 'verbs': ['get', 'update', 'patch']},
+            {'apiGroups': [''], 'resources': ['events'], 'verbs': ['get', 'create', 'patch']},
+        ]})
+        apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}, 'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'access-router'}, 'subjects': [{'kind': 'ServiceAccount', 'name': 'access-router', 'namespace': vpn_ns}]})
     # The Resource worker's tailnet loop rotates the router auth key; the Secret
     # lives in the VPN namespace, so the worker's ServiceAccount needs a narrow
     # grant on that one Secret.
     apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'tailnet-router-key', 'namespace': vpn_ns, 'labels': labels}, 'rules': [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['lw-tailnet-router-key'], 'verbs': ['get', 'patch', 'update']}]})
     apply({'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'tailnet-router-key', 'namespace': vpn_ns, 'labels': labels}, 'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'tailnet-router-key'}, 'subjects': [{'kind': 'ServiceAccount', 'name': 'resource-worker', 'namespace': NS}]})
     apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'clusterIP': 'None', 'selector': {'app': 'access-router'}}})
-    apply({'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {'serviceName': 'access-router', 'replicas': 2, 'selector': {'matchLabels': {'app': 'access-router'}}, 'template': {'metadata': {'labels': {**labels, 'app': 'access-router'}, 'annotations': {'k8s.v1.cni.cncf.io/networks': json.dumps([{'name': route_name, 'namespace': vpn_ns, 'interface': 'access0'}]), route_provider + '.kubernetes.io/logical_switch': route_name}}, 'spec': {'imagePullSecrets': [{'name': 'harbor-pull'}], 'serviceAccountName': 'access-router', 'affinity': {'podAntiAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{'labelSelector': {'matchLabels': {'app': 'access-router'}}, 'topologyKey': 'kubernetes.io/hostname'}]}}, 'initContainers': [{'name': 'sysctl', 'image': tailscale_image, 'command': ['sh', '-c', 'echo 1 > /proc/sys/net/ipv4/ip_forward'], 'securityContext': {'privileged': True}}], 'containers': [{'name': 'tailscale', 'image': tailscale_image, 'env': [{'name': 'TS_AUTHKEY', 'valueFrom': {'secretKeyRef': {'name': 'lw-tailnet-router-key', 'key': 'authkey'}}}, {'name': 'TS_STATE_DIR', 'value': '/var/lib/tailscale'}, {'name': 'TS_KUBE_SECRET', 'value': 'tailscale'}, {'name': 'TS_USERSPACE', 'value': 'false'}, {'name': 'TS_EXTRA_ARGS', 'value': '--login-server=https://' + SITE.vpn(STAGE) + ' --advertise-routes=' + SITE.access_network(STAGE) + ' --snat-subnet-routes=true'}], 'securityContext': {'capabilities': {'add': ['NET_ADMIN']}}, 'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/tailscale'}, {'name': 'tun', 'mountPath': '/dev/net/tun'}]}], 'volumes': [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}]}}, 'volumeClaimTemplates': [{'metadata': {'name': 'state'}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '1Gi'}}}}]}})
+    router = {
+        'name': 'tailscale', 'image': tailscale_image,
+        'env': [
+            {'name': 'TS_AUTHKEY', 'valueFrom': {'secretKeyRef': {'name': 'lw-tailnet-router-key', 'key': 'authkey'}}},
+            {'name': 'TS_AUTH_ONCE', 'value': 'true'},
+            {'name': 'TS_HOSTNAME', 'valueFrom': {'fieldRef': {'fieldPath': 'metadata.name'}}},
+            {'name': 'TS_STATE_DIR', 'value': '/var/lib/tailscale'},
+            {'name': 'TS_KUBE_SECRET', 'value': 'tailscale' if legacy_state else ''},
+            {'name': 'TS_USERSPACE', 'value': 'false'},
+            {'name': 'TS_EXTRA_ARGS', 'value': '--login-server=https://' + vpn_hostname + ' --advertise-routes=' + str(access_block) + ' --snat-subnet-routes=true'},
+        ],
+        'readinessProbe': {'exec': {'command': ['tailscale', 'ip', '-4']}, 'timeoutSeconds': 5},
+        'securityContext': {'capabilities': {'add': ['NET_ADMIN']}},
+        'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/tailscale'}, {'name': 'tun', 'mountPath': '/dev/net/tun'}],
+    }
+    if legacy_state:
+        # StatefulSet rolls out the highest ordinal first. An explicitly empty
+        # TS_KUBE_SECRET selects that replica's PVC instead of the shared Secret.
+        router['command'] = ['sh', '-ec', 'if [ "$TS_HOSTNAME" != access-router-0 ]; then export TS_KUBE_SECRET=""; fi\nexec /usr/local/bin/containerboot']
+    # Multus only installs the connected /27. Forward the rest of this stage's
+    # access block via OVN in the router Pod, never via eth0 or a host route.
+    router_init = {
+        'name': 'sysctl', 'image': tailscale_image, 'securityContext': {'privileged': True},
+        'command': ['sh', '-ec', 'echo 1 > /proc/sys/net/ipv4/ip_forward\n'
+                    f'ip -4 route replace {access_block} via {route_gateway} dev access0'],
+    }
+    apply({'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {
+        'serviceName': 'access-router', 'replicas': 2, 'selector': {'matchLabels': {'app': 'access-router'}},
+        'template': {
+            'metadata': {'labels': {**labels, 'app': 'access-router'}, 'annotations': {
+                'k8s.v1.cni.cncf.io/networks': json.dumps([{'name': route_name, 'namespace': vpn_ns, 'interface': 'access0'}]),
+                route_provider + '.kubernetes.io/logical_switch': route_name,
+            }},
+            'spec': {
+                'imagePullSecrets': [{'name': 'harbor-pull'}], 'serviceAccountName': 'access-router',
+                'automountServiceAccountToken': legacy_state,
+                'affinity': {'podAntiAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{'labelSelector': {'matchLabels': {'app': 'access-router'}}, 'topologyKey': 'kubernetes.io/hostname'}]}},
+                'initContainers': [router_init], 'containers': [router],
+                'volumes': [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}],
+            },
+        },
+        'volumeClaimTemplates': [{'metadata': {'name': 'state'}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '1Gi'}}}}],
+    }})
 
     # M12 backup: consistent Headscale SQLite copy on the control-plane node,
     # uploaded to the stage object store (the VPN namespace cannot reach
