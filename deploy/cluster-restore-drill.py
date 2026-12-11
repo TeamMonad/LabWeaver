@@ -281,7 +281,7 @@ class Drill:
         job = self.job(
             name,
             NAMESPACE,
-            [self.container('python', self.images()['pi_base'], None, [], [{'name': 'restore', 'mountPath': '/restore', 'readOnly': True}], command=['python3', '-c', check_script])],
+            [self.container('python', self.images()['pi_base'], None, [], [{'name': 'restore', 'mountPath': '/restore', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}], command=['python3', '-c', check_script])],
             [{'name': 'restore', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}],
             init=[self.container('restic', self.images()['restic'], restic_script, [
                 {'name': 'RESTIC_REPOSITORY', 'value': repository},
