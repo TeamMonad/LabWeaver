@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use clap::{Parser, Subcommand};
 mod cluster;
+mod seed;
 #[derive(Debug, Parser)]
 #[command(name = "cargo xtask", version, about = "LabWeaver workflow runner")]
 struct Cli {
@@ -18,6 +19,9 @@ enum Command {
     Cluster(cluster::ClusterCommand),
     #[command(subcommand)]
     Contracts(ContractsCommand),
+    /// Publish platform templates or an optional sample course through the portal API.
+    #[command(subcommand)]
+    Seed(seed::SeedCommand),
 }
 #[derive(Debug, Subcommand)]
 enum ContractsCommand {
@@ -80,6 +84,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
     match cli.command {
         Command::Build => run_cargo("build", ["build", "--workspace", "--exclude", "xtask"]),
         Command::Cluster(command) => cluster::run(command),
+        Command::Seed(command) => seed::run(command),
         Command::Contracts(ContractsCommand::Generate) => {
             write_contract_artifacts(&repository_root())
         }
