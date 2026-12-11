@@ -48,6 +48,7 @@ fn known_components(features: Features) -> Vec<&'static str> {
     let mut all = COMPONENTS.to_vec();
     if matches!(features, Features::Full) {
         all.push("experiment-service");
+        all.push("access-audit");
         // The Agent runtime and the VM-probe grader only exist for the full
         // product; a sandbox-only stage has no Workspace or evaluation path.
         all.push("pi");
@@ -826,6 +827,7 @@ fn build(
                 "web-test-runner" => "web-test-runner",
                 "migration" => "migration",
                 "supervisor-service" => "supervisor",
+                "access-audit" => "access-audit",
                 _ => "service",
             };
             let metadata = state_dir(root, stage).join(format!("{component}-build.json"));
@@ -888,7 +890,7 @@ fn build(
                         "PNPM_VERSION",
                         locked(&versions, &["platform_images", "pnpm"])?,
                     ),
-                    ("SERVICE", component),
+                    ("SERVICE", if *component == "access-audit" { "resource-service" } else { *component }),
                     ("SOURCE_COMMIT", &commit),
                     ("CARGO_PROFILE", if fast { "dev-fast" } else { "release" }),
                     ("FAST_DEV", if fast { "1" } else { "0" }),
@@ -1002,7 +1004,7 @@ fn apply(
         return Err(invalid("apply stage mismatch"));
     }
     if matches!(features, Features::Full)
-        && !["workspace-service", "experiment-service", "pi", "grader-reference", "grader-templates"]
+        && !["workspace-service", "experiment-service", "access-audit", "pi", "grader-reference", "grader-templates"]
             .iter()
             .all(|name| manifest.images.contains_key(*name))
     {
