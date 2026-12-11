@@ -1,0 +1,131 @@
+use contracts::resource::{OwnerService, ResourceKind};
+use resource_service::{
+    Error,
+    identity::Actor,
+    store::{Accepted, Store},
+};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+use test_support::{TestResult, postgres};
+use uuid::Uuid;
+
+const BLOCK: &str = "172.30.0.0/26";
+
+struct Fixture {
+    store: Store,
+    actor: Actor,
+    project: Uuid,
+    cluster: Uuid,
+}
+impl Fixture {
+    async fn new(pool: &PgPool) -> TestResult<Self> {
+        let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let issuer = caller.issuer.clone();
+        let subject = caller.claims.sub.clone();
+        let client_id = caller.client_id().to_owned();
+        let actor = Actor {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+            client_id: client_id.clone(),
+            admin: caller.platform_admin(),
+            scope: persistence::mutation::MutationScope::User { issuer, client_id, subject },
+            service: None,
+            mapped_project: None,
+            caller: Some(caller),
+            delegation: http::HeaderMap::new(),
+            continuation: None,
+        };
+        let project = Uuid::now_v7();
+        let cluster = Uuid::now_v7();
+        sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'session lifecycle',$1)")
+            .bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')")
+            .bind(cluster).bind(cluster.to_string()).execute(pool).await?;
+        Ok(Self { store: Store { pool: pool.clone() }, actor, project, cluster })
+    }
+    async fn accept(&self, id: Uuid, owner: OwnerService, kind: ResourceKind) -> Result<Accepted, Error> {
+        let owner_id = if owner == OwnerService::Project { self.project } else { id };
+        let body = json!({
+            "projectId": self.project, "clusterId": self.cluster, "kind": kind, "spec": {},
+            "owner": {"projectId": self.project, "ownerService": owner, "ownerId": owner_id},
+        });
+        self.store.accept_with_secret(
+            &self.actor, &id.to_string(), "POST", "/api/v1/resources", &json!({}), &body,
+            id, self.project, "create", &json!({"create":body,"billingProjectId":self.project}),
+            202, Value::Null, None, Some(BLOCK),
+        ).await
+    }
+    async fn delete(&self, id: Uuid, key: &str) -> Result<Accepted, Error> {
+        self.store.accept(
+            &self.actor, key, "DELETE", "/api/v1/resources/{id}", &json!({"id":id}), &Value::Null,
+            id, self.project, "delete", &json!({"cancelReason":"session_deleted"}), 202, Value::Null,
+        ).await
+    }
+}
+
+#[tokio::test]
+async fn sessions_bypass_full_machine_subnet_and_machine_retries_keep_the_address() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let machine = Uuid::now_v7();
+        let first = f.accept(machine, OwnerService::Project, ResourceKind::Container).await?;
+        let address = || sqlx::query_scalar::<_, String>("SELECT host(ip) FROM resource.access_addresses WHERE resource_id=$1")
+            .bind(machine).fetch_one(&pool);
+        let original = address().await?;
+        assert_eq!(original, "172.30.0.34");
+        for n in 0..28 {
+            let owner = if n % 2 == 0 { OwnerService::Workspace } else { OwnerService::Experiment };
+            f.accept(Uuid::now_v7(), owner, ResourceKind::Vm).await?;
+        }
+        let full = f.accept(Uuid::now_v7(), OwnerService::Project, ResourceKind::Container)
+            .await.err().ok_or("30th machine should not fit in a /27")?;
+        assert_eq!(full.code, "access_subnet_full");
+        f.accept(Uuid::now_v7(), OwnerService::Project, ResourceKind::Task).await?;
+        for result in futures_util::future::join_all((0..32).map(|_| {
+            f.accept(Uuid::now_v7(), OwnerService::Sandbox, ResourceKind::Container)
+        })).await {
+            result?;
+        }
+        let reservations: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.access_addresses WHERE project_id=$1")
+            .bind(f.project).fetch_one(&pool).await?;
+        assert_eq!(reservations, 29);
+        sqlx::query("UPDATE resource.operations SET status='failed' WHERE operation_id=$1")
+            .bind(first.operation_id).execute(&pool).await?;
+        sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed' WHERE resource_id=$1")
+            .bind(machine).execute(&pool).await?;
+        f.store.retry(&f.actor, "retry", first.operation_id, Some(BLOCK)).await?;
+        assert_eq!(address().await?, original);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn pending_batch_cannot_starve_a_later_delete_or_fork_it_under_contention() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(&pool).await?;
+        for _ in 0..40 {
+            f.accept(Uuid::now_v7(), OwnerService::Sandbox, ResourceKind::Container).await?;
+        }
+        let id = Uuid::now_v7();
+        f.accept(id, OwnerService::Sandbox, ResourceKind::Container).await?;
+        let (a, b) = tokio::try_join!(f.delete(id, "delete-a"), f.delete(id, "delete-b"))?;
+        assert_eq!(a.operation_id, b.operation_id);
+        sqlx::query("UPDATE resource.operations SET updated_at=now()-CASE WHEN action='delete' THEN interval '1 minute' ELSE interval '2 minutes' END")
+            .execute(&pool).await?;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..2 {
+            for row in f.store.claim_operations(f.cluster, Some(f.project), "leader").await? {
+                assert!(row.try_get::<bool, _>("session_work")?);
+                let operation: Uuid = row.try_get("operation_id")?;
+                if row.try_get::<Uuid, _>("object_id")? == id {
+                    assert_eq!(operation, a.operation_id, "cancelled create must not be reclaimed");
+                }
+                seen.insert(operation);
+            }
+        }
+        assert!(seen.contains(&a.operation_id));
+        assert_eq!(seen.len(), 41, "Pending work must rotate across the entire backlog");
+        assert!(f.store.claim_operations(f.cluster, Some(f.project), "other").await?.is_empty());
+        Ok(())
+    }).await
+}

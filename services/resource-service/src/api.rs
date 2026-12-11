@@ -296,8 +296,19 @@ async fn list(
     Extension(a): Extension<Actor>,
     Query(mut q): Query<ResourceListQuery>,
 ) -> Result<Json<Page<Resource>>, Error> {
-    let projects = s.identity.projects(&a).await?;
+    let mut projects = s.identity.projects(&a).await?;
+    if let Some(project) = a.mapped_project {
+        projects.retain(|id| *id == project);
+    }
+    let mut owner_service = None;
     if let Some(facts) = &a.continuation {
+        owner_service = Some(
+            a.service
+                .as_ref()
+                .and_then(|service| s.identity.scenarios.get(service))
+                .ok_or_else(Error::forbidden)?
+                .owner_service,
+        );
         q.owner_id = Some(
             facts
                 .get("objectId")
@@ -308,7 +319,7 @@ async fn list(
                 .ok_or_else(Error::forbidden)?,
         );
     }
-    Ok(Json(s.store.list(&projects, &q).await?))
+    Ok(Json(s.store.list(&projects, &q, owner_service).await?))
 }
 async fn create(
     State(s): State<Arc<ApiState>>,
@@ -316,7 +327,10 @@ async fn create(
     h: HeaderMap,
     MutationJson { typed: body, raw }: MutationJson<CreateResource>,
 ) -> Result<Response, Error> {
-    if body.project_id != body.owner.project_id {
+    if body.project_id != body.owner.project_id
+        || (body.owner.owner_service == OwnerService::Project
+            && body.owner.owner_id != body.project_id)
+    {
         return Err(Error::invalid("Owner/project mismatch"));
     }
     s.identity.owner_allowed(&a, body.owner.owner_service)?;
@@ -400,6 +414,9 @@ async fn create(
         (plan, None, storage)
     } else if body.kind == ResourceKind::Container {
         let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
+        if body.owner.owner_service == OwnerService::Sandbox && !spec.interfaces.is_empty() {
+            return Err(Error::invalid("Sandbox sessions cannot attach project networks"));
+        }
         if !spec.secret_env_names.is_empty() {
             return Err(Error::invalid("secretEnvNames is assigned by Resource"));
         }
@@ -812,7 +829,9 @@ async fn delete(
         &h,
         ("delete", "DELETE", "/api/v1/resources/{id}"),
         Value::Null,
-        json!({"cancelReason":"session_deleted"}),
+        json!({"cancelReason":if a.continuation.as_ref().is_some_and(|facts|
+            facts["action"] == "deleteSandbox" && facts["intent"]["cancelReason"] == "max_lifetime"
+        ) { "max_lifetime" } else { "session_deleted" }}),
     )
     .await
 }
@@ -884,6 +903,7 @@ async fn update(
     let old: ContainerResourceSpec = serde_json::from_value(r.spec)?;
     if serde_json::to_value(&spec.profile)? != serde_json::to_value(&old.profile)?
         || serde_json::to_value(&spec.volumes)? != serde_json::to_value(&old.volumes)?
+        || serde_json::to_value(&spec.interfaces)? != serde_json::to_value(&old.interfaces)?
         || spec.max_expires_at != old.max_expires_at
     {
         return Err(Error::forbidden());
@@ -1198,7 +1218,12 @@ async fn retry_operation(
         .await?;
     }
     s.worker.validate_retry_native(id).await?;
-    let replay = s.store.retry(&a, key(&h)?, id).await?;
+    let replay = s.store.retry(
+        &a,
+        key(&h)?,
+        id,
+        s.platform.access.as_ref().map(|access| access.network.as_str()),
+    ).await?;
     Ok((
         StatusCode::from_u16(replay.status).map_err(|_| Error::invalid("Invalid stored status"))?,
         Json(replay.body),

@@ -216,7 +216,9 @@ impl Store {
             }
             MutationDecision::Reserved => {}
         }
-        lock(&mut tx, &format!("0:{}", actor.consumer_key)).await?;
+        if actor.consumer.is_some() {
+            lock(&mut tx, &format!("0:{}", actor.consumer_key)).await?;
+        }
         let subject_lock = if actor.consumer.is_some() {
             persistence::Sha256Digest::of_canonical(&(
                 &actor.consumer_key,
@@ -346,7 +348,9 @@ impl Store {
             &secret_macs,
             timestamp(max)?,
         )?;
-        let intent = json!({"create":create,"resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},"body":create}]});
+        // Only a durable false proves that a delete can safely cancel before
+        // dispatch. Missing (older) or true markers require idempotent recovery.
+        let intent = json!({"create":create,"dispatchStarted":false,"resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},"body":create}]});
         insert_operation(
             &mut tx,
             actor,

@@ -165,6 +165,24 @@ fn code(body: &Value) -> &str {
     body["diagnosticCode"].as_str().unwrap_or_default()
 }
 #[tokio::test]
+async fn project_callers_cannot_claim_scenario_or_foreign_owners() -> TestResult {
+    common::run("network", |c| async move {
+        let image = c.image("container", Some("ubuntu-24.04")).await?;
+        let spec = Cluster::container_spec(image, &json!([]), None, None);
+        for (service, expected) in [("sandbox", 403), ("workspace", 403), ("experiment", 403), ("project", 400)] {
+            let body = json!({
+                "projectId": c.project, "clusterId": c.primary,
+                "owner": {"projectId": c.project, "ownerService": service, "ownerId": Uuid::now_v7()},
+                "kind": "container", "spec": spec,
+            });
+            let (status, _) = c.json("POST", "/api/v1/resources", Some(body)).await?;
+            assert_eq!(status, expected, "caller chose an unauthorized {service} owner");
+        }
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
 async fn subnets_interfaces_links_and_delete_fences() -> TestResult {
     common::run("network", |c| async move {
         let subnet = c

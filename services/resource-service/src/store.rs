@@ -23,6 +23,37 @@ pub struct Accepted {
     pub operation_id: Uuid,
 }
 impl Store {
+    /// One operation per resource, FIFO within it. Rotate by last attempt,
+    /// not creation time: a batch of Pending Pods must not starve later deletes.
+    pub async fn claim_operations(
+        &self,
+        cluster: Uuid,
+        project: Option<Uuid>,
+        holder: &str,
+    ) -> Result<Vec<PgRow>, Error> {
+        Ok(sqlx::query(
+            "UPDATE resource.operations o SET claim_owner=$2,claim_until=now()+interval '30 seconds', \
+               status='running',updated_at=clock_timestamp() FROM (\
+               SELECT p.operation_id,l.owner_service='sandbox' AND l.kind='container' \
+                 AND p.action IN ('create','delete') AS session_work \
+               FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id \
+               WHERE l.cluster_id=$1 AND ($3::uuid IS NULL OR l.project_id=$3) \
+                 AND p.status IN ('accepted','running') AND p.action<>'piCredentials' \
+                 AND NOT EXISTS (SELECT 1 FROM resource.operations earlier \
+                   WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') \
+                   AND earlier.action<>'piCredentials' \
+                   AND (earlier.created_at,earlier.operation_id)<(p.created_at,p.operation_id)) \
+                 AND (p.claim_until IS NULL OR p.claim_until<now() OR p.claim_owner=$2) \
+               ORDER BY p.updated_at,p.created_at,p.operation_id LIMIT 32 FOR UPDATE OF p SKIP LOCKED\
+             ) picked WHERE o.operation_id=picked.operation_id \
+             RETURNING o.operation_id,o.object_id,o.action,o.request,o.created_at,picked.session_work",
+        )
+        .bind(cluster)
+        .bind(holder)
+        .bind(project)
+        .fetch_all(&self.pool)
+        .await?)
+    }
     pub async fn replay(
         &self,
         actor: &Actor,
@@ -66,6 +97,7 @@ impl Store {
         actor: &Actor,
         key: &str,
         id: Uuid,
+        access_block: Option<&str>,
     ) -> Result<MutationResponse, Error> {
         let params = json!({"id":id});
         let body = Value::Null;
@@ -117,7 +149,32 @@ impl Store {
         sqlx::query("UPDATE resource.operations SET status='accepted',diagnostic_code=NULL,detail=NULL,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(id).execute(&mut *tx).await?;
         persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         if action == "create" {
-            sqlx::query("UPDATE resource.resource_locations SET lifecycle='creating',diagnostic_code=NULL WHERE resource_id=$1 AND lifecycle='failed'").bind(resource).execute(&mut *tx).await?;
+            let retry = sqlx::query(
+                "UPDATE resource.resource_locations SET lifecycle='creating',diagnostic_code=NULL \
+                 WHERE resource_id=$1 AND lifecycle='failed' AND NOT EXISTS (\
+                   SELECT 1 FROM resource.operations WHERE object_id=$1 AND action='delete' \
+                   AND status IN ('accepted','running')) RETURNING project_id,kind,owner_service",
+            )
+            .bind(resource)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| Error::conflict("Creation was superseded by deletion"))?;
+            // Pre-upgrade failed creates could have lost their address. Never
+            // restart one onto a machine network without a real reservation.
+            if let Some(block) = access_block
+                && crate::networks::access_machine(
+                    from_text(retry.try_get("kind")?)?,
+                    from_text(retry.try_get("owner_service")?)?,
+                )
+            {
+                crate::attached_network::allocate_access(
+                    &mut tx,
+                    resource,
+                    retry.try_get("project_id")?,
+                    block,
+                )
+                .await?;
+            }
         }
         let response = MutationResponse {
             status: 202,
@@ -163,6 +220,7 @@ impl Store {
         &self,
         projects: &[Uuid],
         q: &ResourceListQuery,
+        owner_service: Option<contracts::resource::OwnerService>,
     ) -> Result<Page<Resource>, Error> {
         let limit = ListQuery {
             cursor: q.cursor.clone(),
@@ -301,14 +359,7 @@ impl Store {
                 .bind(resource_id).bind(project_id).bind(request["billingProjectId"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(||Error::invalid("Billing identity absent"))?).bind(create.cluster_id).bind(enum_text(&create.owner.owner_service)?).bind(create.owner.owner_id).bind(enum_text(&create.kind)?).bind(create.spec).bind(request.get("plan")).bind(serde_json::to_value(actor)?).bind(request["maxExpiresAt"].as_str().map(crate::parse_time).transpose()?.map(UtcTimestamp::get)).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO resource.resource_projection(resource_id,status) VALUES($1,'creating')").bind(resource_id).execute(&mut *tx).await?;
             if let Some(block) = access_block
-                && matches!(create.kind, ResourceKind::Container | ResourceKind::Vm)
-                && matches!(
-                    create.owner.owner_service,
-                    contracts::resource::OwnerService::Project
-                        | contracts::resource::OwnerService::Workspace
-                        | contracts::resource::OwnerService::Experiment
-                        | contracts::resource::OwnerService::Sandbox
-                )
+                && crate::networks::access_machine(create.kind, create.owner.owner_service)
             {
                 crate::attached_network::allocate_access(
                     &mut tx,
@@ -340,6 +391,25 @@ impl Store {
             lock_acceptance_state(&mut tx, resource_id, action, request).await?;
         }
         if action == "delete" {
+            // The location row is locked. Coalesce caller retries, project purge and
+            // failed-session cleanup without ever reopening a deleted resource.
+            if let Some(existing) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT operation_id FROM resource.operations WHERE object_id=$1 \
+                 AND action='delete' AND status IN ('accepted','running','succeeded') \
+                 ORDER BY created_at DESC,operation_id DESC LIMIT 1",
+            )
+            .bind(resource_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                let response = accepted_operation(existing, status);
+                mutation::complete_mutation(
+                    &mut tx, Domain::Resource, &actor.scope, action, key, resource_id, existing, &response,
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(Accepted { response, operation_id: existing });
+            }
             sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true WHERE object_id=$1 AND action='create' AND status IN ('accepted','running')").bind(resource_id).execute(&mut *tx).await?;
             sqlx::query("UPDATE resource.operations SET status='cancelled',claim_until=NULL,sync_pending=true,detail=COALESCE(detail,'Superseded by resource deletion') WHERE object_id=$1 AND action = ANY($2) AND status IN ('accepted','running')").bind(resource_id).bind(&crate::worker::DATA_ACTIONS[..]).execute(&mut *tx).await?;
             sqlx::query(
@@ -362,13 +432,10 @@ impl Store {
         sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(operation_id).bind(project_id).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(resource_id).bind(action).bind(if ["execution","cancelExecution"].contains(&action){"succeeded"}else{"accepted"}).bind(request).execute(&mut *tx).await?;
         persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         sqlx::query("INSERT INTO resource.resource_events(resource_id,event_id,action,actor) VALUES($1,$2,$3,$4)").bind(resource_id).bind(operation_id).bind(action).bind(serde_json::to_value(actor)?).execute(&mut *tx).await?;
-        let response = MutationResponse {
-            status,
-            body: if response.is_null() {
-                json!({"operationId":operation_id,"status":"accepted","statusUrl":format!("/api/v1/resources/operations/{operation_id}")})
-            } else {
-                response
-            },
+        let response = if response.is_null() {
+            accepted_operation(operation_id, status)
+        } else {
+            MutationResponse { status, body: response }
         };
         mutation::complete_mutation(
             &mut tx,
@@ -425,6 +492,12 @@ impl Store {
             session: r.try_get("tmux_session")?,
             created_at: timestamp(r.try_get("created_at")?)?,
         })
+    }
+}
+fn accepted_operation(operation_id: Uuid, status: u16) -> MutationResponse {
+    MutationResponse {
+        status,
+        body: json!({"operationId":operation_id,"status":"accepted","statusUrl":format!("/api/v1/resources/operations/{operation_id}")}),
     }
 }
 pub fn enum_text<T: serde::Serialize>(v: &T) -> Result<String, Error> {

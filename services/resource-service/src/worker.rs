@@ -6,11 +6,12 @@ use crate::{
     network,
     store::{Store, finish},
 };
-use contracts::resource::{CreateExecution, ResourceKind};
+use contracts::resource::{CreateExecution, OwnerService, ResourceKind};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use k8s_openapi::{
     api::{
         coordination::v1::{Lease, LeaseSpec},
-        core::v1::{Namespace, Pod, ResourceQuota},
+        core::v1::{Event, Namespace, Pod, ResourceQuota},
     },
     apimachinery::pkg::apis::meta::v1::MicroTime,
 };
@@ -471,38 +472,56 @@ impl Worker {
         &self,
         namespaces: &watch::Sender<controllers::NamespaceSet>,
     ) -> Result<(), Error> {
-        let rows=sqlx::query("UPDATE resource.operations o SET claim_owner=$2,claim_until=now()+interval '30 seconds',status='running' WHERE o.operation_id IN (SELECT p.operation_id FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id WHERE l.cluster_id=$1 AND ($3::uuid IS NULL OR l.project_id=$3) AND p.status IN ('accepted','running') AND p.action<>'piCredentials' AND NOT EXISTS (SELECT 1 FROM resource.operations earlier WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') AND earlier.action<>'piCredentials' AND (earlier.created_at,earlier.operation_id)<(p.created_at,p.operation_id)) AND (p.claim_until IS NULL OR p.claim_until<now() OR p.claim_owner=$2) ORDER BY p.created_at,p.operation_id LIMIT 16 FOR UPDATE OF p SKIP LOCKED) RETURNING o.*").bind(self.cluster_id).bind(&self.holder).bind(self.project_scope).fetch_all(&self.store.pool).await?;
+        let rows = self.store.claim_operations(self.cluster_id, self.project_scope, &self.holder).await?;
+        let mut sessions = FuturesUnordered::new();
+        let mut failure = None;
         for row in rows {
-            let operation: Uuid = row.try_get("operation_id")?;
-            let id: Uuid = row.try_get("object_id")?;
-            let action: String = row.try_get("action")?;
-            let request: Value = row.try_get("request")?;
-            let result = self
-                .advance(operation, id, &action, &request, namespaces)
-                .await;
-            if let Err(error) = result {
-                let created: time::OffsetDateTime = sqlx::query_scalar(
-                    "SELECT created_at FROM resource.operations WHERE operation_id=$1",
-                )
-                .bind(operation)
-                .fetch_one(&self.store.pool)
-                .await?;
-                let age = time::OffsetDateTime::now_utc() - created;
-                let error = crate::for_operation(error, &action, age);
-                tracing::warn!(
-                    event = "resource.operation.attempt_failed",
-                    operation = %operation,
-                    action = %action,
-                    diagnostic_code = %error.code,
-                    detail = %error.detail
-                );
-                let expired =
-                    DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
-                if error.status.is_server_error() && !expired {
-                    sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
-                } else {
-                    self.fail(operation, id, &action, &error).await?;
+            let parallel = row.try_get::<bool, _>("session_work")?;
+            let attempt = self.attempt(row, namespaces);
+            let outcome = if parallel {
+                sessions.push(attempt);
+                if sessions.len() < 8 {
+                    continue;
                 }
+                sessions.next().await
+            } else {
+                Some(attempt.await)
+            };
+            if let Some(Err(error)) = outcome {
+                failure.get_or_insert(error);
+            }
+        }
+        while let Some(result) = sessions.next().await {
+            if let Err(error) = result {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+    async fn attempt(
+        &self,
+        row: sqlx::postgres::PgRow,
+        namespaces: &watch::Sender<controllers::NamespaceSet>,
+    ) -> Result<(), Error> {
+        let operation: Uuid = row.try_get("operation_id")?;
+        let id: Uuid = row.try_get("object_id")?;
+        let action: String = row.try_get("action")?;
+        let request: Value = row.try_get("request")?;
+        if let Err(error) = self.advance(operation, id, &action, &request, namespaces).await {
+            let created: time::OffsetDateTime = row.try_get("created_at")?;
+            let age = time::OffsetDateTime::now_utc() - created;
+            let error = crate::for_operation(error, &action, age);
+            tracing::warn!(
+                event = "resource.operation.attempt_failed",
+                operation = %operation,
+                action = %action,
+                diagnostic_code = %error.code
+            );
+            let expired = DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
+            if error.status.is_server_error() && !expired {
+                sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4 AND status='running'").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
+            } else {
+                self.fail(operation, id, &action, &error).await?;
             }
         }
         Ok(())
@@ -522,6 +541,13 @@ impl Worker {
                 return Ok(());
             }
             let client = ContainerClient::new(self.kube.clone());
+            if resource.owner.owner_service == OwnerService::Sandbox
+                && resource.kind == ResourceKind::Container
+                && !resource.references.is_empty()
+            {
+                // Persisted native references prove namespace provisioning completed.
+                return self.create_container(operation, id, &client).await;
+            }
             let (limits, _) = crate::limits::effective(
                 &self.store.pool,
                 &self.platform.project_defaults,
@@ -594,7 +620,7 @@ impl Worker {
                     else {
                         return Ok(());
                     };
-                    if annotations != plan.network_annotations {
+                    if annotations != plan.network_annotations || !plan.access_machine() {
                         plan.network_annotations = annotations;
                         let current = client
                             .observe(target)
@@ -631,6 +657,7 @@ impl Worker {
                 if action == "start"
                     && actual.data["status"]["readyReplicas"].as_i64().unwrap_or(0) < 1
                 {
+                    self.check_pod_admission(target).await?;
                     return Ok(());
                 }
                 actual
@@ -739,19 +766,14 @@ impl Worker {
         Ok(())
     }
     async fn delete(&self, operation: Uuid, id: Uuid, request: &Value) -> Result<(), Error> {
-        let resource = self.scoped_resource(id).await?;
+        let mut resource = self.scoped_resource(id).await?;
         if resource.kind == ResourceKind::Volume {
             self.ensure_volume_unbound(id).await?;
             crate::backup::remove(self, resource.resource_id, resource.project_id).await?;
         }
         sqlx::query("UPDATE resource.executions SET cancel_requested=true,cancel_reason=COALESCE(cancel_reason,$2),status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE resource_id=$1 AND status IN ('queued','running')").bind(id).bind(request["cancelReason"].as_str().unwrap_or("session_deleted")).execute(&self.store.pool).await?;
         let client = ContainerClient::new(self.kube.clone());
-        let row =
-            sqlx::query("SELECT plan,refs FROM resource.resource_locations WHERE resource_id=$1")
-                .bind(id)
-                .fetch_one(&self.store.pool)
-                .await?;
-        let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
+        let mut refs = std::mem::take(&mut resource.references);
         let delegated = match resource.kind {
             ResourceKind::Task => Some(crate::tasks::delete(self, &resource, &mut refs).await?),
             ResourceKind::Network => {
@@ -770,12 +792,7 @@ impl Worker {
         if !self.project_namespace_exists(resource.project_id).await? {
             return self.finish_delete(operation, id).await;
         }
-        if self
-            .capture_cleanup_targets(&resource, row.try_get("plan")?, &mut refs)
-            .await?
-        {
-            return Ok(());
-        }
+        self.capture_cleanup_targets(&resource, &mut refs).await?;
         for kind in [
             "Service",
             "StatefulSet",
@@ -785,8 +802,11 @@ impl Worker {
             "CiliumNetworkPolicy",
         ] {
             if kind == "Pod" {
-                if let Some(compute) = refs.iter().find(|r| r.kind == "StatefulSet") {
-                    let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &compute.namespace);
+                if resource.kind == ResourceKind::Container {
+                    // Even when the controller vanished before we recorded its UID,
+                    // a terminating Pod can still own the address and mount the PVC.
+                    let namespace = network::namespace_name(self.stage, resource.project_id);
+                    let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &namespace);
                     if !pods
                         .list(
                             &ListParams::default()
@@ -878,26 +898,38 @@ impl Worker {
         error: &Error,
     ) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;
-        sqlx::query("UPDATE resource.operations SET status='failed',diagnostic_code=$2,detail=$3,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).bind(&error.code).bind(&error.detail).execute(&mut *tx).await?;
-        let mut released = None;
         if action == "create" {
-            sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code=$2 WHERE resource_id=$1").bind(id).bind(&error.code).execute(&mut *tx).await?;
+            // Match DELETE's lock order. A late failure must not reopen a cancelled
+            // create or release a machine's /27 while a native object is still live.
+            let owner: Option<String> = sqlx::query_scalar(
+                "UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code=$2 \
+                 WHERE resource_id=$1 AND lifecycle='creating' RETURNING owner_service",
+            )
+            .bind(id)
+            .bind(&error.code)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(owner) = owner else { return Ok(()) };
             sqlx::query("UPDATE resource.executions SET status='failed',diagnostic_code='resource_creation_failed',finished_at=now() WHERE resource_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
-            // A failed create never reaches the delete path, so without this the
-            // project's /27 stays occupied until an operator intervenes.
-            released = crate::attached_network::release_access(&mut tx, id).await?;
+            if owner == OwnerService::Sandbox.as_str() {
+                // Sessions cannot retry a failed container in place. Reclaim even if
+                // the user never calls DELETE, preserving the failure for observers.
+                sqlx::query(
+                    "INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) \
+                     SELECT $2,project_id,actor,actor_issuer,client_id,object_id,'delete','accepted',\
+                       '{\"cancelReason\":\"session_deleted\"}'::jsonb \
+                     FROM resource.operations WHERE operation_id=$1",
+                )
+                .bind(operation)
+                .bind(Uuid::now_v7())
+                .execute(&mut *tx)
+                .await?;
+                persistence::wake::notify_tx(&mut tx, "lw_resource").await;
+            }
         }
-        tx.commit().await?;
-        if let Some((project, _cidr)) = released
-            && let Err(error) =
-                crate::attached_network::delete_access_objects(self.kube.clone(), self.stage, project)
-                    .await
-        {
-            tracing::warn!(
-                event = "resource.access.release_objects_failed",
-                %project,
-                error = %error
-            );
+        let updated = sqlx::query("UPDATE resource.operations SET status='failed',diagnostic_code=$2,detail=$3,claim_until=NULL,sync_pending=true,updated_at=clock_timestamp() WHERE operation_id=$1 AND claim_owner=$4 AND status='running'").bind(operation).bind(&error.code).bind(&error.detail).bind(&self.holder).execute(&mut *tx).await?;
+        if updated.rows_affected() != 0 {
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -1120,6 +1152,97 @@ impl Worker {
         Ok(())
     }
 }
+fn quota_rejection(event: &Event, uid: &str) -> bool {
+    event.involved_object.uid.as_deref() == Some(uid)
+        && event.involved_object.kind.as_deref() == Some("StatefulSet")
+        && event.reason.as_deref() == Some("FailedCreate")
+        && event.message.as_deref().is_some_and(|message| message.contains("exceeded quota"))
+}
+fn check_quota(quota: &ResourceQuota, pod: &Value, disk_gib: u32) -> Result<(), Error> {
+    use crate::nodes::milli;
+    let Some(status) = &quota.status else { return Ok(()) };
+    let (Some(hard), Some(used)) = (&status.hard, &status.used) else { return Ok(()) };
+    for (key, limit) in hard {
+        let Some((scope, resource)) = key.split_once('.') else { continue };
+        if !matches!(scope, "requests" | "limits") {
+            continue;
+        }
+        let requested = if key == "requests.storage" {
+            u128::from(disk_gib) * (1 << 30) * 1000
+        } else {
+            let quantity = |item: &Value| {
+                item["resources"][scope][resource].as_str().and_then(milli).unwrap_or(0)
+            };
+            // Init containers run one at a time, before all regular containers.
+            let regular = pod["containers"].as_array().into_iter().flatten().map(quantity).sum::<u128>();
+            let init = pod["initContainers"].as_array().into_iter().flatten().map(quantity).max().unwrap_or(0);
+            regular.max(init)
+        };
+        if requested == 0 {
+            continue;
+        }
+        let Some(current) = used.get(key) else { continue };
+        if let (Some(cap), Some(in_use)) = (milli(&limit.0), milli(&current.0))
+            && in_use.saturating_add(requested) > cap
+        {
+            return Err(Error::new(
+                http::StatusCode::CONFLICT,
+                "quota_exceeded",
+                format!("Project quota {key} would be exceeded ({} used, {} allowed)", current.0, limit.0),
+            ));
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn quota_charges_maximum_of_init_and_regular_and_includes_disk_and_gpu() -> Result<(), Error> {
+        let quota: ResourceQuota = serde_json::from_value(json!({"status":{
+            "hard":{"requests.cpu":"1","requests.storage":"10Gi","requests.nvidia.com/gpu":"1"},
+            "used":{"requests.cpu":"500m","requests.storage":"5120Mi","requests.nvidia.com/gpu":"0"}
+        }}))?;
+        let mut pod = json!({
+            "containers":[{"resources":{"requests":{"cpu":"0.4","nvidia.com/gpu":"1"}}}],
+            "initContainers":[{"resources":{"requests":{"cpu":"500m"}}}]
+        });
+        check_quota(&quota, &pod, 5)?;
+        let disk = check_quota(&quota, &pod, 6).expect_err("PVC exceeds remaining capacity");
+        assert_eq!(disk.code, "quota_exceeded");
+        assert!(disk.detail.contains("requests.storage"));
+        pod["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = json!("2");
+        let gpu = check_quota(&quota, &pod, 5).expect_err("GPU exhausted");
+        assert!(gpu.detail.contains("nvidia.com/gpu"));
+        pod["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = json!("1");
+        pod["initContainers"][0]["resources"]["requests"]["cpu"] = json!("501m");
+        let init = check_quota(&quota, &pod, 5).expect_err("init exceeds remaining CPU");
+        assert!(init.detail.contains("requests.cpu"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_this_controller_quota_rejection_fails_creation() {
+        let mut event = Event::default();
+        event.involved_object.kind = Some("StatefulSet".into());
+        event.involved_object.uid = Some("controller".into());
+        event.reason = Some("FailedCreate".into());
+        event.message = Some("pods are forbidden: exceeded quota: project, requested: cpu=1".into());
+        assert!(quota_rejection(&event, "controller"));
+        assert!(!quota_rejection(&event, "replacement"));
+        event.message = Some("waiting for a volume".into());
+        assert!(!quota_rejection(&event, "controller"));
+        event.reason = Some("FailedScheduling".into());
+        event.message = Some("Insufficient cpu".into());
+        assert!(!quota_rejection(&event, "controller"));
+        assert_eq!(
+            crate::kubernetes_rejection(403, "exceeded quota: project", "create", time::Duration::ZERO),
+            Some((http::StatusCode::CONFLICT, "quota_exceeded")),
+        );
+        assert!(crate::kubernetes_rejection(403, "RBAC not yet available", "create", time::Duration::ZERO).is_none());
+    }
+}
 fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc>, Error> {
     k8s_openapi::chrono::DateTime::from_timestamp(
         time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -1281,38 +1404,46 @@ impl Worker {
                 .await?;
         }
         let mut refs: Vec<ResourceRef> = serde_json::from_value(row.try_get("refs")?)?;
-        let env = self.container_env(&plan).await?;
-        let (egress, egress_revision) =
-            crate::egress::definition(&self.store.pool, &plan.profile.egress_policy).await?;
-        if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
-            sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1")
-                .bind(id)
-                .bind(egress_revision)
-                .execute(&self.store.pool)
-                .await?;
-        }
+        // The StatefulSet is always last. While waiting for it, do not rebuild
+        // secrets or re-apply every project and session object on each tick.
         if !refs.iter().any(|r| r.kind == "StatefulSet") {
-            self.admit_project_quota(&plan).await?;
-        }
-        for object in container::plan_create(
-            &plan,
-            &self.facts,
-            &self.endpoints,
-            &self.platform.model_endpoints,
-            &egress,
-            &env,
-        )? {
-            let recorded = refs.iter().find(|r| {
-                r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
-                    && r.name == object.name_any()
-            });
-            let target = client
-                .apply_create_step(&plan, &object, recorded.map(|r| r.uid.as_str()))
-                .await?;
-            if recorded.is_none() {
-                refs.push(target);
-                self.save_refs(id, &refs).await?;
-                return Ok(());
+            let env = self.container_env(&plan).await?;
+            let (egress, egress_revision) =
+                crate::egress::definition(&self.store.pool, &plan.profile.egress_policy).await?;
+            if !refs.iter().any(|r| r.kind == "CiliumNetworkPolicy") {
+                sqlx::query("UPDATE resource.resource_locations SET egress_policy_revision=$2 WHERE resource_id=$1")
+                    .bind(id)
+                    .bind(egress_revision)
+                    .execute(&self.store.pool)
+                    .await?;
+            }
+            let objects = container::plan_create(
+                &plan,
+                &self.facts,
+                &self.endpoints,
+                &self.platform.model_endpoints,
+                &egress,
+                &env,
+            )?;
+            if refs.is_empty() {
+                let compute = objects.last().ok_or_else(|| Error::conflict("Compute missing"))?;
+                self.admit_project_quota(&plan, &compute.data["spec"]["template"]["spec"]).await?;
+            }
+            for object in objects {
+                let recorded = refs.iter().find(|r| {
+                    r.kind == object.types.as_ref().map_or("", |t| t.kind.as_str())
+                        && r.name == object.name_any()
+                });
+                let target = client
+                    .apply_create_step(&plan, &object, recorded.map(|r| r.uid.as_str()))
+                    .await?;
+                if recorded.is_none() {
+                    refs.push(target);
+                    self.save_refs(id, &refs).await?;
+                    if plan.access_machine() {
+                        return Ok(());
+                    }
+                }
             }
         }
         let target = refs
@@ -1323,11 +1454,20 @@ impl Worker {
             .observe(target)
             .await?
             .ok_or_else(|| Error::conflict("Compute disappeared during creation"))?;
+        let template = &actual.data["spec"]["template"];
+        if !plan.access_machine() && container::has_project_access(template) {
+            client.reapply_owned(&plan, container::render_container(&plan)?).await?;
+            return Ok(());
+        }
         if actual.data["status"]["readyReplicas"].as_i64().unwrap_or(0) < 1 {
+            self.check_pod_admission(target).await?;
             return Ok(());
         }
         let mut tx = self.store.pool.begin().await?;
-        sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version=$5 WHERE resource_id=$1 AND lifecycle='creating'").bind(id).bind(&target.uid).bind(&target.name).bind(&target.namespace).bind(&target.api_version).execute(&mut *tx).await?;
+        let changed = sqlx::query("UPDATE resource.resource_locations SET lifecycle='ready',uid=$2,name=$3,namespace=$4,api_version=$5 WHERE resource_id=$1 AND lifecycle='creating'").bind(id).bind(&target.uid).bind(&target.name).bind(&target.namespace).bind(&target.api_version).execute(&mut *tx).await?;
+        if changed.rows_affected() == 0 {
+            return Ok(());
+        }
         // The create itself is the authoritative readiness evidence; the
         // informer projection can miss the fresh namespace's first event.
         sqlx::query("UPDATE resource.resource_projection SET status='ready',last_observed_at=now() WHERE resource_id=$1")
@@ -1338,134 +1478,36 @@ impl Worker {
         tx.commit().await?;
         Ok(())
     }
-    /// Fail a create the project's ResourceQuota cannot admit instead of
-    /// leaving the session in `creating` while the StatefulSet controller
-    /// retries the forbidden pod forever.
-    async fn admit_project_quota(&self, plan: &ContainerPlan) -> Result<(), Error> {
-        /// Kubernetes quantities include "0", "500m" and decimals; the strict
-        /// profile parser rejects them, so the quota check uses its own.
-        fn quota_cpu(value: &str) -> Option<i64> {
-            let trimmed = value.trim();
-            if trimmed == "0" {
-                return Some(0);
-            }
-            let (number, scale) = match trimmed.strip_suffix('m') {
-                Some(rest) => (rest, 1.0),
-                None => (trimmed, 1000.0),
-            };
-            number
-                .parse::<f64>()
-                .ok()
-                .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
-                .map(|parsed| (parsed * scale).round() as i64)
+    async fn admit_project_quota(&self, plan: &ContainerPlan, pod: &Value) -> Result<(), Error> {
+        let quotas: Api<ResourceQuota> = Api::namespaced(self.kube.clone(), &plan.namespace());
+        if let Some(quota) = quotas.get_opt("project").await.map_err(container::CoreError::from)? {
+            check_quota(&quota, pod, plan.profile.disk_gib)?;
         }
-        fn quota_bytes(value: &str) -> Option<i64> {
-            let trimmed = value.trim();
-            if trimmed == "0" {
-                return Some(0);
-            }
-            for (suffix, factor) in [
-                ("Ki", 1_u64 << 10),
-                ("Mi", 1_u64 << 20),
-                ("Gi", 1_u64 << 30),
-                ("Ti", 1_u64 << 40),
-            ] {
-                if let Some(rest) = trimmed.strip_suffix(suffix) {
-                    return rest
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
-                        .map(|parsed| (parsed * factor as f64).round() as i64);
-                }
-            }
-            trimmed
-                .parse::<f64>()
-                .ok()
-                .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
-                .map(|parsed| parsed.round() as i64)
+        Ok(())
+    }
+    /// Concurrent creates may all pass preflight. A StatefulSet can then be
+    /// admitted but have its Pod refused. A Pod that exists (even Pending)
+    /// has already passed admission and must never be counted a second time.
+    async fn check_pod_admission(&self, target: &ResourceRef) -> Result<(), Error> {
+        let pods: Api<Pod> = Api::namespaced(self.kube.clone(), &target.namespace);
+        let name = format!("{}-0", target.name);
+        if pods.get_opt(&name).await.map_err(container::CoreError::from)?.is_some() {
+            return Ok(());
         }
-        let namespace = plan.namespace();
-        let quotas: Api<ResourceQuota> = Api::namespaced(self.kube.clone(), namespace.as_str());
-        let Some(quota) = quotas
-            .get_opt("project")
+        let events: Api<Event> = Api::namespaced(self.kube.clone(), &target.namespace);
+        let selector = format!("involvedObject.uid={},reason=FailedCreate", target.uid);
+        let events = events
+            .list(&ListParams::default().fields(&selector))
             .await
-            .map_err(container::CoreError::from)?
-        else {
-            return Ok(());
-        };
-        let Some(status) = quota.status else {
-            return Ok(());
-        };
-        let hard = status.hard.unwrap_or_default();
-        let used = status.used.unwrap_or_default();
-        let rendered = container::render_container(plan)?;
-        let pod = &rendered.data["spec"]["template"]["spec"];
-        // The quota controller charges a pod max(sum(containers), max(initContainers))
-        // per resource, not the sum of both.
-        let mut cpu_sum = 0_i64;
-        let mut memory_sum = 0_i64;
-        let mut ephemeral_sum = 0_i64;
-        let mut cpu_init = 0_i64;
-        let mut memory_init = 0_i64;
-        let mut ephemeral_init = 0_i64;
-        for item in pod["containers"].as_array().into_iter().flatten() {
-            let requested = &item["resources"]["requests"];
-            if let Some(value) = requested["cpu"].as_str().and_then(quota_cpu) {
-                cpu_sum += value;
-            }
-            if let Some(value) = requested["memory"].as_str().and_then(quota_bytes) {
-                memory_sum += value;
-            }
-            if let Some(value) = requested["ephemeral-storage"]
-                .as_str()
-                .and_then(quota_bytes)
-            {
-                ephemeral_sum += value;
-            }
-        }
-        for item in pod["initContainers"].as_array().into_iter().flatten() {
-            let requested = &item["resources"]["requests"];
-            if let Some(value) = requested["cpu"].as_str().and_then(quota_cpu) {
-                cpu_init = cpu_init.max(value);
-            }
-            if let Some(value) = requested["memory"].as_str().and_then(quota_bytes) {
-                memory_init = memory_init.max(value);
-            }
-            if let Some(value) = requested["ephemeral-storage"]
-                .as_str()
-                .and_then(quota_bytes)
-            {
-                ephemeral_init = ephemeral_init.max(value);
-            }
-        }
-        let cpu_requested = cpu_sum.max(cpu_init);
-        let memory_requested = memory_sum.max(memory_init);
-        let ephemeral_requested = ephemeral_sum.max(ephemeral_init);
-        for (key, requested) in [
-            ("requests.cpu", cpu_requested),
-            ("requests.memory", memory_requested),
-            ("requests.ephemeral-storage", ephemeral_requested),
-        ] {
-            let (Some(hard_value), Some(used_value)) = (hard.get(key), used.get(key)) else {
-                continue;
-            };
-            let (hard_amount, used_amount) = if key == "requests.cpu" {
-                (quota_cpu(&hard_value.0), quota_cpu(&used_value.0))
-            } else {
-                (quota_bytes(&hard_value.0), quota_bytes(&used_value.0))
-            };
-            let (Some(hard_amount), Some(used_amount)) = (hard_amount, used_amount) else {
-                continue;
-            };
-            if used_amount.saturating_add(requested) > hard_amount {
-                return Err(Error::new(
-                    http::StatusCode::CONFLICT,
-                    "quota_exceeded",
-                    format!(
-                        "Project resource quota {key} would be exceeded: {used_amount} used + {requested} requested > {hard_amount} allowed"
-                    ),
-                ));
-            }
+            .map_err(container::CoreError::from)?;
+        if events.items.iter().any(|event| quota_rejection(event, &target.uid))
+            && pods.get_opt(&name).await.map_err(container::CoreError::from)?.is_none()
+        {
+            return Err(Error::new(
+                http::StatusCode::CONFLICT,
+                "quota_exceeded",
+                "Project resource quota rejected the container Pod; free capacity or raise the project limit",
+            ));
         }
         Ok(())
     }
@@ -2204,83 +2246,58 @@ impl Worker {
     async fn capture_cleanup_targets(
         &self,
         resource: &contracts::resource::Resource,
-        plan: Option<Value>,
         refs: &mut Vec<ResourceRef>,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
+        // A crash can occur after K8s accepts CREATE but before save_refs. Recover
+        // by immutable identity, never by re-rendering a possibly invalid profile.
         let id = resource.resource_id;
-        let objects = if resource.kind == ResourceKind::Container {
-            let plan: ContainerPlan = serde_json::from_value(
-                plan.ok_or_else(|| Error::conflict("Container plan missing"))?,
-            )?;
-            container::plan_create(
-                &plan,
-                &self.facts,
-                &self.endpoints,
-                &self.platform.model_endpoints,
-                &network::EgressDefinition::none(),
-                &std::collections::BTreeMap::new(),
-            )?
-        } else {
-            let mut labels = network::project_labels(self.stage, resource.project_id);
-            labels.extend([
-                ("labweaver.io/resource-id".into(), id.to_string()),
-                (
-                    "labweaver.io/owner-id".into(),
-                    resource.owner.owner_id.to_string(),
-                ),
-                (
-                    "labweaver.io/owner-service".into(),
-                    resource.owner.owner_service.as_str().into(),
-                ),
-            ]);
-            vec![network::dynamic(
-                "v1",
-                "PersistentVolumeClaim",
-                json!({"metadata":{"name":format!("r-{}",id.simple()),"namespace":network::namespace_name(self.stage,resource.project_id),"labels":labels}}),
-            )?]
-        };
-        for object in objects {
-            let types = object
-                .types
-                .as_ref()
-                .ok_or_else(|| Error::invalid("GVK absent"))?;
-            if refs.iter().any(|r| r.kind == types.kind) {
+        let name = format!("r-{}", id.simple());
+        let namespace = network::namespace_name(self.stage, resource.project_id);
+        let mut labels = network::project_labels(self.stage, resource.project_id);
+        labels.extend([
+            ("labweaver.io/resource-id".into(), id.to_string()),
+            ("labweaver.io/owner-id".into(), resource.owner.owner_id.to_string()),
+            ("labweaver.io/owner-service".into(), resource.owner.owner_service.as_str().into()),
+        ]);
+        let before = refs.len();
+        for (version, kind) in [
+            ("v1", "PersistentVolumeClaim"),
+            ("apps/v1", "StatefulSet"),
+            ("v1", "Secret"),
+            ("v1", "Service"),
+            ("cilium.io/v2", "CiliumNetworkPolicy"),
+        ] {
+            if resource.kind == ResourceKind::Volume && kind != "PersistentVolumeClaim" {
+                break;
+            }
+            if refs.iter().any(|r| r.kind == kind) {
                 continue;
             }
-            let namespace = object
-                .namespace()
-                .ok_or_else(|| Error::invalid("Namespace missing"))?;
+            let target = if kind == "Secret" { format!("{name}-env") } else { name.clone() };
             let api: Api<kube::core::DynamicObject> = Api::namespaced_with(
                 self.kube.clone(),
                 &namespace,
-                &network::api_resource(&types.api_version, &types.kind),
+                &network::api_resource(version, kind),
             );
-            if let Some(actual) = api
-                .get_opt(&object.name_any())
-                .await
-                .map_err(container::CoreError::from)?
-            {
-                if !object
-                    .labels()
-                    .iter()
-                    .all(|(k, v)| actual.labels().get(k) == Some(v))
-                {
+            if let Some(actual) = api.get_opt(&target).await.map_err(container::CoreError::from)? {
+                if !labels.iter().all(|(k, v)| actual.labels().get(k) == Some(v)) {
                     return Err(Error::conflict("Cleanup owner changed"));
                 }
                 refs.push(ResourceRef {
                     resource_id: id,
                     cluster_id: self.cluster_id,
-                    api_version: types.api_version.clone(),
-                    kind: types.kind.clone(),
-                    namespace,
-                    name: actual.name_any(),
+                    api_version: version.into(),
+                    kind: kind.into(),
+                    namespace: namespace.clone(),
+                    name: target,
                     uid: actual.uid().ok_or_else(|| Error::conflict("UID missing"))?,
                 });
-                self.save_refs(id, refs).await?;
-                return Ok(true);
             }
         }
-        Ok(false)
+        if refs.len() != before {
+            self.save_refs(id, refs).await?;
+        }
+        Ok(())
     }
     async fn claim_execution(&self, id: Uuid) -> Result<Option<sqlx::postgres::PgRow>, Error> {
         if let Some(row)=sqlx::query("SELECT * FROM resource.executions WHERE resource_id=$1 AND status='running' ORDER BY created_at,id LIMIT 1").bind(id).fetch_optional(&self.store.pool).await?{return Ok(Some(row));}

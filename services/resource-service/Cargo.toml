@@ -60,6 +60,10 @@ name = "billing_postgres"
 path = "tests/billing_postgres.rs"
 
 [[test]]
+name = "lifecycle_postgres"
+path = "tests/lifecycle_postgres.rs"
+
+[[test]]
 name = "cluster_network"
 path = "tests/cluster_network.rs"
 

@@ -58,7 +58,7 @@ pub fn kubernetes_rejection(
         400 | 422 if settled || action != "delete" => {
             Some((StatusCode::UNPROCESSABLE_ENTITY, "invalid_argument"))
         }
-        403 if settled && message.contains("exceeded quota") => {
+        403 if (action == "create" || settled) && message.contains("exceeded quota") => {
             Some((StatusCode::CONFLICT, "quota_exceeded"))
         }
         403 if settled => Some((StatusCode::CONFLICT, "capability_unavailable")),

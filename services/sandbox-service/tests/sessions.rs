@@ -576,8 +576,63 @@ async fn deleting_a_never_provisioned_failed_session_completes() -> TestResult {
         let creating = create(&store, &actor, project, cluster, "creating", "creating", &profile()).await?;
         let creating: Uuid = serde_json::from_value(creating.body["sandboxId"].clone())?;
         store.mutate(&actor, creating, "delete-creating", "deleteSandbox", &Value::Null).await?;
-        assert!(!store.complete_unprovisioned_deletion(creating).await?);
-        assert_eq!(store.get(creating).await?.status, contracts::sandbox::SandboxStatus::Deleting);
+        assert!(store.complete_unprovisioned_deletion(creating).await?);
+        assert_eq!(store.get(creating).await?.status, contracts::sandbox::SandboxStatus::Deleted);
+        let status: String = sqlx::query_scalar("SELECT status FROM sandbox.operations WHERE object_id=$1 AND action='createSandbox'")
+            .bind(creating).fetch_one(&pool).await?;
+        assert_eq!(status, "cancelled");
+
+        // After the HTTP request may have left the process a missing binding
+        // is no proof of absence, even for a pre-upgrade create intent.
+        for marker in [Value::Bool(true), Value::Null] {
+            let key = Uuid::now_v7().to_string();
+            let sent = create(&store, &actor, project, cluster, &key, &key, &profile()).await?;
+            let id: Uuid = serde_json::from_value(sent.body["sandboxId"].clone())?;
+            sqlx::query("UPDATE sandbox.operations SET intent=jsonb_strip_nulls(jsonb_set(intent,'{dispatchStarted}',$2)) WHERE object_id=$1 AND action='createSandbox'")
+                .bind(id).bind(marker).execute(&pool).await?;
+            store.mutate(&actor, id, &key, "deleteSandbox", &Value::Null).await?;
+            assert!(!store.complete_unprovisioned_deletion(id).await?);
+            assert_eq!(store.get(id).await?.status, contracts::sandbox::SandboxStatus::Deleting);
+        }
+        Ok(())
+    })
+    .await
+}
+#[tokio::test]
+async fn bound_failure_needs_real_cleanup_and_only_failed_deletes_can_be_retried() -> TestResult {
+    postgres::run(|pool| async move {
+        let (caller, headers) = caller().await?;
+        let actor = Actor::from_caller(&caller, None, &headers)?;
+        let project = project(&pool).await?;
+        let store = store(&pool);
+        let created = create(&store, &actor, project, Uuid::now_v7(), "new", "bound", &profile()).await?;
+        let id: Uuid = serde_json::from_value(created.body["sandboxId"].clone())?;
+        let resource = Uuid::now_v7();
+        sqlx::query("UPDATE sandbox.sessions SET status='failed',resource_id=$2 WHERE id=$1")
+            .bind(id).bind(resource).execute(&pool).await?;
+        sqlx::query("UPDATE sandbox.operations SET status='failed' WHERE object_id=$1 AND action='createSandbox'")
+            .bind(id).execute(&pool).await?;
+        let delete = |key: &'static str| store.mutate(&actor, id, key, "deleteSandbox", &Value::Null);
+        let first = delete("delete").await?;
+        let op: Uuid = serde_json::from_value(first.body["operationId"].clone())?;
+        assert!(!store.complete_unprovisioned_deletion(id).await?);
+        assert_eq!(store.operation(op).await?["intent"]["resourceId"], json!(resource));
+        assert_eq!(delete("while-pending").await?.body, first.body);
+
+        sqlx::query("UPDATE sandbox.operations SET status='failed' WHERE operation_id=$1")
+            .bind(op).execute(&pool).await?;
+        assert_eq!(delete("delete").await?.body, first.body, "same key replays the failure");
+        let (a, b) = tokio::try_join!(delete("retry-a"), delete("retry-b"))?;
+        assert_eq!(a.body, b.body);
+        assert_ne!(a.body["operationId"], first.body["operationId"]);
+        let current = store.get(id).await?;
+        assert_eq!(current.resource_id, Some(resource));
+        assert_eq!(current.status, contracts::sandbox::SandboxStatus::Deleting);
+        let retry = store.operation(current.operation_id).await?;
+        assert_eq!(retry["status"], "accepted");
+        assert_eq!(retry["objectId"], json!(id));
+        assert_eq!(retry["projectId"], json!(project));
+        assert_eq!(retry["intent"]["resourceId"], json!(resource));
         Ok(())
     })
     .await

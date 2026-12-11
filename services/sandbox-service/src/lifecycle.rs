@@ -62,13 +62,22 @@ impl Store {
             .ok_or_else(Error::not_found)?;
         let sandbox = session(&row)?;
         let operation = Uuid::now_v7();
-        if action == "deleteSandbox"
-            && matches!(
-                sandbox.status,
-                SandboxStatus::Deleting | SandboxStatus::Deleted
-            )
-        {
-            return reuse_delete(tx, actor, key, &sandbox).await;
+        if action == "deleteSandbox" {
+            // Same-key replays were handled above. A new key may retry a
+            // terminally rejected delete, but never fork an active one.
+            if sandbox.status == SandboxStatus::Deleted
+                || (sandbox.status == SandboxStatus::Deleting
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT status NOT IN ('failed','cancelled') FROM sandbox.operations \
+                         WHERE operation_id=$1 AND object_id=$2 AND action='deleteSandbox'",
+                    )
+                    .bind(sandbox.operation_id)
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?)
+            {
+                return reuse_delete(tx, actor, key, &sandbox).await;
+            }
         }
         let (intent, status, result) = match action {
             "deleteSandbox" => delete_session(&mut tx, &sandbox, operation).await?,
@@ -205,31 +214,53 @@ impl Store {
     }
 }
 impl Store {
-    pub async fn complete_deletion(&self, id: Uuid, operation: Uuid) -> Result<(), Error> {
+    pub(crate) async fn complete_deletion(
+        &self,
+        id: Uuid,
+        operation: Uuid,
+        resource: Option<Uuid>,
+    ) -> Result<bool, Error> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) WHERE id=$1 AND status='deleting'").bind(id).execute(&mut *tx).await?;
+        // Fence stale workers and a late Resource binding. No secrets, receipts
+        // or operations are finalized if this is no longer the same deletion.
+        let changed = sqlx::query(
+            "UPDATE sandbox.sessions SET status='deleted',deleted_at=date_trunc('milliseconds',clock_timestamp()) \
+             WHERE id=$1 AND status='deleting' AND operation_id=$2 AND resource_id IS NOT DISTINCT FROM $3",
+        )
+        .bind(id)
+        .bind(operation)
+        .bind(resource)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(false);
+        }
         sqlx::query("DELETE FROM sandbox.secret_env WHERE sandbox_id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE sandbox.execution_bindings SET result=COALESCE(result,'{}')||'{\"outputAvailable\":false}'::jsonb WHERE sandbox_id=$1").bind(id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE sandbox.operations SET status=CASE WHEN action='executeSandbox' THEN 'cancelled' ELSE 'succeeded' END,result=e.result,sync_pending=true FROM sandbox.execution_bindings e WHERE sandbox.operations.operation_id=e.operation_id AND e.sandbox_id=$1 AND sandbox.operations.status IN ('accepted','running')").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE sandbox.operations o SET status='cancelled',result=e.result,sync_pending=true,updated_at=clock_timestamp() FROM sandbox.execution_bindings e WHERE o.operation_id=e.operation_id AND e.sandbox_id=$1 AND o.status IN ('accepted','running')").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE sandbox.operations SET status='cancelled',sync_pending=true,updated_at=clock_timestamp() WHERE object_id=$1 AND action IN ('createSandbox','cancelSandboxExecution') AND status IN ('accepted','running')").bind(id).execute(&mut *tx).await?;
         sqlx::query("UPDATE sandbox.mutation_receipts SET object_deleted_at=clock_timestamp() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
         let result = json!({"sandboxId":id,"status":"deleted"});
         sqlx::query("UPDATE sandbox.operations SET status='succeeded',result=$2,sync_pending=true,updated_at=clock_timestamp() WHERE operation_id=$1 AND (status<>'succeeded' OR result IS DISTINCT FROM $2)").bind(operation).bind(&result).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
     pub async fn complete_unprovisioned_deletion(&self, id: Uuid) -> Result<bool, Error> {
-        let operation: Option<Uuid> = sqlx::query_scalar("SELECT s.operation_id FROM sandbox.sessions s WHERE s.id=$1 AND s.status='deleting' AND s.resource_id IS NULL AND (SELECT o.status FROM sandbox.operations o WHERE o.object_id=s.id AND o.action='createSandbox' ORDER BY o.created_at LIMIT 1)='failed'")
+        let operation: Option<Uuid> = sqlx::query_scalar(
+            "SELECT s.operation_id FROM sandbox.sessions s JOIN sandbox.operations o ON o.object_id=s.id \
+             WHERE s.id=$1 AND s.status='deleting' AND s.resource_id IS NULL AND o.action='createSandbox' \
+             AND (o.status='failed' OR o.intent->'dispatchStarted'='false'::jsonb)",
+        )
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
         let Some(operation) = operation else {
             return Ok(false);
         };
-        self.complete_deletion(id, operation).await?;
-        Ok(true)
+        self.complete_deletion(id, operation, None).await
     }
 }
 async fn reuse_delete(
@@ -266,10 +297,10 @@ async fn delete_session(
     operation: Uuid,
 ) -> Result<(Value, &'static str, Value), Error> {
     let id = sandbox.sandbox_id;
-    sqlx::query("UPDATE sandbox.sessions SET status='deleting',cancel_reason='session_deleted',operation_id=$2 WHERE id=$1").bind(id).bind(operation).execute(&mut **tx).await?;
-    sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason','session_deleted','outputAvailable',true) WHERE sandbox_id=$1 AND status='queued'").bind(id).execute(&mut **tx).await?;
+    let reason: String = sqlx::query_scalar("UPDATE sandbox.sessions SET status='deleting',cancel_reason=COALESCE(cancel_reason,'session_deleted'),operation_id=$2,claim_until=CASE WHEN claim_id IS NULL THEN NULL ELSE claim_until END WHERE id=$1 RETURNING cancel_reason").bind(id).bind(operation).fetch_one(&mut **tx).await?;
+    sqlx::query("UPDATE sandbox.execution_bindings SET status='cancelled',result=COALESCE(result,'{}')||jsonb_build_object('executionId',execution_id,'state','cancelled','cancelReason',$2::text,'outputAvailable',true) WHERE sandbox_id=$1 AND status='queued'").bind(id).bind(&reason).execute(&mut **tx).await?;
     Ok((
-        json!({"resourceId":sandbox.resource_id,"cancelReason":"session_deleted","resourceRequests":[]}),
+        json!({"resourceId":sandbox.resource_id,"cancelReason":reason,"resourceRequests":[]}),
         "accepted",
         json!({"operationId":operation,"status":"accepted","statusUrl":format!("/api/v1/sandboxes/operations/{operation}")}),
     ))
