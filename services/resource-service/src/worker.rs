@@ -879,11 +879,26 @@ impl Worker {
     ) -> Result<(), Error> {
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("UPDATE resource.operations SET status='failed',diagnostic_code=$2,detail=$3,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(operation).bind(&error.code).bind(&error.detail).execute(&mut *tx).await?;
+        let mut released = None;
         if action == "create" {
             sqlx::query("UPDATE resource.resource_locations SET lifecycle='failed',diagnostic_code=$2 WHERE resource_id=$1").bind(id).bind(&error.code).execute(&mut *tx).await?;
             sqlx::query("UPDATE resource.executions SET status='failed',diagnostic_code='resource_creation_failed',finished_at=now() WHERE resource_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
+            // A failed create never reaches the delete path, so without this the
+            // project's /27 stays occupied until an operator intervenes.
+            released = crate::attached_network::release_access(&mut tx, id).await?;
         }
         tx.commit().await?;
+        if let Some((project, _cidr)) = released
+            && let Err(error) =
+                crate::attached_network::delete_access_objects(self.kube.clone(), self.stage, project)
+                    .await
+        {
+            tracing::warn!(
+                event = "resource.access.release_objects_failed",
+                %project,
+                error = %error
+            );
+        }
         Ok(())
     }
     pub async fn target(&self, id: Uuid) -> Result<ExecutionTarget, Error> {
@@ -1327,6 +1342,48 @@ impl Worker {
     /// leaving the session in `creating` while the StatefulSet controller
     /// retries the forbidden pod forever.
     async fn admit_project_quota(&self, plan: &ContainerPlan) -> Result<(), Error> {
+        /// Kubernetes quantities include "0", "500m" and decimals; the strict
+        /// profile parser rejects them, so the quota check uses its own.
+        fn quota_cpu(value: &str) -> Option<i64> {
+            let trimmed = value.trim();
+            if trimmed == "0" {
+                return Some(0);
+            }
+            let (number, scale) = match trimmed.strip_suffix('m') {
+                Some(rest) => (rest, 1.0),
+                None => (trimmed, 1000.0),
+            };
+            number
+                .parse::<f64>()
+                .ok()
+                .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
+                .map(|parsed| (parsed * scale).round() as i64)
+        }
+        fn quota_bytes(value: &str) -> Option<i64> {
+            let trimmed = value.trim();
+            if trimmed == "0" {
+                return Some(0);
+            }
+            for (suffix, factor) in [
+                ("Ki", 1_u64 << 10),
+                ("Mi", 1_u64 << 20),
+                ("Gi", 1_u64 << 30),
+                ("Ti", 1_u64 << 40),
+            ] {
+                if let Some(rest) = trimmed.strip_suffix(suffix) {
+                    return rest
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
+                        .map(|parsed| (parsed * factor as f64).round() as i64);
+                }
+            }
+            trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|parsed| parsed.is_finite() && *parsed >= 0.0)
+                .map(|parsed| parsed.round() as i64)
+        }
         let namespace = plan.namespace();
         let quotas: Api<ResourceQuota> = Api::namespaced(self.kube.clone(), namespace.as_str());
         let Some(quota) = quotas
@@ -1353,17 +1410,17 @@ impl Worker {
             .chain(pod["initContainers"].as_array().into_iter().flatten())
         {
             let requested = &item["resources"]["requests"];
-            if let Some(value) = requested["cpu"].as_str().filter(|value| *value != "0") {
-                cpu_requested += crate::pools::cpu_milli(value)?;
+            if let Some(value) = requested["cpu"].as_str().and_then(quota_cpu) {
+                cpu_requested += value;
             }
-            if let Some(value) = requested["memory"].as_str().filter(|value| *value != "0") {
-                memory_requested += crate::pools::memory_bytes(value)?;
+            if let Some(value) = requested["memory"].as_str().and_then(quota_bytes) {
+                memory_requested += value;
             }
             if let Some(value) = requested["ephemeral-storage"]
                 .as_str()
-                .filter(|value| *value != "0")
+                .and_then(quota_bytes)
             {
-                ephemeral_requested += crate::pools::memory_bytes(value)?;
+                ephemeral_requested += value;
             }
         }
         for (key, requested) in [
@@ -1375,15 +1432,12 @@ impl Worker {
                 continue;
             };
             let (hard_amount, used_amount) = if key == "requests.cpu" {
-                (
-                    crate::pools::cpu_milli(&hard_value.0)?,
-                    crate::pools::cpu_milli(&used_value.0)?,
-                )
+                (quota_cpu(&hard_value.0), quota_cpu(&used_value.0))
             } else {
-                (
-                    crate::pools::memory_bytes(&hard_value.0)?,
-                    crate::pools::memory_bytes(&used_value.0)?,
-                )
+                (quota_bytes(&hard_value.0), quota_bytes(&used_value.0))
+            };
+            let (Some(hard_amount), Some(used_amount)) = (hard_amount, used_amount) else {
+                continue;
             };
             if used_amount.saturating_add(requested) > hard_amount {
                 return Err(Error::new(
