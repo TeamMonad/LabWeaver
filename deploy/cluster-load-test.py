@@ -681,11 +681,14 @@ def main():
     # time the pending ones until they reach Running.
     ready_records = sorted((record for record in created if record['sandboxId'] in ready_at),
                            key=lambda record: record['sandboxId'])
-    release_target = max(1, len(created) // 2)
+    release_target = max(1, len(ready_records) // 2)
     released = ready_records[:release_target]
     released_ids = {record['sandboxId'] for record in released}
+    # Failed creations have no pod to drain; only live-but-not-Ready records can
+    # become Runnning after capacity frees.
     pending_at_release = [record for record in created
-                          if record['sandboxId'] not in released_ids and record['sandboxId'] not in ready_at]
+                          if record.get('status') != 'failed'
+                          and record['sandboxId'] not in released_ids and record['sandboxId'] not in ready_at]
     release_started = time.time()
     for record in released:
         try:
