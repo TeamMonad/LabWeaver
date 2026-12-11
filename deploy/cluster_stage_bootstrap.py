@@ -36,6 +36,10 @@ def check_shared(kubectl, get, run, save, private, lock, config, stage, compare=
         if not deployment or deployment.get('status', {}).get('availableReplicas', 0) < 1:
             raise ValueError('STOP: shared controller is not available: ' + name)
         shared[name] = {'uid': deployment['metadata']['uid'], 'images': [c['image'] for c in deployment['spec']['template']['spec']['containers']]}
+    if stage == 'test':
+        import cluster_barman
+        cluster_barman.require_plugin(lock, get)
+        shared['barmanUid'] = get('deployment', 'plugin-barman-cloud', 'cnpg-system')['metadata']['uid']
     robot = json.loads((private / 'v3-registry-robot.json').read_text())
     auth = base64.b64encode((robot['username'] + ':' + robot['password']).encode()).decode()
     ca_sha = hashlib.sha256((private / 'harbor-ca.crt').read_bytes()).hexdigest()

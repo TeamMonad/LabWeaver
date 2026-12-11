@@ -1,572 +1,519 @@
 #!/usr/bin/env python3
-"""M12 backup recovery drill.
+"""Restore actual test backups, never a copy of a live database.
 
-Restores the platform restic repository (daily full backup of the NFS data
-share) into a throwaway directory, restores a logical PostgreSQL copy into a
-scratch database inside the test CNPG cluster, restores the Headscale SQLite
-snapshot and runs SQLite's integrity check, then compares the audit and Credits
-ledger row counts between the live and the restored database.
-
-Only the test stage may be drilled. Nothing is written outside `lw-test`
-(temporary Secret, scratch database, restore Jobs) and the `lw-backup`
-namespace (read-only mount of the backup repository). There is no prod path:
-`--stage prod` exits before touching the cluster.
-
-The CNPG/Barman point-in-time path is reported as a manual check when no
-ObjectStore/Backup resources exist: a logical `pg_dump` restore proves the
-database schema and ledger counts, not continuous archiving. Likewise, Headscale
-device connectivity after the restore needs a real device and is printed as a
-manual check. A drill that only verified what it could automate exits non-zero,
-with the outstanding manual items listed; it never reports a pass it did not
-observe.
+For PITR, perform a real audited user action in the test portal/API at each
+BEFORE and AFTER prompt. Use --marker-kind to require a specific audit event.
+The source is read-only. Do not run a migration, failover or other drill during
+measurement. Restore Jobs and the isolated one-instance CNPG cluster are
+create-only and removed by UID. No external client/device is reconfigured.
 """
 import argparse
+from datetime import datetime
 import json
+from pathlib import Path
+import re
+import signal
 import subprocess
 import sys
 import time
 import uuid
-from pathlib import Path
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cluster_barman as barman  # noqa: E402
+from cluster_backup import HASH_FILE  # noqa: E402
 from cluster_site import BACKUP_STORE  # noqa: E402
 
-STAGES = ('dev', 'test', 'prod')
-NAMESPACE = 'lw-test'
-BACKUP_NAMESPACE = 'lw-backup'
-RESTIC_SECRET = 'lw-backup-restic'
-FIELD_MANAGER = 'labweaver-restore-drill'
+NS = 'lw-test'
+BACKUP_NS = 'lw-backup'
+LABEL = 'labweaver.io/restore-drill'
+POLICY = 'ciliumnetworkpolicies.cilium.io'
+# Only resources created by this invocation may be deleted, and only by UID.
+RESOURCES = {
+    'Cluster': (barman.CLUSTER, '/apis/postgresql.cnpg.io/v1', 'clusters'),
+    'CiliumNetworkPolicy': (POLICY, '/apis/cilium.io/v2', 'ciliumnetworkpolicies'),
+    'Job': ('job', '/apis/batch/v1', 'jobs'),
+}
 
 
-def fail(message):
-    print('FAIL: ' + message, file=sys.stderr)
-    return 1
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Restore LabWeaver backups into lw-test and verify them.')
-    parser.add_argument('--stage', required=True, choices=STAGES, help='deployment stage; only test is accepted')
-    parser.add_argument('--kubeconfig', default=None, help='kubeconfig path (defaults to $KUBECONFIG or ~/.kube/config)')
-    parser.add_argument('--project', default=None, help='project id of an optional Volume backup comparison')
-    parser.add_argument('--resource', default=None, help='Volume resource id paired with --project')
-    parser.add_argument('--keep', action='store_true', help='keep the restore Jobs and the scratch database for inspection')
-    parser.add_argument('--timeout', type=int, default=900, help='seconds to wait for each restore Job')
-    args = parser.parse_args()
-    # Hard stop before any cluster access: the drill only ever restores into the
-    # test stage. prod and dev are refused even though they share a cluster.
-    if args.stage != 'test':
-        parser.error('restore drills only run against the test stage (lw-test); --stage ' + args.stage + ' is refused')
-    if bool(args.project) != bool(args.resource):
-        parser.error('--project and --resource must be provided together')
+def timestamp(value):
+    return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
-    drill = Drill(args)
-    try:
-        return drill.run()
-    finally:
-        drill.cleanup()
+
+def fingerprint(table, order):
+    # PostgreSQL hashes the canonical complete rows, not just IDs or counts.
+    # The client receives no application records or user data.
+    return f"""(SELECT json_build_object('rows', count(*), 'sha256',
+        encode(sha256(string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')),
+                                ''::bytea ORDER BY {order})), 'hex')) FROM {table} AS t)"""
+
+
+LEDGERS = "json_build_object('audit', " + fingerprint('platform.audit_events', 't.at,t.id') + \
+          ", 'credits', " + fingerprint('resource.credit_entries', 't.id') + ')'
+
+
+def recovery_cluster(name, source, backup_id, target):
+    return {'apiVersion': 'postgresql.cnpg.io/v1', 'kind': 'Cluster',
+            'metadata': {'name': name, 'namespace': NS}, 'spec': {
+                'instances': 1, 'imageName': source['spec']['imageName'], 'enableSuperuserAccess': False,
+                'storage': {'storageClass': 'local-path', 'size': source['spec']['storage']['size']},
+                'affinity': {'nodeSelector': {'labweaver.io/worker': 'true'}},
+                'resources': source['spec']['resources'],
+                'postgresql': {'pg_hba': ['host all all all reject', 'host replication all all reject']},
+                'bootstrap': {'recovery': {'source': 'origin', 'recoveryTarget': {
+                    'backupID': backup_id, 'targetTime': target, 'targetTLI': str(source['status']['timelineID']),
+                }}},
+                # No plugins/WAL archiver, replication connection, source PVC,
+                # superuser secret or write-capable S3 principal on this cluster.
+                'externalClusters': [{'name': 'origin', 'plugin': {'name': barman.PLUGIN, 'parameters': {
+                    'barmanObjectName': barman.RECOVERY, 'serverName': barman.DATABASE,
+                }}}],
+            }}
+
+
+def recovery_policy(name):
+    # stage-services admits same-namespace traffic additively. A Cilium deny
+    # takes precedence, including for the generated *-rw Service. Verification
+    # uses only a local PostgreSQL socket via exec, never a network connection.
+    return {'apiVersion': 'cilium.io/v2', 'kind': 'CiliumNetworkPolicy',
+            'metadata': {'name': name, 'namespace': NS}, 'spec': {
+                'endpointSelector': {'matchLabels': {'cnpg.io/cluster': name}},
+                'ingressDeny': [{'fromEntities': ['all'], 'toPorts': [{'ports': [{'port': '5432', 'protocol': 'TCP'}]}]}],
+                'ingress': [{'fromEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'cnpg-system'}}],
+                             'toPorts': [{'ports': [{'port': '8000', 'protocol': 'TCP'}]}]}],
+                'egress': [
+                    {'toEntities': ['kube-apiserver']},
+                    {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}],
+                     'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}]}]},
+                    {'toEndpoints': [{'matchLabels': {'app': barman.MINIO, 'k8s:io.kubernetes.pod.namespace': NS}}],
+                     'toPorts': [{'ports': [{'port': '9000', 'protocol': 'TCP'}]}]},
+                ],
+            }}
 
 
 class Drill:
     def __init__(self, args):
         self.args = args
-        self.kubectl_base = ['kubectl']
+        self.id = uuid.uuid4().hex[:20]
+        self.name = 'lw-pitr-' + self.id
+        self.created = []
+        self.kube = ['kubectl', '--request-timeout=90s']
         if args.kubeconfig:
-            self.kubectl_base += ['--kubeconfig', args.kubeconfig]
-        self.suffix = str(int(time.time()))
-        self.manual = []
-        self.failures = []
-        self.created_jobs = []
-        self.temp_secret = 'lw-restore-drill-' + self.suffix
-        self.volume_secret = 'lw-restore-drill-volume-' + self.suffix
-        self.scratch_database = 'lw_restore_drill_' + self.suffix
-        self.primary = None
-        self.keep = args.keep
+            self.kube += ['--kubeconfig', args.kubeconfig]
+        self.lock = yaml.safe_load(Path(__file__).with_name('versions.lock.yml').read_text())
 
-    # ---- command helpers -------------------------------------------------
-    def kubectl(self, *argv, data=None, check=True):
-        completed = subprocess.run(
-            [*self.kubectl_base, *argv],
-            input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if check and completed.returncode:
-            raise RuntimeError(
-                'kubectl ' + ' '.join(argv) + ' failed: ' + completed.stderr.decode(errors='replace').strip()
-            )
-        return completed
+    def kubectl(self, *argv, data=None):
+        result = subprocess.run([*self.kube, *argv], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode:
+            # Never relay arbitrary kubectl output, SQL errors, or container logs.
+            reason = re.search(rb'Error from server [(]([A-Za-z]+)[)]', result.stderr)
+            detail = reason[1].decode() if reason else 'exit ' + str(result.returncode)
+            raise RuntimeError('kubectl ' + ' '.join(argv[:4]) + ' failed (' + detail + ')')
+        return result.stdout
 
-    def apply(self, obj):
-        self.kubectl('apply', '--server-side', '--field-manager=' + FIELD_MANAGER, '-f', '-', data=json.dumps(obj).encode())
+    def get(self, kind, name, ns=NS):
+        raw = self.kubectl('get', kind, name, *(['-n', ns] if ns else []), '--ignore-not-found', '-o', 'json')
+        return json.loads(raw) if raw else None
 
-    def get_json(self, *argv):
-        return json.loads(self.kubectl(*argv, '-o', 'json').stdout)
+    def required(self, kind, name, ns=NS):
+        obj = self.get(kind, name, ns)
+        require(obj and not obj['metadata'].get('deletionTimestamp'), kind + '/' + name + ' is missing or terminating')
+        return obj
 
-    def secret_data(self, name, namespace):
-        secret = self.get_json('get', 'secret', name, '-n', namespace)
-        return secret.get('data', {})
-
-    def manual_check(self, message):
-        self.manual.append(message)
-        print('MANUAL: ' + message)
-
-    def failure(self, message):
-        self.failures.append(message)
-        print('FAIL: ' + message, file=sys.stderr)
-
-    # ---- entry -----------------------------------------------------------
-    def run(self):
-        print('Restore drill against ' + NAMESPACE + ' (repo bucket ' + BACKUP_STORE['bucket'] + ')')
-        try:
-            self.preflight()
-            platform = self.restore_platform_files()
-            self.check_platform(platform)
-            database = self.restore_database()
-            self.check_database(database)
-            headscale = self.restore_headscale()
-            self.check_headscale(headscale)
+    def create(self, obj):
+        kind, meta = obj['kind'], obj['metadata']
+        ns, name = meta['namespace'], meta['name']
+        if kind == 'Job':
+            allowed = {NS, BACKUP_NS}
             if self.args.project:
-                comparison = self.compare_project_volume(self.args.project, self.args.resource)
-                self.check_project(comparison)
-            self.check_barman_inventory()
-        except RuntimeError as error:
-            self.failure(str(error))
-        if self.manual:
-            print('\nOutstanding manual checks:')
-            for item in self.manual:
-                print('  - ' + item)
-        if self.failures:
-            print('\nDrill failed:')
-            for item in self.failures:
-                print('  - ' + item)
-            return 1
-        if self.manual:
-            print('\nAutomated checks passed; the manual items above must still be confirmed.')
-            return 1
-        print('\nRestore drill passed.')
-        return 0
-
-    def preflight(self):
-        for namespace in (NAMESPACE, BACKUP_NAMESPACE):
-            self.kubectl('get', 'namespace', namespace)
-        # The claim may still be Pending on a WaitForFirstConsumer class; the
-        # restore Job must use the same node as the daily CronJob or it would
-        # bind the repository to the wrong node.
-        self.get_json('get', 'persistentvolumeclaim', 'backup-repo', '-n', BACKUP_NAMESPACE)
-        cronjob = self.get_json('get', 'cronjob', 'lw-backup-daily', '-n', BACKUP_NAMESPACE)
-        self.backup_node_selector = cronjob['spec']['jobTemplate']['spec']['template']['spec'].get('nodeSelector') or {}
-        cluster = self.get_json('get', 'cluster.postgresql.cnpg.io', 'business-db', '-n', NAMESPACE)
-        self.primary = cluster.get('status', {}).get('currentPrimary')
-        if not self.primary:
-            raise RuntimeError('the test CNPG cluster has no current primary')
-        self.kubectl('get', 'secret', RESTIC_SECRET, '-n', BACKUP_NAMESPACE)
-
-    # ---- platform file restore ------------------------------------------
-    def restore_platform_files(self):
-        name = 'lw-restore-drill-' + self.suffix
-        script = '\n'.join((
-            'set -eu',
-            "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
-            '[ "$count" -gt 0 ] || { echo "LW_RESULT {\\"snapshots\\": 0}"; exit 3; }',
-            'mkdir -p /restore',
-            'restic restore latest --no-lock --target /restore',
-            'files=$(find /restore -type f | wc -l)',
-            "bytes=$(find /restore -type f -exec wc -c {} + | tail -n 1 | awk '{print $1}')",
-            "manifest=$(cd /restore && find . -type f -exec sha256sum {} \\; | sort | sha256sum | awk '{print $1}')",
-            'nfs=absent; [ -e /restore/nfs-data ] && nfs=present',
-            "printf 'LW_RESULT {\"snapshots\": %s, \"files\": %s, \"bytes\": %s, \"manifest\": \"%s\", \"nfs_data\": \"%s\"}\\n' \"$count\" \"${files:-0}\" \"${bytes:-0}\" \"$manifest\" \"$nfs\"",
-        ))
-        job = self.job(
-            name,
-            BACKUP_NAMESPACE,
-            [self.container('restic', self.images()['restic'], script, [
-                {'name': 'RESTIC_REPOSITORY', 'value': 'local:/repo'},
-                {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': RESTIC_SECRET, 'key': 'password'}}},
-                {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
-            ], [{'name': 'repo', 'mountPath': '/repo', 'readOnly': True}, {'name': 'restore', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}])],
-            [{'name': 'repo', 'persistentVolumeClaim': {'claimName': 'backup-repo', 'readOnly': True}}, {'name': 'restore', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}],
-            node_selector=getattr(self, 'backup_node_selector', None),
-        )
-        self.run_job(job, BACKUP_NAMESPACE, name)
-        return self.result_line(self.job_logs(name, BACKUP_NAMESPACE))
-
-    def check_platform(self, result):
-        if result.get('snapshots', 0) < 1:
-            raise RuntimeError('the platform repository has no snapshots; run lw-backup-daily first')
-        if result.get('files', 0) < 1:
-            raise RuntimeError('the restored platform snapshot contains no files')
-        if not result.get('manifest'):
-            raise RuntimeError('the restored file manifest is empty')
-        if result.get('nfs_data') != 'present':
-            raise RuntimeError('the platform snapshot has no /nfs-data tree; the daily backup did not mount the NFS data share')
-        print('platform files: {files} files, {bytes} bytes, manifest {manifest}, nfs-data {nfs_data}'.format(**result))
-
-    # ---- PostgreSQL restore ---------------------------------------------
-    def restore_database(self):
-        source = self.database_counts('labweaver')
-        print('source labweaver counts: audit={audit} credits={credits}'.format(**source))
-        dump = self.kubectl('exec', '-n', NAMESPACE, self.primary, '--', 'pg_dump', '-Fc', '-d', 'labweaver').stdout
-        if not dump:
-            raise RuntimeError('pg_dump produced no bytes')
-        # The test stage ships a migrated, sealed template database; copying it
-        # is the same mechanism `template-open`/`template-seal` use for the
-        # integration suites. The data-only restore then loads the live ledger.
-        # If the template's partition window no longer covers the data, fall
-        # back to a plain database plus the full dump (schema included).
-        template_ready = self.kubectl(
-            'exec', '-n', NAMESPACE, self.primary, '--', 'psql', '--no-psqlrc', '--tuples-only', '--no-align',
-            '-d', 'postgres', '-c', "SELECT 1 FROM pg_database WHERE datname='lw_test_template' AND datistemplate",
-        ).stdout.strip() == b'1'
-        attempts = []
-        if template_ready:
-            attempts.append(('template', ' TEMPLATE lw_test_template', ['--data-only', '--no-owner', '--disable-triggers']))
-        attempts.append(('full', '', ['--no-owner', '--no-privileges']))
-        failures = []
-        for method, suffix, options in attempts:
-            self.kubectl('exec', '-n', NAMESPACE, self.primary, '--', 'psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1', '-d', 'postgres', '-c', 'CREATE DATABASE "' + self.scratch_database + '"' + suffix)
-            restored = self.kubectl(
-                'exec', '-i', '-n', NAMESPACE, self.primary, '--', 'pg_restore', *options, '-d', self.scratch_database,
-                data=dump, check=False,
-            )
-            if restored.returncode == 0:
-                restored_counts = self.database_counts(self.scratch_database)
-                print('restored {db} via {method} copy: audit={audit} credits={credits}'.format(db=self.scratch_database, method=method, **restored_counts))
-                return {'source': source, 'restored': restored_counts}
-            failures.append(method + ': ' + restored.stderr.decode(errors='replace').strip()[:1500])
-            self.drop_scratch()
-        raise RuntimeError('pg_restore failed; ' + ' | '.join(failures))
-
-    def database_counts(self, database):
-        statement = (
-            "SELECT json_build_object("
-            "'audit', (SELECT count(*) FROM platform.audit_events),"
-            "'credits', (SELECT count(*) FROM resource.credit_entries))"
-        )
-        completed = self.kubectl(
-            'exec', '-n', NAMESPACE, self.primary, '--', 'psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1',
-            '--tuples-only', '--no-align', '-d', database, '-c', statement,
-        )
-        return json.loads(completed.stdout)
-
-    def check_database(self, result):
-        for key, label in (('audit', 'audit_events'), ('credits', 'credit_entries')):
-            if result['source'][key] != result['restored'][key]:
-                raise RuntimeError(
-                    'restored ' + label + ' count differs: source=' + str(result['source'][key])
-                    + ' restored=' + str(result['restored'][key])
-                )
-        print('database restore matches the source audit and Credits ledger counts')
-
-    # ---- Headscale SQLite -------------------------------------------------
-    def restore_headscale(self):
-        name = 'lw-headscale-restore-' + self.suffix
-        repository = 's3:https://minio.' + NAMESPACE + '.svc:9000/' + BACKUP_STORE['bucket'] + '/headscale/test'
-        restic_script = '\n'.join((
-            'set -eu',
-            "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
-            '[ "$count" -gt 0 ] || { echo \'LW_RESULT {"snapshots": 0}\'; exit 3; }',
-            'mkdir -p /restore',
-            'restic restore latest --no-lock --target /restore',
-        ))
-        check_script = '\n'.join((
-            'import json, os, shutil, sqlite3',
-            "path = '/restore/backup/db.sqlite'",
-            "assert os.path.exists(path), 'restored Headscale database is missing'",
-            "copy = '/tmp/headscale.sqlite'",
-            "shutil.copyfile(path, copy)",
-            "db = sqlite3.connect(copy)",
-            "result = {'integrity': db.execute('PRAGMA integrity_check').fetchone()[0], 'tables': db.execute(\"SELECT count(*) FROM sqlite_master WHERE type='table'\").fetchone()[0]}",
-            "print('LW_RESULT ' + json.dumps(result))",
-        ))
-        job = self.job(
-            name,
-            NAMESPACE,
-            [self.container('python', self.images()['pi_base'], None, [], [{'name': 'restore', 'mountPath': '/restore', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}], command=['python3', '-c', check_script])],
-            [{'name': 'restore', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}],
-            init=[self.container('restic', self.images()['restic'], restic_script, [
-                {'name': 'RESTIC_REPOSITORY', 'value': repository},
-                {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'password'}}},
-                {'name': 'AWS_ACCESS_KEY_ID', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'access-key'}}},
-                {'name': 'AWS_SECRET_ACCESS_KEY', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'secret-key'}}},
-                {'name': 'SSL_CERT_FILE', 'value': '/etc/labweaver/ca.crt'},
-                {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'},
-                {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
-            ], [{'name': 'restore', 'mountPath': '/restore'}, {'name': 'credentials', 'mountPath': '/etc/labweaver', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}])],
-        )
-        # The init restic container needs the S3 credentials Secret in lw-test.
-        job['spec']['template']['spec']['volumes'].append(
-            {'name': 'credentials', 'secret': {'secretName': self.temp_secret, 'defaultMode': 0o400}}
-        )
-        self.prepare_s3_secret()
-        self.run_job(job, NAMESPACE, name, allow_failure=True)
-        result = self.result_line(self.job_logs(name, NAMESPACE, check=False))
-        if not result:
-            # A missing snapshot makes the init container exit before the
-            # Python container starts, so its message is the init log.
-            result = self.result_line(self.job_logs(name, NAMESPACE, container='restic', check=False))
-        return result
-
-    def check_headscale(self, result):
-        if not result:
-            raise RuntimeError('the Headscale restore Job failed without a result; inspect its logs')
-        if result.get('snapshots', 1) < 1:
-            self.manual_check('Headscale backup repository has no snapshot yet: run the lw-test vpn headscale-backup CronJob, then re-run the drill')
-            return
-        if result.get('integrity') != 'ok':
-            raise RuntimeError('restored Headscale SQLite failed PRAGMA integrity_check: ' + str(result.get('integrity')))
-        print('headscale sqlite: integrity ok, {tables} tables'.format(**result))
-        self.manual_check(
-            'Headscale device connectivity after restore: register a test device against https://vpn.labweaver.2018wzh.top '
-            '(tailscale up --login-server ...) and confirm `headscale nodes list` shows it; this drill cannot fabricate a device.'
-        )
-
-    # ---- project Volume comparison ---------------------------------------
-    def compare_project_volume(self, project, resource):
-        location = self.kubectl(
-            'exec', '-n', NAMESPACE, self.primary, '--', 'psql', '--no-psqlrc', '--set=ON_ERROR_STOP=1',
-            '--tuples-only', '--no-align', '-d', 'labweaver', '-c',
-            "SELECT json_build_object('namespace', namespace, 'refs', refs) FROM resource.resource_locations "
-            "WHERE resource_id='" + str(resource) + "' AND project_id='" + str(project) + "' AND kind='volume'",
-        ).stdout.decode().strip()
-        if not location:
-            raise RuntimeError('resource ' + resource + ' is not a Volume of project ' + project)
-        record = json.loads(location)
-        claim = next((ref for ref in record.get('refs') or [] if ref.get('kind') == 'PersistentVolumeClaim'), None)
-        if not claim:
-            raise RuntimeError('resource ' + resource + ' has no observed PVC reference')
-        namespace = claim['namespace']
-        manifest = '\n'.join((
-            'set -eu',
-            'cd /data',
-            "files=$(find . -type f | wc -l)",
-            "manifest=$(find . -type f -exec sha256sum {} \\; | sort | sha256sum | awk '{print $1}')",
-            "printf 'LW_RESULT {\"files\": %s, \"manifest\": \"%s\"}\\n' \"$files\" \"$manifest\"",
-        ))
-        source_name = 'lw-restore-source-' + self.suffix
-        source = self.job(
-            source_name,
-            namespace,
-            [self.container('hash', self.images()['restic'], manifest, [], [{'name': 'data', 'mountPath': '/data', 'readOnly': True}])],
-            [{'name': 'data', 'persistentVolumeClaim': {'claimName': claim['name'], 'readOnly': True}}],
-            project_pod=True,
-        )
-        self.run_job(source, namespace, source_name)
-        source_result = self.result_line(self.job_logs(source_name, namespace))
-        project = uuid.UUID(project)
-        resource = uuid.UUID(resource)
-        repository = 's3:https://minio.' + NAMESPACE + '.svc:9000/' + BACKUP_STORE['bucket'] + '/projects/' + project.hex + '/' + resource.hex
-        restore_name = 'lw-restore-project-' + self.suffix
-        restore_script = '\n'.join((
-            'set -eu',
-            "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
-            '[ "$count" -gt 0 ] || { echo "LW_RESULT {\\"snapshots\\": 0}"; exit 3; }',
-            'mkdir -p /restore',
-            'restic restore latest --no-lock --target /restore',
-            'cd /restore/data',
-            "files=$(find . -type f | wc -l)",
-            "manifest=$(find . -type f -exec sha256sum {} \\; | sort | sha256sum | awk '{print $1}')",
-            "printf 'LW_RESULT {\"snapshots\": %s, \"files\": %s, \"manifest\": \"%s\"}\\n' \"$count\" \"$files\" \"$manifest\"",
-        ))
-        restore = self.job(
-            restore_name,
-            NAMESPACE,
-            [self.container('restic', self.images()['restic'], restore_script, [
-                {'name': 'RESTIC_REPOSITORY', 'value': repository},
-                {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'password'}}},
-                {'name': 'AWS_ACCESS_KEY_ID', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'access-key'}}},
-                {'name': 'AWS_SECRET_ACCESS_KEY', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'secret-key'}}},
-                {'name': 'SSL_CERT_FILE', 'value': '/etc/labweaver/ca.crt'},
-                {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'},
-                {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
-            ], [{'name': 'restore', 'mountPath': '/restore'}, {'name': 'credentials', 'mountPath': '/etc/labweaver', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}])],
-            [{'name': 'restore', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': self.volume_secret, 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
-        )
-        self.prepare_s3_secret()
-        self.run_job(restore, NAMESPACE, restore_name, allow_failure=True)
-        return {'source': source_result, 'restored': self.result_line(self.job_logs(restore_name, NAMESPACE, check=False))}
-
-    def check_project(self, result):
-        if not result['restored']:
-            raise RuntimeError('the project Volume restore Job failed without a result; inspect its logs')
-        if result['restored'].get('snapshots', 0) < 1:
-            self.manual_check('the project Volume repository has no snapshot yet; run its backup-<id> CronJob, then repeat the drill')
-            return
-        if result['source'].get('manifest') != result['restored'].get('manifest'):
-            raise RuntimeError(
-                'project Volume manifest differs after restore (source files=' + str(result['source'].get('files'))
-                + ', restored files=' + str(result['restored'].get('files'))
-                + '); quiesce the volume before drilling to exclude live writes'
-            )
-        print('project Volume restore matches: {files} files, manifest {manifest}'.format(**result['restored']))
-
-    # ---- CNPG/Barman inventory -------------------------------------------
-    def check_barman_inventory(self):
-        stores = self.kubectl('get', 'objectstores.barman.cloudnative-pg.io', '-n', NAMESPACE, '-o', 'json', check=False)
-        backups = self.kubectl('get', 'backups.postgresql.cnpg.io', '-n', NAMESPACE, '-o', 'json', check=False)
-        has_store = stores.returncode == 0 and json.loads(stores.stdout or b'{}').get('items')
-        has_backup = backups.returncode == 0 and json.loads(backups.stdout or b'{}').get('items')
-        if not has_store or not has_backup:
-            self.manual_check(
-                'CNPG/Barman point-in-time restore: no ObjectStore/Backup resource is configured in lw-test. '
-                'The drill restored a logical pg_dump copy; configure the locked Barman plugin store and a scheduled '
-                'backup, then repeat this drill to prove continuous archiving.'
-            )
-
-    # ---- Kubernetes plumbing ---------------------------------------------
-    def images(self):
-        lock = self.lock()
-        return {
-            'restic': lock['platform_container_images']['restic'],
-            'pi_base': lock['platform_container_images']['pi_base'],
-        }
-
-    @staticmethod
-    def lock():
-        import yaml
-
-        return yaml.safe_load((Path(__file__).resolve().parent / 'versions.lock.yml').read_text())
-
-    def container(self, name, image, script, env, mounts, command=None):
-        spec = {
-            'name': name,
-            'image': image,
-            'env': env,
-            'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}},
-            # Reading another pod's user-namespace files (uid 1000 on the same
-            # node) needs DAC_OVERRIDE; it is in the baseline PSA allowlist.
-            'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL'], 'add': ['DAC_OVERRIDE', 'CHOWN', 'FOWNER']}},
-            'volumeMounts': mounts,
-        }
-        if command is not None:
-            spec['command'] = command
-        elif script is not None:
-            spec['command'] = ['sh', '-c', script]
-        return spec
-
-    def job(self, name, namespace, containers, volumes, init=None, project_pod=False, node_selector=None):
-        pod = {
-            'restartPolicy': 'Never',
-            'automountServiceAccountToken': False,
-            'securityContext': {'runAsUser': 0, 'runAsGroup': 0, 'seccompProfile': {'type': 'RuntimeDefault'}},
-            'containers': containers,
-            'volumes': volumes,
-        }
-        if node_selector:
-            pod['nodeSelector'] = node_selector
-        if project_pod:
-            # The project-pods VAP requires the LabWeaver runtime class and a
-            # user namespace; the volume's PV affinity keeps it on its node.
-            pod.update({'runtimeClassName': 'labweaver-user', 'hostUsers': False, 'priorityClassName': 'lw-user'})
-        if init:
-            pod['initContainers'] = init
-        return {
-            'apiVersion': 'batch/v1',
-            'kind': 'Job',
-            'metadata': {
-                'name': name,
-                'namespace': namespace,
-                'labels': {'labweaver.io/restore-drill': 'true', 'labweaver.io/stage': 'test'},
-            },
-            'spec': {
-                'backoffLimit': 0,
-                'activeDeadlineSeconds': self.args.timeout,
-                'ttlSecondsAfterFinished': 86400,
-                'template': {'metadata': {'labels': {'labweaver.io/restore-drill': 'true'}}, 'spec': pod},
-            },
-        }
-
-    def run_job(self, definition, namespace, name, allow_failure=False):
-        self.apply(definition)
-        self.created_jobs.append((namespace, name))
-        deadline = time.monotonic() + self.args.timeout + 120
-        while time.monotonic() < deadline:
-            job = self.get_json('get', 'job', name, '-n', namespace)
-            status = job.get('status', {})
-            if status.get('succeeded'):
-                return
-            if status.get('failed'):
-                break
-            time.sleep(3)
-        logs = self.job_logs(name, namespace, check=False)
-        if allow_failure:
-            return
-        raise RuntimeError('restore Job ' + namespace + '/' + name + ' did not succeed; logs:\n' + logs[-4000:])
-
-    def job_logs(self, name, namespace, check=True, container=None):
-        argv = ['logs', 'job/' + name, '-n', namespace]
-        if container:
-            argv += ['-c', container]
-        return self.kubectl(*argv, check=check).stdout.decode(errors='replace')
-
-    @staticmethod
-    def result_line(logs):
-        for line in reversed(logs.splitlines()):
-            if line.startswith('LW_RESULT '):
-                return json.loads(line[len('LW_RESULT '):])
-        return {}
-
-    def prepare_s3_secret(self):
-        if all(
-            self.kubectl('get', 'secret', name, '-n', NAMESPACE, check=False).returncode == 0
-            for name in (self.temp_secret, self.volume_secret)
-        ):
-            return
-        # The Headscale backup owns its own restic repository and key material
-        # (`lw-<stage>-vpn/lw-headscale-backup`); the platform artifacts use the
-        # nightly restic password plus the artifact-store S3 keys. Mixing them
-        # makes restic reject the repository as the wrong password.
-        headscale = self.secret_data('lw-headscale-backup', NAMESPACE + '-vpn')
-        data = {
-            'password': headscale.get('password'),
-            'access-key': headscale.get('access-key'),
-            'secret-key': headscale.get('secret-key'),
-            'ca.crt': headscale.get('ca.crt'),
-        }
-        if any(value is None for value in data.values()):
-            raise RuntimeError('Headscale backup credentials are incomplete in the cluster')
-        self.apply({
-            'apiVersion': 'v1',
-            'kind': 'Secret',
-            'metadata': {'name': self.temp_secret, 'namespace': NAMESPACE, 'labels': {'labweaver.io/restore-drill': 'true'}},
-            'type': 'Opaque',
-            'data': data,
-        })
-        restic = self.secret_data(RESTIC_SECRET, BACKUP_NAMESPACE)
-        artifact = self.secret_data('lw-artifact-store', NAMESPACE)
-        stage_ca = self.secret_data('stage-ca', NAMESPACE)
-        volume = {
-            'password': restic.get('password'),
-            'access-key': artifact.get('access-key'),
-            'secret-key': artifact.get('secret-key'),
-            'ca.crt': stage_ca.get('tls.crt'),
-        }
-        if any(value is None for value in volume.values()):
-            raise RuntimeError('restore drill credentials are incomplete in the cluster')
-        self.apply({
-            'apiVersion': 'v1',
-            'kind': 'Secret',
-            'metadata': {'name': self.volume_secret, 'namespace': NAMESPACE, 'labels': {'labweaver.io/restore-drill': 'true'}},
-            'type': 'Opaque',
-            'data': volume,
-        })
-
-    # ---- cleanup ---------------------------------------------------------
-    def drop_scratch(self):
-        self.kubectl(
-            'exec', '-n', NAMESPACE, self.primary, '--', 'psql', '--no-psqlrc', '-d', 'postgres', '-c',
-            'DROP DATABASE IF EXISTS "' + self.scratch_database + '"', check=False,
-        )
+                allowed.add(NS + '-p-' + self.args.project.hex)
+            require(ns in allowed and name.endswith('-' + self.id), 'refusing a non-drill Job')
+        else:
+            require(ns == NS and name == self.name and kind in RESOURCES, 'refusing a non-test restore object')
+        meta['labels'] = {LABEL: self.id, 'labweaver.io/stage': 'test'}
+        result = json.loads(self.kubectl('create', '-n', ns, '-f', '-', '-o', 'json', data=json.dumps(obj).encode()))
+        uid = result['metadata']['uid']
+        self.created.append((kind, ns, name, uid))
+        print(f'created {kind} {ns}/{name} uid={uid}', flush=True)
+        return uid
 
     def cleanup(self):
-        if self.keep:
-            print('keeping restore Jobs and the scratch database (' + self.scratch_database + ')')
-            return
-        for namespace, name in getattr(self, 'created_jobs', []):
-            self.kubectl('delete', 'job', name, '-n', namespace, '--ignore-not-found', '--wait=false', check=False)
-        if getattr(self, 'primary', None):
-            self.drop_scratch()
-        self.kubectl('delete', 'secret', self.temp_secret, '-n', NAMESPACE, '--ignore-not-found', check=False)
-        self.kubectl('delete', 'secret', self.volume_secret, '-n', NAMESPACE, '--ignore-not-found', check=False)
+        errors = []
+        created, self.created = self.created, []
+        for kind, ns, name, uid in reversed(created):
+            resource, base, plural = RESOURCES[kind]
+            try:
+                if kind == 'CiliumNetworkPolicy':
+                    require(not self.get(barman.CLUSTER, name, ns), 'retaining isolation for unconfirmed cluster ' + name)
+                obj = self.get(resource, name, ns)
+                if obj:
+                    meta = obj['metadata']
+                    require(meta['uid'] == uid and meta['labels'].get(LABEL) == self.id,
+                            'identity mismatch; refusing deletion: ' + ns + '/' + name)
+                    body = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': uid},
+                            'propagationPolicy': 'Foreground'}
+                    self.kubectl('delete', '--raw=' + base + '/namespaces/' + ns + '/' + plural + '/' + name,
+                                 '-f', '-', data=json.dumps(body).encode())
+                    deadline = time.monotonic() + 180
+                    while self.get(resource, name, ns):
+                        require(time.monotonic() < deadline, 'timed out removing ' + name)
+                        time.sleep(2)
+                if kind == 'Cluster':
+                    for item in ('pods', 'pvc'):
+                        left = self.kubectl('get', item, '-n', NS, '-l', 'cnpg.io/cluster=' + name, '-o', 'name')
+                        require(not left.strip(), 'orphaned ' + item + ' for ' + name + '; inspect ownership')
+            except RuntimeError as error:
+                errors.append(str(error))
+                if kind == 'Cluster':
+                    # Never remove the network fence under a live/replaced cluster.
+                    break
+        require(not errors, '; '.join(errors))
+
+    def run(self):
+        namespace = self.required('namespace', NS, None)
+        require(namespace['metadata']['labels'].get('labweaver.io/stage') == 'test', 'lw-test stage label mismatch')
+        if self.args.scope in ('all', 'database'):
+            self.pitr()
+            # Do not leave a recovered copy online while verifying files.
+            self.cleanup()
+        if self.args.scope != 'database':
+            cron = self.required('cronjob', 'headscale-backup', NS + '-vpn')
+            self.python_image = cron['spec']['jobTemplate']['spec']['template']['spec']['initContainers'][0]['image']
+            require(re.fullmatch(r'.+/labweaver/migration@sha256:[a-f0-9]{64}', self.python_image)
+                    or self.python_image == self.lock['platform_container_images']['pi_base'], 'untrusted SQLite image')
+            if self.args.scope in ('all', 'platform'):
+                self.platform()
+            if self.args.scope in ('all', 'headscale'):
+                self.headscale()
+            if self.args.project:
+                self.volume()
+
+    def primary(self, cluster):
+        name = cluster['metadata']['name']
+        pod = self.required('pod', cluster['status']['currentPrimary'])
+        require(pod['metadata']['labels'].get('cnpg.io/cluster') == name and
+                any(ref['uid'] == cluster['metadata']['uid'] for ref in pod['metadata']['ownerReferences']),
+                'primary is not owned by ' + name)
+        return pod['metadata']['name']
+
+    def sql(self, pod, expression):
+        # The only SQL entrypoint, including on the isolated recovery instance.
+        query = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL TIME ZONE 'UTC'; SET LOCAL statement_timeout = '60s';
+SELECT json_build_object('system', (pg_control_system()).system_identifier::text,
+ 'standby', pg_is_in_recovery(), 'clock', clock_timestamp(), 'value', {expression});
+COMMIT;
+"""
+        result = json.loads(self.kubectl('exec', '-n', NS, '-i', pod, '-c', 'postgres', '--', 'psql', '-XqAt',
+                                         '-v', 'ON_ERROR_STOP=1', '-d', 'labweaver', '-f', '-', data=query.encode()))
+        require(not result['standby'] and result['system'] == self.source['status']['systemID'],
+                'database system ID differs or primary is still in recovery')
+        return result
+
+    def wait_marker(self, phase, since):
+        # Only genuine user/administrator audit events qualify; workers and
+        # synthetic SQL writes must not make a quiet cluster pass.
+        condition = f"AND kind = '{self.args.marker_kind}'" if self.args.marker_kind else ''
+        after = timestamp(since).isoformat()
+        print(f'{phase}: perform a new audited user API action in lw-test now (after {after})', flush=True)
+        deadline = time.monotonic() + self.args.timeout
+        while True:
+            sample = self.sql(self.writer, f"""(SELECT json_build_object('id', id, 'at', at,
+              'sha256', encode(sha256(convert_to(to_jsonb(e)::text,'UTF8')), 'hex'),
+              'segment', pg_walfile_name(pg_current_wal_insert_lsn()))
+              FROM platform.audit_events e WHERE at > '{after}'::timestamptz AND at < statement_timestamp()
+              AND actor_kind IN ('user','platform_admin','org_admin') {condition}
+              ORDER BY at,id LIMIT 1)""")
+            if sample['value']:
+                marker = sample['value']
+                marker['id'] = str(uuid.UUID(marker['id']))
+                print(f"{phase}: observed at={marker['at']} sha256={marker['sha256']} WAL={marker['segment']}", flush=True)
+                return marker
+            require(time.monotonic() < deadline, phase + ' audit event not observed')
+            time.sleep(2)
+
+    def wait_wal(self, segment):
+        deadline = time.monotonic() + self.args.timeout
+        while True:
+            sample = self.sql(self.writer, '(SELECT last_archived_wal FROM pg_stat_archiver)')
+            archived = sample['value'] or ''
+            if re.fullmatch('[0-9A-F]{24}', archived) and archived[:8] == segment[:8] and archived >= segment:
+                print('archived through WAL=' + archived)
+                return sample['clock']
+            require(time.monotonic() < deadline, 'post-target WAL not archived: ' + segment)
+            time.sleep(3)
+
+    def pitr(self):
+        barman.require_plugin(self.lock, self.get)
+        self.source = self.required(barman.CLUSTER, barman.DATABASE)
+        uid = self.source['metadata']['uid']
+        require(self.source['metadata'].get('labels', {}).get('labweaver.io/stage') == 'test'
+                and self.source['metadata'].get('annotations', {}).get('labweaver.io/managed-by') == 'v3-bootstrap',
+                'unmanaged test source database')
+        self.writer = self.primary(self.source)
+        require(self.source['spec']['imageName'] == self.lock['high_availability']['cnpg']['postgres_image'],
+                'test database image does not match the lock')
+        require(any(p['name'] == barman.PLUGIN and p.get('isWALArchiver') and
+                    p['parameters']['barmanObjectName'] == barman.ARCHIVE for p in self.source['spec'].get('plugins', [])),
+                'the test cluster does not have the required WAL archiver')
+        for name in (barman.ARCHIVE, barman.RECOVERY):
+            store = self.required(barman.STORE, name)
+            expected = barman.store_spec('test', uid, name)
+            config = store['spec']['configuration']
+            require(all(config.get(k) == expected['configuration'][k] for k in ('destinationPath', 'endpointURL', 'endpointCA', 's3Credentials'))
+                    and store['spec'].get('retentionPolicy') == expected.get('retentionPolicy'), 'wrong archive or retention: ' + name)
+        schedule = self.required(barman.SCHEDULE, barman.DAILY)
+        require(not schedule['spec'].get('suspend'), 'scheduled backups are suspended')
+        backups = json.loads(self.kubectl('get', barman.BACKUP, '-n', NS, '-o', 'json'))['items']
+        backup = barman.completed_backup(backups, self.source, schedule)
+        require(backup, 'no completed Barman schedule backup for the current test database UID')
+        status = backup['status']
+        start = self.sql(self.writer, 'pg_current_wal_insert_lsn()')['clock']
+        age = (timestamp(start) - timestamp(status['stoppedAt'])).total_seconds()
+        require(0 <= age < 26 * 3600, 'scheduled backup is stale or clocks disagree')
+        print(f"source uid={uid} base uid={backup['metadata']['uid']} id={status['backupId']} stoppedAt={status['stoppedAt']}")
+        before = self.wait_marker('BEFORE', start)
+        frame = self.sql(self.writer, LEDGERS)
+        target = timestamp(frame['clock']).isoformat(timespec='microseconds')
+        expected = frame['value']
+        require(all(t['rows'] and t['sha256'] for t in expected.values()), 'audit and Credits ledgers must both have real rows')
+        require(self.sql(self.writer, LEDGERS)['value'] == expected,
+                'ledgers changed across the target timestamp; repeat with a quiet target window')
+        print('recovery target=' + target, flush=True)
+        after = self.wait_marker('AFTER', target)
+        require(before['id'] != after['id'] and timestamp(before['at']) < timestamp(target) < timestamp(after['at']),
+                'audit markers do not bracket the target')
+        incident = self.wait_wal(after['segment'])
+        started = time.monotonic()
+        require(timestamp(incident) > timestamp(after['at']), 'database clock moved backwards')
+        current = self.required(barman.CLUSTER, barman.DATABASE)
+        require(current['metadata']['uid'] == uid and current['status']['timelineID'] == self.source['status']['timelineID']
+                and self.primary(current) == self.writer, 'source identity changed during measurement')
+        self.create(recovery_policy(self.name))
+        restored_uid = self.create(recovery_cluster(self.name, self.source, status['backupId'], target))
+        deadline = started + self.args.timeout
+        while True:
+            restored = self.required(barman.CLUSTER, self.name)
+            require(restored['metadata']['uid'] == restored_uid, 'restore cluster replaced')
+            if any(c['type'] == 'Ready' and c['status'] == 'True' for c in restored.get('status', {}).get('conditions', [])):
+                break
+            require(time.monotonic() < deadline, 'PITR did not become ready: ' + self.name + ' phase=' +
+                    restored.get('status', {}).get('phase', 'unknown'))
+            time.sleep(4)
+        reader = self.primary(restored)
+        require(reader != self.writer and not restored['spec'].get('plugins'), 'unsafe restore cluster identity or archiver')
+        observed = self.sql(reader, f"""json_build_object('ledgers', {LEDGERS},
+          'before', (SELECT encode(sha256(convert_to(to_jsonb(e)::text,'UTF8')), 'hex')
+                      FROM platform.audit_events e WHERE id='{before['id']}'),
+          'after', EXISTS (SELECT FROM platform.audit_events WHERE id='{after['id']}'))""")['value']
+        require(observed['before'] == before['sha256'] and not observed['after'], 'PITR marker inclusion/exclusion failed')
+        require(observed['ledgers'] == expected, 'PITR audit or Credits ledger count/SHA-256 differs')
+        # This is the measured age of the proven point at simulated loss, not
+        # a claim that the most recent archived WAL could lose that much data.
+        print('PITR verified ' + json.dumps({'targetTime': target, 'incidentTime': incident,
+              'backupID': status['backupId'], 'sourceUID': uid, 'restoredUID': restored_uid,
+              'beforePresent': True, 'afterPresent': False, **expected,
+              'rpoUpperBoundSeconds': round((timestamp(incident) - timestamp(target)).total_seconds(), 3),
+              'afterEventToArchiveSeconds': round((timestamp(incident) - timestamp(after['at'])).total_seconds(), 3),
+              'rtoToVerifiedSeconds': round(time.monotonic() - started, 3)}, sort_keys=True))
+
+    def job(self, namespace, prefix, containers, volumes, init=None, selector=None):
+        name = prefix + '-' + self.id
+        pod = {'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
+               'securityContext': {'runAsUser': 0, 'runAsGroup': 0, 'seccompProfile': {'type': 'RuntimeDefault'}},
+               'containers': containers, 'volumes': volumes}
+        if selector:
+            pod['nodeSelector'] = selector
+        if init:
+            pod['initContainers'] = [init]
+        if namespace == NS:
+            pod['imagePullSecrets'] = [{'name': 'harbor-pull'}]
+        if namespace.startswith(NS + '-p-'):
+            pod.update({'runtimeClassName': 'labweaver-user', 'hostUsers': False, 'priorityClassName': 'lw-user'})
+        uid = self.create({'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'namespace': namespace, 'name': name},
+                           'spec': {'activeDeadlineSeconds': self.args.timeout, 'backoffLimit': 0, 'ttlSecondsAfterFinished': 3600,
+                                    'template': {'metadata': {'labels': {LABEL: self.id}}, 'spec': pod}}})
+        deadline = time.monotonic() + self.args.timeout + 30
+        while True:
+            obj = self.required('job', name, namespace)
+            require(obj['metadata']['uid'] == uid, 'restore Job replaced')
+            status = obj.get('status', {})
+            if status.get('succeeded'):
+                break
+            require(not status.get('failed') and time.monotonic() < deadline, 'restore Job failed or timed out: ' + name)
+            time.sleep(3)
+        logs = self.kubectl('logs', '-n', namespace, 'job/' + name, '-c', 'verify').splitlines()
+        require(logs and logs[-1].startswith(b'LW_RESULT '), 'no verification output from ' + name)
+        return json.loads(logs[-1][10:])
+
+    @staticmethod
+    def container(name, image, command, mounts, env=()):
+        caps = ['DAC_OVERRIDE', 'CHOWN', 'FOWNER'] if name == 'restic' else ['DAC_OVERRIDE']
+        return {'name': name, 'image': image, 'command': command, 'env': env,
+                'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
+                                    'capabilities': {'drop': ['ALL'], 'add': caps}},
+                'resources': {'requests': {'cpu': '50m', 'memory': '128Mi', 'ephemeral-storage': '256Mi'},
+                              'limits': {'cpu': '1', 'memory': '1Gi'}}, 'volumeMounts': mounts}
+
+    def verifier(self, script, path='/restore'):
+        return self.container('verify', self.python_image, ['python3', '-I', '-c', script],
+                              [{'name': 'data', 'mountPath': path, 'readOnly': True}])
+
+    def restore_files(self, prefix, path, tag, verify, repository=None, selector=None):
+        namespace = NS if repository else BACKUP_NS
+        secret = 'lw-restic-recovery' if repository else 'lw-backup-restic'
+        volumes = [{'name': 'data', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]
+        mounts = [{'name': 'data', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}]
+        env = [{'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/cache'},
+               {'name': 'RESTIC_REPOSITORY', 'value': repository or 'local:/repo'},
+               {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': secret, 'key': 'password'}}}]
+        if repository:
+            env.extend([{'name': var, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': key}}}
+                        for var, key in [('AWS_ACCESS_KEY_ID', 'access-key'), ('AWS_SECRET_ACCESS_KEY', 'secret-key')]])
+            env += [{'name': 'SSL_CERT_FILE', 'value': '/ca/ca.crt'}, {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'}]
+            volumes.append({'name': 'ca', 'secret': {'secretName': secret, 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}})
+            mounts.append({'name': 'ca', 'mountPath': '/ca', 'readOnly': True})
+        else:
+            volumes.append({'name': 'repo', 'persistentVolumeClaim': {'claimName': 'backup-repo', 'readOnly': True}})
+            mounts.append({'name': 'repo', 'mountPath': '/repo', 'readOnly': True})
+        init = self.container('restic', self.lock['platform_container_images']['restic'],
+                              ['restic', 'restore', 'latest', '--no-lock', '--verify', '--quiet', '--target', '/restore',
+                               '--path', path, '--tag', tag], mounts, env)
+        return self.job(namespace, prefix, [self.verifier(verify)], volumes, init, selector)
+
+    def platform(self):
+        repo = self.required('pvc', 'backup-repo', BACKUP_NS)
+        require(repo['status']['phase'] == 'Bound', 'backup repository is not bound')
+        cron = self.required('cronjob', 'lw-backup-daily', BACKUP_NS)
+        selector = cron['spec']['jobTemplate']['spec']['template']['spec']['nodeSelector']
+        result = self.restore_files('lw-platform', '/nfs-data', 'scope=platform', tree_hash('/restore/nfs-data'), selector=selector)
+        require(result['files'] > 0, 'platform snapshot has no files')
+        print('platform restic verified ' + json.dumps(result))
+
+    def headscale(self):
+        result = self.restore_files('lw-headscale', '/backup', 'scope=headscale', HEADSCALE_CHECK,
+                                    repository=restic_repository('headscale/test'))
+        require(result['integrity'] == 'ok' and result['tables'] > 0, 'invalid Headscale SQLite snapshot')
+        print('Headscale SQLite and key manifest verified ' + json.dumps(result))
+        print('MANUAL: verify device reconnection against a separately isolated restored test Headscale server.')
+
+    def volume(self):
+        project, resource = self.args.project, self.args.resource
+        namespace = NS + '-p-' + project.hex
+        labels = {'labweaver.io/stage': 'test', 'labweaver.io/project-id': str(project)}
+        require(labels.items() <= self.required('namespace', namespace, None)['metadata']['labels'].items(),
+                'project namespace ownership mismatch')
+        labels['labweaver.io/resource-id'] = str(resource)
+        cron = self.required('cronjob', 'backup-' + resource.hex[:8], namespace)
+        require(labels.items() <= cron['metadata']['labels'].items(), 'Volume backup ownership mismatch')
+        pod = cron['spec']['jobTemplate']['spec']['template']['spec']
+        claim = next((v['persistentVolumeClaim'] for v in pod['volumes'] if v['name'] == 'data'), None)
+        require(claim and claim.get('readOnly'), 'backup is not a read-only Volume consumer')
+        pvc = self.required('pvc', claim['claimName'], namespace)
+        require(labels.items() <= pvc['metadata']['labels'].items() and pvc['status']['phase'] == 'Bound'
+                and pvc['metadata']['labels'].get('labweaver.io/volume-backing') == 'local', 'wrong Volume claim or backing')
+        source = self.job(namespace, 'lw-source', [self.verifier(tree_hash('/data'), '/data')],
+                          [{'name': 'data', 'persistentVolumeClaim': {'claimName': claim['claimName'], 'readOnly': True}}],
+                          selector=pod['nodeSelector'])
+        require(self.required('pvc', claim['claimName'], namespace)['metadata']['uid'] == pvc['metadata']['uid'],
+                'source Volume changed during verification')
+        restored = self.restore_files('lw-volume', '/data', 'resource=' + str(resource), tree_hash('/restore/data'),
+                                      repository=restic_repository('projects/' + project.hex + '/' + resource.hex))
+        require(source['files'] > 0 and source == restored, 'empty or mismatching Volume; quiesce before backup and comparison')
+        print('Volume restic verified ' + json.dumps(restored))
+
+
+def restic_repository(path):
+    return 's3:https://minio.' + NS + '.svc:9000/' + BACKUP_STORE['bucket'] + '/' + path
+
+
+def tree_hash(path):
+    # NUL-delimited names handle whitespace/newlines. Do not follow symlinks
+    # into the verifier's filesystem, or open sockets/FIFOs as regular files.
+    return HASH_FILE + 'root = ' + repr(path) + '\n' + r'''
+import json, os, stat
+h = hashlib.sha256()
+result = {'files': 0, 'bytes': 0}
+def visit(path):
+    for name in sorted(os.listdir(path)):
+        item = os.path.join(path, name)
+        info = os.lstat(item)
+        h.update(os.fsencode(os.path.relpath(item, root)) + b'\0')
+        if stat.S_ISDIR(info.st_mode):
+            h.update(b'd')
+            visit(item)
+        elif stat.S_ISLNK(info.st_mode):
+            h.update(b'l' + os.fsencode(os.readlink(item)) + b'\0')
+        elif stat.S_ISREG(info.st_mode):
+            h.update(b'f' + file_digest(item).digest())
+            result['files'] += 1
+            result['bytes'] += info.st_size
+        else:
+            h.update(b's' + str(stat.S_IFMT(info.st_mode)).encode() + b'\0')
+if not stat.S_ISDIR(os.lstat(root).st_mode):
+    raise RuntimeError('missing restored tree')
+visit(root)
+result['manifest'] = h.hexdigest()
+print('LW_RESULT ' + json.dumps(result))
+'''
+
+
+HEADSCALE_CHECK = HASH_FILE + '''
+import json, pathlib, sqlite3
+root = pathlib.Path('/restore/backup')
+manifest = json.loads((root / 'manifest.json').read_text())
+for name in ('db.sqlite', 'noise_private.key', 'derp_server_private.key'):
+    path = root / name
+    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+        raise RuntimeError('missing restored Headscale state')
+    if file_digest(path).hexdigest() != manifest[name]:
+        raise RuntimeError('Headscale manifest mismatch')
+db = sqlite3.connect('file:/restore/backup/db.sqlite?mode=ro&immutable=1', uri=True)
+tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+if not {'nodes', 'users'}.issubset(tables) or db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+    raise RuntimeError('invalid Headscale database')
+print('LW_RESULT ' + json.dumps({'integrity': 'ok', 'tables': len(tables), 'sha256': manifest['db.sqlite']}))
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stage', required=True, choices=['test'])
+    parser.add_argument('--scope', choices=['all', 'database', 'platform', 'headscale', 'volume'], default='all',
+                        help='all and volume require --project and --resource for a quiescent test Volume')
+    parser.add_argument('--kubeconfig')
+    parser.add_argument('--project', type=uuid.UUID)
+    parser.add_argument('--resource', type=uuid.UUID)
+    parser.add_argument('--marker-kind', help='require this audit kind on both sides (e.g. auth.login for two real test logins)')
+    parser.add_argument('--timeout', type=int, default=900, help='seconds per marker, WAL, recovery or Job')
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive')
+    if args.marker_kind is not None and not re.fullmatch('[a-z][a-z0-9_.]{0,63}', args.marker_kind):
+        parser.error('invalid audit event kind')
+    if (args.scope in ('volume', 'all')) != bool(args.project and args.resource) or bool(args.project) != bool(args.resource):
+        parser.error('all and volume require --project and --resource; omit both for other scopes')
+    drill = Drill(args)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        try:
+            drill.run()
+        finally:
+            drill.cleanup()
+    except (RuntimeError, ValueError, KeyError, KeyboardInterrupt) as error:
+        print('FAIL: ' + (str(error) if isinstance(error, RuntimeError) else type(error).__name__), file=sys.stderr)
+        return 1
+    if args.scope in ('all', 'headscale'):
+        print('Automated restore checks completed; device reconnection remains unverified.', file=sys.stderr)
+        return 1
+    print('Verified backup restore scope=' + args.scope + '; temporary objects removed.')
+    return 0
 
 
 if __name__ == '__main__':

@@ -1,11 +1,33 @@
 {{- if and .Values.postgres.enabled .Values.postgres.image }}
+{{- $barman := false }}
+{{- if has .Values.stage (list "test" "prod") }}
+{{- /* Ordinary release applies do not pass bootstrap-only values. Preserve
+       archiving once the stage has provisioned its store and enabled WAL. */}}
+{{- $db := lookup "postgresql.cnpg.io/v1" "Cluster" .Release.Namespace "business-db" }}
+{{- $barman = or .Values.postgres.barman (eq (dig "metadata" "annotations" "labweaver.io/barman" "" $db) "enabled") }}
+{{- if and $barman (ne .Release.Namespace (printf "lw-%s" .Values.stage)) }}
+{{- fail "Barman requires a matching stage namespace" }}
+{{- end }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: business-db
   labels: {labweaver.io/stage: {{ .Values.stage | quote }}}
+  {{- if $barman }}
+  annotations: {labweaver.io/barman: enabled}
+  {{- end }}
 spec:
   instances: {{ .Values.postgres.instances }}
+  {{- if $barman }}
+  postgresql:
+    parameters:
+      archive_timeout: "60s"
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: business-db-archive}
+  {{- end }}
   imageName: {{ .Values.postgres.image | quote }}
   enableSuperuserAccess: true
   superuserSecret: {name: lw-postgres-superuser}
