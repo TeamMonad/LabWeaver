@@ -8,7 +8,7 @@
             <h1>{{ data.name }}</h1>
             <p class="subtitle">
               <GcpStatusPill :state="data.status" :label="workspaceStateLabel(data.status)" size="sm" :tone="workspaceStatusTone(data.status)" data-testid="ws-state" />
-              <span class="hint">版本 {{ data.revision }} · 成员 {{ data.resources.length }}</span>
+              <span class="hint">版本 {{ data.revision }} · 成员 {{ data.resources.filter((binding) => !binding.shared).length }}</span>
             </p>
           </div>
           <div v-if="canWrite" class="actions">
@@ -32,7 +32,7 @@
 
         <section class="md-card section-card" aria-labelledby="ws-members-title">
           <h2 id="ws-members-title">成员机器</h2>
-          <p class="hint">启动、停止和取消直接作用于成员机器；取消只对任务有效。工作区停止后所有机器停止，但数据保留。</p>
+          <p class="hint">容器就绪后可打开终端。/workspace 由同一项目和集群共享，project-work 是共享卷，不是额外的机器。</p>
           <AsyncStateView :state="members" empty-text="这个工作区还没有成员机器。" @retry="loadMembers">
             <template #success="{ data: rows }">
               <DataTable :columns="memberColumns" :rows="rows" aria-label="成员机器">
@@ -53,8 +53,11 @@
                 <template #actions="{ row }">
                   <span class="row-actions">
                     <template v-if="canWrite">
-                      <button v-if="row.resource?.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
-                      <button v-if="row.resource?.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
+                      <template v-if="row.resource?.kind === 'container' || row.resource?.kind === 'vm'">
+                        <button v-if="row.resource.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
+                        <button v-if="row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
+                      </template>
+                      <button v-if="row.resource?.kind === 'container' && row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-terminal-${row.binding.logicalName}`" @click="terminalMember = row">打开终端</button>
                       <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
                       <button v-if="row.resource?.kind === 'container' && row.resource?.status === 'ready'" type="button" class="text-button small" :data-testid="`ws-member-desktop-${row.binding.logicalName}`" @click="desktopMember = row">桌面</button>
                     </template>
@@ -71,7 +74,7 @@
           <dl class="facts">
             <div><dt>工作区 ID</dt><dd><code>{{ data.id }}</code></dd></div>
             <div><dt>模板</dt><dd>{{ workspaceTemplateLabel(data, templateVersions) }}</dd></div>
-            <div><dt>共享目录 backing</dt><dd>{{ workspaceBackingLabel(data.sharedDirectoryBacking) }}</dd></div>
+            <div><dt>共享目录存储</dt><dd>{{ workspaceBackingLabel(data.sharedDirectoryBacking) }}</dd></div>
             <div><dt>创建时间</dt><dd>{{ formatTimestamp(data.createdAt) }}</dd></div>
           </dl>
           <div v-if="data.sshEndpoints.length > 0" class="ssh-endpoints">
@@ -89,14 +92,14 @@
     <FormDialog :open="upgradeOpen" title="升级工作区模板" :busy="upgradeBusy" data-testid="ws-upgrade-dialog" @close="upgradeOpen = false">
       <label class="ws-field">
         <span class="ws-field-label">目标模板版本</span>
-        <AppSelect v-model="upgradeTarget" aria-label="目标模板版本" data-testid="ws-upgrade-target" @update:model-value="preview = null">
+        <select v-model="upgradeTarget" class="text-input" name="upgradeTarget" :disabled="upgradeBusy" aria-label="目标模板版本" data-testid="ws-upgrade-target" @change="preview = null; previewDiagnostic = null">
           <option value="">选择模板版本…</option>
           <option v-for="version in templateVersions" :key="version.id" :value="version.id">
             {{ templateVersionLabel(version) }} · {{ templateVisibilityLabel(version.visibility) }}
           </option>
-        </AppSelect>
+        </select>
       </label>
-      <DiagnosticBanner v-if="previewDiagnostic" :diagnostic="previewDiagnostic" />
+      <DiagnosticBanner v-if="previewDiagnostic" :diagnostic="previewDiagnostic" :retryable="false" />
       <div class="ws-form-actions">
         <button type="button" class="text-button" @click="upgradeOpen = false">取消</button>
         <button type="button" class="tonal-button" :disabled="!upgradeTarget || upgradeBusy || !!preview" data-testid="ws-upgrade-preview" @click="runPreview">预览变更</button>
@@ -127,6 +130,12 @@
       </div>
     </FormDialog>
 
+    <FormDialog v-if="terminalMember?.resource && canWrite" open :title="`终端 · ${terminalMember.binding.logicalName}`" @close="terminalMember = null">
+      <WorkspaceTerminal :resource-id="terminalMember.resource.resourceId" />
+      <template #actions>
+        <button type="button" class="text-button" @click="terminalMember = null">断开并关闭</button>
+      </template>
+    </FormDialog>
     <FormDialog :open="!!desktopMember" :title="desktopMember ? `桌面 · ${desktopMember.binding.logicalName}` : ''" data-testid="ws-desktop-dialog" @close="desktopMember = null">
       <p class="hint">图形桌面控制台连接容器的 VNC 显示器；只有内置桌面服务的镜像才能连接，连接失败说明镜像没有提供桌面。</p>
       <VmConsolePanel v-if="desktopMember?.resource" :key="desktopMember.resource.resourceId" :resource-id="desktopMember.resource.resourceId" kind="vnc" :can-open="true" :disabled-reason="''" />
@@ -156,7 +165,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
-import AppSelect from '@/components/form/AppSelect.vue'
+import WorkspaceTerminal from './WorkspaceTerminal.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -167,6 +176,7 @@ import { formatTimestamp, idempotencyKey } from '@/utils/format'
 import { canOperate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import {
+  availableToProject,
   groupTemplates,
   memberIpLabels,
   resourceKindLabel,
@@ -214,6 +224,7 @@ const deleteOpen = ref(false)
 const deleteBusy = ref(false)
 const deleteConfirmName = ref('')
 const deleteDiagnostic = ref<DiagnosticViewModel | null>(null)
+const terminalMember = ref<MemberRow | null>(null)
 const desktopMember = ref<MemberRow | null>(null)
 const workspaceName = computed(() => (workspace.value.kind === 'success' ? workspace.value.data.name : null))
 const deleteMismatch = computed(() => (workspaceName.value ? workspaceNameMismatch(workspaceName.value, deleteConfirmName.value) : null))
@@ -251,6 +262,7 @@ async function load(quiet = false) {
     return
   }
   workspace.value = { kind: 'success', data: result.data }
+  if (!quiet && result.data.templateVersionId) void loadTemplateOptions()
   await loadMembers(true)
 }
 async function loadMembers(quiet = false) {
@@ -278,10 +290,11 @@ async function loadMembers(quiet = false) {
   members.value = { kind: 'success', data: rows }
 }
 async function loadTemplateOptions() {
-  if (templateVersions.value.length > 0) return
+  if (workspace.value.kind !== 'success') return
+  const project = workspace.value.data.projectId
   try {
     const result = await collectCursorPages((cursor) => listTemplates({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
-    templateVersions.value = groupTemplates(result.items).flatMap((group) => group.versions)
+    templateVersions.value = groupTemplates(result.items.filter((item) => availableToProject(item, project))).flatMap((group) => group.versions)
   } catch (error) {
     previewDiagnostic.value = diagnosticFromError(error, 'WORKSPACE_TEMPLATE_OPTIONS_FAILED', '加载模板失败，升级时可能缺少目标版本。')
   }
@@ -366,7 +379,8 @@ async function runUpgrade() {
       body: { previewId: plan.previewId, expectedRevision: current.data.revision },
     })
     if (result.error) {
-      actionDiagnostic.value = adminFailure(result.error, 'WORKSPACE_UPGRADE_FAILED', '升级工作区失败。').diagnostic
+      preview.value = null
+      previewDiagnostic.value = adminFailure(result.error, 'WORKSPACE_UPGRADE_FAILED', '升级工作区失败，请重新预览。').diagnostic
       return
     }
     upgradeOpen.value = false
@@ -432,6 +446,8 @@ function diagnosticTextOf(diagnostic: ResourceResult['diagnostic']): string {
 watch(workspaceId, () => {
   workspace.value = { kind: 'idle' }
   members.value = { kind: 'idle' }
+  terminalMember.value = null
+  desktopMember.value = null
   operation.value = null
   failedResults.value = []
   void load()
@@ -442,7 +458,7 @@ watch(workspaceId, () => {
 .detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .detail-header h1 { font: var(--md-sys-headline-small); }
 .subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.actions { display: flex; gap: var(--space-2); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .section-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
 .section-card h2 { font: var(--md-sys-title-medium); }
 .member-name { display: inline-flex; flex-direction: column; }

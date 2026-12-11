@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { Resource, TemplateVersion, Workspace } from '@labweaver/client-sdk'
 import TemplateListView from '@/views/workspace/TemplateListView.vue'
@@ -12,6 +12,12 @@ const sdk = vi.hoisted(() => ({
   createWorkspace: vi.fn(),
   getWorkspace: vi.fn(),
   listTemplates: vi.fn(),
+  listSandboxProfiles: vi.fn(),
+  listImages: vi.fn(),
+  experimentListCourses: vi.fn(),
+  createResourceTerminal: vi.fn(),
+  connectTerminal: vi.fn(),
+  retryWorkspaceOperation: vi.fn(),
   createTemplate: vi.fn(),
   createTemplateVersion: vi.fn(),
   getResource: vi.fn(),
@@ -39,14 +45,18 @@ vi.mock('@labweaver/client-sdk', async (importOriginal) => {
 })
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
-  return { ...actual, useRouter: () => ({ push: routerPush }), useRoute: () => routeState, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }
+  return { ...actual, useRouter: () => ({ push: routerPush, replace: vi.fn() }), useRoute: () => routeState, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }
 })
 vi.mock('@/composables/useProjects', () => ({
-  useProjects: () => ({
-    selectedProjectId: PROJECT,
-    selectedProject: { id: PROJECT, name: '操作系统课题组', effectiveRole: projectState.role },
-    projects: { kind: 'success', data: [{ id: PROJECT, name: '操作系统课题组' }] },
-  }),
+  useProjects: () => {
+    const selectedProject = { id: PROJECT, name: '操作系统课题组', effectiveRole: projectState.role }
+    return {
+      selectedProjectId: PROJECT,
+      selectedProject,
+      projects: { kind: 'success', data: [selectedProject, { id: OTHER_PROJECT, name: '只读项目', effectiveRole: 'viewer' }] },
+      hasMore: false, loadingMore: false, loadMoreError: null,
+    }
+  },
 }))
 vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({ user: { value: { expired: false, profile: { actor_id: '0198f3a4-0000-7000-8000-0000000000a1', roles: authState.roles } } } }),
@@ -97,7 +107,7 @@ const resource = (id: string, kind: Resource['kind'], status: Resource['status']
 const containerResource = resource(RES_CONTAINER, 'container', 'ready', ['10.0.1.5'])
 const vmResource = resource(RES_VM, 'vm', 'ready', ['10.0.2.7'])
 const templateVersion = (id: string, name: string, version: string, visibility: TemplateVersion['visibility'], createdAt: string): TemplateVersion => ({
-  id, name, version, visibility, createdAt,
+  id, name, version, visibility, createdAt, ownerId: visibility === 'project' ? PROJECT : null,
   resources: [{ name: 'dev', kind: 'container', spec: {}, deletePolicy: 'delete' }],
   parameters: {},
   sharedDirectory: { sizeGiB: 5, backing: 'local' },
@@ -114,6 +124,27 @@ const accepted = (action: string) => ({ operationId: OP, workspaceId: WS_ID, sta
 function mockList() {
   sdk.listWorkspaces.mockResolvedValue({ data: { items: [workspace, { ...workspace, id: '0198f3a4-0000-7000-8000-0000000000d8', projectId: OTHER_PROJECT, name: '别的项目' }], nextCursor: null }, error: undefined })
   sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
+}
+const baseProfile = {
+  name: 'research', imageId: RES_CONTAINER, cpu: '500m', memory: '1Gi', diskGiB: 8, maxTimeoutSeconds: 600,
+  egressPolicy: 'limited', sudo: false, dockerMode: 'none', gpu: null, nodeGroup: null,
+}
+function mockCatalog() {
+  mockList()
+  sdk.experimentListCourses.mockResolvedValue({ data: { items: [], nextCursor: null } })
+  sdk.listImages.mockResolvedValue({ data: { items: [
+    { name: '内置镜像', imageId: RES_CONTAINER, status: 'ready', kind: 'container' },
+    { name: '项目工具', projectId: PROJECT, imageId: RES_VM, status: 'ready', kind: 'container' },
+    { name: '其他项目镜像', projectId: OTHER_PROJECT, imageId: OTHER_PROJECT, status: 'ready', kind: 'container' },
+    { name: '停用镜像', imageId: TPL_A_V1, status: 'disabled', kind: 'container' },
+  ] } })
+  sdk.listSandboxProfiles.mockImplementation(async ({ query }) => ({ data: query.cursor
+    ? { items: [{ ...baseProfile, enabled: true, idleDefaultSeconds: 50, revision: 3 }], nextCursor: null }
+    : { items: [{ ...baseProfile, name: 'disabled', enabled: false }], nextCursor: 'second' },
+  }))
+}
+function mockClusters() {
+  sdk.listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: '实验集群', status: 'ready' }], nextCursor: null } })
 }
 function mockMembers() {
   sdk.getWorkspace.mockResolvedValue({ data: workspace, error: undefined })
@@ -160,7 +191,7 @@ describe('workspace helpers', () => {
     expect(workspaceStateLabel('upgrade_failed')).toBe('升级失败')
     expect(workspaceStateLabel('brand_new')).toBe('brand_new')
     expect(templateVisibilityLabel('platform')).toBe('平台模板')
-    expect(templateVisibilityLabel(null)).toBe('未标记')
+    expect(templateVisibilityLabel(null)).toBe('平台模板')
   })
 
   it('groups template versions newest first and picks the latest', () => {
@@ -169,6 +200,13 @@ describe('workspace helpers', () => {
     const gpu = groups[0]
     expect(gpu.versions.map((version) => version.version)).toEqual(['v2', 'v1'])
     expect(gpu.latest.id).toBe(TPL_A_V2)
+  })
+
+  it('never mixes versions with identical names in different scopes', () => {
+    const cross = { ...templates[0], ownerId: OTHER_PROJECT }
+    const platform = { ...templates[0], visibility: 'platform' as const, ownerId: null }
+    const groups = groupTemplates([...templates.slice(0, 2), cross, platform])
+    expect(groups.map((item) => item.versions.map((version) => version.ownerId))).toEqual([[PROJECT, PROJECT], [OTHER_PROJECT], [null]])
   })
 
   it('requires the exact workspace name to confirm deletion', () => {
@@ -252,6 +290,65 @@ describe('WorkspaceListView', () => {
     second.unmount()
   })
 
+  it('uses a registered cluster with unknown readiness and retries only failed steps for the selected version', async () => {
+    mockList()
+    sdk.listClusters.mockResolvedValue({ data: { items: [{ id: CLUSTER, name: '实验集群', status: 'unknown' }], nextCursor: null } })
+    routeState.query = { projectId: PROJECT, templateVersionId: TPL_A_V2 }
+    sdk.createWorkspace.mockResolvedValue({ data: accepted('create') })
+    const failed = { operationId: OP, workspaceId: WS_ID, status: 'failed', results: [{ logicalName: 'dev', status: 'failed', diagnostic: { detail: '节点暂不可用' } }] }
+    sdk.getWorkspaceOperation.mockResolvedValueOnce({ data: failed }).mockResolvedValueOnce({ data: { ...failed, status: 'succeeded', results: [] } })
+    sdk.retryWorkspaceOperation.mockResolvedValue({ data: accepted('retry') })
+    const wrapper = mount(WorkspaceListView, { attachTo: document.body })
+    await flushPromises()
+    expect(document.body.querySelector<HTMLSelectElement>('[data-testid="ws-create-template"]')?.value).toBe(TPL_A_V2)
+    expect(document.body.textContent).toContain('仍可提交')
+    await setInput('ws-create-name', '建'.repeat(41))
+    clickBody('ws-create-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('120 字节')
+    expect(sdk.createWorkspace).not.toHaveBeenCalled()
+    await setInput('ws-create-name', '试验环境')
+    clickBody('ws-create-submit')
+    await flushPromises()
+    expect(sdk.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ body: { projectId: PROJECT, clusterId: CLUSTER, templateVersionId: TPL_A_V2, name: '试验环境' } }))
+    expect(wrapper.text()).toContain('dev：节点暂不可用')
+    await wrapper.get('[data-testid="ws-retry"]').trigger('click')
+    await flushPromises()
+    expect(sdk.retryWorkspaceOperation).toHaveBeenCalledWith(expect.objectContaining({ path: { id: OP } }))
+    expect(sdk.createWorkspace).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('试验环境」已创建')
+    wrapper.unmount()
+  })
+
+  it('does not downgrade a hidden template to an empty workspace or forget parameters across selections', async () => {
+    mockList()
+    mockClusters()
+    routeState.query = { projectId: PROJECT, templateVersionId: TPL_A_V1 }
+    sdk.listTemplates.mockResolvedValue({ data: { items: [
+      { ...templates[0], ownerId: OTHER_PROJECT, name: '他人的项目' },
+      { ...templates[1], parameters: { count: { fields: [{ resource: 'dev', pointer: '/count' }] } } },
+      { ...templates[2], visibility: 'course', name: '实验专用' },
+    ], nextCursor: null } })
+    sdk.createWorkspace.mockResolvedValue({ error: problem(422, 'invalid_argument', '请重新核对') })
+    const wrapper = mount(WorkspaceListView, { attachTo: document.body })
+    await flushPromises()
+    await setInput('ws-create-name', '实验项目')
+    clickBody('ws-create-submit')
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('他人的项目')
+    expect(document.body.textContent).not.toContain('实验专用')
+    expect(sdk.createWorkspace).not.toHaveBeenCalled()
+    await setSelect('ws-create-template', TPL_A_V2)
+    await setInput('ws-param-0', '3')
+    await setSelect('ws-create-template', '')
+    await setSelect('ws-create-template', TPL_A_V2)
+    clickBody('ws-create-submit')
+    await flushPromises()
+    expect(sdk.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ templateVersionId: TPL_A_V2, parameters: { count: 3 } }) }))
+    expect(document.body.querySelector<HTMLInputElement>('[data-testid="ws-param-0"]')?.value).toBe('3')
+    wrapper.unmount()
+  })
+
   it('is read-only for viewers', async () => {
     projectState.role = 'viewer'
     mockList()
@@ -305,6 +402,21 @@ describe('WorkspaceDetailView', () => {
       headers: { 'Idempotency-Key': expect.any(String) },
     })
     expect(sdk.getWorkspaceOperation).toHaveBeenCalledWith({ path: { id: OP } })
+    wrapper.unmount()
+  })
+
+  it('opens a shell on the selected container without requiring a typed resource id', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    mockMembers()
+    sdk.createResourceTerminal.mockResolvedValue({ data: { terminalId: OP } })
+    sdk.connectTerminal.mockResolvedValue({ error: problem(403, 'forbidden', '终端权限不足') })
+    const wrapper = mount(WorkspaceDetailView, { attachTo: document.body, global: { stubs: { XtermConsole: true } } })
+    await flushPromises()
+    await wrapper.get('[data-testid="ws-terminal-dev"]').trigger('click')
+    await flushPromises()
+    expect(sdk.createResourceTerminal).toHaveBeenCalledWith(expect.objectContaining({ path: { id: RES_CONTAINER }, body: {} }))
+    expect(sdk.connectTerminal).toHaveBeenCalledWith({ path: { terminalId: OP } })
+    expect(document.body.textContent).toContain('终端权限不足')
     wrapper.unmount()
   })
 
@@ -451,21 +563,147 @@ describe('template input validation', () => {
     expect(!reserved.ok && reserved.error).toContain('project-work')
   })
 
+  it('rejects managed mount collisions and impossible guest or storage combinations before publication', () => {
+    const resource = templates[0].resources[0]
+    const check = (item: unknown, backing: 'network' | 'local' = 'local') => validateTemplateInput(JSON.stringify({
+      name: 'study', version: 'v1', resources: [item], sharedDirectory: { backing, sizeGiB: 5 },
+    }))
+    expect(check({ ...resource, spec: { volumes: [{ mountPath: '/workspace' }] } })).toMatchObject({ ok: false, error: expect.stringContaining('/workspace') })
+    expect(check(resource, 'network')).toMatchObject({ ok: false, error: expect.stringContaining('local') })
+    expect(check({ ...resource, kind: 'vm' })).toMatchObject({ ok: false, error: expect.stringContaining('virtiofs') })
+    expect(check({ ...resource, kind: 'vm', guestSupportsVirtiofs: true }, 'network').ok).toBe(true)
+  })
+
   it('prefills family JSON without row metadata', () => {
     const parsed = JSON.parse(templateInputJson(templates[1]))
-    expect(Object.keys(parsed).sort()).toEqual(['name', 'resources', 'sharedDirectory', 'version'])
+    expect(parsed).toEqual({ name: templates[1].name, version: 'v2', resources: templates[1].resources, sharedDirectory: templates[1].sharedDirectory, parameters: {} })
     expect(parsed.name).toBe('PyTorch GPU')
     expect(parsed.version).toBe('v2')
   })
 })
 
 describe('template maintenance', () => {
-  it('hides publishing from non-admins and says who may publish', async () => {
+  beforeEach(mockCatalog)
+
+  it('hides publishing from project viewers and says who may publish', async () => {
+    projectState.role = 'viewer'
     sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
     await flushPromises()
     expect(wrapper.find('[data-testid="tpl-new"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="tpl-admin-only"]').text()).toContain('平台管理员')
+    expect(wrapper.get('[data-testid="tpl-readonly"]').text()).toContain('平台管理员')
+    expect(wrapper.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('publishes multiple containers from catalog fields, retaining dependency links when renamed', async () => {
+    sdk.createTemplate.mockImplementation(async ({ body }) => ({ data: { ...body, id: TPL_A_V2 } }))
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="tpl-scope"]')?.textContent).not.toContain('平台')
+    expect(document.body.querySelector('[data-testid="tpl-project"]')?.textContent).not.toContain('只读项目')
+    expect(document.body.querySelector('[data-testid="tpl-image-0"]')?.textContent).not.toMatch(/停用镜像|其他项目镜像/)
+    expect(document.body.querySelector('[data-testid="tpl-profile-0"]')?.textContent).not.toContain('disabled')
+    expect(sdk.listImages).toHaveBeenCalledWith({ query: { projectId: PROJECT, kind: 'container' } })
+    await setInput('tpl-name', '分析环境')
+    await setInput('tpl-size', '9')
+    clickBody('tpl-add')
+    await flushPromises()
+    await setSelect('tpl-image-1', RES_VM)
+    clickBody('tpl-dep-1-0')
+    await setInput('tpl-member-0', 'primary')
+    await setInput('tpl-member-1', 'primary')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('重复')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('tpl-member-1')
+    await setInput('tpl-member-1', 'analysis')
+    clickBody('tpl-dep-0-1')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('循环')
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+    clickBody('tpl-dep-0-1')
+    clickBody('tpl-advanced')
+    await flushPromises()
+    clickBody('tpl-basic')
+    await flushPromises()
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate.mock.calls[0][0].body).toEqual({
+      name: '分析环境', version: 'v1', visibility: 'project', ownerId: PROJECT, sharedDirectory: { sizeGiB: 9, backing: 'local' },
+      resources: [
+        { name: 'primary', kind: 'container', spec: { profile: baseProfile }, deletePolicy: 'delete' },
+        { name: 'analysis', kind: 'container', spec: { profile: { ...baseProfile, imageId: RES_VM } }, deletePolicy: 'delete', dependsOn: ['primary'] },
+      ],
+    })
+    const target = JSON.parse(wrapper.get('[data-testid="tpl-create-workspace"]').attributes('data-to'))
+    expect(target).toEqual({ path: '/workspaces', query: { projectId: PROJECT, templateVersionId: TPL_A_V2 } })
+    wrapper.unmount()
+  })
+
+  it('does not expose project publishing to a teacher with only read access and no active course', async () => {
+    projectState.role = 'viewer'
+    authState.roles = ['teacher']
+    sdk.experimentListCourses.mockResolvedValue({ data: { items: [{ id: OP, name: '往期课程', archivedAt: '2026-12-01' }], nextCursor: null } })
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('retains a private image selection when changing scope but refuses to publish it as a platform default', async () => {
+    authState.roles = ['platform_admin']
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-name', '分析')
+    await setSelect('tpl-image-0', RES_VM)
+    await setSelect('tpl-scope', 'platform')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('所选镜像不可用')
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+    await setSelect('tpl-scope', 'project')
+    expect(document.body.querySelector<HTMLSelectElement>('[data-testid="tpl-image-0"]')?.value).toBe(RES_VM)
+    wrapper.unmount()
+  })
+
+  it('keeps incomplete drafts across mode changes, catalog errors and rejected submissions', async () => {
+    sdk.listImages.mockResolvedValueOnce({ error: problem(503, 'unavailable', '目录暂不可用') })
+    sdk.createTemplate.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-member-0', 'retained')
+    expect(document.body.textContent).toContain('目录暂不可用')
+    lastDialogButton('重试')?.click()
+    await flushPromises()
+    clickBody('tpl-advanced')
+    await flushPromises()
+    clickBody('tpl-basic')
+    await flushPromises()
+    await setInput('tpl-name', '本地草稿')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('内容已保留')
+    expect(document.body.querySelector<HTMLInputElement>('[data-testid="tpl-member-0"]')?.value).toBe('retained')
+    clickBody('tpl-advanced')
+    await flushPromises()
+    const json = document.body.querySelector<HTMLTextAreaElement>('[data-testid="tpl-editor-json"]')!
+    const content = JSON.parse(json.value)
+    content.resources[0].spec.env = { CUSTOM: 'original' }
+    const raw = JSON.stringify(content)
+    await setInput('tpl-editor-json', raw)
+    clickBody('tpl-basic')
+    await flushPromises()
+    expect(json.value).toBe(raw)
+    expect(document.body.textContent).toContain('无损')
     wrapper.unmount()
   })
 
@@ -478,6 +716,8 @@ describe('template maintenance', () => {
     await wrapper.get('[data-testid="tpl-new"]').trigger('click')
     await flushPromises()
 
+    clickBody('tpl-advanced')
+    await flushPromises()
     await setInput('tpl-editor-json', '{ not json')
     clickBody('tpl-editor-submit')
     await flushPromises()
@@ -489,7 +729,7 @@ describe('template maintenance', () => {
     await flushPromises()
     expect(sdk.createTemplate).toHaveBeenCalledWith({
       headers: { 'Idempotency-Key': expect.any(String) },
-      body: { name: '新模板', version: 'v1', resources: [] },
+      body: { name: '新模板', version: 'v1', resources: [], visibility: 'project', ownerId: PROJECT },
     })
     wrapper.unmount()
   })
@@ -510,10 +750,14 @@ describe('template maintenance', () => {
     expect(textarea.value).not.toContain(TPL_A_V2)
     clickBody('tpl-editor-submit')
     await flushPromises()
+    expect(sdk.createTemplateVersion).not.toHaveBeenCalled()
+    await setInput('tpl-editor-json', JSON.stringify({ ...prefill, version: 'v3' }))
+    clickBody('tpl-editor-submit')
+    await flushPromises()
     expect(sdk.createTemplateVersion).toHaveBeenCalledWith({
       path: { id: TPL_A_V2 },
       headers: { 'Idempotency-Key': expect.any(String) },
-      body: expect.objectContaining({ name: 'PyTorch GPU', version: 'v2' }),
+      body: { ...prefill, version: 'v3', visibility: 'project', ownerId: PROJECT },
     })
     wrapper.unmount()
   })
@@ -525,6 +769,8 @@ describe('template maintenance', () => {
     const wrapper = mount(TemplateListView, { attachTo: document.body })
     await flushPromises()
     await wrapper.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    clickBody('tpl-advanced')
     await flushPromises()
     await setInput('tpl-editor-json', JSON.stringify({ name: '模板', version: 'v1', resources: [] }))
     clickBody('tpl-editor-submit')
