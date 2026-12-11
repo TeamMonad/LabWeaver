@@ -620,6 +620,35 @@ pub async fn list_grants(
     Ok(grants)
 }
 
+// The course authority verifies both JWTs. A course UUID in a request is not a
+// membership grant, and Resource has no read access to Experiment memberships.
+async fn reservation_courses(
+    state: &ApiState,
+    actor: &Actor,
+) -> Result<contracts::experiment::TemplateCourses, Error> {
+    let target = state.experiment_base.join("/internal/v1/template-courses")
+        .map_err(|_| Error::invalid("Invalid Experiment URL"))?;
+    if target.scheme() != "https" || target.origin() != state.experiment_base.origin() {
+        return Err(Error::invalid("Experiment TLS origin mismatch"));
+    }
+    let mut headers = actor.delegation.clone();
+    auth::caller::forward_caller(
+        &mut headers,
+        actor.caller.as_ref().ok_or_else(Error::forbidden)?,
+        &state.identity.tokens,
+        &target,
+        "labweaver-experiment",
+        &std::collections::BTreeSet::from(["invoke".into()]),
+    )
+    .await
+    .map_err(|_| Error::unavailable("Experiment authentication unavailable"))?;
+    let response = state.identity.http.get(target).headers(headers).send().await?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable("Experiment course authorization unavailable"));
+    }
+    Ok(response.json().await?)
+}
+
 // Classroom reservations (M9.4). A reservation is approved by the platform
 // administrator; the worker creates the hold Deployment ten minutes before the
 // window and removes it when the window ends.
@@ -627,17 +656,21 @@ pub async fn list_reservations(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
 ) -> Result<Json<Value>, Error> {
+    let access = reservation_courses(&s, &a).await?;
     let rows = sqlx::query(
-        "SELECT id,course_id,request_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group,status,revision,created_at \
-         FROM resource.reservations ORDER BY created_at DESC LIMIT 200",
+        "SELECT r.* FROM resource.reservations r
+         JOIN workspace.template_versions t ON t.id=r.template_version_id
+         WHERE r.course_id=ANY($1) AND
+         (t.visibility='platform' OR (t.visibility='course' AND t.owner_id=r.course_id))
+         ORDER BY r.created_at DESC LIMIT 200",
     )
+    .bind(&access.readable)
     .fetch_all(&s.store.pool)
     .await?;
     let mut items = Vec::new();
     for row in &rows {
         items.push(reservation_from(row)?);
     }
-    let _ = a;
     Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
 }
 
@@ -710,6 +743,7 @@ async fn course_exists(
 async fn template_version_exists(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template: Uuid,
+    course: Uuid,
 ) -> Result<bool, Error> {
     let present: bool =
         sqlx::query_scalar("SELECT to_regclass('workspace.template_versions') IS NOT NULL")
@@ -719,9 +753,11 @@ async fn template_version_exists(
         return Ok(false);
     }
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM workspace.template_versions WHERE id=$1)",
+        "SELECT EXISTS(SELECT 1 FROM workspace.template_versions WHERE id=$1 AND
+         (visibility='platform' OR (visibility='course' AND owner_id=$2)))",
     )
     .bind(template)
+    .bind(course)
     .fetch_one(&mut **tx)
     .await?)
 }
@@ -745,6 +781,13 @@ pub async fn create_reservation(
             "count must be between 1 and 1000",
         ));
     }
+    let access = reservation_courses(&s, &a).await?;
+    if !access.readable.contains(&body.course_id) {
+        return Err(Error::not_found());
+    }
+    if !access.writable.contains(&body.course_id) {
+        return Err(Error::forbidden());
+    }
     // A reservation claims real classroom capacity, so it must name an existing
     // course and template version. A missing relation (a partial installation or a
     // unit-test database) fails closed: a reservation without a real template would
@@ -759,7 +802,7 @@ pub async fn create_reservation(
             ),
         ));
     }
-    if !template_version_exists(&mut tx, body.template_version_id).await? {
+    if !template_version_exists(&mut tx, body.template_version_id, body.course_id).await? {
         return Err(Error::unprocessable(
             "invalid_argument",
             format!(

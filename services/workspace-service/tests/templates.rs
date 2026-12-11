@@ -7,6 +7,8 @@ fn template() -> TemplateInput {
     TemplateInput {
         name: "multi-resource".into(),
         version: "1".into(),
+        visibility: TemplateVisibility::Platform,
+        owner_id: None,
         parameters: BTreeMap::new(),
         shared_directory: None,
         resources: vec![
@@ -28,6 +30,28 @@ fn template() -> TemplateInput {
             },
         ],
     }
+}
+#[test]
+fn published_scope_round_trips_once_at_the_top_level() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = uuid::Uuid::now_v7();
+    let mut input = template();
+    input.visibility = TemplateVisibility::Course;
+    input.owner_id = Some(owner);
+    let result = TemplateVersion {
+        id: uuid::Uuid::now_v7(),
+        template: input,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let bytes = serde_json::to_vec(&result)?;
+    let wire: serde_json::Value = contracts::parse_strict_json(&bytes)?;
+    assert_eq!(wire["ownerId"], json!(owner));
+    assert_eq!(wire["visibility"], "course");
+    let decoded: TemplateVersion = serde_json::from_value(wire)?;
+    let yaml = serde_yaml::to_string(&decoded.template)?;
+    let imported = template::import_yaml(yaml.as_bytes()).map_err(|errors| format!("{errors:?}"))?;
+    assert_eq!(imported.owner_id, Some(owner));
+    assert_eq!(imported.visibility, TemplateVisibility::Course);
+    Ok(())
 }
 #[test]
 fn storage_precedes_dependent_compute() -> Result<(), Box<dyn std::error::Error>> {

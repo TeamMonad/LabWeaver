@@ -1590,7 +1590,7 @@ impl Worker {
             return Ok(());
         }
         let rows = sqlx::query(
-            "SELECT id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group \
+            "SELECT id,course_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group \
              FROM resource.reservations WHERE status='approved' ORDER BY id",
         )
         .fetch_all(&self.store.pool)
@@ -1639,7 +1639,7 @@ impl Worker {
                 continue;
             }
             let requests = match self
-                .template_requests(row.try_get("template_version_id")?)
+                .template_requests(row.try_get("template_version_id")?, row.try_get("course_id")?)
                 .await
             {
                 Ok(Some(requests)) => requests,
@@ -1829,11 +1829,14 @@ impl Worker {
     async fn template_requests(
         &self,
         template_version_id: Uuid,
+        course_id: Uuid,
     ) -> Result<Option<std::collections::BTreeMap<String, String>>, Error> {
         let resources: Option<Value> = sqlx::query_scalar(
-            "SELECT resources FROM workspace.template_versions WHERE id=$1",
+            "SELECT resources FROM workspace.template_versions WHERE id=$1 AND
+             (visibility='platform' OR (visibility='course' AND owner_id=$2))",
         )
         .bind(template_version_id)
+        .bind(course_id)
         .fetch_optional(&self.store.pool)
         .await
         .map_err(|_| Error::unavailable("Reservation template versions are unreadable"))?;

@@ -14,6 +14,19 @@ pub struct Supervisor {
     pub base: url::Url,
     pub tokens: ServiceTokenClient,
 }
+impl crate::api::ApiState {
+    pub(crate) async fn experiment_get<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        caller: Option<&VerifiedCaller>,
+    ) -> Result<R, Error> {
+        let base = self.continuation_sources.get("labweaver-experiment")
+            .ok_or_else(|| Error::unavailable("Experiment service is not configured"))?;
+        self.supervisor
+            .service_call::<(), R>(base, "labweaver-experiment", Method::GET, path, None, caller)
+            .await
+    }
+}
 impl Supervisor {
     pub async fn call<T: Serialize + ?Sized, R: DeserializeOwned>(
         &self,
@@ -22,12 +35,21 @@ impl Supervisor {
         body: Option<&T>,
         caller: Option<&VerifiedCaller>,
     ) -> Result<R, Error> {
-        let url = self
-            .base
-            .join(path)
-            .map_err(|_| Error::invalid("Invalid Supervisor path"))?;
-        if url.scheme() != "https" || url.origin() != self.base.origin() {
-            return Err(Error::invalid("Supervisor TLS origin mismatch"));
+        self.service_call(&self.base, "labweaver-supervisor", method, path, body, caller)
+            .await
+    }
+    async fn service_call<T: Serialize + ?Sized, R: DeserializeOwned>(
+        &self,
+        base: &url::Url,
+        audience: &str,
+        method: Method,
+        path: &str,
+        body: Option<&T>,
+        caller: Option<&VerifiedCaller>,
+    ) -> Result<R, Error> {
+        let url = base.join(path).map_err(|_| Error::invalid("Invalid service path"))?;
+        if url.scheme() != "https" || url.origin() != base.origin() {
+            return Err(Error::invalid("Service TLS origin mismatch"));
         }
         let mut headers = HeaderMap::new();
         let permissions = BTreeSet::from(["invoke".to_owned()]);
@@ -37,16 +59,16 @@ impl Supervisor {
                 caller,
                 &self.tokens,
                 &url,
-                "labweaver-supervisor",
+                audience,
                 &permissions,
             )
             .await
-            .map_err(|_| Error::unavailable("Supervisor service authentication failed"))?;
+            .map_err(|_| Error::unavailable("Upstream service authentication failed"))?;
         } else {
             self.tokens
-                .bearer_auth_for(&mut headers, "labweaver-supervisor", &permissions)
+                .bearer_auth_for(&mut headers, audience, &permissions)
                 .await
-                .map_err(|_| Error::unavailable("Supervisor service authentication failed"))?;
+                .map_err(|_| Error::unavailable("Upstream service authentication failed"))?;
         }
         let mut request = self.http.request(method, url).headers(headers);
         if let Some(body) = body {
@@ -55,7 +77,7 @@ impl Supervisor {
         let response = request
             .send()
             .await
-            .map_err(|_| Error::unavailable("Supervisor transport failed"))?;
+            .map_err(|_| Error::unavailable("Upstream transport failed"))?;
         let status = response.status();
         if !status.is_success() {
             let value: serde_json::Value = response.json().await.unwrap_or_default();
@@ -66,13 +88,13 @@ impl Supervisor {
                     .unwrap_or("cluster_unavailable"),
                 value["detail"]
                     .as_str()
-                    .unwrap_or("Supervisor authorization failed"),
+                    .unwrap_or("Upstream authorization failed"),
             ));
         }
         response
             .json()
             .await
-            .map_err(|_| Error::unavailable("Invalid Supervisor response"))
+            .map_err(|_| Error::unavailable("Invalid upstream response"))
     }
     pub async fn authorize(
         &self,

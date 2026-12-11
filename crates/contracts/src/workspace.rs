@@ -46,14 +46,20 @@ pub struct SharedDirectory {
 pub struct TemplateInput {
     pub name: String,
     pub version: String,
+    /// Omitted for legacy platform publications or to inherit an existing family.
+    #[serde(default)]
+    pub visibility: TemplateVisibility,
+    #[serde(default)]
+    pub owner_id: Option<Uuid>,
     #[serde(default)]
     pub parameters: BTreeMap<String, Parameter>,
     pub shared_directory: Option<SharedDirectory>,
     pub resources: Vec<TemplateResource>,
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TemplateVisibility {
+    #[default]
     Platform,
     Project,
     Course,
@@ -64,10 +70,6 @@ pub struct TemplateVersion {
     pub id: Uuid,
     #[serde(flatten)]
     pub template: TemplateInput,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<TemplateVisibility>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_id: Option<Uuid>,
     pub created_at: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -117,6 +119,9 @@ pub struct Workspace {
     pub template_version_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_directory_backing: Option<crate::resource::VolumeBacking>,
+    /// Native pi launch policy, fixed at creation by the assignment release.
+    #[serde(default)]
+    pub pi_enabled: bool,
     pub parameters: BTreeMap<String, Value>,
     pub status: String,
     pub revision: u64,

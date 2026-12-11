@@ -64,6 +64,7 @@ impl Store {
             cluster_id: row.try_get("cluster_id")?,
             name: row.try_get("name")?,
             template_version_id: row.try_get("template_version_id")?,
+            pi_enabled: row.try_get("pi_enabled")?,
             shared_directory_backing: row
                 .try_get::<Option<String>, _>("shared_directory_backing")?
                 .map(|value| serde_json::from_value(json!(value)))
@@ -95,14 +96,27 @@ impl Store {
             next_cursor: next,
         })
     }
-    pub async fn template(&self, id: Uuid) -> Result<TemplateVersion, Error> {
-        let row = sqlx::query("SELECT * FROM workspace.template_versions WHERE id=$1")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await?;
+    /// The project is either the authorized destination or the release's approved
+    /// source project. Course templates require an Experiment release as well.
+    pub(crate) async fn template(
+        &self,
+        id: Uuid,
+        project: Option<Uuid>,
+        course: Option<Uuid>,
+    ) -> Result<TemplateVersion, Error> {
+        let row = sqlx::query(
+            "SELECT * FROM workspace.template_versions WHERE id=$1 AND
+             (visibility='platform' OR (visibility='project' AND owner_id=$2)
+              OR (visibility='course' AND owner_id=$3))",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(course)
+        .fetch_one(&self.pool)
+        .await?;
         decode_template(&row)
     }
-    pub async fn template_version(
+    pub(crate) async fn template_version(
         &self,
         id: Uuid,
         version: &str,
@@ -110,9 +124,27 @@ impl Store {
         let row=sqlx::query("SELECT * FROM workspace.template_versions WHERE template_id=(SELECT template_id FROM workspace.template_versions WHERE id=$1) AND version=$2").bind(id).bind(version).fetch_one(&self.pool).await?;
         decode_template(&row)
     }
-    pub async fn templates(&self, query: &ListQuery) -> Result<Page<TemplateVersion>, Error> {
+    pub(crate) async fn templates(
+        &self,
+        query: &ListQuery,
+        projects: &[Uuid],
+        courses: &[Uuid],
+    ) -> Result<Page<TemplateVersion>, Error> {
         let (limit, position) = position(query)?;
-        let rows=sqlx::query("SELECT * FROM workspace.template_versions WHERE ($1::timestamptz IS NULL OR (created_at,id)<($1,$2)) ORDER BY created_at DESC,id DESC LIMIT $3").bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(
+            "SELECT * FROM workspace.template_versions
+             WHERE (visibility='platform' OR (visibility='project' AND owner_id=ANY($1))
+                    OR (visibility='course' AND owner_id=ANY($2)))
+             AND ($3::timestamptz IS NULL OR (created_at,id)<($3,$4))
+             ORDER BY created_at DESC,id DESC LIMIT $5",
+        )
+        .bind(projects)
+        .bind(courses)
+        .bind(position.as_ref().map(|p| p.created_at.get()))
+        .bind(position.as_ref().map(|p| p.id))
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(Page {
             next_cursor: next_cursor(&rows, limit)?,
             items: rows
@@ -278,6 +310,8 @@ fn decode_template(row: &sqlx::postgres::PgRow) -> Result<TemplateVersion, Error
         template: TemplateInput {
             name: row.try_get("name")?,
             version: row.try_get("version")?,
+            visibility: serde_json::from_value(Value::String(row.try_get("visibility")?))?,
+            owner_id: row.try_get("owner_id")?,
             parameters: serde_json::from_value(row.try_get("parameters")?)?,
             shared_directory: serde_json::from_value(
                 row.try_get::<Option<Value>, _>("shared_directory")?
@@ -285,11 +319,6 @@ fn decode_template(row: &sqlx::postgres::PgRow) -> Result<TemplateVersion, Error
             )?,
             resources: serde_json::from_value(row.try_get("resources")?)?,
         },
-        visibility: row
-            .try_get::<Option<String>, _>("visibility")?
-            .map(|value| serde_json::from_value(json!(value)))
-            .transpose()?,
-        owner_id: row.try_get("owner_id")?,
         created_at: timestamp(row.try_get("created_at")?)?,
     })
 }

@@ -273,6 +273,12 @@ impl Worker {
         Ok(Outcome::Pending)
     }
     async fn step(&self, job: &mut Job) -> Result<Outcome, Error> {
+        if matches!(
+            job.action.as_str(),
+            "agentVolume" | "agentCreate" | "agentCredentials" | "piStart"
+        ) {
+            crate::pi_api::require_pi_enabled(&job.workspace)?;
+        }
         if let Some(result) = self.poll(job).await? {
             return Ok(result);
         }
@@ -347,8 +353,9 @@ impl Worker {
                     .find(|binding| binding.shared)
                     .map(|binding| binding.resource_id);
                 if let Some(shared) = shared {
-                    self.mount(
-                        &mut resource,
+                    Self::mount(
+                        resource.kind,
+                        &mut resource.spec,
                         shared,
                         "/workspace",
                         job.request["guestSupportsVirtiofs"]
@@ -524,14 +531,14 @@ impl Worker {
                     kind: ResourceKind::Container,
                     spec: json!({"profile":job.request["profile"],"env":{"PI_CODING_AGENT_DIR":"/var/lib/labweaver/pi-config"},"ports":[],"volumes":[],"maxExpiresAt":null}),
                 };
-                self.mount(&mut resource, volume, "/var/lib/labweaver", true)?;
+                Self::mount(resource.kind, &mut resource.spec, volume, "/var/lib/labweaver", true)?;
                 if let Some(shared) = job
                     .workspace
                     .resources
                     .iter()
                     .find(|binding| binding.shared)
                 {
-                    self.mount(&mut resource, shared.resource_id, "/workspace", true)?;
+                    Self::mount(resource.kind, &mut resource.spec, shared.resource_id, "/workspace", true)?;
                 }
                 self.submit(
                     job,
@@ -728,37 +735,42 @@ impl Worker {
             spec: json!({"shared":shared,"private":private,"diskGiB":size,"backing":backing,"deletePolicy":if shared{"retain"}else{"delete"}}),
         }
     }
-    fn mount(
-        &self,
-        resource: &mut CreateResource,
+    pub(crate) fn mount(
+        kind: ResourceKind,
+        spec: &mut Value,
         volume: Uuid,
         path: &str,
         virtiofs: bool,
     ) -> Result<(), Error> {
-        if resource.kind == ResourceKind::Vm {
-            if !virtiofs {
-                return Err(Error::unavailable("Guest must declare virtiofs support"));
+        let (field, mount) = match kind {
+            ResourceKind::Vm => {
+                if !virtiofs {
+                    return Err(Error::invalid("Guest must declare virtiofs support"));
+                }
+                ("sharedDirectories", serde_json::to_value(contracts::resource::VmSharedDirectory {
+                    resource_id: volume,
+                    mount_path: path.to_owned(),
+                })?)
             }
-            resource.spec["sharedDirectory"] = json!({"resourceId":volume,"name":"project-work","mountPath":"/workspace","virtiofs":true});
-        } else if resource.kind == ResourceKind::Container {
-            if resource.spec.get("volumes").is_none() {
-                resource.spec["volumes"] = json!([]);
-            }
-            let volumes = resource.spec["volumes"]
-                .as_array_mut()
-                .ok_or_else(|| Error::invalid("Container spec.volumes must be an array"))?;
-            if volumes
-                .iter()
-                .any(|mount| mount["mountPath"].as_str() == Some(path))
-            {
-                return Err(Error::conflict(
-                    "Template must not override the managed shared/private directory",
-                ));
-            }
-            volumes.push(
+            ResourceKind::Container => (
+                "volumes",
                 json!({"resourceId":volume,"mountPath":path,"subPath":null,"readOnly":false}),
-            );
+            ),
+            _ => return Ok(()),
+        };
+        let mounts = spec
+            .as_object_mut()
+            .ok_or_else(|| Error::invalid("Resource spec must be an object"))?
+            .entry(field)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| Error::invalid(format!("spec.{field} must be an array")))?;
+        if mounts.iter().any(|item| item["mountPath"].as_str() == Some(path)) {
+            return Err(Error::conflict(
+                "Template must not override the managed shared/private directory",
+            ));
         }
+        mounts.push(mount);
         Ok(())
     }
     async fn bind(
@@ -1255,6 +1267,37 @@ impl Worker {
             }
             sqlx::query("UPDATE workspace.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(operation).bind(row.try_get::<String,_>("status")?).execute(&self.state.store.pool).await?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contracts::resource::{VmResourceSpec, VmSharedDirectory};
+
+    #[test]
+    fn vm_project_directory_is_a_resource_mount_and_cannot_be_shadowed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data = Uuid::now_v7();
+        let project = Uuid::now_v7();
+        let mut spec = json!({
+            "imageId": Uuid::now_v7(), "cpu": 1, "memory": "1Gi",
+            "systemDiskGiB": 10, "egressPolicy": "none",
+            "sharedDirectories": [{"resourceId": data, "mountPath": "/data"}]
+        });
+        Worker::mount(ResourceKind::Vm, &mut spec, project, "/workspace", true)?;
+        let error = Worker::mount(ResourceKind::Vm, &mut spec, data, "/workspace", true)
+            .err().ok_or("a template shadowed the managed VM mount")?;
+        assert_eq!(error.status, http::StatusCode::CONFLICT);
+        let decoded: VmResourceSpec = serde_json::from_value(spec)?;
+        assert_eq!(
+            decoded.shared_directories,
+            vec![
+                VmSharedDirectory { resource_id: data, mount_path: "/data".into() },
+                VmSharedDirectory { resource_id: project, mount_path: "/workspace".into() },
+            ]
+        );
         Ok(())
     }
 }
