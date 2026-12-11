@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -68,6 +68,7 @@ def private_file(path):
 config = yaml.safe_load(private_file(args.config).read_text())
 from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, Site
 import cluster_identity
+import cluster_barman
 from cluster_identity import bind_default_scopes
 from cluster_bootstrap_checks import wait_forwarded_port
 
@@ -109,7 +110,8 @@ def kubectl(*argv, data=None):
 def resource(kind):
     # kubectl's discovery refuses the CamelCase kind for this Multus CRD even
     # though it lists it; the plural resource name always resolves.
-    return {'NetworkAttachmentDefinition': 'network-attachment-definitions'}.get(kind, kind)
+    return {'NetworkAttachmentDefinition': 'network-attachment-definitions',
+            'ObjectStore': cluster_barman.STORE, 'ScheduledBackup': cluster_barman.SCHEDULE}.get(kind, kind)
 
 def get(kind, name, namespace=None):
     argv = ['get', resource(kind), name, '--ignore-not-found', '-o', 'json']
@@ -679,11 +681,18 @@ elif args.action == 'cilium':
             upgrade(previous)
         raise
 
+elif args.action == 'barman-operator':
+    if STAGE not in cluster_barman.STAGES:
+        raise ValueError('Barman is only used by the test and prod stages')
+    cluster_barman.install_plugin(lock, download, helm, get)
+
 elif args.action == 'operators':
     cnpg = lock['high_availability']['cnpg']
     chart = download(cnpg['chart_url'], cnpg['chart_sha256'], 'cnpg.tgz')
     namespace('cnpg-system')
     helm('cnpg', chart, 'cnpg-system', {'image': {'repository': cnpg['image'].split('@')[0].rsplit(':', 1)[0], 'tag': cnpg['version'], 'digest': cnpg['image'].split('@')[1]}})
+    if STAGE in cluster_barman.STAGES:
+        cluster_barman.install_plugin(lock, download, helm, get)
     monitoring = lock['cluster_tooling']['prometheus']
     chart = download(monitoring['chart_url'], monitoring['chart_sha256'], 'prometheus.tgz')
     def pinned_image(key):
@@ -1021,12 +1030,18 @@ elif args.action == 'vpn':
     # else the locked upstream python image.
     sqlite_image = lock['platform_container_images']['pi_base']
     stage_manifest = ROOT / '.tmp/cluster' / STAGE / 'digests.json'
+    migration_image = None
     if stage_manifest.exists():
         migration_image = json.loads(stage_manifest.read_text()).get('images', {}).get('migration')
-        if migration_image:
-            sqlite_image = migration_image
-        else:
-            print('warning: the stage manifest has no migration image; the headscale backup uses the upstream python image', file=sys.stderr)
+    if not migration_image:
+        existing_backup = get('cronjob', 'headscale-backup', vpn_ns)
+        if existing_backup:
+            migration_image = existing_backup['spec']['jobTemplate']['spec']['template']['spec']['initContainers'][0]['image']
+    if migration_image and migration_image != sqlite_image:
+        import re
+        if not re.fullmatch(re.escape(REGISTRY) + r'/labweaver/migration@sha256:[0-9a-f]{64}', migration_image):
+            raise ValueError('untrusted Headscale backup image')
+        sqlite_image = migration_image
     vpn_images = [headscale_image, tailscale_image]
     vpn_fence = ('variables.containers.all(c, c.image in ' + json.dumps(vpn_images) + ') || '
                  "(has(object.metadata.labels) && 'labweaver.io/backup' in object.metadata.labels && "
@@ -1116,6 +1131,8 @@ elif args.action == 'vpn':
         save(key_path, {'key': key})
 
 elif args.action == 'stage':
+    if STAGE in cluster_barman.STAGES:
+        cluster_barman.require_plugin(lock, get)
     stage_authorization()
     namespace(NS, STAGE)
     from cluster_platform import images_namespace
@@ -1134,7 +1151,20 @@ elif args.action == 'stage':
     secret('lw-minio-root', NS, {'MINIO_ROOT_USER': 'lw-root', 'MINIO_ROOT_PASSWORD': account['minioRoot']})
     values['postgres']['image'] = lock['high_availability']['cnpg']['postgres_image']
     values['minio']['image'] = lock['platform_foundation']['minio']
-    helm('labweaver-foundation', ROOT / 'deploy/helm/labweaver-foundation', NS, values)
+    foundation = ROOT / 'deploy/helm/labweaver-foundation'
+    if STAGE in cluster_barman.STAGES:
+        # A fresh deployment needs the real database UID and primary placement
+        # before allocating its archive. Never disable WAL during a rerun.
+        if not get(cluster_barman.CLUSTER, 'business-db', NS):
+            helm('labweaver-foundation', foundation, NS, values)
+        wait(cluster_barman.CLUSTER, 'business-db', NS)
+        source = get(cluster_barman.CLUSTER, 'business-db', NS)
+        cluster_barman.prepare_archive(STAGE, source, config, SITE, lock, stage_ca, private, credentials,
+                                       get, apply, cert, secret, kubectl, download, run, save)
+        values['postgres']['barman'] = True
+    helm('labweaver-foundation', foundation, NS, values)
+    if STAGE in cluster_barman.STAGES:
+        cluster_barman.schedule_backups(STAGE, source['metadata']['uid'], lock, get, kubectl, apply)
     wait('cluster.postgresql.cnpg.io', 'business-db', NS)
     cluster = get('cluster.postgresql.cnpg.io', 'business-db', NS)
     primary = cluster['status']['currentPrimary']
@@ -1205,6 +1235,15 @@ elif args.action == 'stage':
         save(backup_policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + backup_bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + backup_bucket + '/*']}]})
         run([*mc_args, 'admin', 'policy', 'create', 'stage', 'backups-only', str(backup_policy_path)])
         run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'backups-only', '--user', account['s3Access']])
+        if STAGE == 'test':
+            # Drills only need to read encrypted snapshots. Do not clone VPN
+            # Secrets or hand an inspection Job the artifact writer credentials.
+            reader = credentials('restic-recovery-test', cluster_barman.new_account)
+            cluster_barman.reconcile_user(lambda *argv, data=None: run([*mc_args, *argv], data),
+                                           'stage', 'restic-recovery', reader,
+                                           cluster_barman.bucket_policy(backup_bucket, '', False), save, private)
+            password = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})
+            secret('lw-restic-recovery', NS, {**reader, **password, 'ca.crt': stage_ca})
     finally:
         forward.terminate()
         forward.wait(timeout=10)
