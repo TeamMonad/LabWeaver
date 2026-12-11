@@ -54,8 +54,9 @@ RUN for binary in bash tmux; do \
     && /out/opt/labweaver/bin/bash --version | head -1 && /out/opt/labweaver/bin/tmux -V
 
 FROM ${TOOLBOX_BUILDER} AS runtime
-# The installed fixed toolchain; do not download the workspace's host-only components.
-ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+ARG RUST_TOOLCHAIN=${RUST_VERSION}
+ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN} CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
 RUN apk add --no-cache musl-dev git file
 WORKDIR /build
 # The root workspace lock is the sole Rust dependency version source.

@@ -9,6 +9,7 @@
 !xtask/**
 !runtime-images/
 !runtime-images/sandbox-runtime/**
+!runtime-images/task-io/**
 !runtime-images/pi/**
 !packages/
 !packages/client-sdk/**

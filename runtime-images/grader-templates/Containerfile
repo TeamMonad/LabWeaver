@@ -1,8 +1,11 @@
 # VM probe grader (M11). Runs the same trusted lw-runtime supervisor as
 # grader-reference and writes the identical version-1 result protocol, but its
 # rubric connects to one lab VM over SSH instead of executing student code locally.
-FROM rust:1.97.1-bookworm@sha256:e544a8ee0b93bb2ddc8c67a80606f040998eff3847e4deed988d0874559f52a8 AS builder
-ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+ARG RUST_BUILDER=docker.io/library/rust:bookworm@sha256:544d4010f765adba2f996d292a7c7e17ba6e980e9e55752568d861fa292bd601
+FROM ${RUST_BUILDER} AS builder
+ARG RUST_TOOLCHAIN=${RUST_VERSION}
+ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN} CARGO_NET_GIT_FETCH_WITH_CLI=true
+RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY access-gateway ./access-gateway

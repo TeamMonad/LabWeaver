@@ -4,14 +4,20 @@ ARG NODE_BUILDER
 ARG WEB_RUNTIME
 ARG PLAYWRIGHT
 FROM ${NODE_BUILDER} AS node
-FROM ${RUST_BUILDER} AS rust-build
+FROM ${RUST_BUILDER} AS rust-base
+# Use the controller's stable release, without installing host-only components.
+ARG RUST_TOOLCHAIN=${RUST_VERSION}
+ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN} CARGO_INCREMENTAL=0
+RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
+
+FROM rust-base AS rust-build
 WORKDIR /workspace
 COPY . .
 ARG SERVICE
 ARG SOURCE_COMMIT
 ARG CARGO_PROFILE=release
 ARG FAST_DEV=0
-ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 # The release target cache is shared across checkouts; cargo trusts source mtimes, so
 # release builds touch workspace sources to force workspace crates to rebuild while
 # keeping dependency caches intact. Dev-stage --fast builds opt into incremental
@@ -56,13 +62,13 @@ COPY --from=web-build /workspace/web/dist /usr/share/nginx/html
 
 # One builder and runner stage: exact same Debian userspace/glibc and shared libraries.
 # Only compilation and --list happen here; behavioral tests run in the cluster Job.
-FROM ${RUST_BUILDER} AS test-build
+FROM rust-base AS test-build
 ARG PNPM_VERSION
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /workspace
 COPY . .
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
-ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl \
@@ -79,12 +85,11 @@ FROM test-build AS test-runner
 ENV HOME=/home/runner
 USER 1000:1000
 ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py"]
-FROM ${RUST_BUILDER} AS migration
+FROM rust-base AS migration
 WORKDIR /workspace
 COPY . .
 ARG CARGO_PROFILE=release
 ARG FAST_DEV=0
-ENV RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

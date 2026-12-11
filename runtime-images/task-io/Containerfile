@@ -4,7 +4,9 @@
 ARG TASK_IO_BUILDER
 ARG TASK_IO_RUNTIME
 FROM ${TASK_IO_BUILDER} AS builder
-ENV RUSTUP_TOOLCHAIN=1.97.1
+ARG RUST_TOOLCHAIN=${RUST_VERSION}
+ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN}
+RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
 RUN apk add --no-cache musl-dev pkgconf
 WORKDIR /workspace
 COPY . .

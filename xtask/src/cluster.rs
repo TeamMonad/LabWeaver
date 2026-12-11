@@ -172,7 +172,10 @@ fn runtime_image(
             "BUILDKIT_ROOTLESS",
             lock(&["platform_foundation", "buildkit_rootless"])?,
         )],
-        "pi" | "grader-templates" => Vec::new(),
+        "pi" | "grader-templates" => vec![(
+            "RUST_BUILDER",
+            lock(&["platform_images", "bases", "rust_builder"])?,
+        )],
         _ => return Ok(None),
     };
     Ok(Some((
@@ -850,6 +853,11 @@ fn build(
                 "--metadata-file",
             ])
             .arg(&metadata);
+            if matches!(*component, "toolbox" | "task-io" | "pi" | "grader-templates")
+                || (runtime.is_none() && !matches!(*component, "web" | "web-test-runner"))
+            {
+                c.args(["--build-arg", concat!("RUST_TOOLCHAIN=", env!("LW_RUST_RELEASE"))]);
+            }
             if let Some((_, args)) = &runtime {
                 for (name, value) in args {
                     c.args(["--build-arg", &format!("{name}={value}")]);

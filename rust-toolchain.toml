@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.97.1"
+channel = "stable"
 components = ["clippy", "rustfmt"]
 targets = ["x86_64-unknown-linux-musl"]
 profile = "minimal"
