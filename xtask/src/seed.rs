@@ -1,0 +1,72 @@
+use crate::{AppError, cluster::Stage, repository_root};
+use clap::{Args, Subcommand, ValueEnum};
+use std::process::Command;
+use uuid::Uuid;
+
+const AUTH: &str = "Set LABWEAVER_BOOTSTRAP_VARS to the protected site file, LABWEAVER_BASE_URL to the exact stage HTTPS portal, and LABWEAVER_SEED_TOKEN_FILE to a private (0600) file outside the repository containing the platform administrator's portal PAT. No passwords or tokens on the command line.";
+
+#[derive(Debug, Args)]
+pub(crate) struct Options {
+    #[arg(long, value_enum)]
+    stage: Stage,
+    /// Check installed content and prerequisites without publishing anything.
+    #[arg(long)]
+    check: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SeedCommand {
+    /// Publish reusable Workspace templates, without starting any resources.
+    #[command(after_help = AUTH)]
+    Builtin {
+        #[command(flatten)]
+        options: Options,
+        /// Verified platform Ubuntu 24.04 BIOS cloud-init disk with virtiofs (default: match the locked disk hash).
+        #[arg(long)]
+        vm_image: Option<Uuid>,
+    },
+    /// Publish a dedicated sample project, course and C/C++ exercises. Does not enroll students.
+    #[command(after_help = AUTH)]
+    Samples(Options),
+}
+
+pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
+    let mut process = Command::new("python3");
+    process
+        .current_dir(repository_root())
+        .args(["-I", "-B", "deploy/cluster_seed.py"]);
+    let options = match command {
+        SeedCommand::Builtin { options, vm_image } => {
+            process.arg("builtin");
+            if let Some(image) = vm_image {
+                process.arg("--vm-image").arg(image.to_string());
+            }
+            options
+        }
+        SeedCommand::Samples(options) => {
+            process.arg("samples");
+            options
+        }
+    };
+    let stage = options
+        .stage
+        .to_possible_value()
+        .expect("all stages are CLI values");
+    process.args(["--stage", stage.get_name()]);
+    if options.check {
+        process.arg("--check");
+    }
+    let status = process.status().map_err(|error| AppError::Io {
+        role: "start Python seed client",
+        detail: error.to_string(),
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::ExternalCommand {
+            role: "seed",
+            code: status.code(),
+            detail: None,
+        })
+    }
+}
