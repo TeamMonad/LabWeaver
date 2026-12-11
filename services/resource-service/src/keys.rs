@@ -69,7 +69,10 @@ async fn key_sets(
          JOIN resource.access_subjects s USING (issuer,subject_id) \
          JOIN resource.access_ssh_keys k USING (issuer,subject_id) \
          WHERE m.role IN ('owner','editor') AND (s.account_status IS NULL OR s.account_status='active') \
-         AND ($1::uuid IS NULL OR m.project_id=$1)",
+         AND ($1::uuid IS NULL OR m.project_id=$1) AND EXISTS (\
+             SELECT 1 FROM resource.resource_locations l WHERE l.project_id=m.project_id \
+             AND l.kind IN ('container','vm') AND l.owner_service IN ('project','workspace','experiment') \
+             AND l.lifecycle IN ('creating','ready','stopped'))",
     )
     .bind(project)
     .fetch_all(pool)

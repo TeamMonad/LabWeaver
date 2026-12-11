@@ -908,12 +908,16 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
             continue;
         };
         if let Err(error) = sqlx::query(
-            "UPDATE resource.access_addresses SET ip=$2::text::inet \
-             WHERE resource_id=$1 AND project_id=$3 AND ip<>$2::text::inet",
+            "UPDATE resource.access_addresses a SET ip=$2::text::inet \
+             FROM resource.resource_locations l JOIN resource.access_subnets s ON s.project_id=l.project_id \
+             WHERE a.resource_id=$1 AND a.project_id=$3 AND l.project_id=$3 AND l.resource_id=a.resource_id \
+               AND l.kind IN ('container','vm') AND l.owner_service IN ('project','workspace','experiment') \
+               AND l.cluster_id=$4 AND $2::text::inet << s.cidr AND a.ip<>$2::text::inet",
         )
         .bind(resource)
         .bind(ip.to_string())
         .bind(project)
+        .bind(worker.cluster_id)
         .execute(&worker.store.pool)
         .await
         {
