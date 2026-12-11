@@ -824,17 +824,49 @@ pub async fn update(
     )?;
     let mut tx = s.store.pool.begin().await?;
     lock_pools(&mut tx, &[id]).await?;
-    let row = sqlx::query("SELECT parent_pool_id,owner_id FROM resource.pools WHERE id=$1")
+    let row = sqlx::query("SELECT parent_pool_id,owner_id,kind FROM resource.pools WHERE id=$1")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
+    let kind: String = row.try_get("kind")?;
+    if let Some(project) = body.credits_account_project_id {
+        let project_org: Option<Option<Uuid>> =
+            sqlx::query_scalar("SELECT organization_id FROM resource.access_projects WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(project_org) = project_org else {
+            return Err(Error::invalid(
+                "Credits account project is not visible to Resource yet",
+            ));
+        };
+        match kind.as_str() {
+            "organization" if project_org == row.try_get("owner_id")? => {}
+            "organization" => {
+                return Err(Error::invalid(
+                    "Credits account project must belong to the pool organization",
+                ));
+            }
+            "platform" if project_org.is_none() => {}
+            "platform" => {
+                return Err(Error::invalid(
+                    "Platform pool Credits account must be a platform project",
+                ));
+            }
+            _ => {
+                return Err(Error::invalid(
+                    "Only organization and platform pools bind Credits accounts",
+                ));
+            }
+        }
+    }
     let owner: Option<Uuid> = row.try_get("owner_id")?;
     let allocated = allocated_in(&mut tx, id, owner).await?;
     // A ceiling below the current allocation is allowed; the pool is marked
     // overcommitted and only new allocations are refused.
     let overcommitted = !allocated.fits_within(&quantities);
     let updated = sqlx::query(sqlx::AssertSqlSafe(&*format!(
-        "UPDATE resource.pools SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,overcommitted=$7,revision=revision+1,updated_at=now() \
+        "UPDATE resource.pools SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,overcommitted=$7,credits_account_project_id=COALESCE($9,credits_account_project_id),revision=revision+1,updated_at=now() \
          WHERE id=$1 AND revision=$8 RETURNING {POOL_COLUMNS}"
     )))
     .bind(id)
@@ -845,6 +877,7 @@ pub async fn update(
     .bind(body.vm_count)
     .bind(overcommitted)
     .bind(revision)
+    .bind(body.credits_account_project_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| Error::conflict("Pool revision changed"))?;

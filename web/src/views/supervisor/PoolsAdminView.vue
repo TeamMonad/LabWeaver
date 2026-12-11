@@ -85,6 +85,16 @@
             <span v-if="errors.vmCount" class="lw-form-error">{{ errors.vmCount }}</span>
           </label>
         </div>
+        <div v-if="selected.kind !== 'course'" class="lw-form-row">
+          <label class="lw-field">
+            <span class="lw-field-label">Credits 账户项目</span>
+            <AppSelect v-model="creditsProject" aria-label="Credits 账户项目" data-testid="pool-credits-project">
+              <option value="">未绑定</option>
+              <option v-for="project in creditsCandidates" :key="project.id" :value="project.id">{{ project.name }}</option>
+            </AppSelect>
+            <span class="lw-hint">该账户的余额用于支付本池内项目与课程的用量。</span>
+          </label>
+        </div>
         <p class="lw-hint">保存时带上当前版本号；其他管理员先一步修改过这个池时，保存会被拒绝，请刷新后重试。</p>
         <div class="lw-actions">
           <button type="submit" class="filled-button" :disabled="saving" data-testid="pool-save">保存上限</button>
@@ -151,8 +161,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { getOrganizationUsage, getPoolAllocation, getProjectCreditAccount, listOrganizations, listPools, updatePool } from '@labweaver/client-sdk'
-import type { CreditAccount, Organization, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool, UsageExportRow } from '@labweaver/client-sdk'
+import { getOrganizationUsage, getPoolAllocation, getProjectCreditAccount, listOrganizations, listPlatformProjects, listPools, updatePool } from '@labweaver/client-sdk'
+import type { CreditAccount, Organization, PlatformProject, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool, UsageExportRow } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
@@ -190,6 +200,8 @@ const organizations = ref<Organization[]>([])
 const accounts = ref<AsyncState<AccountRow[]>>({ kind: 'idle' })
 const selectedId = ref<string | null>(null)
 const form = reactive<PoolForm>({ cpu: '', memory: '', storageGib: '', gpu: '', vmCount: '' })
+const creditsProject = ref('')
+const projects = ref<PlatformProject[]>([])
 const errors = ref<PoolErrors>({})
 const loading = ref(false)
 const saving = ref(false)
@@ -228,6 +240,14 @@ const accountColumns: DataTableColumn[] = [
 const selected = computed<Pool | null>(() => (pools.value.kind === 'success'
   ? pools.value.data.find((pool) => pool.id === selectedId.value) ?? null
   : null))
+
+const creditsCandidates = computed<PlatformProject[]>(() => {
+  const pool = selected.value
+  if (!pool) return []
+  if (pool.kind === 'organization') return projects.value.filter((project) => project.organizationId === pool.ownerId)
+  if (pool.kind === 'platform') return projects.value.filter((project) => !project.organizationId)
+  return []
+})
 
 function boundedCount(value: string, max: number): number | null {
   if (!/^\d+$/.test(value)) return null
@@ -289,6 +309,7 @@ function fillForm(pool: Pool) {
   form.storageGib = String(pool.storageGib)
   form.gpu = pool.gpu
   form.vmCount = String(pool.vmCount)
+  creditsProject.value = pool.creditsAccountProjectId ?? ''
   errors.value = {}
 }
 
@@ -309,7 +330,16 @@ function validate(): { body: UpdatePool } | { errors: PoolErrors } {
   const vmCount = boundedCount(form.vmCount, 1024)
   if (vmCount === null) next.vmCount = 'VM 数量上限为 0–1024 的整数。'
   if (Object.keys(next).length > 0 || storageGib === null || vmCount === null) return { errors: next }
-  return { body: { cpu: form.cpu, memory: form.memory, storageGib, gpu: form.gpu, vmCount } }
+  return {
+    body: {
+      cpu: form.cpu,
+      memory: form.memory,
+      storageGib,
+      gpu: form.gpu,
+      vmCount,
+      ...(creditsProject.value ? { creditsAccountProjectId: creditsProject.value } : {}),
+    },
+  }
 }
 
 async function load() {
@@ -335,6 +365,16 @@ async function loadOrganizations() {
   } catch {
     // Names are decoration: a failure only leaves the raw identifiers in the table.
     organizations.value = []
+  }
+}
+
+async function loadProjects() {
+  try {
+    const page = await collectCursorPages((cursor) => listPlatformProjects({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
+    projects.value = page.items
+  } catch {
+    // The picker is optional decoration; a failure leaves the current binding untouched.
+    projects.value = []
   }
 }
 
@@ -414,7 +454,7 @@ async function save() {
       outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'POOL_UPDATE_FAILED', '保存上限失败；表单内容已保留。').diagnostic }
       return
     }
-    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('POOL_UPDATED', `${KIND_LABEL[result.data.kind]}上限已保存。`) }
+    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('POOL_UPDATED', `${KIND_LABEL[result.data.kind]}已保存。`) }
     await load()
     fillForm(result.data)
     await loadAllocation()
@@ -432,7 +472,7 @@ watch(selected, (pool) => {
 })
 
 onMounted(async () => {
-  await Promise.all([load(), loadOrganizations()])
+  await Promise.all([load(), loadOrganizations(), loadProjects()])
   await loadAccounts()
 })
 </script>

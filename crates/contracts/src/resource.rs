@@ -166,6 +166,11 @@ pub struct UpdatePool {
     pub storage_gib: i64,
     pub gpu: String,
     pub vm_count: i32,
+    /// Bind the pool to its Credits account project. Organization pools take a
+    /// project of that organization; the platform root pool takes a platform
+    /// project. Omitted means "leave the current binding unchanged".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_account_project_id: Option<uuid::Uuid>,
 }
 /// Supervisor asks Resource to reserve a new project's default ceiling inside its
 /// organization pool and the platform root pool. `organizationId` is only a
