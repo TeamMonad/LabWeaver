@@ -1,3 +1,4 @@
+{{- $runtimeConfig := dict "features" .Values.features "vpnHostname" .Values.vpnHostname | toJson }}
 {{- range $name, $service := .Values.services }}
 {{- $image := index $.Values.images ($service.image | default $name) | default "" }}
 {{- if and $image (or (not $service.full) (eq $.Values.features "full")) }}
@@ -18,7 +19,7 @@ spec:
       annotations:
         labweaver.io/source-commit: {{ $.Values.sourceCommit | quote }}
         {{- if eq $name "web" }}
-        labweaver.io/runtime-config-sha256: {{ dict "features" $.Values.features | toJson | sha256sum | quote }}
+        labweaver.io/runtime-config-sha256: {{ $runtimeConfig | sha256sum | quote }}
         {{- end }}
     spec:
       serviceAccountName: {{ if or (eq $name "resource-worker") (eq $name "resource-service") }}resource-worker{{ else }}{{ $name }}{{ end }}
@@ -135,7 +136,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata: {name: web-runtime-config}
 data:
-  runtime-config.json: {{ dict "features" $.Values.features | toJson | quote }}
+  runtime-config.json: {{ $runtimeConfig | quote }}
 {{- end }}
 {{- if ne $name "access-gateway" }}
 ---
