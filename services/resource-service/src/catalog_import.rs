@@ -1187,7 +1187,7 @@ async fn cdi(worker: &Worker, row: &PgRow, state: &Value) -> Result<(), Error> {
                 )
                 .await?;
             }
-            sqlx::query("UPDATE resource.images SET status='ready',digest=$3,size_bytes=$4,data_source=$5,import_state='{}',revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status='importing'")
+            sqlx::query("UPDATE resource.images SET status='ready',digest=$3,size_bytes=$4,data_source=COALESCE(data_source,'{}'::jsonb)||$5::jsonb,import_state='{}',revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status='importing'")
                 .bind(id)
                 .bind(row.try_get::<i64, _>("revision")?)
                 .bind(format!("sha256:{}", state["sha256"].as_str().unwrap_or_default()))

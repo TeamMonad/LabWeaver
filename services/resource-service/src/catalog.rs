@@ -18,7 +18,7 @@ use axum::{
 };
 use contracts::resource::{
     CreateImage, CreatedImage, Image, ImageCapabilities, ImageKind, ImageList, ImageSource,
-    ImageStatus, ImageUpload, UpdateImage, UploadTarget,
+    ImageStatus, ImageUpload, UpdateImage, UploadTarget, VmImageCapabilities,
 };
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
@@ -62,6 +62,11 @@ fn image(row: &PgRow) -> Result<Image, Error> {
         status: serde_json::from_value(text("status")?)?,
         capabilities: row
             .try_get::<Option<Value>, _>("capabilities")?
+            .map(serde_json::from_value)
+            .transpose()?,
+        vm_capabilities: row
+            .try_get::<Option<Value>, _>("data_source")?
+            .and_then(|mut source| source.as_object_mut()?.remove("vmCapabilities"))
             .map(serde_json::from_value)
             .transpose()?,
         size_bytes: row
@@ -272,6 +277,45 @@ fn derived_id(a: &Actor, key: &str) -> Uuid {
     bytes.copy_from_slice(&hash[..16]);
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
+fn validate_vm_declaration(
+    admin: bool,
+    kind: ImageKind,
+    source: &ImageSource,
+    capabilities: &VmImageCapabilities,
+) -> Result<(), Error> {
+    if !admin {
+        return Err(Error::forbidden());
+    }
+    if kind != ImageKind::VmDisk || !matches!(source, ImageSource::Upload(_)) {
+        return Err(Error::invalid("vmCapabilities requires an uploaded VM disk"));
+    }
+    crate::kubevirt::validate_guest_user(&capabilities.default_user)?;
+    Ok(())
+}
+#[cfg(test)]
+mod guest_access {
+    use super::*;
+
+    #[test]
+    fn only_admins_can_declare_a_safe_guest_login_on_uploaded_vm_disks() {
+        let image: CreateImage = serde_json::from_value(json!({
+            "kind":"vm_disk", "name":"guest", "projectId":Uuid::nil(),
+            "source":{"upload":{"format":"qcow2","sizeBytes":4096,"sha256":"a".repeat(64)}},
+            "vmCapabilities":{"guestAgent":true,"defaultUser":"cloud-user"}
+        })).unwrap();
+        let mut caps = image.vm_capabilities.unwrap();
+        assert!(validate_vm_declaration(true, image.kind, &image.source, &caps).is_ok());
+        assert_eq!(
+            validate_vm_declaration(false, image.kind, &image.source, &caps).unwrap_err().status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(validate_vm_declaration(true, ImageKind::Container, &image.source, &caps).is_err());
+        for name in ["", "root", "-u", "123", "cloud user", "a\nb", "../etc", "a;id"] {
+            caps.default_user = name.to_owned();
+            assert!(validate_vm_declaration(true, image.kind, &image.source, &caps).is_err());
+        }
+    }
+}
 /// The shared create pipeline for the administrator and project routes. Returns
 /// the stored image, its presigned upload target and whether this was a replay.
 async fn create_image(
@@ -293,6 +337,9 @@ async fn create_image(
     if let Some((image, upload)) = replay(s, id, &digest).await? {
         return Ok((image, upload, true));
     }
+    if let Some(capabilities) = &body.vm_capabilities {
+        validate_vm_declaration(a.admin, body.kind, &body.source, capabilities)?;
+    }
     let prepared = crate::catalog_import::prepare(s, id, &body).await?;
     let mut tx = s.store.pool.begin().await?;
     if body.kind == ImageKind::VmDisk
@@ -308,7 +355,7 @@ async fn create_image(
         )
         .await?;
     }
-    let inserted = sqlx::query("INSERT INTO resource.images(id,name,kind,source,project_id,status,created_by,import_state) VALUES($1,$2,$3,$4,$5,'importing',$6,$7) ON CONFLICT (id) DO NOTHING")
+    let inserted = sqlx::query("INSERT INTO resource.images(id,name,kind,source,project_id,status,created_by,import_state,data_source) VALUES($1,$2,$3,$4,$5,'importing',$6,$7,$8) ON CONFLICT (id) DO NOTHING")
         .bind(id)
         .bind(body.name.trim())
         .bind(body.kind.as_str())
@@ -316,6 +363,7 @@ async fn create_image(
         .bind(body.project_id)
         .bind(json!({"issuer":a.issuer,"subject":a.subject,"clientId":a.client_id,"requestSha256":digest}))
         .bind(&prepared.state)
+        .bind(body.vm_capabilities.map(|caps| json!({"vmCapabilities":caps})))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -411,7 +459,7 @@ pub async fn admin_update(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
     h: HeaderMap,
-    MutationJson { typed: body, .. }: MutationJson<UpdateImage>,
+    MutationJson { typed: body, raw }: MutationJson<UpdateImage>,
 ) -> Result<Json<Image>, Error> {
     admin(&a)?;
     let expected = i64::try_from(crate::api::revision(&h)?)
@@ -422,7 +470,7 @@ pub async fn admin_update(
         ));
     }
     let mut tx = s.store.pool.begin().await?;
-    let row = sqlx::query("SELECT status,revision FROM resource.images WHERE id=$1 FOR UPDATE")
+    let row = sqlx::query("SELECT status,revision,kind,source FROM resource.images WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
@@ -445,10 +493,24 @@ pub async fn admin_update(
             target
         }
     };
-    sqlx::query("UPDATE resource.images SET name=COALESCE($2,name),status=$3,revision=revision+1,updated_at=now() WHERE id=$1")
+    if let Some(capabilities) = &body.vm_capabilities {
+        validate_vm_declaration(
+            a.admin,
+            serde_json::from_value(Value::String(row.try_get("kind")?))?,
+            &serde_json::from_value(row.try_get("source")?)?,
+            capabilities,
+        )?;
+    }
+    // Omission keeps the declaration. An explicit null withdraws it for future VMs.
+    sqlx::query("UPDATE resource.images SET name=COALESCE($2,name),status=$3,\
+        data_source=CASE WHEN NOT $4 THEN data_source WHEN $5::jsonb IS NULL THEN data_source-'vmCapabilities' \
+        ELSE jsonb_set(COALESCE(data_source,'{}'::jsonb),'{vmCapabilities}',$5) END,\
+        revision=revision+1,updated_at=now() WHERE id=$1")
         .bind(id)
         .bind(body.name.as_deref().map(str::trim))
         .bind(status.as_str())
+        .bind(raw.get("vmCapabilities").is_some())
+        .bind(body.vm_capabilities.map(serde_json::to_value).transpose()?)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

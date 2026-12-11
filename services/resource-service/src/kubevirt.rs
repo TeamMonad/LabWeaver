@@ -1,7 +1,8 @@
 
 use crate::container::{CoreError, ResourceOwner, ResourceRef, SPEC_MANAGER, Stage};
 use crate::network;
-use contracts::names;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use contracts::{names, resource::VmImageCapabilities};
 use kube::api::{DeleteParams, Patch, PatchParams, PostParams, Preconditions, PropagationPolicy};
 use kube::core::DynamicObject;
 use kube::{Api, Client, ResourceExt};
@@ -10,6 +11,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+// KubeVirt's masquerade bridge owns host 1 and DNATs to host 2 in this
+// per-launcher network. Pin the range together with the NoCloud addresses.
+const MASQUERADE_CIDR: &str = "10.0.2.0/24";
+const MASQUERADE_GATEWAY: &str = "10.0.2.1";
+const MASQUERADE_GUEST: &str = "10.0.2.2/24";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResourceContext {
     pub resource_id: Uuid,
@@ -128,6 +136,8 @@ pub struct VmSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmAccess {
     pub network_name: String,
+    pub route_subnet: String,
+    pub gateway: std::net::IpAddr,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VmBindings {
@@ -135,6 +145,10 @@ pub struct VmBindings {
     pub data_source_namespace: String,
     pub storage_class: String,
     pub architecture: String,
+    /// Snapshot the administrator's declaration. A catalog change must never
+    /// switch an existing guest between static and managed keys on restart.
+    #[serde(default)]
+    pub image_capabilities: Option<VmImageCapabilities>,
     pub claims: BTreeMap<Uuid, String>,
     pub network_attachments: BTreeMap<Uuid, String>,
     pub device: Option<(VmDeviceKind, String)>,
@@ -178,9 +192,34 @@ fn absolute_clean(path: &str) -> bool {
             .skip(1)
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
+pub(crate) fn validate_guest_user(user: &str) -> Result<(), CoreError> {
+    if user.len() > 32
+        || user == "root"
+        || !user.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        || !user.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+    {
+        return Err(CoreError::Invalid(
+            "defaultUser must be a non-root Linux login matching [a-z_][a-z0-9_-]{0,31}",
+        ));
+    }
+    Ok(())
+}
+
 impl VmPlan {
+    pub(crate) fn agent_user(&self) -> Option<&str> {
+        self.bindings.image_capabilities.as_ref()
+            .filter(|caps| caps.guest_agent)
+            .map(|caps| caps.default_user.as_str())
+    }
+
     pub fn validate(&self) -> Result<(), CoreError> {
         let spec = &self.spec;
+        if let Some(caps) = &self.bindings.image_capabilities {
+            validate_guest_user(&caps.default_user)?;
+            if caps.guest_agent && !spec.initialization.ssh_authorized_keys.is_empty() {
+                return Err(CoreError::Invalid("Managed SSH access cannot include static keys"));
+            }
+        }
         if spec.cpu == 0
             || spec.memory.is_empty()
             || spec.system_disk.size_gi_b == 0
@@ -225,6 +264,7 @@ impl VmPlan {
         }
         for interface in &spec.interfaces {
             if !names::dns_label(&interface.name)
+                || interface.name == "access"
                 || interface.name.len() > 15
                 || !interfaces.insert(&interface.name)
                 || !["virtio", "e1000", "rtl8139"].contains(&interface.model.as_str())
@@ -247,7 +287,27 @@ impl VmPlan {
         Ok(())
     }
     pub fn render(&self) -> Result<Vec<DynamicObject>, CoreError> {
-        Ok(vec![self.render_system_disk()?, self.render_vm()?])
+        Ok(vec![
+            self.render_system_disk()?,
+            self.render_cloud_init()?,
+            self.render_vm()?,
+        ])
+    }
+
+    pub(crate) fn render_cloud_init(&self) -> Result<DynamicObject, CoreError> {
+        self.validate()?;
+        // KubeVirt limits each inline field to 2048 bytes. A project can
+        // legitimately exceed that with a few RSA keys or several networks.
+        // Keep the snapshot out of the native VM exposed in resource reads.
+        network::dynamic(
+            "v1",
+            "Secret",
+            json!({"metadata":self.context.metadata(&cloud_init_name(&self.context)),
+                "type":"Opaque","data":{
+                    "userdata":STANDARD.encode(cloud_init(self)?),
+                    "networkdata":STANDARD.encode(network_data(self)?),
+                }}),
+        )
     }
     #[must_use]
     pub fn system_disk_name(&self) -> String {
@@ -279,13 +339,10 @@ impl VmPlan {
             disks.push(json!({"name":disk.name,"disk":{"bus":self.spec.disk_bus}}));
             volumes.push(json!({"name":disk.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&disk.resource_id],"readOnly":disk.read_only}}));
         }
-        let cloud = cloud_init(self)?;
-        // Every VM carries the access NIC as a second interface; systemd's
-        // wait-online would otherwise block boot for up to 120 s while that
-        // network's DHCP converges. Both ethernets keep DHCP but are optional,
-        // so boot and sshd never wait on address acquisition.
-        let network = "version: 2\nethernets:\n  all:\n    match:\n      name: \"en*\"\n    dhcp4: true\n    dhcp6: true\n    optional: true\n";
-        volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud,"networkData":network}}));
+        let seed = cloud_init_name(context);
+        volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{
+            "secretRef":{"name":seed},"networkDataSecretRef":{"name":seed}
+        }}));
         let mut devices =
             json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
         if !self.spec.shared_directories.is_empty() {
@@ -313,30 +370,38 @@ impl VmPlan {
                 networks.push(json!({"name":interface.name,"multus":{"networkName":self.bindings.network_attachments[&id]}}));
                 interfaces.push(json!({"name":interface.name,"model":interface.model,"macAddress":mac,"bridge":{}}));
             } else {
-                networks.push(json!({"name":interface.name,"pod":{}}));
+                networks.push(json!({"name":interface.name,"pod":{"vmNetworkCIDR":MASQUERADE_CIDR}}));
                 interfaces.push(json!({"name":interface.name,"model":interface.model,"macAddress":mac,"masquerade":{}}));
             }
         }
-        devices["interfaces"] = json!(interfaces);
         if let Some(access) = &self.bindings.access {
             networks.push(json!({"name":"access","multus":{"networkName":access.network_name}}));
-            devices["interfaces"]
-                .as_array_mut()
-                .ok_or(CoreError::Invalid("interfaces missing"))?
-                .push(json!({"name":"access","model":"virtio","bridge":{}}));
+            interfaces.push(json!({"name":"access","model":"virtio",
+                "macAddress":interface_mac(context.resource_id, "access"),"bridge":{}}));
         }
+        devices["interfaces"] = Value::Array(interfaces);
         let bootloader = match self.spec.firmware {
             Firmware::Bios => json!({"bios":{}}),
             Firmware::Uefi => json!({"efi":{"secureBoot":false}}),
         };
-        let mut template_metadata = json!({"labels":context.labels()});
-        if !self.bindings.template_annotations.is_empty() {
-            template_metadata["annotations"] = json!(self.bindings.template_annotations);
+        let mut template_metadata = json!({
+            "labels":context.labels(),"annotations":self.bindings.template_annotations
+        });
+        template_metadata["annotations"]["labweaver.io/ssh-key-mode"] =
+            json!(if self.agent_user().is_some() { "guest-agent" } else { "cloud-init" });
+        if let Some(caps) = &self.bindings.image_capabilities {
+            template_metadata["annotations"]["labweaver.io/ssh-user"] = json!(caps.default_user);
         }
         let mut template_spec = json!({"architecture":self.bindings.architecture,"terminationGracePeriodSeconds":30,
             "domain":{"cpu":{"cores":self.spec.cpu},"resources":{"requests":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory},"limits":{"cpu":self.spec.cpu.to_string(),"memory":self.spec.memory}},
                 "firmware":{"uuid":context.resource_id,"bootloader":bootloader},"devices":devices},
             "volumes":volumes,"networks":networks});
+        if let Some(user) = self.agent_user() {
+            template_spec["accessCredentials"] = json!([{"sshPublicKey":{
+                "source":{"secret":{"secretName":crate::keys::SECRET_NAME}},
+                "propagationMethod":{"qemuGuestAgent":{"users":[user]}}
+            }}]);
+        }
         if !self.bindings.node_selector.is_empty() {
             template_spec["nodeSelector"] = json!(self.bindings.node_selector);
         }
@@ -350,10 +415,58 @@ impl VmPlan {
         )
     }
 }
+pub(crate) fn cloud_init_name(context: &ResourceContext) -> String {
+    format!("{}-cloudinit", context.name())
+}
+
+fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
+    // Predictable names (ens*, enp*, eth*) vary between images. Match the
+    // same MACs we send to KubeVirt, not the interface enumeration order.
+    let mut ethernets = serde_json::Map::new();
+    for interface in &plan.spec.interfaces {
+        let mac = interface_mac(plan.context.resource_id, &interface.name);
+        let nic = if interface.network_id.is_none() {
+            // Port-forward must work even before a DHCP exchange succeeds.
+            // Keep the lease for DNS and MTU, not for the default route.
+            json!({
+                "match":{"macaddress":mac},"optional":true,
+                "addresses":[MASQUERADE_GUEST],
+                "routes":[{"to":"0.0.0.0/0","via":MASQUERADE_GATEWAY,"metric":100}],
+                "dhcp4":true,"dhcp6":false,"dhcp-identifier":"mac",
+                "dhcp4-overrides":{"use-routes":false}
+            })
+        } else {
+            json!({
+                "match":{"macaddress":mac},"optional":true,"dhcp4":true,"dhcp6":true,
+                "dhcp4-overrides":{"route-metric":500},"dhcp6-overrides":{"route-metric":500}
+            })
+        };
+        ethernets.insert(interface.name.clone(), nic);
+    }
+    if let Some(access) = &plan.bindings.access {
+        // The bridge may receive KubeVirt's delegated lease instead of OVN's
+        // DHCP options. Never let that lease replace the masquerade return path.
+        ethernets.insert("access".into(), json!({
+            "match":{"macaddress":interface_mac(plan.context.resource_id, "access")},
+            "dhcp4":true,"dhcp6":false,"dhcp-identifier":"mac","accept-ra":false,"optional":true,
+            "dhcp4-overrides":{"use-routes":false,"use-dns":false},
+            "routes":[{"to":access.route_subnet,"via":access.gateway,"on-link":true}]
+        }));
+    }
+    serde_yaml::to_string(&json!({"version":2,"ethernets":ethernets}))
+        .map_err(|_| CoreError::Invalid("cloud-init network serialization"))
+}
+
 fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
-    let mut config = json!({"ssh_authorized_keys":plan.spec.initialization.ssh_authorized_keys,
+    let mut config = json!({"ssh_pwauth":false,"disable_root":true,"allow_public_ssh_keys":false,
         "ssh_deletekeys":true,"ssh_genkeytypes":["ed25519","rsa"],
         "bootcmd":[["cloud-init-per","instance","machine-id","sh","-c","rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup"]]});
+    if let Some(caps) = &plan.bindings.image_capabilities {
+        config["user"] = json!(caps.default_user);
+    }
+    if !plan.spec.initialization.ssh_authorized_keys.is_empty() {
+        config["ssh_authorized_keys"] = json!(plan.spec.initialization.ssh_authorized_keys);
+    }
     if !plan.spec.shared_directories.is_empty() {
         let mut mounts = Vec::new();
         let mut runcmd = Vec::new();
