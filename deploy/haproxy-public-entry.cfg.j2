@@ -1,15 +1,7 @@
-# LabWeaver public entry (haproxy, hostNetwork on every node). Rendered by the
-# ingress action of deploy/cluster-bootstrap.py from this template; the
-# ConfigMap labweaver-public-entry/labweaver-public-entry is the only copy and
-# is never patched in place any more.
-#
-# Port 443 dispatches on the TLS SNI name:
-#   - the three portal hostnames -> the per-stage access-gateway LoadBalancer,
-#     announced with PROXY v2 so the gateway records the real client address;
-#   - the Keycloak hostname -> the Keycloak LoadBalancer, likewise PROXY v2;
-#   - every other name (Harbor, S3, VPN) -> the shared
-#     Gateway VIP in TLS passthrough, without PROXY headers.
-# Port 80 stays the plain HTTP redirect path into the same Gateway.
+# LabWeaver public entry: hostNetwork on the control-plane node.
+# Keycloak and the explicitly enabled portals get PROXY v2 over dedicated
+# VIPs. Other portals, Harbor, S3, VPN and HTTP use the shared Gateway.
+# Neither public bind accepts a PROXY preamble from a client.
 global
   maxconn 4096
 
@@ -34,10 +26,10 @@ frontend https
   use_backend {{ backend }} if { req.ssl_sni -i {{ hostname }} }
 {% endfor %}
   default_backend gateway_https
-{% for backend, target in proxied_backends %}
+{% for backend, vip, proxy in backends %}
 
 backend {{ backend }}
-  server gateway {{ target }} send-proxy-v2
+  server gateway {{ vip }}:443{{ ' send-proxy-v2 source ' ~ source if proxy else '' }}
 {% endfor %}
 
 backend gateway_https
