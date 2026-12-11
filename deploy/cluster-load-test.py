@@ -658,11 +658,12 @@ def main():
             if sandbox.get('resourceId'):
                 record['resourceId'] = sandbox.get('resourceId')
             status = sandbox.get('status')
-            if status == 'ready' and sandbox_id not in ready_at:
-                ready_at[sandbox_id] = time.time()
-                record['tReady'] = ready_at[sandbox_id]
-                record['latencySeconds'] = round(ready_at[sandbox_id] - record['tRequest'], 1)
-                ready_latencies.append(record['latencySeconds'])
+            if status == 'ready':
+                if sandbox_id not in ready_at:
+                    ready_at[sandbox_id] = time.time()
+                    record['tReady'] = ready_at[sandbox_id]
+                    record['latencySeconds'] = round(ready_at[sandbox_id] - record['tRequest'], 1)
+                    ready_latencies.append(record['latencySeconds'])
             elif status == 'failed':
                 record['status'] = 'failed'
                 record['failure'] = sandbox.get('failure')
