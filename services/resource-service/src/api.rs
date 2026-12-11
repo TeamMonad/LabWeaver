@@ -270,6 +270,9 @@ pub async fn authorized_with_role(
     owner_mutation: bool,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
+    if a.mapped_project.is_some_and(|project| project != r.project_id) {
+        return Err(Error::not_found());
+    }
     if let Some(facts) = s.identity.experiment_operation(a) {
         crate::identity::experiment_target(facts, &r)?;
     } else {
@@ -334,8 +337,11 @@ async fn create(
         return Err(Error::invalid("Owner/project mismatch"));
     }
     s.identity.owner_allowed(&a, body.owner.owner_service)?;
-    if body.owner.owner_service == OwnerService::Experiment
-        && (body.kind == ResourceKind::Task) != s.identity.experiment_operation(&a).is_some()
+    if a.mapped_project.is_some_and(|project| project != body.project_id)
+        || (body.owner.owner_service != OwnerService::Project && a.continuation.is_none())
+        || (body.owner.owner_service == OwnerService::Sandbox && body.kind != ResourceKind::Container)
+        || (body.owner.owner_service == OwnerService::Experiment
+            && (body.kind == ResourceKind::Task) != s.identity.experiment_operation(&a).is_some())
     {
         return Err(Error::forbidden());
     }
