@@ -1040,7 +1040,23 @@ fn apply(
     if stage != Stage::Prod {
         template_step(root, stage, "template-seal")?;
     }
-    helm(root, stage, "labweaver", &[&site_values, &values])
+    helm(root, stage, "labweaver", &[&site_values, &values])?;
+    // Configuration Secrets change without a pod-template change, so a Helm
+    // upgrade alone leaves running services on the previous files (observed as
+    // workers keeping a stale runtime image reference). Roll the stage after
+    // the upgrade so every pod loads the applied configuration.
+    let mut restart = kube(root)?;
+    restart.args([
+        "-n",
+        &format!("lw-{}", stage.name()),
+        "rollout",
+        "restart",
+        "deploy",
+        "-l",
+        &format!("labweaver.io/stage={}", stage.name()),
+    ]);
+    run_command(&mut restart)?;
+    Ok(())
 }
 fn template_step(root: &Path, stage: Stage, action: &str) -> Result<(), AppError> {
     run_command(command(root, "python3").args([
