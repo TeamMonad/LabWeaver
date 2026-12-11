@@ -4433,6 +4433,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "sqlx",
+ "ssh-key",
  "supervisor-service",
  "telemetry",
  "tempfile",

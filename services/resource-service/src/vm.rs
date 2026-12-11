@@ -13,8 +13,8 @@ use crate::{
 };
 use contracts::resource::{
     CreateResource, EgressMode, OwnerService, Resource, ResourceKind, ResourceObservation,
-    ResourceStatus, VmFirmware, VmInterfaceRequest, VmResourceSpec, VolumeBacking,
-    VolumeResourceSpec,
+    ResourceStatus, VmFirmware, VmImageCapabilities, VmInterfaceRequest, VmResourceSpec,
+    VolumeBacking, VolumeResourceSpec,
 };
 use http::StatusCode;
 use k8s_openapi::api::core::v1::{Node, PersistentVolume, PersistentVolumeClaim, ResourceQuota};
@@ -27,15 +27,6 @@ use uuid::Uuid;
 const HOSTNAME: &str = "kubernetes.io/hostname";
 const EGRESS_DIRECT: &str = "labweaver.io/egress-direct";
 const GIB: i64 = 1 << 30;
-const SSH_KEY_TYPES: [&str; 7] = [
-    "ssh-ed25519",
-    "ssh-rsa",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "sk-ssh-ed25519@openssh.com",
-    "sk-ecdsa-sha2-nistp256@openssh.com",
-];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmRecord {
@@ -322,20 +313,32 @@ pub fn check_namespace_quota(
         u64::from(system_disk_gib).checked_mul(1 << 30),
     )
 }
-#[must_use]
-pub fn valid_ssh_key(key: &str) -> bool {
-    let mut parts = key.split(' ');
-    key.len() <= 16 * 1024
-        && !key.chars().any(char::is_control)
-        && parts
-            .next()
-            .is_some_and(|kind| SSH_KEY_TYPES.contains(&kind))
-        && parts.next().is_some_and(|body| {
-            !body.is_empty()
-                && body
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
-        })
+fn initialization(
+    mut registered: BTreeSet<String>,
+    explicit: &[String],
+    managed: bool,
+) -> Result<Initialization, Error> {
+    for line in explicit {
+        let key = crate::keys::canonical_public_key(line).ok_or_else(|| {
+            Error::unprocessable("invalid_argument", "Expected a single OpenSSH public key per entry")
+                .with_field("sshAuthorizedKeys", "Invalid OpenSSH public key")
+        })?;
+        if managed {
+            if !registered.contains(&key) {
+                return Err(Error::unprocessable(
+                    "invalid_argument",
+                    "Guest-agent images use project SSH keys only. Register this key on an owner or editor account and wait for access sync before creating the VM.",
+                ).with_field("sshAuthorizedKeys", "Key not registered for this project"));
+            }
+        } else {
+            registered.insert(key);
+        }
+    }
+    // An explicit key on a managed image is a membership check, never a
+    // second authorization source that can survive a later revocation.
+    Ok(Initialization {
+        ssh_authorized_keys: if managed { Vec::new() } else { registered.into_iter().collect() },
+    })
 }
 fn count(row: &sqlx::postgres::PgRow, column: &str) -> Result<u32, Error> {
     u32::try_from(row.try_get::<i64, _>(column)?).map_err(|_| Error::invalid("Invalid count"))
@@ -395,21 +398,23 @@ async fn bound_node(
         .ok_or_else(|| Error::unavailable("Local volume has no observable node affinity"))
 }
 fn interfaces(requested: &[VmInterfaceRequest]) -> Vec<VmInterface> {
-    if requested.is_empty() {
-        return vec![VmInterface {
+    // CLI --interface flags describe additional networks. The tunnel always
+    // needs one masquerade NIC, even when the caller only listed Multus NICs.
+    let implicit = requested.iter().all(|i| i.network_id.is_some());
+    let mut interfaces = Vec::with_capacity(requested.len() + usize::from(implicit));
+    if implicit {
+        interfaces.push(VmInterface {
             name: "default".into(),
             network_id: None,
             model: "virtio".into(),
-        }];
+        });
     }
-    requested
-        .iter()
-        .map(|i| VmInterface {
-            name: i.name.clone(),
-            network_id: i.network_id,
-            model: "virtio".into(),
-        })
-        .collect()
+    interfaces.extend(requested.iter().map(|i| VmInterface {
+        name: i.name.clone(),
+        network_id: i.network_id,
+        model: "virtio".into(),
+    }));
+    interfaces
 }
 fn check_image_source(source: &Value) -> Result<(), Error> {
     if source.get("lxc").is_some() {
@@ -431,7 +436,6 @@ pub async fn authorize_create(
         || !crate::profile::valid_quantity(&spec.memory, true)
         || !(1..=4096).contains(&spec.system_disk_gib)
         || spec.ssh_authorized_keys.len() > 32
-        || !spec.ssh_authorized_keys.iter().all(|k| valid_ssh_key(k))
         || spec
             .node_group
             .as_deref()
@@ -466,9 +470,13 @@ pub async fn authorize_create(
         return Err(unusable());
     }
     check_image_source(&image.try_get::<Value, _>("source")?)?;
-    let source: Value = image
+    let mut source: Value = image
         .try_get::<Option<Value>, _>("data_source")?
         .ok_or_else(unusable)?;
+    let image_capabilities = source.as_object_mut()
+        .and_then(|metadata| metadata.remove("vmCapabilities"))
+        .map(serde_json::from_value::<VmImageCapabilities>)
+        .transpose()?;
     let (Some(source_namespace), Some(source_name)) =
         (source["namespace"].as_str(), source["name"].as_str())
     else {
@@ -477,6 +485,13 @@ pub async fn authorize_create(
     if source_namespace != crate::catalog::images_namespace(stage) {
         return Err(unusable());
     }
+    let managed = image_capabilities.as_ref().is_some_and(|caps| caps.guest_agent);
+    let registered = if managed && spec.ssh_authorized_keys.is_empty() {
+        BTreeSet::new()
+    } else {
+        crate::keys::project_keys(pool, body.project_id).await?
+    };
+    let initialization = initialization(registered, &spec.ssh_authorized_keys, managed)?;
     if image
         .try_get::<Option<i64>, _>("size_bytes")?
         .is_some_and(|size| size > i64::from(spec.system_disk_gib) * GIB)
@@ -599,9 +614,7 @@ pub async fn authorize_create(
                 })
                 .collect(),
             interfaces: interfaces(&spec.interfaces),
-            initialization: Initialization {
-                ssh_authorized_keys: spec.ssh_authorized_keys.clone(),
-            },
+            initialization,
             gpu: spec.gpu.map(|g| VmGpu { count: g.count }),
             shared_directories: spec
                 .shared_directories
@@ -617,6 +630,7 @@ pub async fn authorize_create(
             data_source_namespace: source_namespace.into(),
             storage_class: s.platform.vm_disk_storage_class.clone(),
             architecture: "amd64".into(),
+            image_capabilities,
             claims,
             network_attachments: attachments,
             device: device.map(|d| (VmDeviceKind::HostDevice, d)),
@@ -794,6 +808,17 @@ pub async fn record_egress_revision(
 fn vmi_running(vmi: Option<&DynamicObject>) -> bool {
     vmi.is_some_and(|v| v.data["status"]["phase"] == "Running")
 }
+async fn ensure_credentials(worker: &Worker, plan: &VmPlan) -> Result<(), Error> {
+    if plan.agent_user().is_some() {
+        crate::keys::ensure_vm_keys(
+            &worker.store.pool,
+            &worker.kube,
+            &plan.context.namespace(),
+            plan.context.owner.project_id,
+        ).await?;
+    }
+    Ok(())
+}
 pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, mut refs) = load(worker, id).await?;
     let mut record: VmRecord = serde_json::from_value(plan)?;
@@ -801,24 +826,29 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
         if !crate::networks::subnets_ready(worker, &subnet_attachments(&record.plan)).await? {
             return Ok(());
         }
-        let links = crate::networks::link_attachments(worker, id).await?;
-        if links != record.links {
-            record.links = links;
-            save_record(worker, id, &record).await?;
+        // Keep the interfaces in the VM and its already-created NoCloud seed
+        // identical. Later link changes are applied together at next start.
+        if !refs.iter().any(|r| r.kind == "Secret") {
+            let links = crate::networks::link_attachments(worker, id).await?;
+            if links != record.links {
+                record.links = links;
+                save_record(worker, id, &record).await?;
+            }
         }
-    }
-    let mut applied = effective(&record);
-    crate::networks::apply_vm_access(worker, id, &mut applied).await?;
-    let plan = &applied;
-    let (egress, revision) =
-        crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
-    record_egress_revision(worker, id, &refs, revision).await?;
-    let objects = [
-        policy(worker, &plan.context, &egress)?,
-        plan.render_system_disk()?,
-        plan.render_vm()?,
-    ];
-    if !create_next(worker, &plan.context, &objects, &mut refs).await? {
+        let mut plan = effective(&record);
+        crate::networks::apply_vm_access(worker, id, &mut plan).await?;
+        let (egress, revision) =
+            crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
+        record_egress_revision(worker, id, &refs, revision).await?;
+        let prerequisites = [
+            policy(worker, &plan.context, &egress)?,
+            plan.render_system_disk()?,
+            plan.render_cloud_init()?,
+        ];
+        if create_next(worker, &plan.context, &prerequisites, &mut refs).await? {
+            ensure_credentials(worker, &plan).await?;
+            create_next(worker, &plan.context, &[plan.render_vm()?], &mut refs).await?;
+        }
         return Ok(());
     }
     let client = VmClient::new(worker.kube.clone());
@@ -864,7 +894,7 @@ pub async fn run_state(
     id: Uuid,
     running: bool,
 ) -> Result<(), Error> {
-    let (stored, refs) = load(worker, id).await?;
+    let (stored, mut refs) = load(worker, id).await?;
     let vm = find(&refs, "VirtualMachine")?;
     let client = VmClient::new(worker.kube.clone());
     let actual = client.observe(vm).await?.ok_or_else(Error::not_found)?;
@@ -872,16 +902,25 @@ pub async fn run_state(
     if actual.data["spec"]["runStrategy"] != desired {
         if running {
             let mut record: VmRecord = serde_json::from_value(stored)?;
+            ensure_credentials(worker, &record.plan).await?;
             let links = crate::networks::link_attachments(worker, id).await?;
             if links != record.links {
                 record.links = links;
                 let mut plan = effective(&record);
                 crate::networks::apply_vm_access(worker, id, &mut plan).await?;
-                reapply_owned(worker, &record.plan.context, plan.render_vm()?).await?;
+                let seed = plan.render_cloud_init()?;
+                if let Some(target) = refs.iter().find(|r| r.kind == "Secret") {
+                    kubevirt::observe(&worker.kube, target).await?.ok_or(CoreError::IdentityChanged)?;
+                    reapply_owned(worker, &plan.context, seed).await?;
+                } else {
+                    // Older VMs used inline cloud-init, without a seed Secret.
+                    create_next(worker, &plan.context, &[seed], &mut refs).await?;
+                }
+                reapply_owned(worker, &plan.context, plan.render_vm()?).await?;
                 save_record(worker, id, &record).await?;
             }
         }
-        client.set_running(vm, running).await?;
+        client.set_running(find(&refs, "VirtualMachine")?, running).await?;
         return Ok(());
     }
     let vmi = client.vmi(vm).await?;
@@ -958,6 +997,7 @@ pub async fn delete(
             "DataVolume",
             format!("{name}-system"),
         ),
+        ("v1", "Secret", kubevirt::cloud_init_name(&context)),
         ("cilium.io/v2", "CiliumNetworkPolicy", name),
     ];
     if capture_named(worker, &context, refs, &expected).await? {
@@ -971,7 +1011,7 @@ pub async fn delete(
             return Ok(false);
         }
     }
-    for kind in ["DataVolume", "CiliumNetworkPolicy"] {
+    for kind in ["Secret", "DataVolume", "CiliumNetworkPolicy"] {
         if let Some(target) = refs.iter().find(|r| r.kind == kind)
             && !kubevirt::delete_observed(&worker.kube, target).await?
         {
@@ -980,6 +1020,28 @@ pub async fn delete(
     }
     Ok(true)
 }
+fn guest_access_problem(vmi: &Value) -> Option<(&'static str, &'static str)> {
+    if vmi["status"]["phase"] != "Running"
+        || !vmi["spec"]["accessCredentials"].as_array()?.iter().any(|credential| {
+            credential["sshPublicKey"]["propagationMethod"]["qemuGuestAgent"].is_object()
+        })
+    {
+        return None;
+    }
+    let confirmed = |kind: &str| {
+        vmi["status"]["conditions"].as_array().is_some_and(|conditions| {
+            conditions.iter().any(|c| c["type"] == kind && c["status"] == "True")
+        })
+    };
+    if !confirmed("AgentConnected") {
+        Some(("GuestAgentUnavailable", "Guest agent is not connected; SSH key updates are not confirmed"))
+    } else if !confirmed("AccessCredentialsSynchronized") {
+        Some(("GuestKeysPending", "Guest agent has not confirmed SSH key synchronization"))
+    } else {
+        None
+    }
+}
+
 #[must_use]
 pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
     let status = &vmi.data["status"];
@@ -1004,12 +1066,15 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
         .into_iter()
         .flatten()
         .find(|c| c["type"] == "PodScheduled" && c["status"] == "False");
+    let guest = guest_access_problem(&vmi.data);
     ResourceObservation {
         phase: text(&status["phase"]),
         reason: unschedulable
             .and_then(|c| text(&c["reason"]))
-            .or_else(|| text(&status["reason"])),
-        message: unschedulable.and_then(|c| text(&c["message"])),
+            .or_else(|| text(&status["reason"]))
+            .or_else(|| guest.map(|(code, _)| code.into())),
+        message: unschedulable.and_then(|c| text(&c["message"]))
+            .or_else(|| guest.map(|(_, message)| message.into())),
         node_name: text(&status["nodeName"]),
         ip_addresses: ips.into_iter().collect(),
     }
@@ -1109,15 +1174,29 @@ pub fn vm_status(vm: &Value) -> &'static str {
         _ => "creating",
     }
 }
-fn conditions(object: &Value) -> Value {
-    Value::Array(
-        object["status"]["conditions"]
+fn conditions(vm: &Value, vmi: Option<&DynamicObject>) -> Value {
+    // VM Running describes power state, not guest access. These two conditions
+    // belong to the live instance and must not survive a stop or disconnect.
+    let guest = |c: &Value| matches!(
+        c["type"].as_str(),
+        Some("AgentConnected" | "AccessCredentialsSynchronized")
+    );
+    let mut conditions: Vec<_> = vm["status"]["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| !guest(c))
+        .map(|c| json!({"type":c["type"],"status":c["status"],"reason":c["reason"],"message":c["message"]}))
+        .collect();
+    if let Some(vmi) = vmi {
+        conditions.extend(vmi.data["status"]["conditions"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|c| json!({"type":c["type"],"status":c["status"],"reason":c["reason"],"message":c["message"]}))
-            .collect(),
-    )
+            .filter(|c| guest(c))
+            .map(|c| json!({"type":c["type"],"status":c["status"]})));
+    }
+    Value::Array(conditions)
 }
 pub async fn project(
     worker: &Worker,
@@ -1185,7 +1264,7 @@ pub async fn project(
     sqlx::query("UPDATE resource.resource_projection p SET status=$2,conditions=$3,last_observed_at=now(),resource_version=$4,native_config=$5,observation=$6 FROM resource.resource_locations l WHERE p.resource_id=$1 AND l.resource_id=p.resource_id AND l.kind='vm' AND l.cluster_id=$7 AND (l.uid IS NULL OR l.uid=$8)")
         .bind(id)
         .bind(vm_status(&vm_value))
-        .bind(conditions(&vm_value))
+        .bind(conditions(&vm_value, vmi.as_ref()))
         .bind(vm.resource_version())
         .bind(&vm_value)
         .bind(observation.map(serde_json::to_value).transpose()?)
@@ -1194,4 +1273,216 @@ pub async fn project(
         .execute(&worker.store.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod guest_access {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use kubevirt::VmAccess;
+
+    fn key(byte: u8) -> String {
+        let key = ssh_key::public::Ed25519PublicKey([byte; 32]);
+        ssh_key::PublicKey::from(key).to_openssh().unwrap()
+    }
+
+    fn plan(capabilities: Option<VmImageCapabilities>, initialization: Initialization) -> VmPlan {
+        let context = ResourceContext {
+            resource_id: Uuid::from_u128(1),
+            cluster_id: Uuid::from_u128(2),
+            stage: container::Stage::Dev,
+            owner: container::ResourceOwner {
+                project_id: Uuid::from_u128(3),
+                owner_service: OwnerService::Project,
+                owner_id: Uuid::from_u128(3),
+            },
+            in_course_window: false,
+        };
+        VmPlan {
+            context,
+            spec: VmSpec {
+                image_id: Uuid::from_u128(4),
+                cpu: 2,
+                memory: "4Gi".into(),
+                firmware: Firmware::Bios,
+                disk_bus: DiskBus::Virtio,
+                system_disk: SystemDisk { size_gi_b: 20 },
+                data_volumes: vec![],
+                interfaces: interfaces(&[]),
+                initialization,
+                gpu: None,
+                shared_directories: vec![],
+            },
+            bindings: VmBindings {
+                data_source_name: "disk".into(),
+                data_source_namespace: "images".into(),
+                storage_class: "network".into(),
+                architecture: "amd64".into(),
+                image_capabilities: capabilities,
+                claims: BTreeMap::new(),
+                network_attachments: BTreeMap::new(),
+                device: None,
+                node_selector: BTreeMap::new(),
+                template_annotations: BTreeMap::new(),
+                access: None,
+            },
+        }
+    }
+
+    fn seed(plan: &VmPlan, field: &str) -> Value {
+        let secret = plan.render_cloud_init().unwrap();
+        let bytes = STANDARD.decode(secret.data["data"][field].as_str().unwrap()).unwrap();
+        serde_yaml::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn managed_guest_never_keeps_a_static_copy_of_a_registered_key() -> Result<(), Error> {
+        let registered = BTreeSet::from([key(1)]);
+        let explicit = format!("{} different-comment", key(1));
+        let init = initialization(registered, &[explicit], true)?;
+        let mut vm = plan(Some(VmImageCapabilities {
+            default_user: "debian".into(),
+            guest_agent: true,
+        }), init);
+        let machine = vm.render_vm()?;
+        let spec = &machine.data["spec"]["template"]["spec"];
+        let credential = &spec["accessCredentials"][0]["sshPublicKey"];
+        assert_eq!(credential["source"]["secret"]["secretName"], crate::keys::SECRET_NAME);
+        assert_eq!(credential["propagationMethod"], json!({"qemuGuestAgent":{"users":["debian"]}}));
+        let cloud = seed(&vm, "userdata");
+        assert_eq!(cloud["user"], "debian");
+        assert_eq!(cloud["ssh_pwauth"], false);
+        assert!(cloud.get("ssh_authorized_keys").is_none());
+        vm.spec.initialization.ssh_authorized_keys.push(key(2));
+        assert!(vm.render_cloud_init().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unmanaged_or_malformed_cli_keys_cannot_bypass_revocation() {
+        let rejected = initialization(BTreeSet::from([key(1)]), &[key(2)], true).unwrap_err();
+        assert_eq!(rejected.status, StatusCode::UNPROCESSABLE_ENTITY);
+        for line in [
+            "ssh-ed25519 AAA".to_owned(),
+            format!("{}\n{}", key(1), key(2)),
+            format!("command=\"id\" {}", key(1)),
+        ] {
+            assert!(initialization(BTreeSet::new(), &[line], false).is_err());
+        }
+    }
+
+    #[test]
+    fn undeclared_image_uses_its_own_login_and_a_deduplicated_creation_snapshot() -> Result<(), Error> {
+        let registered = BTreeSet::from([key(1)]);
+        let init = initialization(registered, &[format!("{} cli", key(1)), key(2)], false)?;
+        let vm = plan(None, init);
+        let objects = vm.render()?;
+        let spec = &objects.last().unwrap().data["spec"]["template"]["spec"];
+        assert!(spec.get("accessCredentials").is_none());
+        let data = &spec["volumes"][1]["cloudInitNoCloud"];
+        assert_eq!(data["secretRef"]["name"], objects[1].name_any());
+        let cloud = seed(&vm, "userdata");
+        assert!(cloud.get("user").is_none());
+        let keys: Vec<String> = serde_json::from_value(cloud["ssh_authorized_keys"].clone())?;
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&key(1)) && keys.contains(&key(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_keys_allow_boot_in_either_mode_without_enabling_passwords() -> Result<(), Error> {
+        for guest_agent in [false, true] {
+            let vm = plan(Some(VmImageCapabilities {
+                default_user: "cloud-user".into(),
+                guest_agent,
+            }), initialization(BTreeSet::new(), &[], guest_agent)?);
+            let machine = vm.render_vm()?;
+            let spec = &machine.data["spec"]["template"]["spec"];
+            assert_eq!(spec.get("accessCredentials").is_some(), guest_agent);
+            let cloud = seed(&vm, "userdata");
+            assert_eq!(cloud["user"], "cloud-user");
+            assert_eq!(cloud["ssh_pwauth"], false);
+            assert!(cloud.get("ssh_authorized_keys").is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tunnel_and_router_keep_distinct_return_paths_for_multus_guests() -> Result<(), Error> {
+        let mut vm = plan(None, initialization(BTreeSet::new(), &[], false)?);
+        let subnet = Uuid::from_u128(5);
+        vm.spec.interfaces = interfaces(&[VmInterfaceRequest {
+            name: "lab".into(),
+            network_id: Some(subnet),
+        }]);
+        vm.bindings.network_attachments.insert(subnet, "lab".into());
+        vm.bindings.access = Some(VmAccess {
+            network_name: "project/access".into(),
+            route_subnet: "172.16.192.0/27".into(),
+            gateway: std::net::IpAddr::from([172,16,192,33]),
+        });
+        let machine = vm.render_vm()?;
+        let devices = &machine.data["spec"]["template"]["spec"]["domain"]["devices"];
+        let nics = devices["interfaces"].as_array().unwrap();
+        assert_eq!(nics.iter().filter(|nic| nic.get("masquerade").is_some()).count(), 1);
+        let data = seed(&vm, "networkdata");
+        let ethernet = &data["ethernets"];
+        for nic in nics {
+            let cfg = &ethernet[nic["name"].as_str().unwrap()];
+            assert_eq!(cfg["match"]["macaddress"], nic["macAddress"]);
+            assert_eq!(cfg["dhcp4"], true);
+            assert_eq!(cfg["optional"], true);
+        }
+        assert_eq!(ethernet["access"]["dhcp4-overrides"]["use-routes"], false);
+        assert_eq!(ethernet["access"]["routes"], json!([
+            {"to":"172.16.192.0/27","via":"172.16.192.33","on-link":true}
+        ]));
+        let networks = &machine.data["spec"]["template"]["spec"]["networks"];
+        let cidr = networks[0]["pod"]["vmNetworkCIDR"].as_str().unwrap();
+        let gateway = crate::attached_network::first_usable(cidr)?;
+        let primary = &ethernet["default"];
+        assert_eq!(primary["dhcp4-overrides"]["use-routes"], false);
+        assert_eq!(primary["routes"][0]["to"], "0.0.0.0/0");
+        assert_eq!(primary["routes"][0]["via"], gateway.to_string());
+        assert_eq!(primary["addresses"], json!(["10.0.2.2/24"]));
+        assert!(primary["routes"][0]["metric"].as_u64().unwrap()
+            < ethernet["lab"]["dhcp4-overrides"]["route-metric"].as_u64().unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn running_is_not_proof_that_the_agent_can_update_keys() {
+        let mut vmi = json!({
+            "spec":{"accessCredentials":[{"sshPublicKey":{
+                "propagationMethod":{"qemuGuestAgent":{"users":["cloud-user"]}}
+            }}]},
+            "status":{"phase":"Running","conditions":[
+                {"type":"AccessCredentialsSynchronized","status":"True"}
+            ]}
+        });
+        assert_eq!(guest_access_problem(&vmi).unwrap().0, "GuestAgentUnavailable");
+        vmi["status"]["conditions"] = json!([
+            {"type":"AgentConnected","status":"True"},
+            {"type":"AccessCredentialsSynchronized","status":"False"}
+        ]);
+        assert_eq!(guest_access_problem(&vmi).unwrap().0, "GuestKeysPending");
+        vmi["status"]["conditions"][1]["status"] = json!("True");
+        assert!(guest_access_problem(&vmi).is_none());
+    }
+
+    #[test]
+    fn stale_vm_conditions_cannot_claim_an_offline_guest_is_synced() -> Result<(), CoreError> {
+        let vm = json!({"status":{"conditions":[
+            {"type":"AgentConnected","status":"True"},
+            {"type":"AccessCredentialsSynchronized","status":"True"}
+        ]}});
+        let instance = network::dynamic("kubevirt.io/v1", "VirtualMachineInstance", json!({
+            "status":{"conditions":[{"type":"AccessCredentialsSynchronized","status":"False"}]}
+        }))?;
+        assert_eq!(conditions(&vm, Some(&instance)), json!([
+            {"type":"AccessCredentialsSynchronized","status":"False"}
+        ]));
+        assert_eq!(conditions(&vm, None), json!([]));
+        Ok(())
+    }
 }

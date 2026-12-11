@@ -691,38 +691,31 @@ pub async fn lock_project(
     Ok(())
 }
 
-/// The stage access block's routing subnet (its first /27), the gateway of that
-/// subnet and every remaining /27 a project may receive.
+/// The first /27 is reserved for routers; projects get the remaining /27s.
 pub struct AccessLayout {
-    pub route_subnet: String,
-    pub route_gateway: IpAddr,
     pub candidates: Vec<String>,
 }
-pub fn access_layout(block: &str) -> Result<AccessLayout, CoreError> {
+fn access_block(block: &str) -> Result<Cidr, CoreError> {
     let block = Cidr::parse(block)?;
-    if !block.v4 || block.last - block.first + 1 < 64 {
+    if !block.v4 || block.last - block.first < 63 {
         return Err(CoreError::Invalid(
             "access network must be an IPv4 block larger than one /27",
         ));
     }
-    let route = Cidr {
-        first: block.first,
-        last: block.first + 31,
-        v4: true,
-    };
-    let route_subnet = format!("{}/27", address(true, route.first)?);
-    let route_gateway = first_usable(&route_subnet)?;
+    Ok(block)
+}
+pub(crate) fn access_route_subnet(block: &str) -> Result<String, CoreError> {
+    Ok(format!("{}/27", address(true, access_block(block)?.first)?))
+}
+pub fn access_layout(block: &str) -> Result<AccessLayout, CoreError> {
+    let block = access_block(block)?;
     let mut candidates = Vec::new();
     let mut first = block.first + 32;
     while first + 31 <= block.last {
         candidates.push(format!("{}/27", address(true, first)?));
         first += 32;
     }
-    Ok(AccessLayout {
-        route_subnet,
-        route_gateway,
-        candidates,
-    })
+    Ok(AccessLayout { candidates })
 }
 #[must_use]
 pub fn access_subnet_name(stage: Stage, project_id: Uuid) -> String {
@@ -918,6 +911,12 @@ async fn delete_ignoring_missing(
         Err(error) => Err(error.into()),
     }
 }
+pub(crate) fn access_dhcp(route_subnet: &str, gateway: IpAddr) -> String {
+    // The router subnet is remote. Its gateway is not on the client's link.
+    format!(
+        "lease_time=3600,server_id={gateway},server_mac=00:00:00:00:00:01,classless_static_route={{{route_subnet},{gateway}}}"
+    )
+}
 /// The Kube-OVN Subnet and the project namespace's `access` NAD.
 pub fn compile_access(
     stage: Stage,
@@ -925,8 +924,8 @@ pub fn compile_access(
     block: &str,
     cidr: &str,
 ) -> Result<Vec<DynamicObject>, CoreError> {
-    let layout = access_layout(block)?;
-    let block = Cidr::parse(block)?;
+    let block = access_block(block)?;
+    let route_subnet = format!("{}/27", address(true, block.first)?);
     let subnet = Cidr::parse(cidr)?;
     if !subnet.v4
         || subnet.last - subnet.first != 31
@@ -943,10 +942,7 @@ pub fn compile_access(
     let provider = format!("{name}.{namespace}.ovn");
     let mut labels = project_labels(stage, project_id);
     labels.insert("labweaver.io/access-network".into(), "true".into());
-    let dhcp = format!(
-        "lease_time=3600,server_id={gateway},server_mac=00:00:00:00:00:01,classless_static_route={{{},{}}}",
-        layout.route_subnet, layout.route_gateway
-    );
+    let dhcp = access_dhcp(&route_subnet, gateway);
     let subnet_object = dynamic(
         "kubeovn.io/v1",
         "Subnet",
@@ -958,7 +954,7 @@ pub fn compile_access(
             "protocol":"IPv4",
             "default":false,
             "private":true,
-            "allowSubnets":[layout.route_subnet],
+            "allowSubnets":[route_subnet],
             "enableDHCP":true,
             "dhcpV4Options":dhcp,
             "natOutgoing":false,

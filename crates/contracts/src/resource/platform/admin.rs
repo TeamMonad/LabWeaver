@@ -219,6 +219,14 @@ pub struct ImageCapabilities {
     pub docker: CapabilityState,
     pub tmux: CapabilityState,
 }
+/// Administrator-declared properties of a VM disk, not a live guest health check.
+/// Without a declaration cloud-init uses the image's own default user.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmImageCapabilities {
+    pub default_user: String,
+    pub guest_agent: bool,
+}
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageFailure {
@@ -266,6 +274,8 @@ pub struct Image {
     pub digest: Option<String>,
     pub status: ImageStatus,
     pub capabilities: Option<ImageCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_capabilities: Option<VmImageCapabilities>,
     pub size_bytes: Option<u64>,
     pub failure: Option<ImageFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +297,8 @@ pub struct CreateImage {
     #[serde(default)]
     pub project_id: Option<Uuid>,
     pub source: ImageSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_capabilities: Option<VmImageCapabilities>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -315,6 +327,8 @@ pub struct ImageUpload {
 pub struct UpdateImage {
     pub name: Option<String>,
     pub status: Option<ImageStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_capabilities: Option<VmImageCapabilities>,
 }
 /// Promotion takes no arguments; the empty object keeps the shared mutation
 /// extractor and generated clients on the usual JSON body path.

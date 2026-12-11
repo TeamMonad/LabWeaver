@@ -112,8 +112,13 @@ async fn names_in_use<'e>(
         .flatten()
         .filter_map(|i| i["name"].as_str().map(str::to_owned))
         .collect();
-    if kind == "vm" && names.is_empty() {
-        names.insert("default".into());
+    if kind == "vm" {
+        names.insert("access".into());
+        if !spec["interfaces"].as_array().is_some_and(|interfaces| {
+            interfaces.iter().any(|interface| interface["networkId"].is_null())
+        }) {
+            names.insert("default".into());
+        }
     }
     names.insert("eth0".into());
     let links: Vec<String> = sqlx::query_scalar("SELECT i.name FROM resource.network_interfaces i JOIN resource.resource_locations n ON n.resource_id=i.network_id WHERE i.resource_id=$1 AND n.lifecycle NOT IN ('deleted','failed')")
@@ -687,22 +692,38 @@ pub async fn container_annotations(
 }
 pub async fn apply_vm_access(
     worker: &Worker,
-    _id: Uuid,
+    id: Uuid,
     plan: &mut crate::kubevirt::VmPlan,
 ) -> Result<(), Error> {
+    let Some(access) = &worker.platform.access else {
+        return Ok(());
+    };
     let project_id = plan.context.owner.project_id;
+    let Some(cidr) = sqlx::query_scalar::<_, String>(
+        "SELECT s.cidr::text FROM resource.access_addresses a \
+         JOIN resource.access_subnets s USING (project_id) \
+         WHERE a.resource_id=$1 AND a.project_id=$2",
+    )
+    .bind(id)
+    .bind(project_id)
+    .fetch_optional(&worker.store.pool)
+    .await?
+    else {
+        return Ok(());
+    };
     an::ensure_access(worker, project_id).await?;
-    an::add_access_network(
-        &mut plan.bindings.template_annotations,
-        plan.context.stage,
-        project_id,
+    // KubeVirt generates the Multus selection (including MAC and interface
+    // name) from spec.networks. Don't also request a second, anonymous NIC.
+    let subnet = an::access_subnet_name(plan.context.stage, project_id);
+    let namespace = plan.context.namespace();
+    plan.bindings.template_annotations.insert(
+        format!("{subnet}.{namespace}.ovn.kubernetes.io/logical_switch"),
+        subnet.clone(),
     );
     plan.bindings.access = Some(crate::kubevirt::VmAccess {
-        network_name: format!(
-            "{}/{}",
-            network::namespace_name(plan.context.stage, project_id),
-            an::access_subnet_name(plan.context.stage, project_id)
-        ),
+        network_name: format!("{namespace}/{subnet}"),
+        route_subnet: an::access_route_subnet(&access.network)?,
+        gateway: an::first_usable(&cidr)?,
     });
     Ok(())
 }
@@ -750,13 +771,16 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         .list(&kube::api::ListParams::default().labels(&selector))
         .await
         .map_err(CoreError::from)?;
+    let route_subnet = an::access_route_subnet(&access.network)?;
     for (project_id, cidr) in &expected {
         let name = an::access_subnet_name(worker.stage, *project_id);
         let namespace = network::namespace_name(worker.stage, *project_id);
-        let subnet_missing = !existing_subnets
-            .items
-            .iter()
-            .any(|object| object.name_any() == name && object.data["spec"]["cidrBlock"] == json!(cidr));
+        let dhcp = an::access_dhcp(&route_subnet, an::first_usable(cidr)?);
+        let subnet_missing = !existing_subnets.items.iter().any(|object| {
+            object.name_any() == name
+                && object.data["spec"]["cidrBlock"] == cidr.as_str()
+                && object.data["spec"]["dhcpV4Options"] == dhcp
+        });
         let nad_missing = !existing_nads
             .items
             .iter()
@@ -789,44 +813,17 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         .list(&kube::api::ListParams::default().labels("labweaver.io/resource-id"))
         .await
         .map_err(CoreError::from)?;
-    let prefix = format!("lw-{}-access-", worker.stage.as_str());
     for pod in pods.items {
-        let Some(resource) = pod
-            .labels()
-            .get("labweaver.io/resource-id")
-            .and_then(|value| value.parse::<Uuid>().ok())
-        else {
-            continue;
-        };
-        let Some(status) = pod.annotations().get("k8s.v1.cni.cncf.io/network-status") else {
-            continue;
-        };
-        let Ok(entries) = serde_json::from_str::<Vec<Value>>(status) else {
-            continue;
-        };
-        let Some(ip) = entries
-            .iter()
-            .filter(|entry| {
-                entry["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(&prefix))
-            })
-            .filter_map(|entry| {
-                entry["ips"]
-                    .as_array()
-                    .and_then(|ips| ips.first())
-                    .and_then(Value::as_str)
-            })
-            .map(|ip| ip.split('/').next().unwrap_or(ip).to_owned())
-            .next()
-        else {
+        let Some((project, resource, ip)) = access_address(worker.stage, &pod, &expected) else {
             continue;
         };
         if let Err(error) = sqlx::query(
-            "UPDATE resource.access_addresses SET ip=$2::text::inet WHERE resource_id=$1 AND host(ip)<>$2",
+            "UPDATE resource.access_addresses SET ip=$2::text::inet \
+             WHERE resource_id=$1 AND project_id=$3 AND ip<>$2::text::inet",
         )
         .bind(resource)
-        .bind(&ip)
+        .bind(ip.to_string())
+        .bind(project)
         .execute(&worker.store.pool)
         .await
         {
@@ -838,4 +835,83 @@ pub async fn reconcile_access(worker: &Worker) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+fn access_address(
+    stage: crate::container::Stage,
+    pod: &DynamicObject,
+    expected: &BTreeMap<Uuid, String>,
+) -> Option<(Uuid, Uuid, IpAddr)> {
+    let labels = pod.labels();
+    let project = labels.get("labweaver.io/project-id")?.parse().ok()?;
+    let resource = labels.get("labweaver.io/resource-id")?.parse().ok()?;
+    let cidr = expected.get(&project)?;
+    let namespace = network::namespace_name(stage, project);
+    if labels.get("labweaver.io/stage")? != stage.as_str()
+        || pod.metadata.namespace.as_deref() != Some(&namespace)
+        || pod.metadata.deletion_timestamp.is_some()
+        || pod.data["status"]["phase"] != "Running"
+    {
+        return None;
+    }
+    let name = an::access_subnet_name(stage, project);
+    let full_name = format!("{namespace}/{name}");
+    let status = pod.annotations().get("k8s.v1.cni.cncf.io/network-status")?;
+    let entries: Vec<Value> = serde_json::from_str(status).ok()?;
+    let ip = entries.iter()
+        .filter(|entry| entry["name"] == name || entry["name"] == full_name)
+        .filter_map(|entry| entry["ips"].as_array())
+        .flatten()
+        .filter_map(|ip| ip.as_str()?.split('/').next()?.parse().ok())
+        .find(|ip| an::contains(cidr, *ip))?;
+    Some((project, resource, ip))
+}
+
+#[cfg(test)]
+mod guest_access {
+    use super::*;
+    use crate::container::Stage;
+
+    #[test]
+    fn dhcp_returns_to_router_subnet_through_on_link_gateway_only() -> Result<(), CoreError> {
+        let objects = an::compile_access(Stage::Dev, Uuid::nil(), "172.16.192.0/18", "172.16.192.64/27")?;
+        let spec = &objects[0].data["spec"];
+        assert_eq!(spec["gateway"], "172.16.192.65");
+        assert_eq!(spec["allowSubnets"], json!(["172.16.192.0/27"]));
+        assert_eq!(spec["private"], true);
+        let dhcp = spec["dhcpV4Options"].as_str().unwrap();
+        assert!(dhcp.contains("classless_static_route={172.16.192.0/27,172.16.192.65}"));
+        assert!(!dhcp.contains("router="));
+        Ok(())
+    }
+
+    #[test]
+    fn access_projection_uses_the_owning_projects_nad_and_cidr() -> Result<(), CoreError> {
+        let project = Uuid::from_u128(1);
+        let resource = Uuid::from_u128(2);
+        let expected = BTreeMap::from([(project, "172.16.192.32/27".to_string())]);
+        let namespace = network::namespace_name(Stage::Dev, project);
+        let name = an::access_subnet_name(Stage::Dev, project);
+        let mut labels = network::project_labels(Stage::Dev, project);
+        labels.insert("labweaver.io/resource-id".into(), resource.to_string());
+        let mut pod = network::dynamic("v1", "Pod", json!({
+            "metadata":{"namespace":namespace,"labels":labels},
+            "status":{"phase":"Running"}
+        }))?;
+        for (nad, addr, valid) in [
+            (format!("{namespace}/{name}"), "172.16.192.40/27", true),
+            (name.clone(), "172.16.192.40", true),
+            (format!("other/{name}"), "172.16.192.40", false),
+            (an::access_subnet_name(Stage::Dev, resource), "172.16.192.40", false),
+            (name, "172.16.192.70", false),
+        ] {
+            pod.annotations_mut().insert(
+                "k8s.v1.cni.cncf.io/network-status".into(),
+                json!([{"name":"default","ips":["10.0.2.2"]},{"name":nad,"ips":[addr]}]).to_string(),
+            );
+            let got = access_address(Stage::Dev, &pod, &expected);
+            assert_eq!(got, valid.then_some((project, resource, IpAddr::from([172,16,192,40]))));
+            assert_eq!(access_address(Stage::Prod, &pod, &expected), None);
+        }
+        Ok(())
+    }
 }
