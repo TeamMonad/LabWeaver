@@ -2,8 +2,15 @@
   <div class="lw-page">
     <header class="lw-page-header">
       <h1>模板</h1>
-      <p>模板定义工作区的机器清单、依赖启动顺序、参数和共享目录，由平台管理员发布维护。创建工作区和升级工作区时选择模板版本。</p>
+      <p>保存开发环境的镜像、规格、依赖顺序和共享目录。项目模板供本项目使用，平台模板可跨项目使用，课程模板供实验使用。<RouterLink to="/help/research#workspace-templates">查看操作指南</RouterLink></p>
     </header>
+
+    <div v-if="published" class="md-card lw-card published" data-testid="tpl-published">
+      <p role="status">已发布「{{ templateVersionLabel(published) }}」 · {{ scopeLabel(published) }}</p>
+      <RouterLink v-if="targetProject(published)" class="filled-button" :to="createLink(published)" data-testid="tpl-create-workspace">用此版本创建工作区</RouterLink>
+      <RouterLink v-else-if="published.visibility === 'course'" to="/experiments/experiments">前往实验</RouterLink>
+      <span v-else class="hint">请先选择一个有编辑权限的项目。</span>
+    </div>
 
     <section class="md-card lw-card list-header-card" aria-labelledby="tpl-list-title">
       <div class="list-header">
@@ -23,7 +30,7 @@
             <input v-model.trim="search" class="text-input" placeholder="搜索模板名称" data-testid="tpl-search" />
           </label>
           <button type="button" class="text-button small" :disabled="loading" @click="load()">刷新</button>
-          <button v-if="isAdmin" type="button" class="filled-button small" data-testid="tpl-new" @click="openEditor(null)">新建模板</button>
+          <button v-if="canPublish" type="button" class="filled-button small" data-testid="tpl-new" @click="openEditor(null)">新建模板</button>
         </div>
       </div>
       <AsyncStateView :state="templates" empty-text="平台还没有登记任何模板。" @retry="load()">
@@ -33,31 +40,37 @@
               <button type="button" class="link-button" data-testid="tpl-view" @click="openGroup(row)">{{ row.name }}</button>
             </template>
             <template #latest="{ row }"><code>{{ row.latest.version }}</code></template>
-            <template #visibility="{ row }">{{ templateVisibilityLabel(row.latest.visibility) }}</template>
+            <template #visibility="{ row }">{{ scopeLabel(row.latest) }}</template>
             <template #versions="{ row }">{{ row.versions.length }}</template>
             <template #resources="{ row }">{{ row.latest.resources.length }}</template>
             <template #sharedDirectory="{ row }">{{ sharedDirectoryLabel(row.latest) }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.latest.createdAt) }}</template>
-            <template v-if="isAdmin" #actions="{ row }">
-              <button type="button" class="text-button small" data-testid="tpl-new-version" @click="openEditor(row)">发布新版本</button>
+            <template #actions="{ row }">
+              <RouterLink v-if="targetProject(row.latest)" :to="createLink(row.latest)" :aria-label="`用${templateVersionLabel(row.latest)}创建工作区`">创建工作区</RouterLink>
+              <button v-if="canEdit(row.latest)" type="button" class="text-button small" data-testid="tpl-new-version" @click="openEditor(row)">发布新版本</button>
             </template>
           </DataTable>
         </template>
       </AsyncStateView>
-      <p v-if="!isAdmin" class="hint" data-testid="tpl-admin-only">模板的新版本目前只能由平台管理员发布；需要项目或课程模板请联系平台管理员。</p>
+      <p v-if="!canPublish" class="hint" data-testid="tpl-readonly">发布项目模板需要项目 owner 或 editor 权限。平台模板由平台管理员维护。</p>
+      <button v-if="projects.hasMore" type="button" class="text-button small" :disabled="projects.loadingMore" @click="projects.loadMore()">加载更多项目</button>
+      <DiagnosticBanner v-if="projects.loadMoreError" :diagnostic="projects.loadMoreError" @retry="projects.loadMore()" />
+      <DiagnosticBanner v-if="projects.projects.kind === 'error'" :diagnostic="projects.projects.diagnostic" @retry="projects.load()" />
+      <DiagnosticBanner v-if="courseError" :diagnostic="courseError" @retry="loadCourses" />
     </section>
 
     <FormDialog :open="detailOpen" :title="detailGroup ? `模板「${detailGroup.name}」` : ''" data-testid="tpl-detail-dialog" @close="detailOpen = false">
       <template v-if="detailGroup">
         <label class="tpl-field">
           <span class="tpl-field-label">版本</span>
-          <AppSelect v-model="detailVersionId" aria-label="选择版本" data-testid="tpl-version">
+          <select v-model="detailVersionId" name="version" class="text-input" aria-label="选择版本" data-testid="tpl-version">
             <option v-for="version in detailGroup.versions" :key="version.id" :value="version.id">{{ version.version }}（{{ formatTimestamp(version.createdAt) }}）</option>
-          </AppSelect>
+          </select>
         </label>
-        <p v-if="detailVersion?.visibility === 'platform'" class="hint" data-testid="tpl-platform-readonly">平台模板只读，由平台管理员维护；你可以基于它创建工作区，但不能在这里修改。</p>
+        <p v-if="detailVersion && (detailVersion.visibility ?? 'platform') === 'platform' && !isAdmin" class="hint" data-testid="tpl-platform-readonly">平台模板只读，由平台管理员维护；你可以基于它创建工作区。</p>
+        <RouterLink v-if="detailVersion && targetProject(detailVersion)" class="filled-button" :to="createLink(detailVersion)" data-testid="tpl-use-version">用此版本创建工作区</RouterLink>
         <dl v-if="detailVersion" class="facts">
-          <div><dt>可见性</dt><dd>{{ templateVisibilityLabel(detailVersion.visibility) }}</dd></div>
+          <div><dt>可见性</dt><dd>{{ scopeLabel(detailVersion) }}</dd></div>
           <div><dt>共享目录</dt><dd>{{ sharedDirectoryLabel(detailVersion) }}</dd></div>
           <div><dt>版本 ID</dt><dd><code>{{ detailVersion.id }}</code></dd></div>
         </dl>
@@ -66,11 +79,12 @@
           <ul v-if="detailVersion.resources.length > 0">
             <li v-for="resource in detailVersion.resources" :key="resource.name" :data-testid="`tpl-resource-${resource.name}`">
               <code>{{ resource.name }}</code> · {{ resourceKindLabel(resource.kind) }}
+              <span v-if="memberProfile(resource)" class="hint">{{ profileSummary(memberProfile(resource)!) }}</span>
               <span v-if="resource.dependsOn && resource.dependsOn.length > 0" class="hint">依赖 {{ resource.dependsOn.join('、') }}</span>
               <span class="hint">{{ resource.deletePolicy === 'delete' ? '随工作区删除' : '保留' }}</span>
               <details>
                 <summary class="hint">规格 JSON</summary>
-                <pre class="tpl-spec">{{ JSON.stringify(resource.spec, null, 2) }}</pre>
+                <pre class="tpl-spec" tabindex="0" role="region" :aria-label="`${resource.name} 规格`"><code>{{ JSON.stringify(resource.spec, null, 2) }}</code></pre>
               </details>
             </li>
           </ul>
@@ -86,25 +100,46 @@
           </ul>
         </section>
       </template>
+      <template #actions>
+        <button type="button" class="text-button" @click="detailOpen = false">关闭</button>
+      </template>
     </FormDialog>
 
-    <TemplateEditorDialog :open="editorOpen" :family="editorFamily" @close="editorOpen = false" @published="onPublished" />
+    <TemplateEditorDialog
+      v-if="editorOpen"
+      :family="editorFamily"
+      :groups="templates.kind === 'success' ? templates.data : []"
+      :projects="writable"
+      :selected-project="projects.selectedProjectId"
+      :more-projects="projects.hasMore"
+      :loading-more="projects.loadingMore"
+      :more-error="projects.loadMoreError"
+      :courses="courses"
+      :admin="isAdmin"
+      :can-teach="hasCourse"
+      @more="projects.loadMore()"
+      @close="editorOpen = false"
+      @published="onPublished"
+    />
   </div>
 </template>
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { listTemplates } from '@labweaver/client-sdk'
-import type { TemplateVersion } from '@labweaver/client-sdk'
+import { RouterLink } from 'vue-router'
+import { experimentListCourses, listTemplates, type Course, type TemplateVersion } from '@labweaver/client-sdk'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { useAuth } from '@/composables/useAuth'
-import { diagnosticFromError, type AsyncState } from '@/types/async'
+import { useProjects } from '@/composables/useProjects'
+import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
-import { isPlatformAdmin } from '@/utils/navigation'
-import { groupTemplates, resourceKindLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
+import { isPlatformAdmin, rolesFromProfile } from '@/utils/navigation'
+import { canMutate } from '@/utils/projectAccess'
+import { groupTemplates, memberProfile, profileSummary, resourceKindLabel, sharedDirectoryLabel, templateVersionLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
 import TemplateEditorDialog from './TemplateEditorDialog.vue'
 const templates = ref<AsyncState<TemplateGroup[]>>({ kind: 'idle' })
 const visibility = ref('')
@@ -116,6 +151,42 @@ const editorOpen = ref(false)
 const editorFamily = ref<TemplateVersion | null>(null)
 const auth = useAuth()
 const isAdmin = computed(() => isPlatformAdmin(auth.user.value?.profile))
+const projects = useProjects()
+const published = ref<TemplateVersion | null>(null)
+const courses = ref<Course[]>([])
+const courseError = ref<DiagnosticViewModel | null>(null)
+const canTeach = computed(() => isAdmin.value || rolesFromProfile(auth.user.value?.profile).includes('teacher'))
+const allProjects = computed(() => projects.projects.kind === 'success' ? projects.projects.data : [])
+const writable = computed(() => allProjects.value.filter((item) => canMutate(item.effectiveRole)))
+const hasCourse = computed(() => canTeach.value && courses.value.some((course) => !course.archivedAt))
+const canPublish = computed(() => writable.value.length > 0 || isAdmin.value || hasCourse.value)
+function canEdit(version: TemplateVersion) {
+  if (version.visibility === 'project') return writable.value.some((item) => item.id === version.ownerId)
+  if (version.visibility === 'course') return canTeach.value && courses.value.some((item) => item.id === version.ownerId && !item.archivedAt)
+  return isAdmin.value
+}
+function scopeLabel(version: TemplateVersion) {
+  const owner = version.visibility === 'project' ? allProjects.value.find((item) => item.id === version.ownerId)
+    : version.visibility === 'course' ? courses.value.find((item) => item.id === version.ownerId) : undefined
+  return [templateVisibilityLabel(version.visibility), owner?.name].filter(Boolean).join(' · ')
+}
+function targetProject(version: TemplateVersion) {
+  if (version.visibility === 'course') return null
+  const target = version.visibility === 'project' ? version.ownerId : projects.selectedProjectId
+  return writable.value.find((item) => item.id === target)
+}
+function createLink(version: TemplateVersion) {
+  return { path: '/workspaces', query: { projectId: targetProject(version)?.id, templateVersionId: version.id } }
+}
+async function loadCourses() {
+  courseError.value = null
+  try {
+    const page = await collectCursorPages((cursor) => experimentListCourses({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
+    courses.value = page.items
+  } catch (error) {
+    courseError.value = diagnosticFromError(error, 'TEMPLATE_COURSES_FAILED', '加载课程失败，暂时不能选择课程。')
+  }
+}
 const baseColumns: DataTableColumn[] = [
   { key: 'name', title: '模板' },
   { key: 'latest', title: '最新版本' },
@@ -125,19 +196,13 @@ const baseColumns: DataTableColumn[] = [
   { key: 'sharedDirectory', title: '共享目录' },
   { key: 'createdAt', title: '创建时间' },
 ]
-const columns = computed<DataTableColumn[]>(() => (isAdmin.value ? [...baseColumns, { key: 'actions', title: '操作' }] : baseColumns))
+const columns = computed<DataTableColumn[]>(() => (canPublish.value ? [...baseColumns, { key: 'actions', title: '操作' }] : baseColumns))
 const loading = computed(() => templates.value.kind === 'loading')
 
 const detailVersion = computed(() => detailGroup.value?.versions.find((version) => version.id === detailVersionId.value) ?? null)
-function sharedDirectoryLabel(version: Pick<TemplateVersion, 'sharedDirectory'>): string {
-  const directory = version.sharedDirectory
-  if (!directory) return '无'
-  const backing = directory.backing === 'network' ? '网络存储' : '本地存储'
-  return `${directory.sizeGiB} GiB · ${backing}`
-}
 function filtered(groups: readonly TemplateGroup[]): TemplateGroup[] {
   return groups.filter((group) => {
-    if (visibility.value && group.latest.visibility !== visibility.value) return false
+    if (visibility.value && (group.latest.visibility ?? 'platform') !== visibility.value) return false
     if (search.value && !group.name.toLowerCase().includes(search.value.toLowerCase())) return false
     return true
   })
@@ -160,10 +225,12 @@ function openEditor(family: TemplateGroup | null) {
   editorFamily.value = family ? family.latest : null
   editorOpen.value = true
 }
-function onPublished() {
+function onPublished(version: TemplateVersion) {
   editorOpen.value = false
+  published.value = version
   void load()
 }
+if (canTeach.value) void loadCourses()
 void load()
 </script>
 <style scoped>
@@ -171,6 +238,8 @@ void load()
 .list-header-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .list-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3); }
 .list-header h2 { font: var(--md-sys-title-medium); }
+.published { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-4); overflow-wrap: anywhere; }
+.tpl-resources, .tpl-resources ul, .tpl-resources li, .facts dd, .tpl-field { min-inline-size: 0; overflow-wrap: anywhere; }
 .list-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .filter-field { display: grid; gap: var(--space-1); }
 .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }

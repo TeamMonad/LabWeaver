@@ -1,4 +1,4 @@
-import type { Resource, TemplateVersion, Workspace, WorkspaceTemplateInput } from '@labweaver/client-sdk'
+import type { ContainerProfile, Image, Resource, SandboxProfile, TemplateResource, TemplateVersion, Workspace, WorkspaceTemplateInput } from '@labweaver/client-sdk'
 import { shortId } from '@/utils/format'
 
 export const WORKSPACE_STATUS_LABEL: Record<string, string> = {
@@ -22,11 +22,11 @@ export const TEMPLATE_VISIBILITY_LABEL: Record<string, string> = {
   course: '课程模板',
 }
 export function templateVisibilityLabel(visibility: string | null | undefined): string {
-  if (!visibility) return '未标记'
+  if (!visibility) return TEMPLATE_VISIBILITY_LABEL.platform
   return TEMPLATE_VISIBILITY_LABEL[visibility] ?? visibility
 }
 export interface TemplateGroup {
-  /** Template name shared by every version row. */
+  key: string
   name: string
   /** Versions newest first, ordered by creation time then version string. */
   versions: TemplateVersion[]
@@ -35,18 +35,27 @@ export interface TemplateGroup {
 export function groupTemplates(versions: readonly TemplateVersion[]): TemplateGroup[] {
   const groups = new Map<string, TemplateVersion[]>()
   for (const version of versions) {
-    const list = groups.get(version.name)
+    const key = `${version.visibility ?? 'platform'}:${version.ownerId ?? ''}:${version.name}`
+    const list = groups.get(key)
     if (list) list.push(version)
-    else groups.set(version.name, [version])
+    else groups.set(key, [version])
   }
-  const sorted = [...groups.entries()].map(([name, list]) => {
-    const ordered = [...list].sort((a, b) => {
+  const sorted = [...groups.entries()].map(([key, list]) => {
+    const ordered = list.sort((a, b) => {
       const byTime = b.createdAt.localeCompare(a.createdAt)
       return byTime !== 0 ? byTime : b.version.localeCompare(a.version)
     })
-    return { name, versions: ordered, latest: ordered[0] }
+    return { key, name: ordered[0].name, versions: ordered, latest: ordered[0] }
   })
   return sorted.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+}
+export function availableToProject(version: TemplateVersion, projectId: string | null): boolean {
+  if (version.visibility === 'course') return false
+  return version.visibility !== 'project' || (!!projectId && version.ownerId === projectId)
+}
+export function sharedDirectoryLabel(version: Pick<TemplateVersion, 'sharedDirectory'>): string {
+  const directory = version.sharedDirectory
+  return directory ? `${directory.sizeGiB} GiB · ${workspaceBackingLabel(directory.backing ?? 'local')}` : '5 GiB · 本地存储（默认）'
 }
 export function templateVersionLabel(version: Pick<TemplateVersion, 'name' | 'version'>): string {
   return `${version.name} ${version.version}`
@@ -91,6 +100,8 @@ export function workspaceBackingLabel(backing: string | null | undefined): strin
 const UPGRADE_ACTION_LABEL: Record<string, string> = {
   create: '新增',
   update: '变更规格',
+  patch: '变更规格',
+  unbind: '解除绑定',
   delete: '删除',
   restart: '重启',
   unchanged: '不变',
@@ -116,17 +127,83 @@ export function workspaceNameMismatch(name: string, typed: string): string | nul
 
 /** JSON prefill for publishing a new version of an existing template family. */
 export function templateInputJson(version: TemplateVersion): string {
-  const input: Record<string, unknown> = { name: version.name, version: version.version }
-  if (version.parameters && Object.keys(version.parameters).length > 0) input.parameters = version.parameters
-  if (version.sharedDirectory) input.sharedDirectory = version.sharedDirectory
-  input.resources = version.resources
-  return JSON.stringify(input, null, 2)
+  const { name, parameters, resources, sharedDirectory } = version
+  return JSON.stringify({ name, version: version.version, parameters, sharedDirectory, resources }, null, 2)
 }
-export const TEMPLATE_INPUT_STARTER = JSON.stringify(
-  { name: '', version: 'v1', parameters: {}, resources: [] },
-  null,
-  2,
-)
+
+/** Template resources take a snapshot, not a Sandbox session or its TTL settings. */
+export function containerProfile(profile: SandboxProfile, imageId = profile.imageId): ContainerProfile {
+  const { name, cpu, memory, diskGiB, sudo, dockerMode, gpu, nodeGroup, egressPolicy, maxTimeoutSeconds } = profile
+  return { name, imageId, cpu, memory, diskGiB, sudo, dockerMode, gpu, nodeGroup, egressPolicy, maxTimeoutSeconds }
+}
+export function imageMismatch(profile: ContainerProfile, image: Image | undefined): string | null {
+  if (!image) return '所选镜像不可用，请选择此项目可见的容器镜像。'
+  if (profile.sudo && image.capabilities?.sudo !== 'ok') return '此规格需要 sudo，请换用自检支持 sudo 的镜像，或改选其他规格。'
+  if (profile.dockerMode && profile.dockerMode !== 'none' && image.capabilities?.docker !== 'ok') return '此规格需要 Docker，请换用自检支持 Docker 的镜像，或改选其他规格。'
+  return null
+}
+export function profileSummary(profile: ContainerProfile): string {
+  const gpu = profile.gpu ? ` · ${profile.gpu.mode === 'time_slice' ? '时间片' : '独占'} GPU × ${profile.gpu.count}` : ''
+  return `${profile.name} · CPU ${profile.cpu} · 内存 ${profile.memory} · 磁盘 ${profile.diskGiB} GiB${gpu}`
+}
+
+export interface TemplateMember {
+  key: number
+  resource: TemplateResource & { spec: { profile?: ContainerProfile } }
+  // Refer to rows rather than editable names, including during a rename.
+  requires: number[]
+}
+export interface TemplateDraft {
+  name: string
+  version: string
+  parameters?: WorkspaceTemplateInput['parameters']
+  sharedDirectory?: WorkspaceTemplateInput['sharedDirectory']
+  resources: TemplateMember[]
+}
+export function newMember(key: number, name: string, profile?: ContainerProfile): TemplateMember {
+  return { key, resource: { name, kind: 'container', spec: { profile }, deletePolicy: 'delete' }, requires: [] }
+}
+export function newTemplate(): TemplateDraft {
+  return { name: '', version: 'v1', sharedDirectory: { sizeGiB: 5, backing: 'local' }, resources: [newMember(0, 'dev')] }
+}
+export function templateFromDraft(draft: TemplateDraft): WorkspaceTemplateInput {
+  const names = new Map(draft.resources.map(({ key, resource }) => [key, resource.name]))
+  const resources = draft.resources.map(({ resource, requires }) => {
+    if (!resource.dependsOn && !requires.length) return resource
+    return { ...resource, dependsOn: requires.map((key) => names.get(key)!) }
+  })
+  return { ...draft, resources }
+}
+export function memberProfile(resource: TemplateResource): ContainerProfile | null {
+  if (resource.kind !== 'container' || !isPlainObject(resource.spec)) return null
+  const p = resource.spec.profile
+  if (!isPlainObject(p) || typeof p.imageId !== 'string' || typeof p.name !== 'string'
+    || typeof p.cpu !== 'string' || typeof p.memory !== 'string' || typeof p.diskGiB !== 'number'
+    || typeof p.maxTimeoutSeconds !== 'number' || typeof p.egressPolicy !== 'string') return null
+  return p as ContainerProfile
+}
+/** Never flatten arbitrary specs, parameters or managed image references into a basic form. */
+export function draftFromTemplate(input: WorkspaceTemplateInput): TemplateDraft | null {
+  if (Object.keys(input.parameters ?? {}).length || !input.resources.length || input.sharedDirectory?.backing === 'network') return null
+  const keys = new Map(input.resources.map((resource, index) => [resource.name, index]))
+  const resources: TemplateMember[] = []
+  for (const [key, resource] of input.resources.entries()) {
+    const profile = memberProfile(resource)
+    if (!profile || profile.imageName || !isPlainObject(resource.spec)) return null
+    for (const [field, value] of Object.entries(resource.spec)) {
+      if (field === 'profile' || (field === 'maxExpiresAt' && value == null)) continue
+      if (field === 'env' && isPlainObject(value) && !Object.keys(value).length) continue
+      if (['ports', 'volumes', 'interfaces', 'secretEnvNames'].includes(field) && Array.isArray(value) && !value.length) continue
+      return null
+    }
+    resources.push({
+      key,
+      resource: { ...resource, spec: { ...resource.spec, profile } },
+      requires: resource.dependsOn?.map((name) => keys.get(name)!) ?? [],
+    })
+  }
+  return { ...input, resources }
+}
 const TEMPLATE_RESOURCE_KINDS = ['container', 'vm', 'task', 'volume', 'network']
 const TEMPLATE_DELETE_POLICIES = ['delete', 'retain']
 const TEMPLATE_BACKINGS = ['local', 'network']
@@ -145,6 +222,9 @@ export function validateTemplateInput(text: string): { ok: true; input: Workspac
   } catch (error) {
     return { ok: false, error: `JSON 解析失败：${error instanceof Error ? error.message : String(error)}` }
   }
+  return validateTemplateDefinition(parsed)
+}
+export function validateTemplateDefinition(parsed: unknown): { ok: true; input: WorkspaceTemplateInput } | { ok: false; error: string } {
   if (!isPlainObject(parsed)) return { ok: false, error: '模板必须是一个 JSON 对象。' }
   if (typeof parsed.name !== 'string' || !parsed.name.trim()) return { ok: false, error: 'name 必须是非空字符串。' }
   if (typeof parsed.version !== 'string' || !parsed.version.trim()) return { ok: false, error: 'version 必须是非空字符串。' }
@@ -154,13 +234,19 @@ export function validateTemplateInput(text: string): { ok: true; input: Workspac
     const at = `/resources/${index}`
     if (!isPlainObject(item)) return { ok: false, error: `${at} 必须是对象。` }
     if (typeof item.name !== 'string' || !item.name.trim()) return { ok: false, error: `${at}/name 必须是非空字符串。` }
-    if (item.name === 'project-work') return { ok: false, error: `${at}/name 不能是保留名 project-work。` }
+    if (item.name === 'project-work' || item.name === '$cluster') return { ok: false, error: `${at}/name 不能是保留名 ${item.name}。` }
     if (names.has(item.name)) return { ok: false, error: `${at}/name 重复：${item.name}。` }
     names.add(item.name)
     if (typeof item.kind !== 'string' || !TEMPLATE_RESOURCE_KINDS.includes(item.kind)) {
       return { ok: false, error: `${at}/kind 必须是 ${TEMPLATE_RESOURCE_KINDS.join('、')} 之一。` }
     }
     if (!isPlainObject(item.spec)) return { ok: false, error: `${at}/spec 必须是对象。` }
+    if (item.kind === 'vm' && item.guestSupportsVirtiofs !== true) {
+      return { ok: false, error: `${at}/guestSupportsVirtiofs：请确认客户机支持 virtiofs 后设为 true。` }
+    }
+    if (item.kind === 'container' && Array.isArray(item.spec.volumes) && item.spec.volumes.some((volume) => volume?.mountPath === '/workspace')) {
+      return { ok: false, error: `${at}/spec/volumes：/workspace 由平台挂载，请移除重复挂载。` }
+    }
     if (typeof item.deletePolicy !== 'string' || !TEMPLATE_DELETE_POLICIES.includes(item.deletePolicy)) {
       return { ok: false, error: `${at}/deletePolicy 必须是 delete 或 retain。` }
     }
@@ -168,11 +254,36 @@ export function validateTemplateInput(text: string): { ok: true; input: Workspac
       return { ok: false, error: `${at}/dependsOn 必须是字符串数组。` }
     }
   }
+  const dependencies = new Map<string, string[]>()
+  for (const item of parsed.resources as TemplateResource[]) {
+    const targets = item.dependsOn ?? []
+    if (targets.some((target) => !names.has(target) || target === item.name) || new Set(targets).size !== targets.length) {
+      return { ok: false, error: `成员「${item.name}」只能依赖其他已定义的成员，且不可重复选择。` }
+    }
+    dependencies.set(item.name, targets)
+  }
+  const visiting = new Set<string>()
+  function cyclic(name: string): boolean {
+    if (visiting.has(name)) return true
+    const targets = dependencies.get(name)
+    if (!targets) return false
+    visiting.add(name)
+    if (targets.some(cyclic)) return true
+    visiting.delete(name)
+    dependencies.delete(name)
+    return false
+  }
+  for (const name of names) {
+    if (cyclic(name)) return { ok: false, error: `成员「${name}」的依赖链存在循环，请取消相互依赖。` }
+  }
   if (parsed.sharedDirectory !== undefined && parsed.sharedDirectory !== null) {
     const directory = parsed.sharedDirectory
     if (!isPlainObject(directory)) return { ok: false, error: 'sharedDirectory 必须是对象。' }
-    if (typeof directory.sizeGiB !== 'number' || !Number.isInteger(directory.sizeGiB) || directory.sizeGiB <= 0) {
+    if (typeof directory.sizeGiB !== 'number' || !Number.isInteger(directory.sizeGiB) || directory.sizeGiB <= 0 || directory.sizeGiB > 4294967295) {
       return { ok: false, error: 'sharedDirectory/sizeGiB 必须是正整数。' }
+    }
+    if (directory.backing === 'network' && parsed.resources.some((item) => item.kind === 'container')) {
+      return { ok: false, error: '容器成员只能使用本地共享目录，请将 sharedDirectory/backing 改为 local。' }
     }
     if (directory.backing !== undefined && (typeof directory.backing !== 'string' || !TEMPLATE_BACKINGS.includes(directory.backing))) {
       return { ok: false, error: 'sharedDirectory/backing 必须是 local 或 network。' }
@@ -180,6 +291,13 @@ export function validateTemplateInput(text: string): { ok: true; input: Workspac
   }
   if (parsed.parameters !== undefined && !isPlainObject(parsed.parameters)) {
     return { ok: false, error: 'parameters 必须是对象。' }
+  }
+  if (isPlainObject(parsed.parameters)) {
+    for (const [key, parameter] of Object.entries(parsed.parameters)) {
+      if (!key || !isPlainObject(parameter) || !Array.isArray(parameter.fields) || !parameter.fields.length) {
+        return { ok: false, error: `参数「${key}」必须有名称，并在 fields 中指定至少一个成员字段。` }
+      }
+    }
   }
   return { ok: true, input: parsed as WorkspaceTemplateInput }
 }
