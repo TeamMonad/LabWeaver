@@ -1,5 +1,5 @@
 use crate::Error;
-use contracts::experiment::{EvaluationResult, PublishRelease};
+use contracts::experiment::{CreateCourse, EvaluationResult, GraderTemplate, PublishRelease};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 pub fn text(value: &str, max: usize) -> Result<(), Error> {
@@ -22,15 +22,40 @@ pub fn path(value: &str) -> Result<(), Error> {
     Ok(())
 }
 pub fn paths(values: &[String]) -> Result<(), Error> {
-    if values.is_empty() || values.len() > 1000 {
-        return Err(Error::invalid("Select 1 to 1000 paths"));
+    if values.is_empty() || values.len() > 64 {
+        return Err(Error::invalid("Select 1 to 64 task inputs"));
     }
     let mut seen = std::collections::BTreeSet::new();
     for p in values {
         path(p)?;
+        if p.len() > 96 {
+            return Err(Error::invalid("Task input paths must not exceed 96 bytes"));
+        }
         if !seen.insert(p) {
             return Err(Error::invalid("Duplicate selected path"));
         }
+    }
+    Ok(())
+}
+pub(crate) fn course(b: &CreateCourse) -> Result<(), Error> {
+    text(&b.name, 200)?;
+    if b.name.chars().count() > 120 || b.name.chars().any(char::is_control) {
+        return Err(Error::invalid("Invalid course project name"));
+    }
+    if b.concurrency_cap.is_some_and(|value| !(0..=1000).contains(&value)) {
+        return Err(Error::invalid("concurrencyCap must be 0..1000"));
+    }
+    if b.group_min.is_some_and(|n| n < 1)
+        || b.group_max.is_some_and(|n| n < b.group_min.unwrap_or(1))
+    {
+        return Err(Error::invalid("Group sizes must satisfy 1 <= groupMin <= groupMax"));
+    }
+    Ok(())
+}
+pub(crate) fn selected(paths: &[String], expected: &[String]) -> Result<(), Error> {
+    self::paths(paths)?;
+    if paths.len() != expected.len() || !expected.iter().all(|path| paths.contains(path)) {
+        return Err(Error::invalid("Submit exactly the files requested by the release"));
     }
     Ok(())
 }
@@ -42,8 +67,24 @@ pub fn release(r: &PublishRelease) -> Result<(), Error> {
             "Release window must have opensAt < dueAt < lateUntil",
         ));
     }
-    if r.materials.len() > 100 {
-        return Err(Error::invalid("Too many material artifacts"));
+    if r.materials.len() > 100 || r.materials.iter().collect::<std::collections::BTreeSet<_>>().len() != r.materials.len() {
+        return Err(Error::invalid("Expected at most 100 distinct material artifacts"));
+    }
+    if r.grader.resources.gpu.is_some() {
+        return Err(Error::invalid("Evaluation tasks do not support GPU resources"));
+    }
+    if r.grader_template == GraderTemplate::IoCases {
+        let argv = &r.grader.argv;
+        let source = match argv.len() {
+            2 => "solution.py",
+            3 if matches!(argv[2].as_str(), "main.cpp" | "main.c") => &argv[2],
+            _ => return Err(Error::invalid("IO cases require main.c, main.cpp or solution.py")),
+        };
+        if argv[0] != "python3" || argv[1] != "/opt/lw-grader.py"
+            || r.grader.input_paths != [source] || r.materials.len() > 1
+        {
+            return Err(Error::invalid("IO cases require the trusted grader, its matching source file and at most one cases.json"));
+        }
     }
     let Some((image, digest)) = r.grader.image.rsplit_once("@sha256:") else {
         return Err(Error::invalid(
@@ -72,6 +113,9 @@ pub fn release(r: &PublishRelease) -> Result<(), Error> {
     }
     paths(&r.grader.input_paths)?;
     path(&r.grader.result_path)?;
+    if r.grader.result_path.len() > 96 || r.grader.result_path == ".lw-grader-complete.json" {
+        return Err(Error::invalid("Invalid evaluation result path"));
+    }
     for value in [&r.grader.resources.cpu, &r.grader.resources.memory] {
         text(value, 64)?;
     }

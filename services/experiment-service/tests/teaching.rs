@@ -75,6 +75,7 @@ async fn signed_student(file: &str) -> TestResult<Actor> {
     })
 }
 struct Fixture {
+    course: Uuid,
     project: Uuid,
     assignment: Uuid,
     release: Uuid,
@@ -117,6 +118,7 @@ async fn fixture(pool: PgPool, a: &Actor, b: &Actor) -> TestResult<Fixture> {
         .await?;
     sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,cluster_id,subject_issuer,subject_id,status,billing_project_id) VALUES($1,$2,$3,$4,$5,$6,'ready',$3)").bind(assignment).bind(release).bind(project).bind(Uuid::now_v7()).bind(&a.issuer).bind(&a.subject).execute(&pool).await?;
     Ok(Fixture {
+        course,
         project,
         assignment,
         release,
@@ -126,7 +128,13 @@ async fn fixture(pool: PgPool, a: &Actor, b: &Actor) -> TestResult<Fixture> {
 }
 async fn submission(f: &Fixture, millis: i64, late: bool) -> TestResult<Uuid> {
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO experiment.submissions(id,assignment_id,release_id,artifact_id,manifest,status,late,created_at) VALUES($1,$2,$3,$4,'[]','frozen',$5,to_timestamp($6::double precision/1000))").bind(id).bind(f.assignment).bind(f.release).bind(Uuid::now_v7()).bind(late).bind(millis).execute(&f.store.pool).await?;
+    let artifact = Uuid::now_v7();
+    let source = b"import sys\nprint(sum(map(int, sys.argv[1:])))\n";
+    let manifest = json!([{"artifactId":artifact,"path":"solution.py","size":source.len(),
+        "sha256":persistence::Sha256Digest::of_bytes(source)}]);
+    sqlx::query("INSERT INTO experiment.submissions(id,assignment_id,release_id,artifact_id,manifest,status,late,created_at,resource_id) VALUES($1,$2,$3,$4,$5,'frozen',$6,to_timestamp($7::double precision/1000),$8)")
+        .bind(id).bind(f.assignment).bind(f.release).bind(artifact).bind(manifest)
+        .bind(late).bind(millis).bind(Uuid::now_v7()).execute(&f.store.pool).await?;
     Ok(id)
 }
 async fn attempt(f: &Fixture, s: Uuid, earned: Option<&str>, millis: i64) -> TestResult<Uuid> {
@@ -197,6 +205,173 @@ async fn latest_valid_grade_survives_infra_failure_and_old_submission_regrade() 
     })
     .await
 }
+fn route(id: &str) -> &'static contracts::experiment_catalog::Route {
+    contracts::experiment_catalog::EXPERIMENT_ROUTES.iter().find(|r| r.id == id).unwrap()
+}
+
+#[tokio::test]
+async fn invite_rotation_and_enrollment_bind_the_actual_student_and_course() -> TestResult {
+    postgres::run(|pool| async move {
+        let learner = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let teacher = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let f = fixture(pool, &learner, &teacher).await?;
+        sqlx::query("UPDATE experiment.course_memberships SET role='teacher' WHERE course_id=$1 AND issuer=$2 AND subject_id=$3")
+            .bind(f.course).bind(&teacher.issuer).bind(&teacher.subject).execute(&f.store.pool).await?;
+        sqlx::query("DELETE FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3")
+            .bind(f.course).bind(&learner.issuer).bind(&learner.subject).execute(&f.store.pool).await?;
+        let admin = route("experimentSetInvite");
+        let settings = json!({"enabled":true,"reset":true});
+        let first = f.store.change(&teacher, admin, Some(f.course), None, "first", &settings).await?;
+        let replay = f.store.change(&teacher, admin, Some(f.course), None, "first", &settings).await?;
+        assert!(replay.body.get("code").is_none());
+        let second = f.store.change(&teacher, admin, Some(f.course), None, "second", &settings).await?;
+        let member = route("experimentSetMember");
+        let join = |invite: &Value, role: &str| json!({"role":role,"issuer":learner.issuer,
+            "subjectId":learner.subject,"inviteCode":invite["code"]});
+        assert!(f.store.change(&learner, member, Some(f.course), None, "stale", &join(&first.body,"student")).await.is_err());
+        assert!(f.store.change(&learner, member, Some(f.course), None, "staff", &join(&second.body,"teacher")).await.is_err());
+        let q = ListQuery::default();
+        assert!(f.store.read(&learner, "experiments", Some(f.experiment), None, &q).await.is_err());
+        f.store.change(&learner, member, Some(f.course), None, "enroll", &join(&second.body,"student")).await?;
+        let course = f.store.read(&learner, "courses", Some(f.course), None, &q).await?;
+        assert!(course.get("inviteCodeSha256").is_none());
+        let subject = contracts::experiment::Subject {
+            issuer: learner.issuer.clone(),
+            subject_id: learner.subject.clone(),
+        };
+        assert!(f.store.student_project_request(&learner, Uuid::now_v7(), f.release, Some(&subject), None).await.is_err());
+        let project = f.store.student_project_request(&learner, f.experiment, f.release, Some(&subject), None).await?;
+        assert_eq!(project["billingProjectId"], json!(f.project));
+        assert!(project["members"].as_array().unwrap().iter().any(|m|
+            m["issuer"] == learner.issuer && m["subjectId"] == learner.subject && m["role"] == "editor"));
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn course_release_masks_every_grade_read_and_exports_the_adjusted_total() -> TestResult {
+    postgres::run(|pool| async move {
+        let mut learner = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let teacher = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let f = fixture(pool, &learner, &teacher).await?;
+        sqlx::query("UPDATE experiment.course_memberships SET role='teacher' WHERE course_id=$1 AND issuer=$2 AND subject_id=$3")
+            .bind(f.course).bind(&teacher.issuer).bind(&teacher.subject).execute(&f.store.pool).await?;
+        let q = ListQuery::default();
+        let labs = f.store.read(&learner, "experiments", None, None, &q).await?;
+        assert_eq!(labs["items"][0]["id"], json!(f.experiment));
+        let members = f.store.read(&learner, "members", None, Some(f.course), &q).await?;
+        assert_eq!(members["items"].as_array().unwrap().len(), 1);
+        assert!(members["items"][0]["subjectId"] == learner.subject);
+        let publish = route("experimentReleaseGrades");
+        let empty = f.store.change(&teacher, publish, Some(f.experiment),
+            None, "empty", &Value::Null).await.unwrap_err();
+        assert_eq!(empty.status, http::StatusCode::CONFLICT);
+        let released: bool = sqlx::query_scalar("SELECT grades_released_at IS NOT NULL FROM experiment.labs WHERE id=$1")
+            .bind(f.experiment).fetch_one(&f.store.pool).await?;
+        assert!(!released);
+        let rubric = json!([{"id":"style","label":"Style","max":"5"},{"id":"docs","label":"Documentation","max":"5"}]);
+        sqlx::query("UPDATE experiment.releases SET rubric=$1 WHERE id=$2")
+            .bind(rubric).bind(f.release).execute(&f.store.pool).await?;
+        learner.visible_projects.push(f.project);
+        learner.writable_projects.push(f.project);
+        let submission = submission(&f, 1000, true).await?;
+        let earlier = attempt(&f, submission, Some("60"), 1000).await?;
+        let attempt = attempt(&f, submission, Some("76"), 1001).await?;
+        let score = route("experimentSetRubricScores");
+        let update = |id: &str, points: &str| json!({"attemptId":attempt,"items":[{"rubricItemId":id,"score":points}]});
+        assert!(f.store.change(&learner, score, Some(f.experiment), None, "student", &update("style", "5")).await.is_err());
+        f.store.change(&teacher, score, Some(f.experiment), None, "style", &update("style","4")).await?;
+        let updated = f.store.change(&teacher, score, Some(f.experiment), None, "docs", &update("docs","2.5")).await?;
+        assert_eq!(updated.body["manual"], "6.5");
+        f.store.change(&teacher, route("experimentAdjustGrade"), Some(f.experiment), Some(attempt),
+            "adjust", &json!({"earned":"80","reason":"Reviewed test case"})).await?;
+        let grades = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        let hidden = &grades["items"][0];
+        assert!(hidden["score"].is_null() && hidden["manual"].is_null());
+        assert_eq!(hidden["released"], false);
+        for id in [None, Some(attempt)] {
+            let page = f.store.read(&learner, "evaluations", id, None, &q).await?;
+            let item = if id.is_some() { &page } else { &page["items"][0] };
+            assert_eq!(item["id"], json!(attempt));
+            assert!(item["result"].is_null());
+        }
+        let forbidden = f.store.change(&learner, route("experimentCancelEvaluation"), Some(attempt),
+            None, "cancel-finished", &Value::Null).await.unwrap_err();
+        assert_eq!(forbidden.status, http::StatusCode::CONFLICT);
+        assert!(f.store.gradebook_csv(&learner, f.experiment).await.is_err());
+        let csv = f.store.gradebook_csv(&teacher, f.experiment).await?;
+        assert!(csv.starts_with('\u{feff}'));
+        assert!(csv.ends_with(",80,4,2.5,86.5,true,\r\n"));
+        f.store.change(&teacher, route("experimentReleaseGrades"), Some(f.experiment),
+            None, "release", &Value::Null).await?;
+        let grades = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        let published = &grades["items"][0];
+        assert_eq!(published["released"], true);
+        assert_eq!(published["manual"], "6.5");
+        assert_eq!(published["score"], json!({"earned":"86.5","max":"110"}));
+        let first = f.store.read(&learner, "evaluations", Some(earlier), None, &q).await?;
+        assert_eq!(first["result"]["score"]["earned"], "60");
+        let detail = f.store.read(&learner, "evaluations", Some(attempt), None, &q).await?;
+        assert_eq!(detail["result"]["score"]["earned"], "76");
+        let repeated = f.store.change(&teacher, publish, Some(f.experiment),
+            None, "already-published", &Value::Null).await.unwrap_err();
+        assert_eq!(repeated.status, http::StatusCode::CONFLICT);
+        f.store.change(&teacher, score, Some(f.experiment), None, "revised", &update("docs","3")).await?;
+        let revised = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        assert!(revised["items"][0]["score"].is_null());
+        f.store.change(&teacher, publish, Some(f.experiment), None, "republish", &Value::Null).await?;
+        let revised = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(revised["items"][0]["score"]["earned"], "87");
+        let regrade = self::attempt(&f, submission, Some("88"), 1500).await?;
+        let waiting = f.store.read(&learner, "evaluations", Some(regrade), None, &q).await?;
+        assert!(waiting["result"].is_null());
+        f.store.change(&teacher, publish, Some(f.experiment), None, "release-regrade", &Value::Null).await?;
+        let completed = f.store.read(&learner, "evaluations", Some(regrade), None, &q).await?;
+        assert_eq!(completed["result"]["score"]["earned"], "88");
+        let later = self::submission(&f, 2000, false).await?;
+        let later_attempt = self::attempt(&f, later, Some("90"), 2001).await?;
+        let latest = f.store.read(&learner, "evaluations", Some(later_attempt), None, &q).await?;
+        assert!(latest["result"].is_null());
+        let latest = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(latest["items"][0]["released"], false);
+        assert!(latest["items"][0]["score"].is_null());
+        sqlx::query("UPDATE experiment.releases SET grade_visibility='immediate' WHERE id=$1")
+            .bind(f.release).execute(&f.store.pool).await?;
+        let immediate = f.store.read(&learner, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(immediate["items"][0]["score"]["earned"], "90");
+        assert_eq!(immediate["items"][0]["released"], true);
+        assert!(f.store.change(&teacher, publish, Some(f.experiment),
+            None, "immediate-only", &Value::Null).await.is_err());
+        Ok(())
+    }).await
+}
+
+#[test]
+fn reference_tasks_require_the_published_nonempty_source() -> TestResult {
+    use contracts::experiment::GraderTemplate;
+    use experiment_service::worker::task_request;
+    let mut r = release()?;
+    r.grader_template = GraderTemplate::IoCases;
+    r.grader.argv.push("main.cpp".into());
+    r.grader.input_paths = vec!["main.cpp".into()];
+    validation::release(&r)?;
+    let task = |files: &Value| task_request(Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), files, &r);
+    let source = b"int main(){return 0;}";
+    let mut inputs = json!([{"path":"main.cpp","artifactId":Uuid::now_v7(),"size":source.len(),
+        "sha256":persistence::Sha256Digest::of_bytes(source)}]);
+    let request = task(&inputs)?;
+    assert_eq!(request.spec["inputArtifacts"], inputs);
+    assert_eq!(request.spec["outputPaths"], json!(["result.json"]));
+    inputs[0]["size"] = json!(0);
+    assert!(task(&inputs).is_err());
+    inputs[0]["size"] = json!(source.len());
+    inputs[0]["path"] = json!("cases.json");
+    assert!(task(&inputs).is_err());
+    assert!(task(&json!([])).is_err());
+    r.grader.argv = vec!["bash".into(), "student.sh".into()];
+    assert!(validation::release(&r).is_err());
+    Ok(())
+}
 #[tokio::test]
 async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestResult {
     postgres::run(|pool| async move {
@@ -252,7 +427,14 @@ async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestRe
         assert_eq!(value["actorIssuer"], a.issuer);
         assert_eq!(value["scope"]["subject"], a.subject);
         assert_eq!(value["billingProjectId"], json!(f.project));
-        assert!(value["intent"]["resourceRequests"].is_array());
+        assert!(value["intent"].is_null());
+        let service = f.store.operation(None, op).await?;
+        assert_eq!(service["intent"]["submissionId"], json!(submission));
+        assert_eq!(service["intent"]["materialProjectId"], json!(f.project));
+        let task = &service["intent"]["resourceRequests"][0]["body"];
+        assert_eq!(task["owner"]["ownerId"], original["objectId"]);
+        assert_eq!(task["spec"]["inputArtifacts"][0]["path"], "solution.py");
+        assert_eq!(task["spec"]["evaluation"]["attemptId"], original["objectId"]);
         Ok(())
     })
     .await

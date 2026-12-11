@@ -29,6 +29,7 @@ pub struct ApiState {
     pub services: ServiceTokenVerifier,
     pub clients: Clients,
     pub resource_service_client_id: String,
+    pub workspace_service_client_id: String,
 }
 #[derive(Clone)]
 struct Identity {
@@ -51,6 +52,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         authenticate,
     ))
     .route("/internal/v1/billing-bindings", get(billing_bindings))
+    .route("/internal/v1/template-courses", get(template_courses))
     .route("/healthz", get(|| async { Json(serde_json::json!({"service":"experiment-service","status":"ok"})) }))
     .with_state(state)
 }
@@ -73,11 +75,13 @@ async fn authenticate(
             .starts_with("/api/v1/experiments/operations/")
         && !req.headers().contains_key(auth::caller::CALLER_TOKEN);
     if service_read
-        && s.services
-            .authenticate_with_permission(req.headers(), "invoke")
-            .await
-            .is_ok()
+        && let Ok(service) = s.services.authenticate_with_permission(req.headers(), "invoke").await
     {
+        if service.client_id != s.resource_service_client_id
+            && service.client_id != s.workspace_service_client_id
+        {
+            return Err(Error::forbidden());
+        }
         req.extensions_mut().insert(Identity {
             actor: None,
             caller: None,
@@ -117,7 +121,7 @@ async fn authenticate(
 async fn dispatch(
     State(s): State<Arc<ApiState>>,
     Extension(route): Extension<&'static Route>,
-    Extension(identity): Extension<Identity>,
+    Extension(mut identity): Extension<Identity>,
     Query(q): Query<ListQuery>,
     req: Request,
 ) -> Result<Response, Error> {
@@ -140,7 +144,7 @@ async fn dispatch(
         )
         .into_response());
     }
-    let actor = identity.actor.as_ref().ok_or_else(Error::forbidden)?;
+    let actor = identity.actor.as_mut().ok_or_else(Error::forbidden)?;
     if route.method == "get" {
         let (kind, object, parent) = match route.id {
             "experimentListCourses" => ("courses", None, None),
@@ -155,7 +159,7 @@ async fn dispatch(
             "experimentListAssignments" => ("assignments", None, id),
             "experimentGetAssignment" => ("assignments", id, None),
             "experimentListSubmissions" => ("submissions", None, id),
-            "experimentGradebook" => ("grades", None, id),
+            "experimentGradebook" | "experimentExportGradebook" => ("grades", None, id),
             "experimentListEvaluations" => ("evaluations", None, None),
             "experimentGetEvaluation" => ("evaluations", id, None),
             "experimentGetSubmission" => ("submissions", id, None),
@@ -215,8 +219,36 @@ async fn dispatch(
     if route.body.is_none() && !body.is_null() {
         return Err(Error::invalid("This operation accepts no body"));
     }
+    let caller = identity.caller.as_ref().ok_or_else(Error::forbidden)?;
     if route.id == "experimentCreateCourse" {
+        let teacher = caller.claims.claims.get("realm_access")
+            .and_then(|v| v.get("roles"))
+            .and_then(Value::as_array)
+            .is_some_and(|roles| roles.iter().any(|role| role == "teacher"));
+        if !actor.admin && !teacher {
+            return Err(Error::forbidden());
+        }
         body = create_course_body(&s, actor, &key, body).await?;
+    }
+    if route.id == "experimentPublishRelease" {
+        let release: contracts::experiment::PublishRelease = serde_json::from_value(body.clone())?;
+        crate::validation::release(&release)?;
+        if !release.materials.is_empty() {
+            let project = s.store.publish_project(actor, id.ok_or_else(Error::not_found)?).await?;
+            for material in release.materials {
+                let artifact = s.clients.resources.artifact(
+                    material, resource_client::Authorization::Caller(caller),
+                ).await?;
+                if artifact.project_id != project || artifact.artifact_id != material {
+                    return Err(Error::not_found());
+                }
+                if artifact.size == 0 || (release.grader_template == contracts::experiment::GraderTemplate::IoCases
+                    && artifact.name != "cases.json")
+                {
+                    return Err(Error::invalid("Expected a nonempty grader material; IO cases require cases.json"));
+                }
+            }
+        }
     }
     if route.id == "experimentCreateAssignment" {
         let mut b: contracts::experiment::CreateAssignment = serde_json::from_value(body.clone())?;
@@ -231,10 +263,18 @@ async fn dispatch(
             });
             let request = s
                 .store
-                .student_project_request(actor, b.release_id, subject.as_ref(), b.group_id)
+                .student_project_request(actor, id.ok_or_else(Error::not_found)?, b.release_id, subject.as_ref(), b.group_id)
                 .await?;
             b.project_id = Some(s.clients.student_project(&request).await?);
+            // Provisioning reconciles the actual memberships. Refresh the
+            // authenticated caller's view; never manufacture a project grant.
+            *actor = s.clients.actor(caller).await?;
             body = serde_json::to_value(&b)?;
+        } else if b.group_id.is_none() {
+            let lab = s.store.read(actor, "experiments", id, None, &ListQuery::default()).await?;
+            if !lab["courseId"].is_null() {
+                return Err(Error::invalid("Omit projectId for an individual course assignment"));
+            }
         }
     }
     if route.id == "experimentImportRoster" {
@@ -247,7 +287,10 @@ async fn dispatch(
             .iter()
             .map(|row| row.student_number.clone())
             .collect();
-        let users = s.clients.directory_resolve(&usernames).await?;
+        let mut users = Vec::with_capacity(usernames.len());
+        for batch in usernames.chunks(500) {
+            users.extend(s.clients.directory_resolve(batch).await?);
+        }
         let mut value = body.clone();
         value["directory"] = serde_json::json!(users
             .iter()
@@ -267,9 +310,7 @@ async fn dispatch(
             .resources
             .get(
                 b.resource_id,
-                resource_client::Authorization::Caller(
-                    identity.caller.as_ref().ok_or_else(Error::forbidden)?,
-                ),
+                resource_client::Authorization::Caller(caller),
             )
             .await?;
         let assignment = s
@@ -283,8 +324,9 @@ async fn dispatch(
             )
             .await?;
         if resource.owner.owner_service != contracts::resource::OwnerService::Workspace
-            || Some(resource.owner.owner_id.to_string())
-                != assignment["workspaceId"].as_str().map(str::to_owned)
+            || resource.resource_id != b.resource_id
+            || serde_json::json!(resource.owner.owner_id) != assignment["workspaceId"]
+            || serde_json::json!(resource.project_id) != assignment["projectId"]
         {
             return Err(Error::not_found());
         }
@@ -308,6 +350,34 @@ async fn dispatch(
         Json(response.body),
     )
         .into_response())
+}
+async fn template_courses(
+    State(s): State<Arc<ApiState>>,
+    headers: http::HeaderMap,
+) -> Result<Json<contracts::experiment::TemplateCourses>, Error> {
+    let (service, caller) = s.callers.authenticate_forwarded(&s.services, &headers)
+        .await.map_err(|_| Error::new(StatusCode::UNAUTHORIZED, "unauthenticated",
+            "A verified service and caller are required"))?;
+    if service.client_id != s.workspace_service_client_id
+        && service.client_id != s.resource_service_client_id
+    {
+        return Err(Error::forbidden());
+    }
+    auth::caller::delegation_headers(&headers, false).map_err(|_| Error::forbidden())?;
+    let (readable, writable) = sqlx::query_as(
+        "SELECT COALESCE(array_agg(c.id ORDER BY c.id), '{}'),
+                COALESCE(array_agg(c.id ORDER BY c.id) FILTER (
+                    WHERE c.archived_at IS NULL AND ($1 OR m.role='teacher')), '{}')
+         FROM experiment.courses c LEFT JOIN experiment.course_memberships m
+            ON m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3
+         WHERE $1 OR m.role IN ('teacher','assistant')",
+    )
+    .bind(caller.platform_admin())
+    .bind(&caller.issuer)
+    .bind(&caller.claims.sub)
+    .fetch_one(&s.store.pool)
+    .await?;
+    Ok(Json(contracts::experiment::TemplateCourses { readable, writable }))
 }
 async fn billing_bindings(
     State(s): State<Arc<ApiState>>,
@@ -354,7 +424,8 @@ async fn create_course_body(
     key: &str,
     body: Value,
 ) -> Result<Value, Error> {
-    let mut course: contracts::experiment::CreateCourse = serde_json::from_value(body.clone())?;
+    let mut course: contracts::experiment::CreateCourse = serde_json::from_value(body)?;
+    crate::validation::course(&course)?;
     if let Some(organization) = course.organization_id {
         if !s
             .clients
@@ -363,13 +434,14 @@ async fn create_course_body(
         {
             return Err(Error::forbidden());
         }
-        if course.billing_project_id.is_none() {
-            course.billing_project_id = Some(
-                s.clients
-                    .payer_project(&format!("{key}:payer"), organization, &course.name)
-                    .await?,
-            );
-        }
+        // Supervisor sees one service principal for all teachers. Namespace
+        // its receipt by the caller, and never trust a supplied payer here.
+        let payer_key = persistence::Sha256Digest::of_canonical(&(
+            &actor.issuer, &actor.subject, &actor.client_id, key,
+        )).map_err(|_| Error::invalid("Invalid course identity"))?;
+        course.billing_project_id = Some(
+            s.clients.payer_project(&payer_key.to_string(), organization, &course.name).await?,
+        );
     }
     if course.billing_project_id.is_none() {
         return Err(Error::invalid(

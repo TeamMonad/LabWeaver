@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sys
 import time
 import uuid
 
@@ -27,42 +28,88 @@ def request(body):
     return reply['result']
 
 
-def main():
-    # This file/expected answers are mounted only in the trusted grader, root0700.
-    rubric = json.loads(Path('/grader/private/cases.json').read_text())
-    tests = rubric['tests']
+def execute(argv, timeout):
+    eid = uuid7()
+    request({'op': 'start', 'executionId': eid, 'argv': argv, 'cwd': '/workspace',
+             'timeoutSeconds': timeout})
+    while True:
+        status = request({'op': 'status', 'executionId': eid})
+        if status['state'] not in ('queued', 'running'):
+            if status.get('diagnosticCode') == 'execution_start_failed':
+                raise RuntimeError('grader could not start execution')
+            return status
+        time.sleep(.05)
+
+
+def cases(source):
+    private = Path('/grader/private/cases.json')
+    if private.exists():
+        return json.loads(private.read_text())['tests']
+    if source is None:
+        return json.loads(Path('/opt/default-cases.json').read_text())['tests']
+    return [
+        {'name': f'case-{i}', 'weight': '25', 'stdin': f'{a} {b}\n',
+         'expectedStdout': str(a + b)}
+        for i, (a, b) in enumerate([(1, 2), (-9, 4), (0, 0), (177, 512)], 1)
+    ]
+
+
+def compile_argv(source, binary):
+    compiler, standard = {'main.cpp': ('/usr/bin/g++', 'c++17'),
+                          'main.c': ('/usr/bin/gcc', 'c17')}[source]
+    return [compiler, '-std=' + standard, '-O2', '-o', binary, source]
+
+
+def run_argv(binary, stdin):
+    # Runtime starts commands with /dev/null stdin. Pass only this case's input
+    # as data, never shell source or expected output. Bound student address space
+    # separately from the Job limit to keep the grader alive on allocation errors.
+    return ['/bin/bash', '-c',
+            'ulimit -c 0 && ulimit -v 262144 && printf "%s" "$1" | "$2"',
+            'run', stdin, binary]
+
+
+def grade(source, tests, run):
     if not tests or len(tests) > 10000:
         raise ValueError('rubric must contain 1..10000 tests')
+    weights = [decimal.Decimal(str(case['weight'])) for case in tests]
+    if any(not w.is_finite() or w <= 0 or w.as_tuple().exponent < -6 for w in weights):
+        raise ValueError('invalid deterministic test weight')
+    maximum = sum(weights)
     earned = decimal.Decimal(0)
-    maximum = decimal.Decimal(0)
     results = []
-    runtime_error = False
-    for case in tests:
-        weight = decimal.Decimal(str(case['weight']))
-        if not weight.is_finite() or weight < 0 or weight.as_tuple().exponent < -6:
-            raise ValueError('invalid deterministic test weight')
-        maximum += weight
-        eid = uuid7()
-        request({'op': 'start', 'executionId': eid, 'argv': case['argv'], 'cwd': '/workspace',
-                 'timeoutSeconds': case.get('timeoutSeconds', 30)})
-        while True:
-            status = request({'op': 'status', 'executionId': eid})
-            if status['state'] not in ('queued', 'running'):
-                break
-            time.sleep(.05)
-        ran = status['state'] == 'succeeded'
-        if not ran:
-            runtime_error = True
+    failure = None
+    if source is not None:
+        binary = './.lw-program-' + secrets.token_hex(12)
+        compiled = run(compile_argv(source, binary), 20)
+        if compiled['state'] != 'succeeded':
+            failure = 'compile_timeout' if compiled['state'] == 'timed_out' else 'compile_error'
+    for case, weight in zip(tests, weights):
+        if failure:
+            results.append({'name': case['name'], 'status': 'skipped', 'feedback': failure})
+            continue
+        argv = case['argv'] if source is None else run_argv(binary, case['stdin'])
+        status = run(argv, case.get('timeoutSeconds', 2 if source else 30))
+        if status['state'] != 'succeeded':
+            failure = status['state']
         preview = status['stdout']
-        passed = ran and not preview['truncated'] and preview['text'].strip() == case['expectedStdout'].strip()
+        passed = not failure and not preview['truncated'] and preview['text'].strip() == case['expectedStdout'].strip()
         if passed:
             earned += weight
         results.append({'name': case['name'], 'status': 'passed' if passed else 'failed',
-                        'feedback': None if passed else ('Output differs' if ran else status['state'])})
-    verdict = ('runtime_error' if runtime_error else 'accepted' if earned == maximum else
+                        'feedback': None if passed else failure or 'Output differs'})
+    verdict = ('runtime_error' if failure else 'accepted' if earned == maximum else
                'wrong_answer' if earned == 0 else 'partial')
-    result = {'version': '1', 'verdict': verdict, 'score': {'earned': str(earned), 'max': str(maximum)},
-              'tests': results, 'artifacts': [], 'feedback': 'Deterministic reference grader'}
+    return {'version': '1', 'verdict': verdict,
+            'score': {'earned': format(earned, 'f'), 'max': format(maximum, 'f')},
+            'tests': results, 'artifacts': [], 'feedback': failure or 'Deterministic reference grader'}
+
+
+def main():
+    source = sys.argv[1] if len(sys.argv) == 2 else None
+    if len(sys.argv) > 2 or source not in (None, 'main.c', 'main.cpp'):
+        raise ValueError('expected main.c or main.cpp')
+    result = grade(source, cases(source), execute)
     relative = os.environ.get('LW_GRADER_RESULT_PATH', 'result.json')
     path = Path(relative)
     if path.is_absolute() or not path.parts or any(p in ('..', '.') for p in path.parts):
