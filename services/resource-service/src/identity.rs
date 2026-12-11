@@ -5,7 +5,7 @@ use auth::{
 };
 use contracts::{
     platform::{Consumer, EffectiveProjectRole, Page, Project},
-    resource::OwnerService,
+    resource::{OwnerService, Resource, ResourceKind},
 };
 use http::{HeaderMap, StatusCode};
 use persistence::mutation::MutationScope;
@@ -419,6 +419,16 @@ impl Identity {
         }
         Ok(ids)
     }
+    // Only continuation() populates these facts, by calling the configured scenario
+    // over authenticated TLS. A forwarded caller is not an Experiment worker.
+    pub(crate) fn experiment_operation<'a>(&self, actor: &'a Actor) -> Option<&'a Value> {
+        let endpoint = self.scenarios.get(actor.service.as_ref()?)?;
+        if endpoint.owner_service == OwnerService::Experiment && actor.caller.is_none() {
+            actor.continuation.as_ref()
+        } else {
+            None
+        }
+    }
     pub fn owner_allowed(&self, actor: &Actor, owner: OwnerService) -> Result<(), Error> {
         let actual = actor
             .service
@@ -446,18 +456,25 @@ impl Identity {
         let Some(facts) = &actor.continuation else {
             return Ok(());
         };
-        let object = facts
-            .get("objectId")
-            .or_else(|| facts.get("workspaceId"))
-            .or_else(|| facts.get("sandboxId"))
-            .and_then(Value::as_str);
-        if object != Some(&owner_id.to_string()) {
-            return Err(Error::forbidden());
-        }
         let intent = facts
             .get("intent")
             .or_else(|| facts.get("result").and_then(|v| v.get("intent")))
             .ok_or_else(Error::forbidden)?;
+        let object = if self.experiment_operation(actor).is_some()
+            && facts["action"] == "experimentSubmit"
+            && method == "POST"
+            && route == "/api/v1/resources/{id}/artifacts"
+        {
+            intent.get("workspaceId")
+        } else {
+            facts
+                .get("objectId")
+                .or_else(|| facts.get("workspaceId"))
+                .or_else(|| facts.get("sandboxId"))
+        };
+        if object.and_then(Value::as_str) != Some(&owner_id.to_string()) {
+            return Err(Error::forbidden());
+        }
         let requests = intent["resourceRequests"]
             .as_array()
             .ok_or_else(Error::forbidden)?;
@@ -474,6 +491,66 @@ impl Identity {
         }
         Ok(())
     }
+}
+// Bind read-only requests too. In particular a freeze must not turn into a
+// project-wide file, terminal, artifact or log capability.
+pub(crate) fn experiment_route(facts: &Value, method: &str, route: &str) -> Result<(), Error> {
+    let allowed = match facts["action"].as_str() {
+        Some("experimentSubmit") => matches!(
+            (method, route),
+            ("GET", "/api/v1/resources/{id}") | ("POST", "/api/v1/resources/{id}/artifacts")
+        ),
+        Some("experimentEvaluate" | "experimentRegrade") => matches!(
+            (method, route),
+            ("POST", "/api/v1/resources")
+                | ("GET", "/api/v1/resources/{id}")
+                | ("GET", "/api/v1/resources/operations/{id}")
+                | ("GET", "/api/v1/resources/{id}/artifacts")
+                | ("GET", "/api/v1/artifacts/{artifactId}")
+                | ("GET", "/api/v1/artifacts/{artifactId}/download")
+        ),
+        Some("experimentCancelEvaluation") => matches!(
+            (method, route),
+            ("GET", "/api/v1/resources/{id}")
+                | ("GET", "/api/v1/resources/operations/{id}")
+                | ("POST", "/api/v1/resources/{id}/stop")
+        ),
+        _ => false,
+    };
+    if !allowed || !matches!(facts["status"].as_str(), Some("accepted" | "running")) {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+pub(crate) fn fact_id(value: &Value) -> Result<Uuid, Error> {
+    value
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(Error::forbidden)
+}
+pub(crate) fn experiment_target(facts: &Value, resource: &Resource) -> Result<(), Error> {
+    let intent = &facts["intent"];
+    let matches = if facts["action"] == "experimentSubmit" {
+        let request = &intent["resourceRequests"][0];
+        resource.owner.owner_service == OwnerService::Workspace
+            && matches!(resource.kind, ResourceKind::Container | ResourceKind::Vm)
+            && fact_id(&intent["workspaceId"])? == resource.owner.owner_id
+            && fact_id(&intent["resourceId"])? == resource.resource_id
+            && fact_id(&intent["projectId"])? == resource.project_id
+            && request["method"] == "POST"
+            && request["routeTemplate"] == "/api/v1/resources/{id}/artifacts"
+            && request["pathParameters"]["id"] == intent["resourceId"]
+    } else {
+        resource.owner.owner_service == OwnerService::Experiment
+            && resource.kind == ResourceKind::Task
+            && fact_id(&facts["objectId"])? == resource.owner.owner_id
+            && (facts["action"] != "experimentCancelEvaluation"
+                || fact_id(&intent["resourceId"])? == resource.resource_id)
+    };
+    if !matches || fact_id(&facts["projectId"])? != resource.project_id {
+        return Err(Error::not_found());
+    }
+    Ok(())
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Authorized {
@@ -521,8 +598,57 @@ async fn decode<T: serde::de::DeserializeOwned>(r: reqwest::Response) -> Result<
 }
 #[cfg(test)]
 mod continuation_tests {
-    use super::secret_values_blanked;
+    use super::{OwnerService, Resource, experiment_route, experiment_target, secret_values_blanked};
     use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn evaluation_freeze_binds_workspace_resource_and_project() -> Result<(), serde_json::Error> {
+        let project = Uuid::from_u128(1);
+        let workspace = Uuid::from_u128(2);
+        let id = Uuid::from_u128(3);
+        let mut resource: Resource = serde_json::from_value(json!({
+            "resourceId":id, "projectId":project, "billingProjectId":project, "clusterId":Uuid::from_u128(4),
+            "owner":{"projectId":project,"ownerService":"workspace","ownerId":workspace},
+            "kind":"container","status":"ready","spec":{},"references":[],"conditions":[],
+            "createdAt":"2026-01-01T00:00:00.000Z","revision":1
+        }))?;
+        let mut facts = json!({
+            "action":"experimentSubmit","status":"running","objectId":Uuid::from_u128(5),
+            "projectId":project,"intent":{"projectId":project,"workspaceId":workspace,"resourceId":id,
+                "resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources/{id}/artifacts",
+                    "pathParameters":{"id":id},"body":{"paths":["main.cpp"],"retentionSeconds":null}}]}
+        });
+        assert!(experiment_target(&facts, &resource).is_ok());
+        resource.owner.owner_service = OwnerService::Project;
+        assert!(experiment_target(&facts, &resource).is_err());
+        resource.owner.owner_service = OwnerService::Workspace;
+        for key in ["workspaceId", "projectId", "resourceId"] {
+            let mut other = facts.clone();
+            other["intent"][key] = json!(Uuid::from_u128(6));
+            assert!(experiment_target(&other, &resource).is_err());
+        }
+        facts["intent"]["resourceRequests"][0]["pathParameters"]["id"] = json!(Uuid::from_u128(7));
+        assert!(experiment_target(&facts, &resource).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn evaluation_capabilities_end_with_the_operation_and_do_not_cross_actions() {
+        let download = "/api/v1/artifacts/{artifactId}/download";
+        let publish = "/api/v1/resources/{id}/artifacts";
+        let mut facts = json!({"action":"experimentSubmit","status":"running"});
+        assert!(experiment_route(&facts, "POST", publish).is_ok());
+        assert!(experiment_route(&facts, "GET", publish).is_err());
+        assert!(experiment_route(&facts, "GET", download).is_err());
+        assert!(experiment_route(&facts, "GET", "/api/v1/resources/{id}/files").is_err());
+        facts["action"] = json!("experimentRegrade");
+        assert!(experiment_route(&facts, "GET", download).is_ok());
+        assert!(experiment_route(&facts, "POST", publish).is_err());
+        assert!(experiment_route(&facts, "DELETE", "/api/v1/artifacts/{artifactId}").is_err());
+        facts["status"] = json!("succeeded");
+        assert!(experiment_route(&facts, "GET", download).is_err());
+    }
     #[test]
     fn secret_values_are_ignored_but_names_stay_pinned() {
         let request = |secrets: serde_json::Value| {

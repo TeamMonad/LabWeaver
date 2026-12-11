@@ -259,6 +259,23 @@ async fn run() -> Result<i32, Error> {
                 tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await?;
             }
         }
+        ["grade", timeout, "--", command @ ..] if !command.is_empty() => {
+            use std::os::unix::process::CommandExt;
+            let seconds: i64 = timeout.parse()?;
+            if !(1..=86400).contains(&seconds) || std::process::id() != 1 {
+                return Err(invalid());
+            }
+            // Kueue can suspend the Job indefinitely. Set the runtime clock at
+            // launch, not at admission, and preserve PID 1 for its reaper.
+            let expiry = time::OffsetDateTime::now_utc() + time::Duration::seconds(seconds);
+            return Err(std::process::Command::new("/usr/local/bin/lw-runtime")
+                .args(["grade", "--"])
+                .args(command)
+                .env("LW_MAX_EXPIRES_AT", expiry.format(&time::format_description::well_known::Rfc3339)?)
+                .env("LW_MAX_TIMEOUT_SECONDS", timeout)
+                .exec()
+                .into());
+        }
         ["run", root, "--", command @ ..] if !command.is_empty() => {
             return run_command(root, command).await;
         }

@@ -10,7 +10,7 @@ use crate::{
 use auth::caller::CALLER_TOKEN;
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -196,6 +196,13 @@ async fn authenticate(
     if !service_only && request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
         return Err(Error::forbidden());
     }
+    if let Some(facts) = s.identity.experiment_operation(&actor) {
+        let route = request
+            .extensions()
+            .get::<MatchedPath>()
+            .ok_or_else(Error::forbidden)?;
+        crate::identity::experiment_route(facts, request.method().as_str(), route.as_str())?;
+    }
     request.extensions_mut().insert(actor);
     let response = next.run(request).await;
     if matches!(
@@ -261,11 +268,18 @@ pub async fn authorized_with_role(
     owner_mutation: bool,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
-    s.store.owner_visible(a, &r)?;
-    let grant = s.identity.authorize(a, r.project_id, access).await?;
-    if a.continuation.is_some() || owner_mutation {
-        s.identity.owner_allowed(a, r.owner.owner_service)?;
+    if let Some(facts) = s.identity.experiment_operation(a) {
+        crate::identity::experiment_target(facts, &r)?;
+    } else {
+        if r.kind == ResourceKind::Task && r.owner.owner_service == OwnerService::Experiment {
+            return Err(Error::not_found());
+        }
+        s.store.owner_visible(a, &r)?;
+        if a.continuation.is_some() || owner_mutation {
+            s.identity.owner_allowed(a, r.owner.owner_service)?;
+        }
     }
+    let grant = s.identity.authorize(a, r.project_id, access).await?;
     Ok((r, grant.role))
 }
 async fn get_resource(
@@ -304,6 +318,11 @@ async fn create(
         return Err(Error::invalid("Owner/project mismatch"));
     }
     s.identity.owner_allowed(&a, body.owner.owner_service)?;
+    if body.owner.owner_service == OwnerService::Experiment
+        && (body.kind == ResourceKind::Task) != s.identity.experiment_operation(&a).is_some()
+    {
+        return Err(Error::forbidden());
+    }
     s.identity.continuation_request(
         &a,
         "POST",
@@ -375,7 +394,7 @@ async fn create(
         let (plan, storage) = crate::networks::authorize_create(&s, id, &body).await?;
         (plan, None, storage)
     } else if body.kind == ResourceKind::Task {
-        let (plan, storage) = crate::tasks::authorize_create(&s, id, &body).await?;
+        let (plan, storage) = crate::tasks::authorize_create(&s, &a, id, &body).await?;
         (plan, None, storage)
     } else if body.kind == ResourceKind::Container {
         let mut spec: ContainerResourceSpec = serde_json::from_value(body.spec.clone())?;
