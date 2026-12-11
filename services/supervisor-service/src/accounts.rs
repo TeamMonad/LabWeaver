@@ -227,6 +227,7 @@ async fn insert_new(
     actor: &Actor,
     rows: Vec<NewAccount>,
     operation: OperationId,
+    temporary: bool,
     mut results: Vec<CsvRowResult>,
 ) -> Result<(Vec<CsvRowResult>, usize), Error> {
     let usernames: Vec<String> = rows.iter().map(|r| r.username.clone()).collect();
@@ -240,8 +241,8 @@ async fn insert_new(
     .into_iter()
     .collect();
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-    let (mut ids, mut names, mut displays, mut emails, mut teachers, mut numbers, mut commands) =
-        (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut ids, mut names, mut displays, mut emails, mut teachers, mut numbers, mut commands, mut modes) =
+        (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for row in rows {
         if let Some(first) = seen.get(&row.username) {
             results.push(rejected(
@@ -271,13 +272,14 @@ async fn insert_new(
         displays.push(row.display);
         emails.push(row.email);
         teachers.push(row.teacher);
+        modes.push(if temporary { "temporary" } else { "static" }.to_owned());
     }
     if !ids.is_empty() {
         sqlx::query("INSERT INTO platform.accounts(id,issuer,username,display_name,email,status,teacher,created_by) SELECT a.id,$1,a.username,a.display_name,a.email,'provisioning',a.teacher,$2 FROM unnest($3::uuid[],$4::text[],$5::text[],$6::text[],$7::boolean[]) AS a(id,username,display_name,email,teacher)")
             .bind(&actor.issuer).bind(&actor.subject).bind(&ids).bind(&names).bind(&displays).bind(&emails).bind(&teachers)
             .execute(&mut **tx).await?;
-        sqlx::query("INSERT INTO platform.account_commands(id,operation_id,account_id,username,kind,row_number,payload) SELECT c.id,$1,c.account_id,c.username,'create',c.row_number,jsonb_build_object('teacher',c.teacher) FROM unnest($2::uuid[],$3::uuid[],$4::text[],$5::int[],$6::boolean[]) AS c(id,account_id,username,row_number,teacher)")
-            .bind(operation.as_uuid()).bind(&commands).bind(&ids).bind(&names).bind(&numbers).bind(&teachers)
+        sqlx::query("INSERT INTO platform.account_commands(id,operation_id,account_id,username,kind,row_number,payload) SELECT c.id,$1,c.account_id,c.username,'create',c.row_number,jsonb_build_object('teacher',c.teacher,'passwordMode',c.password_mode) FROM unnest($2::uuid[],$3::uuid[],$4::text[],$5::int[],$6::boolean[],$7::text[]) AS c(id,account_id,username,row_number,teacher,password_mode)")
+            .bind(operation.as_uuid()).bind(&commands).bind(&ids).bind(&names).bind(&numbers).bind(&teachers).bind(&modes)
             .execute(&mut **tx).await?;
         persistence::wake::notify_tx(tx, "lw_supervisor").await;
     }
@@ -300,7 +302,15 @@ pub(crate) async fn create(
         },
     ];
     let row = validate_new(1, &cells).map_err(Error::invalid)?;
-    let (rows, accepted) = insert_new(tx, actor, vec![row], operation, Vec::new()).await?;
+    let (rows, accepted) = insert_new(
+        tx,
+        actor,
+        vec![row],
+        operation,
+        body.temporary_password.unwrap_or(true),
+        Vec::new(),
+    )
+    .await?;
     let first = rows
         .into_iter()
         .next()
@@ -340,7 +350,7 @@ pub(crate) async fn import(
             )),
         }
     }
-    let (results, accepted) = insert_new(tx, actor, valid, operation, results).await?;
+    let (results, accepted) = insert_new(tx, actor, valid, operation, true, results).await?;
     Ok(batch_result(results, operation, accepted > 0))
 }
 pub(crate) async fn act(
@@ -827,6 +837,7 @@ impl AccountWorker {
         command: &PgRow,
         account: &PgRow,
         username: &str,
+        temporary: bool,
     ) -> Result<Result<String, String>, Error> {
         let account_id: Uuid = account.try_get("id")?;
         let created_ms = i64::try_from(
@@ -840,7 +851,7 @@ impl AccountWorker {
         let email: Option<String> = account.try_get("email")?;
         match self
             .admin
-            .create_user(username, &display, email.as_deref(), created_ms - 60_000)
+            .create_user(username, &display, email.as_deref(), created_ms - 60_000, temporary)
             .await
         {
             Ok(subject) => {
@@ -890,6 +901,8 @@ impl AccountWorker {
             .await?;
         let subject: Option<String> = account.try_get("subject")?;
         let email: Option<String> = account.try_get("email")?;
+        let payload: Value = command.try_get("payload")?;
+        let temporary = payload.get("passwordMode").and_then(Value::as_str) != Some("static");
         let mut result = json!({"accountId": account_id, "username": username});
         if let Some(row) = command.try_get::<Option<i32>, _>("row_number")? {
             result["row"] = json!(row);
@@ -899,7 +912,7 @@ impl AccountWorker {
                 let subject = match subject {
                     Some(subject) => subject,
                     None => match self
-                        .create_realm_user(pool, command, &account, &username)
+                        .create_realm_user(pool, command, &account, &username, temporary)
                         .await?
                     {
                         Ok(subject) => subject,
@@ -914,7 +927,7 @@ impl AccountWorker {
                     self.step_done(pool, id, token, step).await?;
                 }
                 result["delivery"] = json!(
-                    self.deliver_password(pool, id, &subject, email.as_deref())
+                    self.deliver_password(pool, id, &subject, email.as_deref(), temporary)
                         .await?
                 );
             }
@@ -922,7 +935,7 @@ impl AccountWorker {
                 let subject =
                     subject.ok_or_else(|| Error::conflict("Account is not provisioned"))?;
                 result["delivery"] = json!(
-                    self.deliver_password(pool, id, &subject, email.as_deref())
+                    self.deliver_password(pool, id, &subject, email.as_deref(), true)
                         .await?
                 );
             }
@@ -1013,14 +1026,15 @@ impl AccountWorker {
         command: Uuid,
         subject: &str,
         email: Option<&str>,
+        temporary: bool,
     ) -> Result<&'static str, Error> {
-        if self.smtp && email.is_some() {
+        if temporary && self.smtp && email.is_some() {
             self.admin.send_password_email(subject).await?;
             return Ok("email");
         }
         let password = temporary_password();
         self.admin
-            .set_temporary_password(subject, &password)
+            .set_temporary_password(subject, &password, temporary)
             .await?;
         let encrypted = self
             .keys
@@ -1034,7 +1048,7 @@ impl AccountWorker {
             })?;
         sqlx::query("UPDATE platform.account_commands SET credential_ciphertext=$2,credential_key_id=$3 WHERE id=$1")
             .bind(command).bind(encrypted.payload).bind(encrypted.key_id).execute(pool).await?;
-        Ok("temporary_password")
+        Ok(if temporary { "temporary_password" } else { "static_password" })
     }
     async fn finish(
         &self,

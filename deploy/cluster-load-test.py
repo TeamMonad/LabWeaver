@@ -403,37 +403,44 @@ def find_profile(portal, auth):
                            + ' on this stage; the run needs ' + PROFILE_CPU + '/' + PROFILE_MEMORY + ' and will not patch profiles')
     return profile
 
+def wait_operation(portal, admin, status_url, point):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        status, body = portal._request(portal.base + status_url, 'GET', headers={
+            'Authorization': 'Bearer ' + portal.token_for(admin['username'], admin['password'], admin['client'])})
+        if status != 200:
+            raise LoadTestError(point, 'operation poll failed (HTTP ' + str(status) + ')')
+        state = str((body or {}).get('status', '')).lower()
+        if state == 'succeeded':
+            return body
+        if state in ('failed', 'cancelled'):
+            raise LoadTestError(point, 'operation ' + state + ': ' + json.dumps((body or {}).get('result'), default=str)[:300])
+        time.sleep(1)
+    raise LoadTestError(point, 'operation timed out after 120s')
 
-def provision_accounts(portal, auth, project_id, environments, stage):
-    """One distinct subject per environment; returns the credential list."""
+
+def provision_accounts(portal, auth, project_id, environments, stage, run_id):
+    """One distinct subject per environment; returns the credential list.
+
+    Accounts are scoped to this run and created with ``temporaryPassword: false``:
+    the verification accounts log in with a static password, and a fresh account
+    whose Keycloak user still carries the UPDATE_PASSWORD required action cannot
+    complete a password grant, so a temporary password would make the environment
+    unusable. Run-scoped usernames keep reruns independent; the cleanup disables
+    the accounts this run created."""
     admin = {'client': auth['passwordClient'], 'username': auth['admin']['username'], 'password': auth['admin']['password']}
     issuer = auth['issuer']
     accounts = []
     failures = []
 
-    def wait_operation(status_url, point):
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            status, body = portal._request(portal.base + status_url, 'GET', headers={
-                'Authorization': 'Bearer ' + portal.token_for(admin['username'], admin['password'], admin['client'])})
-            if status != 200:
-                raise LoadTestError(point, 'operation poll failed (HTTP ' + str(status) + ')')
-            state = str((body or {}).get('status', '')).lower()
-            if state == 'succeeded':
-                return body
-            if state in ('failed', 'cancelled'):
-                raise LoadTestError(point, 'operation ' + state + ': ' + json.dumps((body or {}).get('result'), default=str)[:300])
-            time.sleep(1)
-        raise LoadTestError(point, 'operation timed out after 120s')
-
     def operation_rows(operation):
         return ((operation.get('result') or {}).get('rows')) or []
 
-    def temporary_password(operation, point):
+    def revealed_password(operation, point):
         for row in operation_rows(operation):
             if row.get('temporaryPassword'):
                 return row['temporaryPassword']
-        raise LoadTestError(point, 'account operation succeeded but revealed no temporary password')
+        raise LoadTestError(point, 'account operation succeeded but revealed no password')
 
     for existing in auth.get('users', [])[:environments]:
         accounts.append({'username': existing['username'], 'password': existing['password'], 'source': 'verification-secret'})
@@ -442,28 +449,19 @@ def provision_accounts(portal, auth, project_id, environments, stage):
     while len(accounts) < environments and wanted > 0:
         index += 1
         wanted -= 1
-        username = 'lt-' + stage + '-' + format(index, '03d')
+        username = 'lt-' + stage + '-' + run_id[-6:] + '-' + format(index, '03d')
         point = 'accounts/' + username
         try:
-            found = portal.call('GET', '/api/v1/admin/accounts?q=' + urllib.parse.quote(username) + '&limit=50', **admin) or {}
-            account = next((item for item in found.get('items', []) if item.get('username') == username), None)
-            if account is None:
-                created = portal.call('POST', '/api/v1/admin/accounts',
-                                      {'username': username, 'displayName': 'Load test ' + username, 'role': 'student'},
-                                      key='lw:' + stage + ':loadtest:account:' + username, **admin)
-                operation = wait_operation(created['statusUrl'], point)
-                password = temporary_password(operation, point)
-                rows = operation_rows(operation)
-                account_id = rows[0].get('accountId') if rows else None
-                if not account_id:
-                    raise LoadTestError(point, 'create operation revealed no accountId')
-            else:
-                account_id = account['id']
-                # A rerun cannot reuse a password revealed once, so reset to a known one.
-                reset = portal.call('POST', '/api/v1/admin/accounts/' + account_id + '/reset-password', None,
-                                    key='lw:' + stage + ':loadtest:reset:' + username + ':' + uuid.uuid4().hex[:12], **admin)
-                operation = wait_operation(reset['statusUrl'], point)
-                password = temporary_password(operation, point)
+            created = portal.call('POST', '/api/v1/admin/accounts',
+                                  {'username': username, 'displayName': 'Load test ' + username, 'role': 'student',
+                                   'temporaryPassword': False},
+                                  key='lw:' + stage + ':loadtest:account:' + username, **admin)
+            operation = wait_operation(portal, admin, created['statusUrl'], point)
+            password = revealed_password(operation, point)
+            rows = operation_rows(operation)
+            account_id = rows[0].get('accountId') if rows else None
+            if not account_id:
+                raise LoadTestError(point, 'create operation revealed no accountId')
             detail = portal.call('GET', '/api/v1/admin/accounts/' + account_id, **admin) or {}
             subject = detail.get('subject')
             if not subject:
@@ -476,10 +474,16 @@ def provision_accounts(portal, auth, project_id, environments, stage):
             failures.append({'point': error.point, 'message': error.message})
         except ApiError as error:
             failures.append({'point': point, 'message': str(error)})
-    if len(accounts) < environments:
-        raise LoadTestError('accounts', 'only ' + str(len(accounts)) + ' of ' + str(environments)
-                           + ' accounts are usable; first failures: ' + json.dumps(failures[:3], ensure_ascii=False, default=str))
     return accounts, failures
+
+
+def fatal(args, report, point, message):
+    """Write the partial report and fail with the first recorded failure points."""
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, indent=1, default=str))
+    detail = '; '.join(str(failure.get('point')) + ': ' + str(failure.get('message'))[:200]
+                       for failure in (report.get('failures') or [])[:5])
+    raise LoadTestError(point, message + ('; first failures: ' + detail if detail else ''))
 
 
 def check_billing(portal, auth, project_id, stage):
@@ -599,13 +603,15 @@ def main():
                           'profile': {'name': profile.get('name'), 'cpu': profile.get('cpu'), 'memory': profile.get('memory')},
                           'billing': billing}
 
-    accounts, account_failures = provision_accounts(portal, auth, project_id, environments, stage)
+    accounts, account_failures = provision_accounts(portal, auth, project_id, environments, stage, run_id)
     report['failures'].extend(account_failures)
     for account in accounts:
         account['client'] = auth['passwordClient']
     report['accounts'] = {'usable': len(accounts),
                           'fromVerificationSecret': sum(1 for account in accounts if account['source'] == 'verification-secret'),
                           'created': sum(1 for account in accounts if account['source'] == 'created')}
+    if len(accounts) < environments:
+        fatal(args, report, 'accounts', 'only ' + str(len(accounts)) + ' of ' + str(environments) + ' accounts are usable')
 
     before = billing_snapshot(portal, auth, project_id) if billing.get('applicable') else None
 
@@ -627,7 +633,7 @@ def main():
     report['creation'] = {'requested': environments, 'succeeded': len(created),
                           'failed': environments - len(created), 'records': records}
     if not created:
-        raise LoadTestError('create', 'no sandbox could be created; see failures')
+        fatal(args, report, 'create', 'no sandbox could be created')
 
     # Sampling loop: pod phases, Pending reasons, Ready latency.
     selector = 'labweaver.io/project-id=' + project_id + ',labweaver.io/stage=' + stage
@@ -726,7 +732,7 @@ def main():
 
     # Cleanup: delete everything still alive so the stage is left clean.
     listing = portal.call('GET', '/api/v1/sandboxes?projectId=' + project_id + '&limit=200', **admin) or {}
-    cleanup = {'remaining': 0, 'deleted': 0, 'failed': 0}
+    cleanup = {'remaining': 0, 'deleted': 0, 'failed': 0, 'accountsDisabled': 0}
     for sandbox in listing.get('items', []):
         if sandbox.get('status') == 'deleted':
             continue
@@ -737,6 +743,17 @@ def main():
             cleanup['deleted'] += 1
         except (ApiError, LoadTestError):
             cleanup['failed'] += 1
+    requested = [account['username'] for account in accounts if account['source'] == 'created']
+    if requested:
+        try:
+            accepted = portal.call('POST', '/api/v1/admin/accounts/disable',
+                                   {'csv': '\n'.join(requested) + '\n'},
+                                   key='lw:' + run_id + ':cleanup:accounts', **admin)
+            operation = wait_operation(portal, admin, accepted['statusUrl'], 'cleanup/accounts')
+            cleanup['accountsDisabled'] = len((operation.get('result') or {}).get('rows') or [])
+        except (ApiError, LoadTestError) as error:
+            cleanup['failed'] += 1
+            report['failures'].append({'point': 'cleanup/accounts', 'message': str(error)})
     report['cleanup'] = cleanup
     report['finishedAt'] = time.time()
 
@@ -823,7 +840,8 @@ def render_summary(report):
     if cleanup:
         lines += ['', '## Cleanup', '',
                   '- remaining sandboxes deleted: ' + str(cleanup.get('deleted'))
-                  + ' (failed: ' + str(cleanup.get('failed')) + ')']
+                  + ' (failed: ' + str(cleanup.get('failed')) + ')',
+                  '- load-test accounts disabled: ' + str(cleanup.get('accountsDisabled', 0))]
     if report.get('failures'):
         lines += ['', '## Failures', '']
         for failure in report['failures'][:20]:

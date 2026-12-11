@@ -112,12 +112,31 @@ async function tunnel(target: URL, id: string): Promise<typeof streamed> {
     process.stdout.on('error', (error) => { reject(error); socket.close(1000); });
   }).finally(() => { clearTimeout(refresh); stdin.destroy(); });
 }
+// `lw vm ssh ID -- ...` forwards everything after `--` to ssh. Options must come
+// before the destination and a remote command after it, so split the tokens: short
+// options (with their separate or attached values) stay options, and the first bare
+// token starts the remote command.
+function sshInvocation(passthrough: string[]): { options: string[]; command: string[] } {
+  const valueOptions = new Set(['-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w']);
+  const options: string[] = [];
+  let index = 0;
+  while (index < passthrough.length) {
+    const token = passthrough[index];
+    if (token === '--') { index += 1; break; }
+    if (!token.startsWith('-') || token === '-') break;
+    options.push(token);
+    index += 1;
+    if (valueOptions.has(token) && index < passthrough.length) { options.push(passthrough[index]); index += 1; }
+  }
+  return { options, command: passthrough.slice(index) }
+}
 async function ssh(id: string): Promise<typeof streamed> {
   // ssh runs ProxyCommand through the user's shell after %-token expansion.
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   const proxy = [process.execPath, fileURLToPath(import.meta.url), 'vm', 'tunnel', id].map(quote).join(' ').replaceAll('%', '%%');
   const host = `lw-${id}`;
-  const child = spawn('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, host, ...argv], { stdio: 'inherit' });
+  const { options, command } = sshInvocation(argv);
+  const child = spawn('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, ...options, host, ...command], { stdio: 'inherit' });
   const ignore = () => {}; process.on('SIGINT', ignore);
   try {
     const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];

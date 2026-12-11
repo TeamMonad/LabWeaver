@@ -354,6 +354,7 @@ impl KeycloakAdmin {
         display_name: &str,
         email: Option<&str>,
         not_before_ms: i64,
+        temporary: bool,
     ) -> Result<String, Error> {
         if let Some(existing) = self.find_user(username).await? {
             return adopt(&existing, not_before_ms);
@@ -361,8 +362,10 @@ impl KeycloakAdmin {
         let (first, last) = realm_names(display_name, username);
         let mut user = json!({
             "username": username, "enabled": true, "firstName": first,
-            "requiredActions": ["UPDATE_PASSWORD"],
         });
+        if temporary {
+            user["requiredActions"] = json!(["UPDATE_PASSWORD"]);
+        }
         if let Some(last) = last {
             user["lastName"] = json!(last);
         }
@@ -482,11 +485,16 @@ impl KeycloakAdmin {
         .await?;
         Ok(())
     }
-    pub async fn set_temporary_password(&self, id: &str, password: &str) -> Result<(), Error> {
+    pub async fn set_temporary_password(
+        &self,
+        id: &str,
+        password: &str,
+        temporary: bool,
+    ) -> Result<(), Error> {
         self.request(
             reqwest::Method::PUT,
             &format!("users/{}/reset-password", user_id(id)?),
-            Some(&json!({"type": "password", "value": password, "temporary": true})),
+            Some(&json!({"type": "password", "value": password, "temporary": temporary})),
         )
         .await?;
         Ok(())

@@ -398,6 +398,11 @@ pub struct CreateAccount {
     pub display_name: String,
     pub email: Option<String>,
     pub role: AccountRole,
+    /// `None`/`true` hands the account a temporary password that Keycloak forces
+    /// the first login to change. `false` sets the revealed password permanently,
+    /// for accounts driven by automation that cannot complete an interactive login.
+    #[serde(default)]
+    pub temporary_password: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

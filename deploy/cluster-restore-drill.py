@@ -77,6 +77,7 @@ class Drill:
         self.failures = []
         self.created_jobs = []
         self.temp_secret = 'lw-restore-drill-' + self.suffix
+        self.volume_secret = 'lw-restore-drill-volume-' + self.suffix
         self.scratch_database = 'lw_restore_drill_' + self.suffix
         self.primary = None
         self.keep = args.keep
@@ -168,7 +169,7 @@ class Drill:
             "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
             '[ "$count" -gt 0 ] || { echo "LW_RESULT {\\"snapshots\\": 0}"; exit 3; }',
             'mkdir -p /restore',
-            'restic restore latest --target /restore',
+            'restic restore latest --no-lock --target /restore',
             'files=$(find /restore -type f | wc -l)',
             "bytes=$(find /restore -type f -exec wc -c {} + | tail -n 1 | awk '{print $1}')",
             "manifest=$(cd /restore && find . -type f -exec sha256sum {} \\; | sort | sha256sum | awk '{print $1}')",
@@ -179,7 +180,7 @@ class Drill:
             name,
             BACKUP_NAMESPACE,
             [self.container('restic', self.images()['restic'], script, [
-                {'name': 'RESTIC_REPOSITORY', 'value': 'file:/repo'},
+                {'name': 'RESTIC_REPOSITORY', 'value': 'local:/repo'},
                 {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': RESTIC_SECRET, 'key': 'password'}}},
                 {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
             ], [{'name': 'repo', 'mountPath': '/repo', 'readOnly': True}, {'name': 'restore', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}])],
@@ -265,7 +266,7 @@ class Drill:
             "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
             '[ "$count" -gt 0 ] || { echo \'LW_RESULT {"snapshots": 0}\'; exit 3; }',
             'mkdir -p /restore',
-            'restic restore latest --target /restore',
+            'restic restore latest --no-lock --target /restore',
         ))
         check_script = '\n'.join((
             'import json, os, sqlite3',
@@ -358,7 +359,7 @@ class Drill:
             "count=$(restic snapshots --no-lock --json | grep -o '\"id\"' | wc -l)",
             '[ "$count" -gt 0 ] || { echo "LW_RESULT {\\"snapshots\\": 0}"; exit 3; }',
             'mkdir -p /restore',
-            'restic restore latest --target /restore',
+            'restic restore latest --no-lock --target /restore',
             'cd /restore/data',
             "files=$(find . -type f | wc -l)",
             "manifest=$(find . -type f -exec sha256sum {} \\; | sort | sha256sum | awk '{print $1}')",
@@ -369,14 +370,14 @@ class Drill:
             NAMESPACE,
             [self.container('restic', self.images()['restic'], restore_script, [
                 {'name': 'RESTIC_REPOSITORY', 'value': repository},
-                {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'password'}}},
-                {'name': 'AWS_ACCESS_KEY_ID', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'access-key'}}},
-                {'name': 'AWS_SECRET_ACCESS_KEY', 'valueFrom': {'secretKeyRef': {'name': self.temp_secret, 'key': 'secret-key'}}},
+                {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'password'}}},
+                {'name': 'AWS_ACCESS_KEY_ID', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'access-key'}}},
+                {'name': 'AWS_SECRET_ACCESS_KEY', 'valueFrom': {'secretKeyRef': {'name': self.volume_secret, 'key': 'secret-key'}}},
                 {'name': 'SSL_CERT_FILE', 'value': '/etc/labweaver/ca.crt'},
                 {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'},
                 {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/restic-cache'},
             ], [{'name': 'restore', 'mountPath': '/restore'}, {'name': 'credentials', 'mountPath': '/etc/labweaver', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}])],
-            [{'name': 'restore', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': self.temp_secret, 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
+            [{'name': 'restore', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': self.volume_secret, 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
         )
         self.prepare_s3_secret()
         self.run_job(restore, NAMESPACE, restore_name, allow_failure=True)
@@ -431,7 +432,7 @@ class Drill:
             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}},
             # Reading another pod's user-namespace files (uid 1000 on the same
             # node) needs DAC_OVERRIDE; it is in the baseline PSA allowlist.
-            'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL'], 'add': ['DAC_OVERRIDE']}},
+            'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL'], 'add': ['DAC_OVERRIDE', 'CHOWN', 'FOWNER']}},
             'volumeMounts': mounts,
         }
         if command is not None:
@@ -503,25 +504,48 @@ class Drill:
         return {}
 
     def prepare_s3_secret(self):
-        if self.kubectl('get', 'secret', self.temp_secret, '-n', NAMESPACE, check=False).returncode == 0:
+        if all(
+            self.kubectl('get', 'secret', name, '-n', NAMESPACE, check=False).returncode == 0
+            for name in (self.temp_secret, self.volume_secret)
+        ):
             return
-        restic = self.secret_data(RESTIC_SECRET, BACKUP_NAMESPACE)
-        artifact = self.secret_data('lw-artifact-store', NAMESPACE)
-        stage_ca = self.secret_data('stage-ca', NAMESPACE)
+        # The Headscale backup owns its own restic repository and key material
+        # (`lw-<stage>-vpn/lw-headscale-backup`); the platform artifacts use the
+        # nightly restic password plus the artifact-store S3 keys. Mixing them
+        # makes restic reject the repository as the wrong password.
+        headscale = self.secret_data('lw-headscale-backup', NAMESPACE + '-vpn')
         data = {
-            'password': restic.get('password'),
-            'access-key': artifact.get('access-key'),
-            'secret-key': artifact.get('secret-key'),
-            'ca.crt': stage_ca.get('tls.crt'),
+            'password': headscale.get('password'),
+            'access-key': headscale.get('access-key'),
+            'secret-key': headscale.get('secret-key'),
+            'ca.crt': headscale.get('ca.crt'),
         }
         if any(value is None for value in data.values()):
-            raise RuntimeError('restore drill credentials are incomplete in the cluster')
+            raise RuntimeError('Headscale backup credentials are incomplete in the cluster')
         self.apply({
             'apiVersion': 'v1',
             'kind': 'Secret',
             'metadata': {'name': self.temp_secret, 'namespace': NAMESPACE, 'labels': {'labweaver.io/restore-drill': 'true'}},
             'type': 'Opaque',
             'data': data,
+        })
+        restic = self.secret_data(RESTIC_SECRET, BACKUP_NAMESPACE)
+        artifact = self.secret_data('lw-artifact-store', NAMESPACE)
+        stage_ca = self.secret_data('stage-ca', NAMESPACE)
+        volume = {
+            'password': restic.get('password'),
+            'access-key': artifact.get('access-key'),
+            'secret-key': artifact.get('secret-key'),
+            'ca.crt': stage_ca.get('tls.crt'),
+        }
+        if any(value is None for value in volume.values()):
+            raise RuntimeError('restore drill credentials are incomplete in the cluster')
+        self.apply({
+            'apiVersion': 'v1',
+            'kind': 'Secret',
+            'metadata': {'name': self.volume_secret, 'namespace': NAMESPACE, 'labels': {'labweaver.io/restore-drill': 'true'}},
+            'type': 'Opaque',
+            'data': volume,
         })
 
     # ---- cleanup ---------------------------------------------------------
@@ -540,6 +564,7 @@ class Drill:
         if getattr(self, 'primary', None):
             self.drop_scratch()
         self.kubectl('delete', 'secret', self.temp_secret, '-n', NAMESPACE, '--ignore-not-found', check=False)
+        self.kubectl('delete', 'secret', self.volume_secret, '-n', NAMESPACE, '--ignore-not-found', check=False)
 
 
 if __name__ == '__main__':

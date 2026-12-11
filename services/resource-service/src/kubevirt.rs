@@ -280,7 +280,12 @@ impl VmPlan {
             volumes.push(json!({"name":disk.name,"persistentVolumeClaim":{"claimName":self.bindings.claims[&disk.resource_id],"readOnly":disk.read_only}}));
         }
         let cloud = cloud_init(self)?;
-        volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud}}));
+        // Every VM carries the access NIC as a second interface; systemd's
+        // wait-online would otherwise block boot for up to 120 s while that
+        // network's DHCP converges. Both ethernets keep DHCP but are optional,
+        // so boot and sshd never wait on address acquisition.
+        let network = "version: 2\nethernets:\n  all:\n    match:\n      name: \"en*\"\n    dhcp4: true\n    dhcp6: true\n    optional: true\n";
+        volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{"userData":cloud,"networkData":network}}));
         let mut devices =
             json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
         if !self.spec.shared_directories.is_empty() {
