@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { computed } from 'vue'
 import type * as Sdk from '@labweaver/client-sdk'
 import type * as VueRouter from 'vue-router'
 import CourseListView from '@/views/experiment/CourseListView.vue'
@@ -7,11 +8,14 @@ import CourseDetailView from '@/views/experiment/CourseDetailView.vue'
 
 const sdk = vi.hoisted(() => ({
   experimentListCourses: vi.fn(),
+  listPlatformProjects: vi.fn(),
   experimentCreateCourse: vi.fn(),
   experimentGetCourse: vi.fn(),
   experimentListMembers: vi.fn(),
   experimentSetMember: vi.fn(),
   experimentListGroups: vi.fn(),
+  experimentList: vi.fn(),
+  experimentListReleases: vi.fn(),
   experimentCreateGroup: vi.fn(),
   experimentListSections: vi.fn(),
   experimentCreateSection: vi.fn(),
@@ -49,7 +53,7 @@ vi.mock('vue-router', async (importOriginal) => {
   return { ...actual, useRouter: () => ({ push: vi.fn() }), useRoute: () => routeState, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }
 })
 vi.mock('@/composables/useAccount', () => ({
-  useMe: () => ({ me: meState, load: vi.fn().mockResolvedValue(undefined) }),
+  useMe: () => ({ me: computed(() => meState.value), load: vi.fn().mockResolvedValue(undefined) }),
 }))
 
 const COURSE = '0198f3a4-0000-7000-8000-0000000000a1'
@@ -78,9 +82,12 @@ const problem = (status: number, diagnosticCode: string, detail: string) =>
   ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-t', retryable: false, diagnosticCode, detail, violations: [] })
 
 function mockCourseList() {
+  sdk.listPlatformProjects.mockResolvedValue({ data: { items: [{ id: course.billingProjectId, effectiveRole: 'owner', name: '教学项目' }], nextCursor: null } })
   sdk.experimentListCourses.mockResolvedValue({ data: { items: [course, archivedCourse], nextCursor: null }, error: undefined })
 }
 function mockCourseDetail(staff = true) {
+  sdk.experimentList.mockResolvedValue({ data: { items: [{ id: 'lab', courseId: COURSE, title: '进程' }], nextCursor: null } })
+  sdk.experimentListReleases.mockResolvedValue({ data: { items: [{ id: 'rel-1', version: 1, snapshot: { title: '实验一' } }], nextCursor: null } })
   sdk.experimentGetCourse.mockResolvedValue({ data: course, error: undefined })
   sdk.experimentListMembers.mockResolvedValue({ data: { items: staff ? [member, studentMember] : [member], nextCursor: null }, error: undefined })
   sdk.experimentListGroups.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
@@ -105,6 +112,7 @@ afterEach(() => {
     },
   }
   routeState.params = { courseId: '' }
+  routeState.query = {}
   document.body.innerHTML = ''
 })
 
@@ -151,12 +159,44 @@ describe('CourseListView', () => {
     wrapper.unmount()
   })
 
-  it('creates a course with an idempotency key and reloads the list', async () => {
+  it('joins the linked course using the signed-in identity and the separately entered code', async () => {
+    const id = '0198f3a4-0000-7000-8000-0000000000a3'
+    routeState.query = { join: id }
+    meState.value.data = { ...meState.value.data, issuer: 'campus', subject: 's-123', roles: [] }
+    mockCourseList()
+    sdk.experimentSetMember.mockResolvedValue({ data: studentMember })
+    const wrapper = mount(CourseListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="join-code"]').setValue('new-code')
+    await wrapper.get('[data-testid="join-course"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentSetMember).toHaveBeenCalledWith({
+      path: { id }, headers: { 'Idempotency-Key': expect.any(String) },
+      body: { issuer: 'campus', subjectId: 's-123', role: 'student', inviteCode: 'new-code' },
+    })
+    expect((wrapper.get('[data-testid="join-code"]').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('does not demote existing teachers when opening their own invitation', async () => {
+    routeState.query = { join: COURSE }
+    mockCourseList()
+    const wrapper = mount(CourseListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="join-code"]').setValue('new-code')
+    await wrapper.get('[data-testid="join-course"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentSetMember).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('creates a course using a selected owner billing project', async () => {
     mockCourseList()
     sdk.experimentCreateCourse.mockResolvedValue({ data: course, error: undefined })
     const wrapper = mount(CourseListView, { attachTo: document.body })
     await flushPromises()
     await wrapper.get('[data-testid="course-name"]').setValue('编译原理')
+    await wrapper.get('[data-testid="course-billing"]').setValue(course.billingProjectId)
     await wrapper.get('[data-testid="course-term"]').setValue('2026-秋')
     await wrapper.get('[data-testid="course-concurrency"]').setValue('30')
     await wrapper.get('[data-testid="course-submit"]').trigger('click')
@@ -170,7 +210,7 @@ describe('CourseListView', () => {
         concurrencyCap: 30,
         groupMin: null,
         groupMax: null,
-        billingProjectId: null,
+        billingProjectId: course.billingProjectId,
       },
     })
     wrapper.unmount()
@@ -218,6 +258,7 @@ describe('CourseDetailView', () => {
       body: { enabled: true, reset: true },
     })
     expect(wrapper.get('[data-testid="invite-code"]').text()).toContain('INVITE-XYZ')
+    expect(wrapper.get('[data-testid="invite-link"]').text()).toBe(`${location.origin}/experiments/courses?join=${COURSE}`)
     wrapper.unmount()
   })
 
@@ -241,20 +282,23 @@ describe('CourseDetailView', () => {
 
   it('schedules a force-upgrade more than 24h out with an idempotency key', async () => {
     const wrapper = await mountDetail()
-    const executeAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString()
+    const executeAt = '2099-05-15T18:30'
     sdk.experimentForceUpgrade.mockResolvedValue({ data: { courseId: COURSE, releaseId: 'rel-1', executeAt, assignments: 3 }, error: undefined })
     await wrapper.get('[data-testid="course-force-upgrade"]').trigger('click')
     await flushPromises()
-    const view = wrapper.vm as unknown as { forceForm: { releaseId: string; executeAt: string } }
-    view.forceForm.releaseId = 'rel-1'
-    view.forceForm.executeAt = executeAt
+    const version = document.querySelector<HTMLSelectElement>('[data-testid="force-release"]')!
+    version.value = 'rel-1'
+    version.dispatchEvent(new Event('change'))
+    const time = document.querySelector<HTMLInputElement>('[data-testid="force-execute-at"]')!
+    time.value = executeAt
+    time.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
     document.body.querySelector<HTMLButtonElement>('[data-testid="force-submit"]')?.click()
     await flushPromises()
     expect(sdk.experimentForceUpgrade).toHaveBeenCalledWith({
       path: { id: COURSE },
       headers: { 'Idempotency-Key': expect.any(String) },
-      body: { releaseId: 'rel-1', executeAt },
+      body: { releaseId: 'rel-1', executeAt: new Date(executeAt).toISOString() },
     })
     wrapper.unmount()
   })
@@ -265,7 +309,7 @@ describe('CourseDetailView', () => {
     await flushPromises()
     const view = wrapper.vm as unknown as { forceForm: { releaseId: string; executeAt: string } }
     view.forceForm.releaseId = 'rel-1'
-    view.forceForm.executeAt = new Date(Date.now() + 3600 * 1000).toISOString()
+    view.forceForm.executeAt = '2020-01-01T12:00'
     await flushPromises()
     document.body.querySelector<HTMLButtonElement>('[data-testid="force-submit"]')?.click()
     await flushPromises()

@@ -7,6 +7,13 @@ import ExperimentDetailView from '@/views/experiment/ExperimentDetailView.vue'
 
 const sdk = vi.hoisted(() => ({
   experimentList: vi.fn(),
+  experimentListCourses: vi.fn(),
+  experimentGetCourse: vi.fn(),
+  experimentListEvaluations: vi.fn(),
+  listPlatformProjects: vi.fn(),
+  listTemplates: vi.fn(),
+  listImages: vi.fn(),
+  listClusters: vi.fn(),
   experimentCreate: vi.fn(),
   experimentGet: vi.fn(),
   experimentListReleases: vi.fn(),
@@ -76,7 +83,7 @@ const release = {
     lateUntil: null,
     piEnabled: false,
     piModelSettings: null,
-    grader: { image: 'grader:latest', argv: ['run'], resources: { cpu: '1', memory: '2Gi' }, timeoutSeconds: 300, inputPaths: [], resultPath: '/workspace/result.json' },
+    grader: { image: 'grader:latest', argv: ['run'], resources: { cpu: '1', memory: '2Gi' }, timeoutSeconds: 300, inputPaths: ['main.cpp'], resultPath: 'result.json' },
     rubric: [{ id: 'style', label: '代码风格', max: '10' }],
     gradeVisibility: 'after_release',
     evalLimit: 5,
@@ -91,12 +98,25 @@ const member = { id: '0198f3a4-0000-7000-8000-0000000000m1', courseId: COURSE, i
 const problem = (status: number, diagnosticCode: string, detail: string) =>
   ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-t', retryable: false, diagnosticCode, detail, violations: [] })
 
+const course = { id: COURSE, name: '系统课', term: '春季', archivedAt: null }
+const template = { id: 'tpl-1', name: '教学容器', version: 'v1', resources: [{ name: 'dev', kind: 'container' }] }
+const digest = `harbor.example.edu/teaching/grader@sha256:${'d'.repeat(64)}`
+const image = { imageId: 'image-1', kind: 'container', source: { builtin: { name: 'grader-reference' } }, status: 'ready', digest, projectId: null }
+function page(items: unknown[]) { return { data: { items, nextCursor: null } } }
 function mockExperimentList() {
+  sdk.experimentListCourses.mockResolvedValue(page([course]))
+  sdk.experimentListMembers.mockResolvedValue(page([member]))
+  sdk.listPlatformProjects.mockResolvedValue(page([{ id: PROJECT, name: '教学项目', effectiveRole: 'editor' }, { id: 'view', name: '只读项目', effectiveRole: 'viewer' }]))
   sdk.experimentList.mockResolvedValue({ data: { items: [experiment], nextCursor: null }, error: undefined })
 }
 function mockExperimentDetail(staff = true) {
+  sdk.experimentGetCourse.mockResolvedValue({ data: course })
+  sdk.listImages.mockResolvedValue({ data: { items: [image] } })
+  sdk.listTemplates.mockResolvedValue(page([template]))
+  sdk.listClusters.mockResolvedValue(page([{ id: 'cluster-1', status: 'ready', name: '运行集群' }]))
+  sdk.experimentListEvaluations.mockResolvedValue(page([{ id: grade.attemptId, targetReleaseId: RELEASE, status: 'valid' }]))
   sdk.experimentGet.mockResolvedValue({ data: experiment, error: undefined })
-  sdk.experimentListMembers.mockResolvedValue({ data: { items: staff ? [member] : [], nextCursor: null }, error: undefined })
+  sdk.experimentListMembers.mockResolvedValue(page([staff ? member : { ...member, role: 'student', subjectId: 'outsider' }]))
   sdk.experimentListReleases.mockResolvedValue({ data: { items: [release], nextCursor: null }, error: undefined })
   sdk.experimentListAssignments.mockResolvedValue({ data: { items: [assignment], nextCursor: null }, error: undefined })
   sdk.experimentListExtensions.mockResolvedValue({ data: { items: [extension], nextCursor: null }, error: undefined })
@@ -133,6 +153,21 @@ describe('ExperimentListView', () => {
     expect(sdk.experimentList).toHaveBeenCalledWith({ query: { limit: 50 } })
     expect(wrapper.text()).toContain('xv6 系统调用')
     expect(wrapper.find('[data-testid="experiment-submit"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the current course when creating an experiment with an existing writable project', async () => {
+    routeState.query = { courseId: COURSE }
+    mockExperimentList()
+    sdk.experimentCreate.mockResolvedValue({ data: experiment })
+    const wrapper = mount(ExperimentListView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="experiment-project"]').text()).not.toContain('只读项目')
+    await wrapper.get('[data-testid="experiment-title"]').setValue('进程调度')
+    await wrapper.get('[data-testid="experiment-project"]').setValue(PROJECT)
+    await wrapper.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentCreate).toHaveBeenCalledWith(expect.objectContaining({ body: { title: '进程调度', projectId: PROJECT, courseId: COURSE } }))
     wrapper.unmount()
   })
 
@@ -193,10 +228,98 @@ describe('ExperimentDetailView', () => {
     await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-testid="release-title"]')).toBeTruthy()
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="release-title"]')!
+    input.value = ''
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     document.body.querySelector<HTMLButtonElement>('[data-testid="release-submit"]')?.click()
     await flushPromises()
     expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
     expect(document.body.querySelector('[data-testid="release-error"]')?.textContent).toContain('标题')
+    wrapper.unmount()
+  })
+
+  it('pins the trusted reference grader, ignoring spoofed project images and non-ready copies', async () => {
+    const wrapper = await mountDetail()
+    const otherDigest = `example.org/other@sha256:${'1'.repeat(64)}`
+    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, projectId: PROJECT, digest: otherDigest }, { ...image, status: 'importing', digest: otherDigest }, image] } })
+    sdk.experimentPublishRelease.mockResolvedValue({ data: release })
+    await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
+    await flushPromises()
+    const date = document.querySelector<HTMLInputElement>('[data-testid="release-opens"]')!.value
+    document.querySelector<HTMLButtonElement>('[data-testid="release-submit"]')!.click()
+    await flushPromises()
+    expect(sdk.experimentPublishRelease).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.objectContaining({
+        templateVersionId: template.id, opensAt: new Date(date).toISOString(), graderTemplate: 'io_cases',
+        grader: expect.objectContaining({ image: digest, argv: ['python3', '/opt/lw-grader.py', 'main.cpp'], inputPaths: ['main.cpp'], resultPath: 'result.json' }),
+      }),
+    }))
+    wrapper.unmount()
+  })
+
+  it('does not silently fall back to a similarly named image when the reference grader is missing', async () => {
+    const wrapper = await mountDetail()
+    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, source: { builtin: { name: 'grader-reference-dev' } } }, { ...image, projectId: PROJECT }] } })
+    await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('暂无就绪的内置参考评分器')
+    document.querySelector<HTMLButtonElement>('[data-testid="release-submit"]')!.click()
+    await flushPromises()
+    expect(document.querySelector('[data-testid="release-error"]')?.textContent).toContain('请选择就绪的评分器')
+    expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('lets a student start a new personal assignment without entering project or resource IDs', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([]))
+    sdk.experimentCreateAssignment.mockResolvedValue({ data: { objectId: ASSIGNMENT } })
+    const wrapper = await mountDetail(false)
+    await wrapper.get('[data-testid="assignment-create-open"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-testid="assignment-submit"]')!.click()
+    await flushPromises()
+    expect(sdk.experimentCreateAssignment).toHaveBeenCalledWith(expect.objectContaining({
+      path: { id: EXPERIMENT }, body: { releaseId: RELEASE, projectId: null, clusterId: 'cluster-1', parameters: {} },
+    }))
+    wrapper.unmount()
+  })
+
+  it('does not allow an empty course experiment to publish grades', async () => {
+    sdk.experimentListReleases.mockResolvedValueOnce(page([]))
+    sdk.experimentGradebook.mockResolvedValueOnce(page([]))
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="gradebook-release"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('暂无可发布的成绩')
+    wrapper.unmount()
+  })
+
+  it('never offers grade publication without an unreleased valid grade', async () => {
+    sdk.experimentGradebook.mockResolvedValueOnce(page([{ ...grade, released: true }, { ...grade, assignmentId: 'pending', pending: true, score: null }]))
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="gradebook-release"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('暂无可发布的成绩')
+    wrapper.unmount()
+  })
+
+  it('uses the authoritative total and leaves only released grades visible to students', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentGradebook.mockResolvedValueOnce(page([{ ...grade, score: null, manual: null }]))
+      .mockResolvedValueOnce(page([{ ...grade, released: true, manual: '3', score: { earned: '11', max: '20' } }]))
+    const wrapper = await mountDetail(false)
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('成绩未发布')
+    expect(wrapper.find('[data-testid="gradebook-total"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="gradebook-export"]').exists()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '刷新成绩')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('11 / 20')
+    expect(wrapper.text()).toContain('其中人工分：3')
     wrapper.unmount()
   })
 
@@ -243,6 +366,31 @@ describe('ExperimentDetailView', () => {
       headers: { 'Idempotency-Key': expect.any(String) },
     })
     wrapper.unmount()
+  })
+
+  it('downloads only the CSV returned by the course gradebook endpoint', async () => {
+    const wrapper = await mountDetail()
+    const csv = 'student,score\\nabc,17\\n'
+    sdk.experimentExportGradebook.mockResolvedValue({ data: csv })
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const objectUrl = vi.fn(() => 'blob:gradebook')
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: objectUrl, revokeObjectURL: vi.fn() }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="gradebook-export"]').trigger('click')
+      await flushPromises()
+      expect(sdk.experimentExportGradebook).toHaveBeenCalledWith({ path: { id: EXPERIMENT }, responseType: 'text' })
+      expect(objectUrl).toHaveBeenCalledWith(expect.objectContaining({ type: 'text/csv;charset=utf-8', size: csv.length }))
+      expect(clicked.mock.instances[0]).toHaveProperty('download', `gradebook-${EXPERIMENT}.csv`)
+      await vi.advanceTimersByTimeAsync(1)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      clicked.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('saves manual rubric scores for an attempt', async () => {

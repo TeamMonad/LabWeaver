@@ -51,6 +51,9 @@ export const EVALUATION_STATUS_LABEL: Record<string, string> = {
   failed: '评测失败',
   cancelled: '已取消',
   infrastructure_failed: '基础设施失败',
+  runtime_failed: '评分任务运行失败',
+  timed_out: '评分任务超时',
+  invalid_evidence: '证据无效',
 }
 
 export const APPEAL_STATUS_LABEL: Record<string, string> = {
@@ -61,6 +64,8 @@ export const APPEAL_STATUS_LABEL: Record<string, string> = {
 }
 
 export const SUBMISSION_STATUS_LABEL: Record<string, string> = {
+  freezing: '正在冻结文件',
+  freeze_failed: '文件冻结失败',
   frozen: '已冻结',
   accepted: '已受理',
   submitted: '已提交',
@@ -81,12 +86,20 @@ export function isInvalidEvidence(diagnosticCode: string | null | undefined, sta
   return diagnosticCode === 'invalid_evidence' || status === 'invalid_evidence'
 }
 
-/** Total of the automatic score and the manual rubric sum, as a display string. */
+/** Gradebook score already includes manual points and any adjustment. */
 export function gradeTotalText(grade: Grade): string {
-  if (grade.pending) return '待评'
-  const automatic = grade.score ? Number(grade.score.earned) : null
-  const manual = grade.manual != null ? Number(grade.manual) : null
-  if (automatic == null && manual == null) return '—'
-  const total = (automatic ?? 0) + (manual ?? 0)
-  return Number.isInteger(total) ? String(total) : total.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  return grade.pending ? '待评' : scoreText(grade.score)
+}
+
+export const ASSIGNMENT_STATUS_LABEL: Record<string, string> = {
+  creating: '正在创建工作区', ready: '作业已就绪', failed: '工作区创建失败',
+  resetting: '正在重置', deleting: '正在删除', deleted: '已删除', expired: '已过期',
+}
+
+export function evaluationHint(status: string) {
+  if (status === 'valid' || status === 'succeeded') return '评测已完成，结果暂不可见。请在教师发布成绩后刷新。'
+  if (status === 'cancelled') return '本次评测已取消；如需重新评测，请检查剩余次数或联系教师。'
+  if (status === 'timed_out' || status === 'runtime_failed') return '请联系教师检查评分命令、资源与超时时间。'
+  if (status === 'infrastructure_failed' || status === 'failed') return '请将诊断码和评测编号交给教师核查；请勿重复提交。'
+  return ''
 }

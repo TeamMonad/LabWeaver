@@ -86,6 +86,11 @@ function scenarioRoutes(): RouteRecordRaw[] {
     return [
       { path: item.path, component: ITEM_VIEWS[item.id], meta: { ...meta, title: item.label } },
       ...(detail ? [{ path: `${item.path}/${detail.path}`, component: detail.view, meta: { ...meta, title: detail.title } }] : []),
+      ...(item.id === 'experiment-experiments' ? [{
+        path: `${item.path}/:experimentId/assignments/:assignmentId`,
+        component: () => import('@/views/experiment/AssignmentWorkspaceView.vue'),
+        meta: { ...meta, title: '作业工作区' },
+      }] : []),
     ]
   }))
 }

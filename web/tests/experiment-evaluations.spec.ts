@@ -9,6 +9,10 @@ import SubmissionDetailDialog from '@/views/experiment/components/SubmissionDeta
 
 const sdk = vi.hoisted(() => ({
   experimentListEvaluations: vi.fn(),
+  experimentGet: vi.fn(),
+  experimentGetCourse: vi.fn(),
+  experimentListReleases: vi.fn(),
+  experimentListMembers: vi.fn(),
   experimentGetEvaluation: vi.fn(),
   experimentRegrade: vi.fn(),
   experimentCancelEvaluation: vi.fn(),
@@ -115,6 +119,7 @@ const submission: Submission = {
 afterEach(() => {
   for (const mock of Object.values(sdk)) mock.mockReset()
   routeState.params = { evaluationId: '' }
+  routeState.query = {}
   document.body.innerHTML = ''
 })
 
@@ -164,6 +169,11 @@ describe('EvaluationDetailView', () => {
   })
 
   it('triggers a regrade with an optional target release', async () => {
+    routeState.query = { experimentId: 'experiment' }
+    sdk.experimentGet.mockResolvedValue({ data: { courseId: 'course' } })
+    sdk.experimentGetCourse.mockResolvedValue({ data: { id: 'course' } })
+    sdk.experimentListMembers.mockResolvedValue({ data: { items: [{ issuer: 'keycloak', subjectId: 'teacher-1', role: 'teacher' }], nextCursor: null } })
+    sdk.experimentListReleases.mockResolvedValue({ data: { items: [{ id: 'rel-1', snapshot: { title: '原版' } }, { id: 'rel-9', snapshot: { title: '修正版' } }], nextCursor: null } })
     routeState.params = { evaluationId: EVAL }
     sdk.experimentGetEvaluation.mockResolvedValue({ data: partialEvaluation, error: undefined })
     sdk.experimentRegrade.mockResolvedValue({ data: { operationId: 'op-1', status: 'running', statusUrl: '/x', objectId: EVAL }, error: undefined })
@@ -172,7 +182,7 @@ describe('EvaluationDetailView', () => {
     await wrapper.get('[data-testid="evaluation-regrade-open"]').trigger('click')
     await flushPromises()
     document.body.querySelector<HTMLInputElement>('[data-testid="regrade-target"]')!.value = 'rel-9'
-    document.body.querySelector<HTMLInputElement>('[data-testid="regrade-target"]')!.dispatchEvent(new Event('input', { bubbles: true }))
+    document.body.querySelector<HTMLSelectElement>('[data-testid="regrade-target"]')!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushPromises()
     document.body.querySelector<HTMLButtonElement>('[data-testid="regrade-submit"]')?.click()
     await flushPromises()
@@ -207,7 +217,7 @@ describe('SubmissionDetailDialog appeals', () => {
     sdk.experimentListAppeals.mockResolvedValue({ data: { items: [appeal], nextCursor: null }, error: undefined })
     sdk.experimentListEvaluations.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.experimentResolveAppeal.mockResolvedValue({ data: { operationId: 'op-3', status: 'running', statusUrl: '/x', objectId: APPEAL }, error: undefined })
-    const wrapper = mount(SubmissionDetailDialog, { props: { open: true, submission, isStaff: true }, attachTo: document.body })
+    const wrapper = mount(SubmissionDetailDialog, { props: { open: true, submission, isStaff: true, archived: false, attempts: [], releases: [], experimentId: 'exp' }, attachTo: document.body })
     await flushPromises()
     expect(document.body.textContent).toContain('case-2 的判定有误')
     document.body.querySelector<HTMLButtonElement>(`[data-testid="appeal-resolve-open-${APPEAL}"]`)?.click()
@@ -234,7 +244,7 @@ describe('SubmissionDetailDialog appeals', () => {
     sdk.experimentListAppeals.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.experimentListEvaluations.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
     sdk.experimentAppeal.mockResolvedValue({ data: { operationId: 'op-4', status: 'running', statusUrl: '/x', objectId: SUBMISSION }, error: undefined })
-    const wrapper = mount(SubmissionDetailDialog, { props: { open: true, submission, isStaff: false }, attachTo: document.body })
+    const wrapper = mount(SubmissionDetailDialog, { props: { open: true, submission, isStaff: false, archived: false, attempts: [], releases: [], experimentId: 'exp' }, attachTo: document.body })
     await flushPromises()
     const requestInput = document.body.querySelector<HTMLTextAreaElement>('[data-testid="appeal-request-input"]')!
     requestInput.value = '我的答案应该得分。'

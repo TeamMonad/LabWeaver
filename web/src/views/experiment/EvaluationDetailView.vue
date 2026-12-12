@@ -1,11 +1,12 @@
 <template>
   <div class="lw-page">
     <header class="lw-page-header">
+      <RouterLink v-if="experimentId && evaluation" :to="{ path: `/experiments/experiments/${experimentId}`, query: { submission: evaluation.submissionId } }">返回实验提交</RouterLink>
       <h1>评测详情</h1>
       <p>评测的判定、得分、测试点与证据。证据无效的评测会转人工复核，不会记为 0 分。</p>
     </header>
 
-    <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" :severity="actionDiagnostic.severity" />
+    <DiagnosticBanner v-if="actionDiagnostic && !regradeOpen" :diagnostic="actionDiagnostic" :severity="actionDiagnostic.severity" :retryable="false" />
 
     <AsyncStateView :state="evaluationState" empty-text="评测不存在。" @retry="load">
       <template #success="{ data: evaluation }">
@@ -18,7 +19,8 @@
           <section class="md-card lw-card" aria-labelledby="eval-overview-title">
             <div class="section-header">
               <h2 id="eval-overview-title">概览</h2>
-              <GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" />
+              <span role="status"><GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" /></span>
+              <button type="button" class="text-button" @click="load">刷新评测</button>
             </div>
             <dl class="evaluation-overview">
               <div><dt>评测 ID</dt><dd><code class="lw-mono">{{ shortId(evaluation.id) }}</code></dd></div>
@@ -30,12 +32,13 @@
               <div><dt>创建时间</dt><dd>{{ formatTimestamp(evaluation.createdAt) }}</dd></div>
             </dl>
             <div class="lw-actions">
-              <button v-if="evaluationInFlight(evaluation.status)" type="button" class="danger-button" data-testid="evaluation-cancel" @click="cancelOpen = true">取消评测</button>
-              <button v-if="evaluation.result || isStaff" type="button" class="text-button" data-testid="evaluation-regrade-open" @click="openRegrade">重评</button>
+              <button v-if="!archived && !cancelling && ['accepted', 'queued', 'running'].includes(evaluation.status)" type="button" class="danger-button" data-testid="evaluation-cancel" @click="cancelOpen = true">取消评测</button>
+              <button v-if="!archived && canRegrade && !evaluationInFlight(evaluation.status)" type="button" class="text-button" data-testid="evaluation-regrade-open" @click="openRegrade">重评</button>
+              <p v-else-if="!experimentId && !evaluationInFlight(evaluation.status)" class="lw-hint">教师或助教如需重评，请从实验的「提交与评测」打开本次评测。</p>
             </div>
           </section>
 
-          <section v-if="evaluation.result" class="md-card lw-card" aria-labelledby="eval-result-title">
+          <section v-if="evaluation.result && !invalidEvidence" class="md-card lw-card" aria-labelledby="eval-result-title">
             <h2 id="eval-result-title">评测结果</h2>
             <div class="evaluation-verdict" data-testid="evaluation-verdict">
               <span class="lw-field-label">判定</span>
@@ -65,7 +68,7 @@
             </template>
           </section>
           <section v-else-if="!invalidEvidence" class="md-card lw-card">
-            <p class="lw-hint">评测还没有产生结果。</p>
+            <p class="lw-hint">{{ evaluationInFlight(evaluation.status) ? '评测尚未结束，进度将自动刷新。' : evaluationHint(evaluation.status) || '暂时没有可见的评测结果，请刷新或联系教师。' }}</p>
           </section>
         </div>
       </template>
@@ -74,9 +77,13 @@
     <FormDialog :open="regradeOpen" title="重新评测" :busy="regradeBusy" @close="regradeOpen = false">
       <p class="lw-hint">重评由教师或助教触发，不占用学生的评测次数。可按需指定目标 Release。</p>
       <label class="lw-field">
-        <span class="lw-field-label">目标 Release ID（可选）</span>
-        <input v-model.trim="regradeForm.targetReleaseId" class="text-input lw-mono" data-testid="regrade-target" />
+        <span class="lw-field-label">重评版本</span>
+        <select v-model="regradeForm.targetReleaseId" class="text-input" data-testid="regrade-target">
+          <option value="">原提交版本</option>
+          <option v-for="release in releases" :key="release.id" :value="release.id">v{{ release.version }} · {{ release.snapshot.title }}</option>
+        </select>
       </label>
+      <DiagnosticBanner v-if="actionDiagnostic" :diagnostic="actionDiagnostic" :retryable="false" />
       <template #actions>
         <button type="button" class="text-button" @click="regradeOpen = false">取消</button>
         <button type="button" class="filled-button" :disabled="regradeBusy" data-testid="regrade-submit" @click="runRegrade">重评</button>
@@ -96,24 +103,34 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
-import { experimentCancelEvaluation, experimentGetEvaluation, experimentRegrade } from '@labweaver/client-sdk'
-import type { Evaluation, Verdict } from '@labweaver/client-sdk'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { experimentCancelEvaluation, experimentGet, experimentGetCourse, experimentGetEvaluation, experimentListReleases, experimentRegrade, getPlatformProject } from '@labweaver/client-sdk'
+import type { Evaluation, Release, Verdict } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
-import { useMe } from '@/composables/useAccount'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import { collectCursorPages } from '@/utils/cursorPagination'
+import { canMutate } from '@/utils/projectAccess'
+import { useCourseRole } from './useCourseRole'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { EVALUATION_STATUS_LABEL, TEST_STATUS_LABEL, VERDICT_LABEL, evaluationInFlight, isInvalidEvidence, scoreText } from './labels'
+import { EVALUATION_STATUS_LABEL, TEST_STATUS_LABEL, VERDICT_LABEL, evaluationHint, evaluationInFlight, isInvalidEvidence, scoreText } from './labels'
 
 const route = useRoute()
 const evaluationId = computed(() => (typeof route.params.evaluationId === 'string' ? route.params.evaluationId : null))
-const { me, load: loadMe } = useMe()
+const router = useRouter()
+const experimentId = computed(() => typeof route.query.experimentId === 'string' ? route.query.experimentId : '')
+const courseId = ref<string | null>(null)
+const { isStaff, load: loadRole } = useCourseRole(() => courseId.value)
+const releases = ref<Release[]>([])
+const canRegrade = ref(false)
+const archived = ref(false)
+const cancelling = ref(false)
 
 const evaluationState = ref<AsyncState<Evaluation>>({ kind: 'idle' })
 const actionDiagnostic = ref<(DiagnosticViewModel & { severity?: 'error' | 'warning' | 'info' }) | null>(null)
@@ -122,12 +139,11 @@ const regradeBusy = ref(false)
 const regradeForm = ref({ targetReleaseId: '' })
 const cancelOpen = ref(false)
 
-const isStaff = computed(() => {
-  if (me.value.kind !== 'success') return false
-  const roles = me.value.data.roles
-  return roles.includes('teacher') || roles.includes('platform_admin')
-})
 const evaluation = computed(() => (evaluationState.value.kind === 'success' ? evaluationState.value.data : null))
+const polling = computed(() => !!evaluation.value && evaluationInFlight(evaluation.value.status))
+useVisiblePolling(load, polling, 2000, 8000)
+let generation = 0
+onScopeDispose(() => { generation++; evaluationState.value = { kind: 'idle' } })
 const invalidEvidence = computed(() => {
   const current = evaluation.value
   return current ? isInvalidEvidence(current.diagnosticCode, current.status) : false
@@ -159,17 +175,55 @@ async function load() {
     evaluationState.value = { kind: 'error', diagnostic: makeDiagnostic('EVALUATION_ID_MISSING', '缺少评测 ID。', false) }
     return
   }
-  await loadMe()
-  evaluationState.value = { kind: 'loading', message: '加载评测…' }
+  const current = ++generation
+  if (!evaluation.value) evaluationState.value = { kind: 'loading', message: '加载评测…' }
   const result = await experimentGetEvaluation({ path: { id } })
+  if (current !== generation) return
   if (result.error) {
     evaluationState.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'EVALUATION_LOAD_FAILED', '加载评测失败。') }
     return
   }
   evaluationState.value = { kind: 'success', data: result.data }
+  if (!evaluationInFlight(result.data.status) && cancelling.value) {
+    actionDiagnostic.value = null
+    cancelling.value = false
+  }
+}
+
+// A global teacher role is not proof of being staff on this submission.
+async function loadPermissions() {
+  const id = experimentId.value
+  const attempt = evaluationId.value
+  if (!id || !evaluation.value) return
+  try {
+    const [experiment, page] = await Promise.all([
+      experimentGet({ path: { id } }),
+      collectCursorPages(cursor => experimentListReleases({ path: { id }, query: { limit: 100, cursor } })),
+    ])
+    if (attempt !== evaluationId.value || id !== experimentId.value) return
+    if (experiment.error) throw experiment.error
+    if (!page.items.some(r => r.id === evaluation.value?.sourceReleaseId)) return
+    releases.value = page.items
+    courseId.value = experiment.data.courseId ?? null
+    if (courseId.value) {
+      const [course] = await Promise.all([experimentGetCourse({ path: { id: courseId.value } }), loadRole()])
+      if (attempt !== evaluationId.value || id !== experimentId.value) return
+      if (course.error) throw course.error
+      archived.value = !!course.data.archivedAt
+      canRegrade.value = isStaff.value
+    } else {
+      const project = await getPlatformProject({ path: { id: experiment.data.projectId } })
+      if (attempt !== evaluationId.value || id !== experimentId.value) return
+      if (project.error) throw project.error
+      canRegrade.value = canMutate(project.data.effectiveRole)
+    }
+  } catch (error) {
+    actionDiagnostic.value = diagnosticFromError(error, 'EVALUATION_PERMISSION_FAILED', '无法确认课程权限，请从实验重新进入。')
+  }
 }
 
 function openRegrade() {
+  actionDiagnostic.value = null
   regradeForm.value = { targetReleaseId: '' }
   regradeOpen.value = true
 }
@@ -188,8 +242,7 @@ async function runRegrade() {
       return
     }
     regradeOpen.value = false
-    actionDiagnostic.value = { ...makeDiagnostic('EVALUATION_REGRADE_OK', '重评已受理，不占用学生评测次数。', false), retryable: false, severity: 'info' }
-    await load()
+    await router.push({ path: `/experiments/evaluations/${result.data.objectId}`, query: { experimentId: experimentId.value } })
   } finally {
     regradeBusy.value = false
   }
@@ -198,16 +251,25 @@ async function runCancel() {
   const id = evaluationId.value
   cancelOpen.value = false
   if (!id) return
+  cancelling.value = true
   const result = await experimentCancelEvaluation({ path: { id }, headers: { 'Idempotency-Key': idempotencyKey() } })
+  if (id !== evaluationId.value) return
   if (result.error) {
+    cancelling.value = false
     actionDiagnostic.value = diagnosticFromError(result.error, 'EVALUATION_CANCEL_FAILED', '取消评测失败。')
     return
   }
-  actionDiagnostic.value = { ...makeDiagnostic('EVALUATION_CANCEL_OK', '评测已取消。', false), retryable: false, severity: 'info' }
+  actionDiagnostic.value = { ...makeDiagnostic('EVALUATION_CANCEL_ACCEPTED', '已请求取消，正在确认最终状态。', false), retryable: false, severity: 'info' }
   await load()
 }
 
-onMounted(() => void load())
+watch([evaluationId, experimentId], async () => {
+  evaluationState.value = { kind: 'idle' }
+  canRegrade.value = cancelling.value = archived.value = regradeOpen.value = cancelOpen.value = false
+  actionDiagnostic.value = null
+  await load()
+  await loadPermissions()
+}, { immediate: true })
 </script>
 
 <style scoped>
