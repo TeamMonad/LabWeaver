@@ -39,6 +39,16 @@ describe('useConsoleSession', () => {
     expect(opened).toEqual([[TARGET.connectUrl, undefined]])
   })
 
+  it('lets the panel obtain a fresh handoff after a live socket drops', async () => {
+    const session = useConsoleSession()
+    await session.connect(TARGET, factoryThat([['open'], ['closed', 'CONSOLE_UPSTREAM_UNAVAILABLE']]))
+    expect(session.status).toBe('closed')
+    await session.connect(TARGET, factoryThat([['open']]))
+    expect(session.isOpen).toBe(true)
+    session.disconnect()
+    expect(session.status).toBe('idle')
+  })
+
   it('maps closed-with-denied to denied status', async () => {
     const session = useConsoleSession()
     await session.connect(TARGET, factoryThat([['closed', 'CONSOLE_DENIED']]))
