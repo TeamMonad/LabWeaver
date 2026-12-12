@@ -12,7 +12,7 @@ const localConfig = Type.Object({
   baseUrl: Type.String(), projectId: id, workspaceId: id, tokenFile: Type.String(),
 }, { additionalProperties: false });
 type LocalConfig = Static<typeof localConfig>;
-const workspace = Type.Object({ id, projectId: id });
+const workspace = Type.Object({ id, projectId: id, piEnabled: Type.Boolean(), status: Type.String() });
 
 async function configuration(): Promise<LocalConfig> {
   if (process.env.LW_PI_AGENT === "true" || existsSync("/opt/labweaver/bin/lw-runtime")
@@ -53,6 +53,9 @@ export default function local(pi: ExtensionAPI): void {
     const value = await api.get(`/api/v1/workspaces/${config.workspaceId}`, signal);
     if (!Value.Check(workspace, value) || value.id !== config.workspaceId || value.projectId !== config.projectId) {
       throw new Error("LabWeaver local Workspace binding mismatch");
+    }
+    if (!value.piEnabled || value.status !== "ready") {
+      throw new Error("LabWeaver requires a ready Workspace with pi enabled");
     }
     return api;
   });

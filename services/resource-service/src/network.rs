@@ -28,11 +28,23 @@ pub struct ModelEndpoint {
     pub port: u16,
 }
 #[must_use]
-pub fn model_endpoint_cidr(name: &str, endpoints: &[ModelEndpoint]) -> Option<String> {
-    endpoints.iter().find(|endpoint| endpoint.name == name).map(|endpoint| {
-        let prefix = if endpoint.address.is_ipv4() { 32 } else { 128 };
-        format!("{}/{prefix}", endpoint.address)
-    })
+pub(crate) fn model_endpoint<'a>(
+    name: &str,
+    ports: &[u16],
+    endpoints: &'a [ModelEndpoint],
+) -> Option<&'a ModelEndpoint> {
+    endpoints.iter().find(|e| e.name == name && ports == [e.port])
+}
+
+fn model_destination(
+    name: &str,
+    ports: &[u16],
+    endpoints: &[ModelEndpoint],
+) -> Result<serde_json::Value, CoreError> {
+    let endpoint = model_endpoint(name, ports, endpoints)
+        .ok_or(CoreError::Invalid("undeclared platform model endpoint or port"))?;
+    let prefix = if endpoint.address.is_ipv4() { 32 } else { 128 };
+    Ok(json!({"toCIDR": [format!("{}/{prefix}", endpoint.address)]}))
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -297,9 +309,9 @@ pub fn sandbox_policy(
             // exclusions; the name must already resolve in deployment settings.
             for rule in &egress_policy.rules {
                 if let Some(name) = &rule.platform_model_endpoint {
-                    let cidr = model_endpoint_cidr(name, model_endpoints)
-                        .ok_or(CoreError::Invalid("unknown platform model endpoint"))?;
-                    egress.push(json!({"toCIDR":[cidr],"toPorts":tcp(&rule.ports)}));
+                    let mut destination = model_destination(name, &rule.ports, model_endpoints)?;
+                    destination["toPorts"] = tcp(&rule.ports);
+                    egress.push(destination);
                 }
             }
         }
@@ -314,9 +326,7 @@ pub fn sandbox_policy(
                         json!({"toCIDRSet":[{"cidr":cidr,"except":exclusions}]})
                     }
                     (None, None, Some(name)) => {
-                        let cidr = model_endpoint_cidr(name, model_endpoints)
-                            .ok_or(CoreError::Invalid("unknown platform model endpoint"))?;
-                        json!({"toCIDR":[cidr]})
+                        model_destination(name, &rule.ports, model_endpoints)?
                     }
                     _ => return Err(CoreError::Invalid("egress rule needs one destination")),
                 };

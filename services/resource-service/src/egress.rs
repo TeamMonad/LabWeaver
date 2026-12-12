@@ -74,12 +74,12 @@ fn check_model_rule(rule: &EgressRule, endpoints: &[network::ModelEndpoint]) -> 
         return Err(Error::invalid("every rule needs ports"));
     }
     check_ports(&rule.ports)?;
-    if !endpoints.iter().any(|endpoint| endpoint.name == *name) {
+    if network::model_endpoint(name, &rule.ports, endpoints).is_none() {
         return Err(Error::unprocessable(
             "invalid_argument",
-            format!("Unknown platform model endpoint {name}"),
+            format!("Unknown platform model endpoint or port for {name}"),
         )
-        .with_field("platformModelEndpoint", "not declared in deployment settings"));
+        .with_field("platformModelEndpoint", "Use the exact name and port declared by the deployment"));
     }
     Ok(())
 }
@@ -473,6 +473,27 @@ mod tests {
             .expect("model endpoint rule");
         assert_eq!(endpoint["toPorts"][0]["ports"][0]["port"], "8080");
         Ok(())
+    }
+    #[test]
+    fn a_model_exception_cannot_authorize_other_ports_on_the_same_host() {
+        let mut rule = rule();
+        rule.ports.push(8443);
+        for mode in [EgressMode::Public, EgressMode::Allowlist] {
+            let tcp_ports = if mode == EgressMode::Public { vec![443] } else { vec![] };
+            let rules = vec![rule.clone()];
+            assert!(validate(mode, &tcp_ports, &rules, &facts(), &model_endpoints()).is_err());
+            // Previously saved policies must also fail closed on reconciliation.
+            assert!(crate::network::sandbox_policy(
+                Stage::Dev,
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                &facts(),
+                &[],
+                &model_endpoints(),
+                &EgressDefinition { mode, tcp_ports, rules },
+                false,
+            ).is_err());
+        }
     }
     #[test]
     fn unknown_platform_model_endpoint_is_rejected() {
