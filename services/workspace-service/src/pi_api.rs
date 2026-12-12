@@ -30,21 +30,56 @@ fn decode(row: &sqlx::postgres::PgRow) -> Result<PiSession, Error> {
         created_at: timestamp(row.try_get("created_at")?)?,
     })
 }
+fn exited(status: &str) -> bool {
+    matches!(status, "stopped" | "exited" | "interrupted" | "failed" | "protocol_failed")
+}
+pub(crate) fn observation(
+    id: Uuid, mode: PiMode, result: &Value,
+) -> Result<(&str, Option<Uuid>), Error> {
+    if result["sessionId"] != json!(id) || result["mode"] != json!(mode) {
+        return Err(Error::conflict("Runtime pi identity or mode differs"));
+    }
+    let status = result["status"].as_str()
+        .filter(|status| matches!(*status, "running" | "stopping") || exited(status))
+        .ok_or_else(|| Error::unavailable("Invalid native pi status"))?;
+    let terminal = (mode == PiMode::Interactive).then_some(id);
+    if result["terminalId"] != json!(terminal) {
+        return Err(Error::conflict("Runtime pi terminal identity differs"));
+    }
+    Ok((status, terminal.filter(|_| status == "running")))
+}
+pub(crate) async fn lock_ready(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, workspace: Uuid, launch: bool,
+) -> Result<(), Error> {
+    let (status, enabled): (String, bool) = sqlx::query_as(
+        "SELECT status,pi_enabled FROM workspace.workspaces WHERE id=$1 FOR UPDATE",
+    ).bind(workspace).fetch_one(&mut **tx).await?;
+    if launch && !enabled {
+        return Err(Error::forbidden());
+    }
+    if status != "ready" {
+        return Err(Error::conflict("Workspace must be ready before operating pi"));
+    }
+    Ok(())
+}
 async fn session(
     state: &ApiState,
     context: &Context,
     id: Uuid,
     write: bool,
 ) -> Result<PiSession, Error> {
-    let row = sqlx::query("SELECT * FROM workspace.pi_sessions WHERE id=$1")
-        .bind(id)
-        .fetch_one(&state.store.pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT s.*,a.resource_id AS agent_id FROM workspace.pi_sessions s \
+         LEFT JOIN workspace.agent_bindings a USING(workspace_id) WHERE s.id=$1",
+    ).bind(id).fetch_optional(&state.store.pool).await?.ok_or_else(Error::not_found)?;
     let mut session = decode(&row)?;
-    workspace(state, context, session.workspace_id, write).await?;
+    let current = workspace(state, context, session.workspace_id, write).await?;
     if let Some(resource) = row.try_get::<Option<Uuid>, _>("resource_id")?
-        && session.status != "deleted"
+        && current.status == "ready" && current.pi_enabled && session.status == "running"
     {
+        if row.try_get::<Option<Uuid>, _>("agent_id")? != Some(resource) {
+            return Err(Error::conflict("Native pi Agent binding changed"));
+        }
         let response = state
             .resource
             .request(
@@ -57,22 +92,19 @@ async fn session(
             .send()
             .await
             .map_err(resource_client::Error::from)?;
-        if response.status() != http::StatusCode::NOT_FOUND
-            || !matches!(session.status.as_str(), "creating" | "failed")
-        {
-            let observed: Value = resource_client::ResourceClient::decode(response).await?;
-            if observed["sessionId"] != json!(id) {
-                return Err(Error::conflict("Runtime pi session identity differs"));
-            }
-            session.status = observed["status"]
-                .as_str()
-                .ok_or_else(|| Error::unavailable("Runtime pi status is missing"))?
-                .to_owned();
-            sqlx::query("UPDATE workspace.pi_sessions SET status=$2 WHERE id=$1")
-                .bind(id)
-                .bind(&session.status)
-                .execute(&state.store.pool)
-                .await?;
+        let observed: Value = resource_client::ResourceClient::decode(response).await?;
+        let (status, terminal) = observation(id, session.mode, &observed)?;
+        if session.status != status || session.terminal_id != terminal {
+            let updated = sqlx::query(
+                "UPDATE workspace.pi_sessions SET status=$2,terminal_id=$3 WHERE id=$1 \
+                 AND status='running' AND operation_id=$4 RETURNING *",
+            ).bind(id).bind(status).bind(terminal).bind(row.try_get::<Uuid, _>("operation_id")?)
+                .fetch_optional(&state.store.pool).await?;
+            session = match updated {
+                Some(row) => decode(&row)?,
+                None => decode(&sqlx::query("SELECT * FROM workspace.pi_sessions WHERE id=$1")
+                    .bind(id).fetch_one(&state.store.pool).await?)?,
+            };
         }
     }
     Ok(session)
@@ -119,15 +151,20 @@ pub async fn get_pi_session(
     Ok(Json(session(&state, &context, id, false).await?))
 }
 pub(crate) fn require_pi_enabled(workspace: &Workspace) -> Result<(), Error> {
-    if workspace.pi_enabled {
-        Ok(())
-    } else {
-        Err(Error::new(
+    if !workspace.pi_enabled {
+        return Err(Error::new(
             http::StatusCode::FORBIDDEN,
             "forbidden",
             "Native pi is disabled for this assignment",
-        ))
+        ));
     }
+    if workspace.shared_directory_backing == Some(contracts::resource::VolumeBacking::Network) {
+        return Err(Error::placement_conflict(
+            "Network-backed directories are VM-only and cannot host a native pi container",
+            &["project-work".into()],
+        ));
+    }
+    Ok(())
 }
 pub async fn create_pi_session(
     State(state): State<Arc<ApiState>>,
@@ -140,11 +177,6 @@ pub async fn create_pi_session(
     caller(&context)?;
     require_pi_enabled(&workspace)?;
     let payer = billing(&state, &context, workspace.project_id).await?;
-    if workspace.status != "ready" {
-        return Err(Error::conflict(
-            "Workspace must be ready before starting pi",
-        ));
-    }
     let body: CreatePiSession = serde_json::from_value(raw.clone())?;
     let (mut tx, replay) = state
         .store
@@ -160,6 +192,7 @@ pub async fn create_pi_session(
     if let Some(replay) = replay {
         return response(replay);
     }
+    lock_ready(&mut tx, id, true).await?;
     let session_id = Uuid::now_v7();
     sqlx::query("INSERT INTO workspace.pi_sessions(id,workspace_id,mode,session_path,status,started_by) VALUES($1,$2,$3,$4,'creating',$5)").bind(session_id).bind(id).bind(if body.mode==PiMode::Interactive{"interactive"}else{"rpc"}).bind(format!("/var/lib/labweaver/pi-sessions/{session_id}")).bind(json!({"issuer":context.actor.issuer,"subject":context.actor.subject,"clientId":context.actor.client_id})).execute(&mut *tx).await?;
     sqlx::query(
@@ -263,10 +296,24 @@ async fn change(
     if let Some(replay) = replay {
         return response(replay);
     }
+    lock_ready(&mut tx, session.workspace_id, resume).await?;
+    let binding = sqlx::query(
+        "SELECT s.status,s.resource_id,o.status AS operation_status FROM workspace.pi_sessions s \
+         JOIN workspace.agent_bindings a ON a.workspace_id=s.workspace_id AND a.resource_id=s.resource_id \
+         JOIN workspace.operations o ON o.operation_id=s.operation_id \
+         WHERE s.id=$1 AND s.workspace_id=$2 AND a.credential_delivered FOR UPDATE OF s",
+    ).bind(id).bind(session.workspace_id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| Error::conflict("No native pi process was created; retry its creation operation"))?;
+    let status: String = binding.try_get("status")?;
+    if binding.try_get::<String, _>("operation_status")? != "succeeded"
+        || (resume && !exited(&status)) || (!resume && status != "running")
+    {
+        return Err(Error::conflict("Native pi must be running to stop or fully exited to resume"));
+    }
     let step = Step {
         name: format!("$pi-{id}"),
         action: if resume { "piStart" } else { "piStop" }.into(),
-        resource_id: None,
+        resource_id: Some(binding.try_get("resource_id")?),
         request: json!({"sessionId":id,"mode":session.mode,"resume":resume}),
         before: None,
     };
@@ -280,7 +327,11 @@ async fn change(
         &[step],
     )
     .await?;
-    let result = accepted(session.workspace_id, operation)?;
+    sqlx::query("UPDATE workspace.pi_sessions SET operation_id=$2,status=$3,terminal_id=NULL WHERE id=$1")
+        .bind(id).bind(operation).bind(if resume { "creating" } else { "stopping" })
+        .execute(&mut *tx).await?;
+    let mut result = accepted(session.workspace_id, operation)?;
+    result.body["piSessionId"] = json!(id);
     Store::receipt(
         &mut tx,
         &context.actor,
@@ -312,4 +363,27 @@ pub async fn resume_pi_session(
     _body: EmptyMutation,
 ) -> Result<Response, Error> {
     change(&state, &context, id, &headers, true).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pi_terminal_is_only_handed_out_for_the_matching_running_interactive_process() -> Result<(), Error> {
+        let id = Uuid::from_u128(1);
+        let mut record = json!({"sessionId":id,"mode":"interactive","status":"running","terminalId":id});
+        assert_eq!(observation(id, PiMode::Interactive, &record)?.1, Some(id));
+        assert!(observation(id, PiMode::Rpc, &record).is_err());
+        assert!(observation(Uuid::from_u128(2), PiMode::Interactive, &record).is_err());
+        record["status"] = json!("interrupted");
+        assert_eq!(observation(id, PiMode::Interactive, &record)?.1, None);
+        record["terminalId"] = json!(Uuid::from_u128(3));
+        assert!(observation(id, PiMode::Interactive, &record).is_err());
+        record["mode"] = json!("rpc");
+        assert!(observation(id, PiMode::Rpc, &record).is_err());
+        record["terminalId"] = Value::Null;
+        assert_eq!(observation(id, PiMode::Rpc, &record)?.1, None);
+        Ok(())
+    }
 }

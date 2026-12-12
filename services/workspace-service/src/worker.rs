@@ -44,13 +44,20 @@ impl Worker {
             tracing::warn!(code=%error.code,"Workspace operation projection remains pending");
         }
         let lease = Uuid::now_v7();
-        let row=sqlx::query("UPDATE workspace.operations SET lease_token=$1,lease_until=now()+interval '120 seconds',status='running' WHERE operation_id=(SELECT operation_id FROM workspace.operations WHERE status IN ('accepted','running') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at,operation_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING operation_id,object_id,action").bind(lease).fetch_optional(&self.state.store.pool).await?;
+        let row=sqlx::query("UPDATE workspace.operations SET lease_token=$1,lease_until=now()+interval '120 seconds',status='running' WHERE operation_id=(SELECT operation_id FROM workspace.operations WHERE status IN ('accepted','running') AND (lease_until IS NULL OR lease_until<now()) ORDER BY updated_at,created_at,operation_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING operation_id,object_id,action").bind(lease).fetch_optional(&self.state.store.pool).await?;
         let Some(row) = row else {
             return Ok(false);
         };
         let operation: Uuid = row.try_get("operation_id")?;
         let workspace_id: Uuid = row.try_get("object_id")?;
-        let step=sqlx::query("SELECT * FROM workspace.operation_steps WHERE operation_id=$1 AND status IN ('pending','running') ORDER BY ordinal LIMIT 1").bind(operation).fetch_optional(&self.state.store.pool).await?;
+        // Provisioning the PVC, Agent, identity and process is a dependency chain.
+        // A retry restarts the failed step; nothing after it may run beforehand.
+        let pi = matches!(row.try_get::<&str, _>("action")?, "pi_create" | "pi_resume" | "pi_stop");
+        let step = sqlx::query(
+            "SELECT * FROM workspace.operation_steps WHERE operation_id=$1 AND status IN ('pending','running') \
+             AND (NOT $2 OR NOT EXISTS(SELECT 1 FROM workspace.operation_steps WHERE operation_id=$1 AND status='failed')) \
+             ORDER BY ordinal LIMIT 1",
+        ).bind(operation).bind(pi).fetch_optional(&self.state.store.pool).await?;
         let Some(step) = step else {
             let failed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace.operation_steps WHERE operation_id=$1 AND status='failed')").bind(operation).fetch_one(&self.state.store.pool).await?;
             if failed {
@@ -110,7 +117,10 @@ impl Worker {
                 let diagnostic = json!({"diagnosticCode":error.code,"detail":error.detail});
                 sqlx::query("UPDATE workspace.operation_steps SET status='failed',diagnostic=$3 WHERE operation_id=$1 AND ordinal=$2").bind(operation).bind(job.ordinal).bind(&diagnostic).execute(&mut *tx).await?;
                 sqlx::query("UPDATE workspace.creation_progress SET status='failed',diagnostic=$3 WHERE workspace_id=$1 AND logical_name=$2 AND operation_id=$4").bind(job.workspace.id).bind(&job.name).bind(&diagnostic).bind(operation).execute(&mut *tx).await?;
-                sqlx::query("UPDATE workspace.pi_sessions SET status='failed' WHERE operation_id=$1 AND status='creating'").bind(operation).execute(&mut *tx).await?;
+                if pi {
+                    sqlx::query("UPDATE workspace.pi_sessions SET status='failed',terminal_id=NULL WHERE operation_id=$1 AND status IN ('creating','stopping')")
+                        .bind(operation).execute(&mut *tx).await?;
+                }
             }
         }
         sqlx::query("UPDATE workspace.operations SET lease_until=NULL,lease_token=NULL,updated_at=now(),sync_pending=true WHERE operation_id=$1 AND lease_token=$2").bind(operation).bind(lease).execute(&mut *tx).await?;
@@ -136,8 +146,12 @@ impl Worker {
                 url = url.replace(&format!("{{{name}}}"), value);
             }
         }
-        let key = if matches!(job.action.as_str(), "agentVolume" | "agentCreate") {
-            format!("workspace:{}:{}", job.workspace.id, job.action)
+        let key = if route != "/api/v1/resources/operations/{id}/retry"
+            && matches!(job.action.as_str(), "agentVolume" | "agentCreate" | "piStart" | "piStop")
+        {
+            // The reply may be lost after durable acceptance; the original
+            // submission always keeps its key across retries.
+            format!("workspace:{}:{}", job.operation, job.action)
         } else {
             format!(
                 "workspace:{}:{}:{}",
@@ -183,6 +197,11 @@ impl Worker {
             .resource
             .operation(operation, Authorization::Continuation(job.operation))
             .await?;
+        if matches!(job.action.as_str(), "piStart" | "piStop")
+            && (job.resource != Some(operation.resource_id) || operation.action != "pi")
+        {
+            return Err(Error::conflict("Resource operation is not bound to the expected Agent"));
+        }
         if job.action == "cancelTask"
             && matches!(
                 operation.status,
@@ -259,6 +278,11 @@ impl Worker {
             .await?;
         let operation: contracts::platform::AcceptedOperation = serde_json::from_value(value)?;
         job.resource_operation = Some(operation.operation_id.as_uuid());
+        if matches!(job.action.as_str(), "agentVolume" | "agentCreate") {
+            sqlx::query("UPDATE workspace.operation_steps SET resource_operation_id=$3 WHERE operation_id=$1 AND ordinal=$2")
+                .bind(job.operation).bind(job.ordinal).bind(job.resource_operation)
+                .execute(&self.state.store.pool).await?;
+        }
         let observation = self
             .state
             .resource
@@ -499,20 +523,17 @@ impl Worker {
                 .await
             }
             "agentCreate" => {
-                let row=sqlx::query("SELECT resource_id,private_volume_id FROM workspace.agent_bindings WHERE workspace_id=$1").bind(job.workspace.id).fetch_one(&self.state.store.pool).await?;
+                let row=sqlx::query("SELECT resource_id,private_volume_id,credential_delivered FROM workspace.agent_bindings WHERE workspace_id=$1").bind(job.workspace.id).fetch_one(&self.state.store.pool).await?;
                 if let Some(resource) = row.try_get::<Option<Uuid>, _>("resource_id")? {
-                    let observed = self
-                        .state
-                        .resource
-                        .get(resource, Authorization::Continuation(job.operation))
-                        .await?;
-                    if observed.status == contracts::resource::ResourceStatus::Failed {
-                        return Err(Error::conflict(
-                            "Agent Resource creation failed; retry its original operation",
-                        ));
+                    if row.try_get::<bool, _>("credential_delivered")? {
+                        return Ok(Outcome::Done(Some(resource)));
                     }
-                    if observed.status != contracts::resource::ResourceStatus::Ready {
+                    if !self.owns_agent_creation(job).await? {
                         return Ok(Outcome::Pending);
+                    }
+                    let observed = self.state.resource.get(resource, Authorization::Continuation(job.operation)).await?;
+                    if observed.status != contracts::resource::ResourceStatus::Ready {
+                        return Err(Error::conflict("The bound Agent is not ready"));
                     }
                     return Ok(Outcome::Done(Some(resource)));
                 }
@@ -529,17 +550,12 @@ impl Worker {
                         owner_id: job.workspace.id,
                     },
                     kind: ResourceKind::Container,
-                    spec: json!({"profile":job.request["profile"],"env":{"PI_CODING_AGENT_DIR":"/var/lib/labweaver/pi-config"},"ports":[],"volumes":[],"maxExpiresAt":null}),
+                    spec: json!({"profile":job.request["profile"],"env":{},"ports":[],"volumes":[],"maxExpiresAt":null}),
                 };
                 Self::mount(resource.kind, &mut resource.spec, volume, "/var/lib/labweaver", true)?;
-                if let Some(shared) = job
-                    .workspace
-                    .resources
-                    .iter()
-                    .find(|binding| binding.shared)
-                {
-                    Self::mount(resource.kind, &mut resource.spec, shared.resource_id, "/workspace", true)?;
-                }
+                let shared = job.workspace.resources.iter().find(|binding| binding.shared)
+                    .ok_or_else(|| Error::conflict("Agent requires the project directory"))?;
+                Self::mount(resource.kind, &mut resource.spec, shared.resource_id, "/workspace", true)?;
                 self.submit(
                     job,
                     Method::POST,
@@ -557,10 +573,8 @@ impl Worker {
                 .bind(job.workspace.id)
                 .fetch_one(&self.state.store.pool)
                 .await?;
-                let resource = job
-                    .resource
-                    .or(bound)
-                    .ok_or_else(|| Error::conflict("Agent binding is not yet available"))?;
+                let resource = bound.filter(|id| job.resource.is_none_or(|expected| *id == expected))
+                    .ok_or_else(|| Error::conflict("Native pi Agent binding is unavailable or changed"))?;
                 job.resource = Some(resource);
                 sqlx::query("UPDATE workspace.operation_steps SET resource_id=$3 WHERE operation_id=$1 AND ordinal=$2").bind(job.operation).bind(job.ordinal).bind(resource).execute(&self.state.store.pool).await?;
                 let observed = self
@@ -568,15 +582,8 @@ impl Worker {
                     .resource
                     .get(resource, Authorization::Continuation(job.operation))
                     .await?;
-                if job.action == "piStop"
-                    && observed.status == contracts::resource::ResourceStatus::Deleted
-                {
-                    let id: Uuid = serde_json::from_value(job.request["sessionId"].clone())?;
-                    sqlx::query("UPDATE workspace.pi_sessions SET status='deleted' WHERE id=$1")
-                        .bind(id)
-                        .execute(&self.state.store.pool)
-                        .await?;
-                    return Ok(Outcome::Done(Some(resource)));
+                if observed.status != contracts::resource::ResourceStatus::Ready {
+                    return Err(Error::conflict("The bound Agent is not running"));
                 }
                 let op = job.action.clone();
                 let body = if op == "piStart" {
@@ -902,12 +909,6 @@ impl Worker {
             }
             "agentDelete" => {
                 sqlx::query("UPDATE workspace.agent_bindings SET resource_id=NULL WHERE workspace_id=$1 AND resource_id=$2").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
-                sqlx::query(
-                    "UPDATE workspace.pi_sessions SET status='deleted' WHERE workspace_id=$1",
-                )
-                .bind(job.workspace.id)
-                .execute(&self.state.store.pool)
-                .await?;
             }
             "agentVolumeDelete" => {
                 sqlx::query("UPDATE workspace.agent_bindings SET private_volume_id=NULL WHERE workspace_id=$1 AND private_volume_id=$2").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
@@ -964,6 +965,7 @@ impl Worker {
         .bind(job.operation)
         .fetch_one(&mut *tx)
         .await?;
+        let private: Option<Uuid> = serde_json::from_value(job.request["privateVolumeId"].clone())?;
         for resource in page.items {
             if resource.owner.owner_id != job.workspace.id
                 || resource.project_id != job.workspace.project_id
@@ -971,6 +973,7 @@ impl Worker {
                 return Err(Error::forbidden());
             }
             if resource.status == contracts::resource::ResourceStatus::Deleted
+                || private == Some(resource.resource_id)
                 || (resource.kind == ResourceKind::Volume && resource.spec["shared"] == json!(true))
                 || job.workspace.resources.iter().any(|binding| {
                     binding.resource_id == resource.resource_id
@@ -982,6 +985,13 @@ impl Worker {
             if sqlx::query("SELECT ordinal FROM workspace.operation_steps WHERE operation_id=$1 AND resource_id=$2").bind(job.operation).bind(resource.resource_id).fetch_optional(&mut *tx).await?.is_some(){continue;}
             ordinal += 1;
             sqlx::query("INSERT INTO workspace.operation_steps(operation_id,ordinal,logical_name,action,resource_id,request,status) VALUES($1,$2,$3,'delete',$4,'{}','pending') ON CONFLICT(operation_id,logical_name) DO NOTHING").bind(job.operation).bind(ordinal).bind(format!("$orphan-{}",resource.resource_id)).bind(resource.resource_id).execute(&mut *tx).await?;
+        }
+        if page.next_cursor.is_none() && let Some(volume) = private {
+            sqlx::query(
+                "INSERT INTO workspace.operation_steps(operation_id,ordinal,logical_name,action,resource_id,request,status) \
+                 VALUES($1,$2,'$agent-volume-delete','agentVolumeDelete',$3,'{}','pending') \
+                 ON CONFLICT(operation_id,logical_name) DO NOTHING",
+            ).bind(job.operation).bind(ordinal + 1).bind(volume).execute(&mut *tx).await?;
         }
         job.request["cursor"] = json!(page.next_cursor);
         sqlx::query(
@@ -1021,31 +1031,19 @@ impl Worker {
                 return Ok(Outcome::Pending);
             }
         }
-        if result["sessionId"] != json!(session) {
-            return Err(Error::conflict(
-                "Runtime returned a different native pi session",
-            ));
+        let mode = serde_json::from_value(job.request["mode"].clone())?;
+        let (status, terminal) = crate::pi_api::observation(session, mode, &result)?;
+        if (job.action == "piStart") != (status == "running") {
+            return Err(Error::conflict("Native pi did not reach its requested state"));
         }
-        sqlx::query(
-            "UPDATE workspace.pi_sessions SET resource_id=$2,terminal_id=$3,status=$4 WHERE id=$1",
-        )
-        .bind(session)
-        .bind(resource)
-        .bind(
-            result
-                .get("terminalId")
-                .cloned()
-                .map(serde_json::from_value::<Option<Uuid>>)
-                .transpose()?
-                .flatten(),
-        )
-        .bind(
-            result["status"]
-                .as_str()
-                .ok_or_else(|| Error::unavailable("Invalid pi runtime status"))?,
-        )
-        .execute(&self.state.store.pool)
-        .await?;
+        let changed = sqlx::query(
+            "UPDATE workspace.pi_sessions SET resource_id=$2,terminal_id=$3,status=$4 \
+             WHERE id=$1 AND operation_id=$5 AND workspace_id=$6 AND (resource_id IS NULL OR resource_id=$2)",
+        ).bind(session).bind(resource).bind(terminal).bind(status)
+            .bind(job.operation).bind(job.workspace.id).execute(&self.state.store.pool).await?;
+        if changed.rows_affected() != 1 {
+            return Err(Error::conflict("Native pi operation was superseded"));
+        }
         Ok(Outcome::Done(Some(resource)))
     }
     async fn credentials(&self, job: &mut Job) -> Result<Outcome, Error> {
@@ -1087,6 +1085,12 @@ impl Worker {
                 None,
             )
             .await?;
+        if !credential.enabled || credential.project_id != job.workspace.project_id
+            || credential.workspace_id != job.workspace.id
+            || credential.client_id != format!("lw-workspace-{}", job.workspace.id.simple())
+        {
+            return Err(Error::forbidden());
+        }
         let secret = credential.client_secret.ok_or_else(|| {
             Error::unavailable("Supervisor did not deliver Workspace credentials")
         })?;
@@ -1112,12 +1116,26 @@ impl Worker {
                 Authorization::Continuation(job.operation),
             )
             .await?
+            .header("Idempotency-Key", format!("workspace:{credential_operation}:credentials"))
             .json(&body)
             .send()
             .await
             .map_err(resource_client::Error::from)?;
-        let _: Value = ResourceClient::decode(result).await?;
-        sqlx::query("UPDATE workspace.agent_bindings SET client_id=$2,credential_revision=$3,credential_delivered=true WHERE workspace_id=$1").bind(job.workspace.id).bind(credential.client_id).bind(i64::try_from(credential.revision).map_err(|_|Error::invalid("Invalid credential revision"))?).execute(&self.state.store.pool).await?;
+        if result.status() != http::StatusCode::NO_CONTENT {
+            return Err(Error::new(
+                if result.status().is_success() { http::StatusCode::BAD_GATEWAY } else { result.status() },
+                "cluster_unavailable", "Agent credential delivery was not acknowledged",
+            ));
+        }
+        let updated = sqlx::query(
+            "UPDATE workspace.agent_bindings SET client_id=$2,credential_revision=$3,credential_delivered=true \
+             WHERE workspace_id=$1 AND resource_id=$4 AND creation_operation_id=$5",
+        ).bind(job.workspace.id).bind(credential.client_id)
+            .bind(i64::try_from(credential.revision).map_err(|_|Error::invalid("Invalid credential revision"))?)
+            .bind(resource).bind(job.operation).execute(&self.state.store.pool).await?;
+        if updated.rows_affected() != 1 {
+            return Err(Error::conflict("Agent credential binding changed"));
+        }
         Ok(Outcome::Done(Some(resource)))
     }
     async fn finish(
@@ -1163,7 +1181,14 @@ impl Worker {
         }
         sqlx::query("UPDATE workspace.operations SET status='succeeded',lease_token=NULL,lease_until=NULL,sync_pending=true,updated_at=now() WHERE operation_id=$1 AND lease_token=$2").bind(operation).bind(lease).execute(&mut *tx).await?;
         if action == "delete" {
+            sqlx::query("UPDATE workspace.pi_sessions SET status='deleted',terminal_id=NULL WHERE workspace_id=$1")
+                .bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM workspace.agent_bindings WHERE workspace_id=$1")
+                .bind(id).execute(&mut *tx).await?;
             sqlx::query("UPDATE workspace.mutation_receipts SET object_deleted_at=now() WHERE object_id=$1 AND object_deleted_at IS NULL").bind(id).execute(&mut *tx).await?;
+        } else if action == "stop" {
+            sqlx::query("UPDATE workspace.pi_sessions SET status='interrupted',terminal_id=NULL WHERE workspace_id=$1 AND status='running'")
+                .bind(id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())

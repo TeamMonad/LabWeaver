@@ -146,6 +146,7 @@ async fn check_endpoint(
     if resource.project_id != body.project_id
         || resource.cluster_id != body.cluster_id
         || !access_machine(resource.kind, resource.owner.owner_service)
+        || crate::pi::is_agent(&resource)
         || matches!(
             resource.status,
             ResourceStatus::Deleting | ResourceStatus::Deleted | ResourceStatus::Failed

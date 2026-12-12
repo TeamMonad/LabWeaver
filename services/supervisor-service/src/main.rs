@@ -155,7 +155,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let workspace_client_router = workspace_clients::router(Arc::new(ClientState {
         pool: pool.clone(),
         services: state.services.clone(),
-        allowed_clients: config.allowed_service_client_ids,
+        allowed_clients: state.operation_sources.iter()
+            .filter(|(_, source)| source.as_str() == "workspace")
+            .map(|(client, _)| client.clone())
+            .collect(),
         admin: admin.clone(),
     }));
     let ready_pool = pool.clone();

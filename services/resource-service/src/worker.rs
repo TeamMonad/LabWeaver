@@ -954,6 +954,9 @@ impl Worker {
             .await
             .map_err(container::CoreError::from)?
             .ok_or_else(|| Error::conflict("Resource container is not running"))?;
+        if crate::pi::is_agent(&r) {
+            crate::pi::verify_pod(&r, &pod)?;
+        }
         let status = pod
             .status
             .as_ref()

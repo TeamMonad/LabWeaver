@@ -216,8 +216,13 @@ pub struct ContainerPlan {
     pub in_course_window: bool,
 }
 impl ContainerPlan {
+    fn pi_agent(&self) -> bool {
+        self.owner.owner_service == OwnerService::Workspace
+            && self.mounts.iter().any(|mount| mount.mount_path == crate::pi::PRIVATE)
+    }
     pub(crate) fn access_machine(&self) -> bool {
-        crate::networks::access_machine(ResourceKind::Container, self.owner.owner_service)
+        !self.pi_agent()
+            && crate::networks::access_machine(ResourceKind::Container, self.owner.owner_service)
     }
     #[must_use]
     pub fn name(&self) -> String {
@@ -382,14 +387,24 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
     validate_user_spec(&plan.spec)?;
     let profile = &plan.profile;
     let selector = json!({"labweaver.io/resource-id":plan.resource_id.to_string()});
-    let env = json!([
-        {"name":"LW_POD_UID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}},
-        {"name":"LW_MAX_EXPIRES_AT","value":plan.max_expires_at.format(&Rfc3339).map_err(|_|CoreError::Invalid("invalid max lifetime"))?},
-        {"name":"LW_MAX_TIMEOUT_SECONDS","value":profile.max_timeout_seconds.to_string()},
-        {"name":"LW_SUDO","value":profile.sudo.to_string()},
-        {"name":"LW_DOCKER_MODE","value":profile.docker_mode.as_str()},
-        {"name":"LW_DOCKER_MIRROR","value":profile.docker_mirror},
-    ]);
+    let mut env = vec![
+        json!({"name":"LW_POD_UID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}}),
+        json!({"name":"LW_MAX_EXPIRES_AT","value":plan.max_expires_at.format(&Rfc3339).map_err(|_|CoreError::Invalid("invalid max lifetime"))?}),
+        json!({"name":"LW_MAX_TIMEOUT_SECONDS","value":profile.max_timeout_seconds.to_string()}),
+        json!({"name":"LW_SUDO","value":profile.sudo.to_string()}),
+        json!({"name":"LW_DOCKER_MODE","value":profile.docker_mode.as_str()}),
+        json!({"name":"LW_DOCKER_MIRROR","value":profile.docker_mirror}),
+    ];
+    let mut security = runtime_security(profile);
+    if plan.pi_agent() {
+        if profile.sudo || profile.docker_mode != DockerMode::None || !plan.interfaces.is_empty()
+            || !plan.spec.ports.is_empty() || !plan.spec.env.is_empty()
+        {
+            return Err(CoreError::Invalid("Agent containers cannot expose machine access"));
+        }
+        security["capabilities"]["add"] = json!(["CHOWN","KILL","SETGID","SETUID"]);
+        env.push(json!({"name":"LW_PI_AGENT","value":"true"}));
+    }
     let mut mounts = vec![
         json!({"name":"toolbox","mountPath":"/opt/labweaver","readOnly":true}),
         json!({"name":"data","mountPath":"/workspace","subPath":"workspace"}),
@@ -412,7 +427,7 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
         mounts.push(json!({"name":"data","mountPath":"/var/lib/lw-docker","subPath":".docker"}));
     }
     let mut runtime = json!({"name":"runtime","image":profile.image,"command":[RUNTIME_BINARY,"serve"],
-        "securityContext":runtime_security(profile),"env":env,
+        "securityContext":security,"env":env,
         "resources":runtime_resources(profile),"volumeMounts":mounts});
     if !plan.spec.ports.is_empty() {
         runtime["ports"] = plan
@@ -464,7 +479,8 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
             .ok_or(CoreError::Invalid("mount array missing"))?;
         mounts.retain(|existing| existing["mountPath"] != mount.mount_path);
         mounts.push(entry);
-        if !mount.read_only {
+        // PID1 owns the private root and creates user-owned config/session directories.
+        if !mount.read_only && mount.mount_path != crate::pi::PRIVATE {
             pod["initContainers"]
                 .as_array_mut()
                 .ok_or(CoreError::Invalid("init container array missing"))?
@@ -948,6 +964,27 @@ mod access_tests {
                 assert!(validate_manifest(&plan, &object).is_err());
             }
         }
+        plan.owner.owner_service = OwnerService::Workspace;
+        plan.mounts.push(AuthorizedMount {
+            resource_id: Uuid::from_u128(1),
+            claim_name: "private".into(),
+            mount_path: crate::pi::PRIVATE.into(),
+            sub_path: None,
+            read_only: false,
+        });
+        let agent = render_container(&plan)?;
+        let template = &agent.data["spec"]["template"];
+        let runtime = &template["spec"]["containers"][0];
+        assert!(!has_project_access(template));
+        assert_eq!(template["spec"]["automountServiceAccountToken"], false);
+        assert_eq!(runtime["securityContext"]["allowPrivilegeEscalation"], false);
+        assert_eq!(runtime["securityContext"]["capabilities"]["add"], json!(["CHOWN","KILL","SETGID","SETUID"]));
+        assert!(runtime["env"].as_array().is_some_and(|env| env.iter().any(|e|
+            e["name"] == "LW_PI_AGENT" && e["value"] == "true")));
+        assert!(!template["spec"]["initContainers"].as_array().is_some_and(|containers|
+            containers.iter().any(|c| c["command"][0] == "chown")));
+        plan.profile.sudo = true;
+        assert!(render_container(&plan).is_err());
         Ok(())
     }
 }
