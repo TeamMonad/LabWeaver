@@ -2,6 +2,9 @@ mod docker;
 mod execution;
 mod files;
 mod grade;
+mod pi;
+mod pi_config;
+mod pi_process;
 use sandbox_runtime::protocol;
 mod security;
 mod space;
@@ -9,6 +12,7 @@ mod ssh;
 mod terminal;
 mod toolbox;
 mod user;
+use protocol::{Request, Result, failure, reply};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::Shutdown;
@@ -19,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use protocol::{Request, Result, failure, reply};
 const SOCKET: &str = "/run/labweaver/control.sock";
 const STATE: &str = "/var/lib/lw-runtime";
 const WORK: &str = "/workspace";
@@ -57,6 +60,13 @@ fn run() -> Result<()> {
             execution::supervise(Path::new(args.get(2).ok_or("missing directory")?))
         }
         Some("docker-supervise") => docker::supervise(),
+        Some("pi-supervise") => pi_process::supervise(
+            args.get(2).ok_or("missing sessionId")?.parse()?,
+            args.get(3).ok_or("missing pi mode")?,
+            args.get(4).ok_or("missing resume flag")?.parse()?,
+            args.get(5).ok_or("missing incarnation")?.parse()?,
+        ),
+        Some("pi-config") => pi_config::install(),
         Some("install-toolbox") => {
             toolbox::install(Path::new(args.get(2).ok_or("missing destination")?))
         }
@@ -96,6 +106,11 @@ fn private_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Clone)]
+enum Backend {
+    Sandbox(Arc<Mutex<execution::Engine>>),
+    Agent(Arc<pi::Manager>),
+}
 fn serve() -> Result<()> {
     if std::process::id() != 1 {
         return Err(
@@ -103,10 +118,18 @@ fn serve() -> Result<()> {
                 .into(),
         );
     }
-    let context = user::prepare()?;
+    let agent = pi::enabled();
+    let context = if agent {
+        security::agent_caps()?;
+        let context = user::Context::load()?;
+        pi_config::validate(&context)?;
+        context
+    } else {
+        let context = user::prepare()?;
+        security::root_caps()?;
+        context
+    };
     let gid = context.account.gid;
-    let user_env = user::load_user_env()?;
-    security::root_caps()?;
     private_dir(Path::new(STATE))?;
     private_dir(Path::new("/run/labweaver"))?;
     fs::set_permissions("/run/labweaver", fs::Permissions::from_mode(0o755))?;
@@ -114,10 +137,6 @@ fn serve() -> Result<()> {
     security::chown(Path::new(WORK), user::UID, gid)?;
     fs::create_dir_all("/run/labweaver/activity")?;
     security::chown(Path::new("/run/labweaver/activity"), user::UID, gid)?;
-    ssh::start(gid, context.no_new_privs())?;
-    if context.docker != user::DockerMode::None {
-        docker::start()?;
-    }
     let expiry = std::env::var("LW_MAX_EXPIRES_AT")?;
     let expiry = protocol::timestamp(&expiry)?;
     let timeout_cap = std::env::var("LW_MAX_TIMEOUT_SECONDS")
@@ -132,22 +151,32 @@ fn serve() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("another runtime owns state".into());
     }
-    let mut engine =
-        execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap, context, user_env)?;
-    engine.recover()?;
-    let engine = Arc::new(Mutex::new(engine));
-    let uploads = Arc::new(Mutex::new(()));
-    let scheduler = Arc::clone(&engine);
-    std::thread::spawn(move || {
-        loop {
-            if let Ok(mut engine) = scheduler.lock()
-                && let Err(error) = engine.tick()
-            {
-                eprintln!("runtime scheduler: {error}");
-            }
-            std::thread::sleep(Duration::from_millis(30));
+    let backend = if agent {
+        Backend::Agent(pi::Manager::load(expiry)?)
+    } else {
+        let user_env = user::load_user_env()?;
+        ssh::start(gid, context.no_new_privs())?;
+        if context.docker != user::DockerMode::None {
+            docker::start()?;
         }
-    });
+        let mut engine =
+            execution::Engine::load(PathBuf::from(STATE), expiry, timeout_cap, context, user_env)?;
+        engine.recover()?;
+        let engine = Arc::new(Mutex::new(engine));
+        let scheduler = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            loop {
+                if let Ok(mut engine) = scheduler.lock()
+                    && let Err(error) = engine.tick()
+                {
+                    eprintln!("runtime scheduler: {error}");
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        Backend::Sandbox(engine)
+    };
+    let uploads = Arc::new(Mutex::new(()));
     if Path::new(SOCKET).exists() {
         fs::remove_file(SOCKET)?;
     }
@@ -155,21 +184,17 @@ fn serve() -> Result<()> {
     fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o600))?;
     for socket in listener.incoming() {
         let socket = socket?;
-        let engine = Arc::clone(&engine);
+        let backend = backend.clone();
         let uploads = Arc::clone(&uploads);
         std::thread::spawn(move || {
-            if let Err(error) = connection(&socket, engine, uploads) {
+            if let Err(error) = connection(&socket, backend, uploads) {
                 let _ = reply(&mut &socket, &failure(error.as_ref()));
             }
         });
     }
     Ok(())
 }
-fn connection(
-    mut socket: &UnixStream,
-    engine: Arc<Mutex<execution::Engine>>,
-    uploads: Arc<Mutex<()>>,
-) -> Result<()> {
+fn connection(mut socket: &UnixStream, backend: Backend, uploads: Arc<Mutex<()>>) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(120)))?;
     let mut input = BufReader::new(socket);
     let mut line = Vec::new();
@@ -177,7 +202,9 @@ fn connection(
     if line.len() > 65536 || line.last() != Some(&b'\n') {
         return Err("invalid_argument: JSON line too large or incomplete".into());
     }
-    let request: Request = serde_json::from_slice(&line)?;
+    // Malformed credential values must never be echoed in a parser diagnostic.
+    let request: Request =
+        serde_json::from_slice(&line).map_err(|_| "invalid_argument: malformed runtime request")?;
     if request.is_file() {
         let _upload = if matches!(request, Request::FileWrite { .. }) {
             Some(uploads.lock().map_err(|_| "upload lock poisoned")?)
@@ -203,10 +230,14 @@ fn connection(
         }
         return Ok(());
     }
-    let value = engine
-        .lock()
-        .map_err(|_| "engine lock poisoned")?
-        .handle(request)?;
+    let value = match backend {
+        Backend::Agent(manager) if request.is_pi() => manager.handle(request)?,
+        Backend::Sandbox(engine) if !request.is_pi() => engine
+            .lock()
+            .map_err(|_| "engine lock poisoned")?
+            .handle(request)?,
+        _ => return Err("forbidden: operation is unavailable on this resource".into()),
+    };
     reply(&mut socket, &serde_json::json!({"ok":true,"result":value}))
 }
 struct ResponseWriter<W> {

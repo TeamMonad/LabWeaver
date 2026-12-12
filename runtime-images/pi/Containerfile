@@ -1,35 +1,19 @@
-ARG RUST_BUILDER=docker.io/library/rust:bookworm@sha256:544d4010f765adba2f996d292a7c7e17ba6e980e9e55752568d861fa292bd601
-FROM ${RUST_BUILDER} AS builder
-ARG RUST_TOOLCHAIN=${RUST_VERSION}
-ENV RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN} CARGO_NET_GIT_FETCH_WITH_CLI=true
-RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update; fi
-WORKDIR /build
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY access-gateway ./access-gateway
-COPY crates ./crates
-COPY services ./services
-COPY vendor ./vendor
-COPY xtask ./xtask
-COPY runtime-images ./runtime-images
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/build/target cargo build --release --locked -p sandbox-runtime && cp target/release/lw-runtime /usr/local/bin/lw-runtime
-
+# Workload only. The current Toolbox supplies lw-runtime and tmux at /opt/labweaver.
 FROM python:3.13.9-slim-bookworm@sha256:8cdd496996889eef0a8a7921c152c0a4a9f18a26c7a5e7257d3c90b431891894
-RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251118T000000Z bookworm main\n' > /etc/apt/sources.list && rm /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils bash coreutils tmux git && rm -rf /var/lib/apt/lists/*
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251118T000000Z bookworm main\n' > /etc/apt/sources.list && rm /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils bash coreutils git && rm -rf /var/lib/apt/lists/*
 RUN curl --fail --location --retry 3 https://nodejs.org/dist/v22.19.0/node-v22.19.0-linux-x64.tar.xz -o /tmp/node.tar.xz && echo 'c0649af18e6a24f6fe5535a3e86b341dd49a8e71117c8b68bde973ef834f16f2  /tmp/node.tar.xz' | sha256sum -c - && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && rm /tmp/node.tar.xz
 RUN npm install --global --ignore-scripts pnpm@9.15.4
-COPY packages/client-sdk /opt/labweaver/packages/client-sdk
-RUN pnpm --dir /opt/labweaver/packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir /opt/labweaver/packages/client-sdk build
-COPY packages/pi-labweaver /opt/labweaver/packages/pi-labweaver
-RUN pnpm --dir /opt/labweaver/packages/pi-labweaver install --frozen-lockfile --ignore-scripts && pnpm --dir /opt/labweaver/packages/pi-labweaver build
 WORKDIR /opt/pi
 COPY runtime-images/pi/package.json runtime-images/pi/package-lock.json ./
-RUN npm ci --ignore-scripts --omit=dev && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi && test "$(pi --version)" = '1.5.2'
-RUN groupadd --gid 1000 sandbox && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox && mkdir -p /workspace /var/lib/lw-runtime /var/lib/labweaver /run/labweaver && chown 1000:1000 /workspace /var/lib/labweaver && chmod 0700 /var/lib/lw-runtime /var/lib/labweaver /run/labweaver
-COPY --from=builder /usr/local/bin/lw-runtime /usr/local/bin/lw-runtime
-COPY runtime-images/pi/models.json runtime-images/pi/settings.json /opt/labweaver/pi-defaults/
-COPY runtime-images/pi/entrypoint.sh /usr/local/bin/pi-entrypoint
-RUN chmod 0755 /usr/local/bin/pi-entrypoint
-ENV PI_CODING_AGENT_DIR=/var/lib/labweaver/pi-config PI_SKIP_VERSION_CHECK=1
-WORKDIR /workspace
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi && test "$(pi --version)" = '1.5.2'
+COPY packages/client-sdk ./packages/client-sdk
+RUN pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build
+COPY packages/pi-labweaver ./packages/pi-labweaver
+RUN pnpm --dir packages/pi-labweaver install --frozen-lockfile --ignore-scripts && pnpm --dir packages/pi-labweaver build \
+    && node --input-type=module -e 'import extension from "./packages/pi-labweaver/dist/index.js"; if (typeof extension !== "function") process.exit(1)'
+COPY runtime-images/pi/models.json runtime-images/pi/settings.json ./defaults/
+RUN groupadd --gid 1000 sandbox && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox \
+    && mkdir -p /workspace /var/lib/lw-runtime /var/lib/labweaver /run/labweaver \
+    && chmod 0700 /home/sandbox /var/lib/lw-runtime /var/lib/labweaver /run/labweaver
 USER 0:0
-ENTRYPOINT ["/usr/local/bin/pi-entrypoint"]
+ENTRYPOINT ["/opt/labweaver/bin/lw-runtime", "serve"]

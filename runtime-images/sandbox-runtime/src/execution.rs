@@ -151,15 +151,18 @@ fn admit(root: &Path, record: &Record, space: &Space) -> Result<PathBuf> {
     Ok(dir)
 }
 fn stat(pid: i32) -> Option<(i32, i32, u64)> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields: Vec<_> = text.rsplit_once(") ")?.1.split_whitespace().collect();
+    // Linux comm is arbitrary bytes. An invalid UTF-8 name must not make a
+    // process (and all of its descendants) disappear from supervision.
+    let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let tail = bytes.rsplit(|byte| *byte == b')').next()?;
+    let mut fields = std::str::from_utf8(tail).ok()?.split_ascii_whitespace();
     Some((
-        fields.get(1)?.parse().ok()?,
-        fields.get(2)?.parse().ok()?,
-        fields.get(19)?.parse().ok()?,
+        fields.nth(1)?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+        fields.nth(16)?.parse().ok()?,
     ))
 }
-fn identity(pid: i32) -> Result<Identity> {
+pub(crate) fn identity(pid: i32) -> Result<Identity> {
     Ok(Identity {
         pid,
         start_ticks: stat(pid).ok_or("process identity unavailable")?.2,
@@ -168,14 +171,14 @@ fn identity(pid: i32) -> Result<Identity> {
 fn alive(id: &Identity) -> bool {
     stat(id.pid).is_some_and(|s| s.2 == id.start_ticks)
 }
-fn signal(id: &Identity, signal: i32) {
+pub(crate) fn signal(id: &Identity, signal: i32) {
     if alive(id) {
         unsafe {
             libc::kill(id.pid, signal);
         }
     }
 }
-fn descendants(parent: i32) -> Result<Vec<Identity>> {
+pub(crate) fn descendants(parent: i32) -> Result<Vec<Identity>> {
     let mut processes = BTreeMap::new();
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
