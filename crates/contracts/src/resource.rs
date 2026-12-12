@@ -166,11 +166,50 @@ pub struct UpdatePool {
     pub storage_gib: i64,
     pub gpu: String,
     pub vm_count: i32,
-    /// Bind the pool to its Credits account project. Organization pools take a
-    /// project of that organization; the platform root pool takes a platform
-    /// project. Omitted means "leave the current binding unchanged".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credits_account_project_id: Option<uuid::Uuid>,
+    /// Omit to preserve the Credits account, send null to unbind, or a UUID
+    /// to bind a project in the pool's organization (no organization for the
+    /// platform pool). Omit for course pools. Active or scheduled billing
+    /// requires at least one pool to retain a funded account.
+    #[serde(default, deserialize_with = "pool_account_patch", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<uuid::Uuid>")]
+    pub credits_account_project_id: Option<Option<uuid::Uuid>>,
+}
+
+// Serde's default Option visitor collapses a present null and an absent
+// field. Invoke this visitor only for present fields; default handles absence.
+fn pool_account_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<uuid::Uuid>>, D::Error> {
+    Option::<uuid::Uuid>::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod pool_patch_tests {
+    use super::UpdatePool;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    #[test]
+    fn pool_updates_preserve_assignment_intent_across_a_json_round_trip() {
+        let mut body = json!({"cpu":"4","memory":"8Gi","storageGib":12,"gpu":"0","vmCount":1});
+        let unchanged: UpdatePool = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(unchanged.credits_account_project_id, None);
+        assert_eq!(serde_json::to_value(unchanged).unwrap(), body);
+
+        body["creditsAccountProjectId"] = Value::Null;
+        let clear: UpdatePool = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(clear.credits_account_project_id, Some(None));
+        assert_eq!(serde_json::to_value(clear).unwrap(), body);
+
+        let project = Uuid::from_u128(42);
+        body["creditsAccountProjectId"] = json!(project);
+        let bind: UpdatePool = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(bind.credits_account_project_id, Some(Some(project)));
+        assert_eq!(serde_json::to_value(bind).unwrap(), body);
+
+        body["creditsAccountProjectId"] = json!("");
+        assert!(serde_json::from_value::<UpdatePool>(body).is_err());
+    }
 }
 /// Supervisor asks Resource to reserve a new project's default ceiling inside its
 /// organization pool and the platform root pool. `organizationId` is only a
