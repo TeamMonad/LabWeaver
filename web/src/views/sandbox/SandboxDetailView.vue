@@ -92,12 +92,20 @@
               :writable="operable"
               :max-timeout-seconds="data.effectiveProfile.maxTimeoutSeconds"
               @activity="load"
+              @finished="filesRevision++"
             />
           </section>
         </template>
         <template v-if="data.status === 'ready'">
           <section class="md-card section-card">
-            <SandboxFilesPanel :sandbox-id="data.sandboxId" :writable="operable" :can-publish="mutable" @publish="(path) => artifactsPanel?.addPath(path)" @activity="load" />
+            <SandboxFilesPanel
+              :sandbox-id="data.sandboxId"
+              :writable="operable"
+              :can-publish="mutable"
+              :revision="filesRevision"
+              @publish="(path) => artifactsPanel?.addPath(path)"
+              @activity="load"
+            />
           </section>
           <section class="md-card section-card">
             <SandboxTerminalPanel :sandbox-id="data.sandboxId" :actor-id="actorId ?? ''" :can-open="operable" />
@@ -160,6 +168,7 @@ const deleting = ref(false)
 const confirmDelete = ref(false)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const refreshDiagnostic = ref<DiagnosticViewModel | null>(null)
+const filesRevision = ref(0)
 const artifactsPanel = ref<InstanceType<typeof SandboxArtifactsPanel> | null>(null)
 const deletion = useOperationFollower(() => { void load() })
 const sandbox = computed(() => (sandboxState.value.kind === 'success' ? sandboxState.value.data : null))

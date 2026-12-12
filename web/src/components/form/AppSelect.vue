@@ -176,7 +176,7 @@ function onNativeChange(event: Event) {
 }
 .app-select[data-state='open'] .app-select__icon { transform: rotate(180deg); }
 .app-select__content {
-  z-index: 1000;
+  z-index: var(--app-z-overlay);
   min-width: var(--reka-select-trigger-width);
   max-height: min(360px, var(--reka-select-content-available-height));
   overflow: hidden;
@@ -204,6 +204,7 @@ function onNativeChange(event: Event) {
   outline: none;
 }
 .app-select__item[data-highlighted] { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.app-select__item:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
 .app-select__item[data-state='checked'] { color: var(--md-sys-color-primary); font-weight: 500; }
 .app-select__item[data-disabled] {
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);

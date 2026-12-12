@@ -1,6 +1,7 @@
 <template>
   <DialogRoot :open="open" @update:open="onOpenChange">
-    <DialogPortal>
+    <!-- Mount the portal in opening order, not the order of the closed dialogs. -->
+    <DialogPortal v-if="open">
       <DialogOverlay class="form-dialog__scrim" />
       <DialogContent class="form-dialog" :aria-describedby="undefined" @escape-key-down="guardDismiss" @interact-outside="guardDismiss">
         <DialogTitle as="h2" class="form-dialog__title">{{ title }}</DialogTitle>
@@ -29,14 +30,14 @@ function guardDismiss(event: Event) {
 .form-dialog__scrim {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--app-z-overlay);
   background: var(--md-sys-color-scrim);
 }
 .form-dialog {
   position: fixed;
   top: 50%;
   left: 50%;
-  z-index: 2001;
+  z-index: var(--app-z-overlay);
   display: grid;
   gap: var(--space-4);
   width: min(560px, calc(100vw - 32px));

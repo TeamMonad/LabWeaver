@@ -164,7 +164,9 @@ async function loadProfiles() {
     const page = await collectCursorPages((cursor) => listSandboxProfiles({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
     const enabled = page.items.filter((profile) => profile.enabled)
     profiles.value = enabled.length > 0 ? { kind: 'success', data: enabled } : { kind: 'empty' }
-    if (!enabled.some((profile) => profile.name === form.profile)) form.profile = enabled[0]?.name ?? ''
+    if (!enabled.some((profile) => profile.name === form.profile)) {
+      form.profile = enabled.find((profile) => profile.name === 'ubuntu-24.04')?.name ?? enabled[0]?.name ?? ''
+    }
   } catch (error) {
     profiles.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_PROFILES_LIST_FAILED', '加载规格失败。') }
   }

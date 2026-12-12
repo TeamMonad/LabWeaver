@@ -1,6 +1,6 @@
 <template>
   <AlertDialogRoot :open="open">
-    <AlertDialogPortal>
+    <AlertDialogPortal v-if="open">
       <AlertDialogOverlay
         class="confirm-dialog__scrim"
         @click="dismissible && $emit('cancel')"
@@ -96,14 +96,14 @@ const icon = computed(() => {
 .confirm-dialog__scrim {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--app-z-overlay);
   background: var(--md-sys-color-scrim);
 }
 .confirm-dialog {
   position: fixed;
   top: 50%;
   left: 50%;
-  z-index: 2001;
+  z-index: var(--app-z-overlay);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
