@@ -35,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+parser.add_argument('--source-uid', type=uuid.UUID, help='required current business-db UID for barman-test')
+parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
 parser.add_argument('--features', choices=('sandbox', 'full'), default='sandbox')
@@ -45,7 +47,11 @@ args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
-if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn'):
+if (args.source_uid or args.enable_wal) and args.action != 'barman-test':
+    parser.error('--source-uid and --enable-wal are only valid for barman-test')
+if args.action == 'barman-test' and (STAGE != 'test' or not args.source_uid or not STAGE_ONLY):
+    parser.error('barman-test requires stage-only mode, --stage test and --source-uid')
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn', 'barman-test'):
     raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
 # Isolated Python deliberately excludes the script directory; only repository
 # helper modules, never a download/cache directory, enter its import path.
@@ -686,6 +692,21 @@ elif args.action == 'barman-operator':
         raise ValueError('Barman is only used by the test and prod stages')
     cluster_barman.install_plugin(lock, download, helm, get)
 
+elif args.action == 'barman-test':
+    # Upgrade an existing stage without reconciling unrelated foundation
+    # releases, OIDC, roles or service credentials. A normal Helm upgrade
+    # preserves these fields via the archive annotation.
+    cluster_barman.require_plugin(lock, get)
+    source = get(cluster_barman.CLUSTER, cluster_barman.DATABASE, NS)
+    if not source or source['metadata']['uid'] != str(args.source_uid):
+        raise ValueError('test database UID mismatch')
+    stage_ca = get('configmap', 'stage-ca', NS)['data']['ca.crt']
+    cluster_barman.prepare_archive(STAGE, source, config, SITE, lock, stage_ca, private, credentials,
+                                   get, apply, cert, secret, kubectl, download, save)
+    if args.enable_wal:
+        cluster_barman.enable_test_archive(str(args.source_uid), lock, get, kubectl)
+        cluster_barman.schedule_backups(STAGE, str(args.source_uid), lock, get, kubectl, apply)
+
 elif args.action == 'operators':
     cnpg = lock['high_availability']['cnpg']
     chart = download(cnpg['chart_url'], cnpg['chart_sha256'], 'cnpg.tgz')
@@ -1160,7 +1181,8 @@ elif args.action == 'stage':
         wait(cluster_barman.CLUSTER, 'business-db', NS)
         source = get(cluster_barman.CLUSTER, 'business-db', NS)
         cluster_barman.prepare_archive(STAGE, source, config, SITE, lock, stage_ca, private, credentials,
-                                       get, apply, cert, secret, kubectl, download, run, save)
+                                       get, apply, cert, secret, kubectl, download, save)
+        cluster_barman.register_sidecars(STAGE, source['metadata']['uid'], lock, get, kubectl)
         values['postgres']['barman'] = True
     helm('labweaver-foundation', foundation, NS, values)
     if STAGE in cluster_barman.STAGES:
@@ -1238,10 +1260,9 @@ elif args.action == 'stage':
         if STAGE == 'test':
             # Drills only need to read encrypted snapshots. Do not clone VPN
             # Secrets or hand an inspection Job the artifact writer credentials.
-            reader = credentials('restic-recovery-test', cluster_barman.new_account)
-            cluster_barman.reconcile_user(lambda *argv, data=None: run([*mc_args, *argv], data),
-                                           'stage', 'restic-recovery', reader,
-                                           cluster_barman.bucket_policy(backup_bucket, '', False), save, private)
+            reader = cluster_barman.scoped_account(lambda *argv: run([*mc_args, *argv]), 'stage',
+                                                    'restic-recovery-test', cluster_barman.bucket_policy(backup_bucket, '', False),
+                                                    credentials, save, private)
             password = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})
             secret('lw-restic-recovery', NS, {**reader, **password, 'ca.crt': stage_ca})
     finally:

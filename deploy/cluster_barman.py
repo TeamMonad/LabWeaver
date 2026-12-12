@@ -156,24 +156,38 @@ def bucket_policy(bucket, prefix, writable):
     ]}
 
 
-def reconcile_user(mc, alias, name, account, policy, save, private):
-    path = private / (name + '-policy.json')
-    save(path, policy)
-    mc('admin', 'policy', 'create', alias, name, str(path))
-    mc('admin', 'user', 'add', alias, data=(account['access-key'] + '\n' + account['secret-key'] + '\n').encode())
-    info = json.loads(mc('admin', 'user', 'info', alias, account['access-key'], '--json'))
-    if info.get('memberOf') or info.get('policyName') not in (None, '', name):
-        raise ValueError('unexpected MinIO backup account policy or group')
-    if not info.get('policyName'):
-        mc('admin', 'policy', 'attach', alias, name, '--user', account['access-key'])
+def scoped_account(mc, alias, name, policy, credentials, save, private):
+    # Let MinIO create the policy-restricted principal. Never pass either
+    # credential in argv, even when (re)attaching a policy.
+    def create():
+        path = private / (name + '-policy.json')
+        save(path, policy)
+        result = json.loads(mc('admin', 'accesskey', 'create', alias + '/', '--name', name, '--policy', str(path), '--json'))
+        return {'access-key': result['accessKey'], 'secret-key': result['secretKey'], 'policy': policy}
+
+    account = credentials(name, create)
+    if account.get('policy') != policy:
+        raise ValueError('stored backup access policy differs; refusing implicit credential rotation')
+    return {key: account[key] for key in ('access-key', 'secret-key')}
 
 
 def new_account():
     return {'access-key': secrets.token_hex(12), 'secret-key': secrets.token_urlsafe(32)}
 
 
+def require_rollout_ready(stage, cluster):
+    spec, status = cluster['spec'], cluster['status']
+    if status.get('readyInstances') != spec['instances'] or spec.get('backup', {}).get('barmanObjectStore'):
+        raise ValueError('requires a healthy cluster without another archiver')
+    if stage == 'prod':
+        if (spec['instances'] < 2 or len(status.get('instanceNames', [])) != spec['instances']
+                or status.get('currentPrimary') not in status['instanceNames']
+                or spec.get('primaryUpdateStrategy') != 'supervised'):
+            raise ValueError('prod requires a ready standby and supervised updates before installing Barman')
+
+
 def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials, get, apply, cert,
-                    secret, kubectl, download, run, save):
+                    secret, kubectl, download, save):
     ns = 'lw-' + stage
     uid = cluster['metadata']['uid']
     if (cluster['metadata'].get('annotations', {}).get('labweaver.io/managed-by') != 'v3-bootstrap'
@@ -181,6 +195,8 @@ def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials
             or any(p['name'] != PLUGIN or p.get('parameters', {}).get('barmanObjectName') != ARCHIVE
                    for p in cluster['spec'].get('plugins', []))):
         raise ValueError('refusing to replace an unmanaged cluster or foreign archive configuration')
+    if not any(p.get('isWALArchiver') for p in cluster['spec'].get('plugins', [])):
+        require_rollout_ready(stage, cluster)
     store = get(STORE, ARCHIVE, ns)
     if store and store['spec']['configuration']['destinationPath'] != store_spec(stage, uid, ARCHIVE)['configuration']['destinationPath']:
         raise ValueError('archive belongs to a different database UID; preserve it and review before reinitializing')
@@ -189,7 +205,10 @@ def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials
     if get('pvc', MINIO, ns) and not (private / (key + '.json')).exists():
         raise ValueError('existing Barman repository requires its original protected account file')
     names = [ARCHIVE, RECOVERY] if stage == 'test' else [ARCHIVE]
-    account = credentials(key, lambda: {name: new_account() for name in ['root', *names]})
+    for name in names:
+        if not (private / (ns + '-' + name + '.json')).exists() and get('secret', name, ns):
+            raise ValueError('restore the protected Barman principal file before rerunning bootstrap')
+    account = credentials(key, lambda: {'root': new_account()})
     reconcile_server(stage, node, size, lock['platform_foundation']['minio'], account, apply, secret, cert, kubectl)
     tool = lock['platform_foundation']['admin_tools']['minio_client']
     client = download(tool['linux_amd64_url'], tool['linux_amd64_sha256'], 'mc')
@@ -210,14 +229,19 @@ def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials
             certs.mkdir(parents=True)
             (certs / 'stage.crt').write_text(ca)
 
-            def mc(*args, data=None):
-                return run([str(client), '--config-dir', directory, '--resolve', host + '=127.0.0.1', *args], data, env)
+            def mc(*args):
+                result = subprocess.run([str(client), '--config-dir', directory, '--resolve', host + '=127.0.0.1', *args],
+                                        env=env, capture_output=True)
+                if result.returncode:
+                    raise RuntimeError('Barman MinIO administration failed during ' + args[0])
+                return result.stdout
 
             mc('mb', '--ignore-existing', 'archive/' + bucket)
             mc('quota', 'set', 'archive/' + bucket, '--size', f'{size}GiB')
             for name in names:
-                reconcile_user(mc, 'archive', ns + '-' + name, account[name],
-                               bucket_policy(bucket, uid + '/', name == ARCHIVE), save, private)
+                account[name] = scoped_account(mc, 'archive', ns + '-' + name,
+                                               bucket_policy(bucket, uid + '/', name == ARCHIVE),
+                                               credentials, save, private)
     finally:
         forward.terminate()
         forward.wait(timeout=10)
@@ -225,6 +249,71 @@ def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials
         secret(name, ns, {**account[name], 'ca.crt': ca, 'region': 'us-east-1'})
         apply({'apiVersion': 'barmancloud.cnpg.io/v1', 'kind': 'ObjectStore',
                'metadata': {'name': name, 'namespace': ns}, 'spec': store_spec(stage, uid, name)})
+
+
+def fenced_patch(ns, cluster, kubectl, changes):
+    if changes:
+        patch = [{'op': 'test', 'path': '/metadata/' + key, 'value': cluster['metadata'][key]}
+                 for key in ('uid', 'resourceVersion')]
+        kubectl('-n', ns, 'patch', CLUSTER, DATABASE, '--type=json', '-p', json.dumps(patch + changes))
+
+
+def register_sidecars(stage, uid, lock, get, kubectl):
+    # Enabling WAL while the old primary has no plugin socket can block its
+    # shutdown on archive_command. Register the plugin first; only take over
+    # archiving once every instance, including the primary, runs the sidecar.
+    ns = 'lw-' + stage
+    image = lock['high_availability']['barman']['sidecar_image']
+    deadline = time.monotonic() + 900
+    while True:
+        current = get(CLUSTER, DATABASE, ns)
+        if current['metadata']['uid'] != uid or current['metadata'].get('deletionTimestamp'):
+            raise ValueError('database identity changed during Barman registration')
+        spec, status = current['spec'], current['status']
+        plugins = spec.get('plugins', [])
+        if plugins and (len(plugins) != 1 or plugins[0]['name'] != PLUGIN or not plugins[0].get('enabled', True)
+                        or plugins[0].get('parameters') != {'barmanObjectName': ARCHIVE}):
+            raise ValueError('refusing to replace existing CNPG plugins')
+        ready = status.get('readyInstances') == spec['instances']
+        if not plugins:
+            require_rollout_ready(stage, current)
+            registration = {'name': PLUGIN, 'enabled': True, 'isWALArchiver': False,
+                            'parameters': {'barmanObjectName': ARCHIVE}}
+            fenced_patch(ns, current, kubectl, [{'op': 'add', 'path': '/spec/plugins', 'value': [registration]}])
+        elif ready and len(status.get('instanceNames', [])) == spec['instances']:
+            prepared = set()
+            for name in status['instanceNames']:
+                pod = get('pod', name, ns)
+                if not pod or pod['metadata'].get('deletionTimestamp'):
+                    continue
+                containers = pod['spec']['containers'] + pod['spec'].get('initContainers', [])
+                states = pod['status'].get('containerStatuses', []) + pod['status'].get('initContainerStatuses', [])
+                if any(c['image'] == image and any(s['name'] == c['name'] and s['ready'] for s in states)
+                       for c in containers):
+                    prepared.add(name)
+            if len(prepared) == spec['instances']:
+                if not plugins[0].get('isWALArchiver'):
+                    require_rollout_ready(stage, current)
+                return current
+            if (stage == 'prod' and spec.get('primaryUpdateStrategy') == 'supervised'
+                    and set(status['instanceNames']) - prepared == {status['currentPrimary']}):
+                raise ValueError('supervised update: verify standby replication and promote a prepared standby, then resume')
+        if time.monotonic() > deadline:
+            raise ValueError('Barman sidecar did not become ready on every database instance')
+        time.sleep(5)
+
+
+def enable_test_archive(uid, lock, get, kubectl):
+    current = register_sidecars('test', uid, lock, get, kubectl)
+    meta, spec = current['metadata'], current['spec']
+    patch = []
+    if meta['annotations'].get('labweaver.io/barman') != 'enabled':
+        patch.append({'op': 'add', 'path': '/metadata/annotations/labweaver.io~1barman', 'value': 'enabled'})
+    if spec['postgresql']['parameters'].get('archive_timeout') != '60s':
+        patch.append({'op': 'add', 'path': '/spec/postgresql/parameters/archive_timeout', 'value': '60s'})
+    if not spec['plugins'][0].get('isWALArchiver'):
+        patch.append({'op': 'add', 'path': '/spec/plugins/0/isWALArchiver', 'value': True})
+    fenced_patch('lw-test', current, kubectl, patch)
 
 
 def completed_backup(backups, cluster, schedule):
@@ -245,23 +334,9 @@ def completed_backup(backups, cluster, schedule):
 
 def schedule_backups(stage, uid, lock, get, kubectl, apply):
     ns = 'lw-' + stage
-    # Ready may still describe the previous primary immediately after Helm
-    # upgrades the CR. Do not fire the first backup before the sidecar rollout.
-    deadline = time.monotonic() + 900
-    while True:
-        cluster = get(CLUSTER, DATABASE, ns)
-        if cluster['metadata']['uid'] != uid:
-            raise ValueError('database changed during Barman rollout')
-        status = cluster.get('status', {})
-        pod = get('pod', status['currentPrimary'], ns) if status.get('currentPrimary') else None
-        if pod and status.get('readyInstances') == cluster['spec']['instances']:
-            spec = pod['spec']
-            if any(c['image'] == lock['high_availability']['barman']['sidecar_image']
-                   for c in spec['containers'] + spec.get('initContainers', [])):
-                break
-        if time.monotonic() > deadline:
-            raise ValueError('Barman sidecar did not become ready on the database primary')
-        time.sleep(5)
+    cluster = register_sidecars(stage, uid, lock, get, kubectl)
+    if not cluster['spec']['plugins'][0].get('isWALArchiver'):
+        raise ValueError('Barman WAL archiving is not enabled')
     apply({'apiVersion': 'postgresql.cnpg.io/v1', 'kind': 'ScheduledBackup',
            'metadata': {'name': DAILY, 'namespace': ns}, 'spec': {
                'cluster': {'name': DATABASE}, 'method': 'plugin', 'pluginConfiguration': {'name': PLUGIN},
