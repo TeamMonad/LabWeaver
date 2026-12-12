@@ -225,11 +225,37 @@ pub struct ImageQuery {
     #[serde(default)]
     project_id: Option<Uuid>,
 }
+impl ImageQuery {
+    fn check_agent_scope(&self, project: Uuid) -> Result<(), Error> {
+        if self.kind != Some(ImageKind::Container) || self.project_id != Some(project) {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pi_task_images_are_only_the_bound_projects_container_catalog() {
+    let project = Uuid::from_u128(1);
+    let mut query = ImageQuery { kind: Some(ImageKind::Container), project_id: Some(project) };
+    assert!(query.check_agent_scope(project).is_ok());
+    assert!(query.check_agent_scope(Uuid::from_u128(2)).is_err());
+    query.kind = None;
+    assert!(query.check_agent_scope(project).is_err());
+    query.kind = Some(ImageKind::Container);
+    query.project_id = None;
+    assert!(query.check_agent_scope(project).is_err());
+}
+
 pub async fn list(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Query(q): Query<ImageQuery>,
 ) -> Result<Json<ImageList>, Error> {
+    if a.workspace_client().is_some() {
+        q.check_agent_scope(a.mapped_project.ok_or_else(Error::forbidden)?)?;
+    }
     let projects = match q.project_id {
         Some(project) => {
             s.identity

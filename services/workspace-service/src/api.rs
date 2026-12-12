@@ -1272,7 +1272,12 @@ async fn add_resource(
 ) -> Result<Response, Error> {
     let workspace = workspace(&state, &context, id, true).await?;
     let body: TemplateResource = serde_json::from_value(raw.clone())?;
-    if context.restricted_workspace.is_some() && body.kind != ResourceKind::Task {
+    if context.restricted_workspace.is_some()
+        && (body.kind != ResourceKind::Task
+            || body.spec.get("class").is_some_and(|class| class != "batch"))
+    {
+        // Image builds publish project-wide catalog entries, beyond the
+        // non-delegating Agent's authority to run a batch in this Workspace.
         return Err(Error::forbidden());
     }
     if !matches!(workspace.status.as_str(), "ready" | "stopped") {
@@ -1623,7 +1628,11 @@ async fn cancel_task(
             "Only Task resources have a cancellation operation; use start/stop for containers and VMs",
         ));
     }
-    let target:Uuid=sqlx::query_scalar("SELECT resource_operation_id FROM workspace.operation_steps WHERE resource_id=$1 AND action='create' AND resource_operation_id IS NOT NULL ORDER BY operation_id DESC LIMIT 1").bind(resource).fetch_one(&state.store.pool).await?;
+    if observed.project_id != current.project_id
+        || observed.owner.owner_service != OwnerService::Workspace || observed.owner.owner_id != id
+    {
+        return Err(Error::not_found());
+    }
     let payer = billing(&state, &context, current.project_id).await?;
     let route = "/api/v1/workspaces/{id}/resources/{resourceId}/cancel";
     let (mut tx, replay) = state
@@ -1648,9 +1657,11 @@ async fn cancel_task(
             .ok_or_else(Error::not_found)?
             .logical_name
             .clone(),
-        action: "cancelTask".into(),
+        // A Task's creation operation completed when its Job was accepted.
+        // Resource stop cancels the live Job and waits for its Pods to leave.
+        action: "stop".into(),
         resource_id: Some(resource),
-        request: json!({"taskOperationId":target}),
+        request: json!({}),
         before: None,
     };
     let operation = Store::accept(
