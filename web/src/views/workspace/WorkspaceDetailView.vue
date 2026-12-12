@@ -69,6 +69,39 @@
           </AsyncStateView>
         </section>
 
+        <section
+          class="md-card section-card pi-section"
+          aria-labelledby="ws-pi-title"
+        >
+          <h2 id="ws-pi-title">
+            原生 pi
+          </h2>
+          <DiagnosticBanner
+            v-if="accountDisabled"
+            :diagnostic="accountDisabled"
+          />
+          <p
+            v-else-if="data.piEnabled === false"
+            class="hint"
+          >
+            此工作区已禁用原生 pi。课程作业是否允许使用 pi 由教师发布作业时决定。
+          </p>
+          <p
+            v-else-if="!data.piEnabled"
+            class="hint"
+          >
+            平台未提供此工作区的 pi 使用策略，暂时无法使用。请联系管理员。
+          </p>
+          <WorkspacePiSessions
+            v-else
+            :key="`${data.id}:${canWrite}:${data.status}`"
+            :workspace-id="data.id"
+            :writable="canWrite"
+            :ready="data.status === 'ready'"
+            :workspace-busy="busy || !!operation"
+          />
+        </section>
+
         <section class="md-card section-card" aria-labelledby="ws-facts-title">
           <h2 id="ws-facts-title">工作区信息</h2>
           <dl class="facts">
@@ -165,11 +198,14 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import WorkspacePiSessions from './WorkspacePiSessions.vue'
 import WorkspaceTerminal from './WorkspaceTerminal.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
+import { accountDisabled } from '@/api/accountDisabled'
+import { sessionEpoch } from '@/api/session'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
@@ -205,9 +241,11 @@ const route = useRoute()
 const router = useRouter()
 const projects = useProjects()
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
-const canWrite = computed(() => canOperate(role.value))
+const canWrite = computed(() => canOperate(role.value) && !accountDisabled.value)
 const workspaceId = computed(() => String(route.params.workspaceId ?? ''))
 const queryProjectId = computed(() => (typeof route.query.projectId === 'string' ? route.query.projectId : projects.selectedProjectId))
+const activeProject = computed(() => projects.selectedProject?.id === queryProjectId.value
+  && projects.selectedProjectId === queryProjectId.value ? queryProjectId.value : null)
 const workspace = ref<AsyncState<Workspace>>({ kind: 'idle' })
 const members = ref<AsyncState<MemberRow[]>>({ kind: 'idle' })
 const templateVersions = ref<TemplateVersion[]>([])
@@ -251,14 +289,21 @@ useVisiblePolling(() => load(true), transitional, 5_000, 15_000)
 function vmLink(resource: Resource) {
   return { path: `/resources/vms/${resource.resourceId}`, query: { projectId: resource.projectId } }
 }
+let scope = 0
 async function load(quiet = false) {
   const id = workspaceId.value
-  if (!id) return
+  const project = activeProject.value
+  const current = scope
+  if (!id || !project) return
   if (workspace.value.kind !== 'success' || !quiet) workspace.value = { kind: 'loading', message: '加载工作区…' }
   const result = await getWorkspace({ path: { id } })
-  if (id !== workspaceId.value) return
+  if (current !== scope) return
   if (result.error) {
     workspace.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'WORKSPACE_READ_FAILED', '读取工作区失败。') }
+    return
+  }
+  if (result.data.projectId !== project || result.data.id !== id) {
+    workspace.value = { kind: 'blocked', diagnostic: makeDiagnostic('WORKSPACE_PROJECT_MISMATCH', '工作区与当前项目不匹配。请返回列表重新选择工作区。') }
     return
   }
   workspace.value = { kind: 'success', data: result.data }
@@ -286,7 +331,7 @@ async function loadMembers(quiet = false) {
       return { binding, resource: null, readError: '读取失败' }
     }
   }))
-  if (workspace.value.kind !== 'success') return
+  if (workspace.value !== current) return
   members.value = { kind: 'success', data: rows }
 }
 async function loadTemplateOptions() {
@@ -443,8 +488,13 @@ function diagnosticTextOf(diagnostic: ResourceResult['diagnostic']): string {
   }
   return ''
 }
-watch(workspaceId, () => {
+watch([workspaceId, activeProject, sessionEpoch], () => {
+  scope += 1
   workspace.value = { kind: 'idle' }
+  upgradeOpen.value = false
+  deleteOpen.value = false
+  templateVersions.value = []
+  actionDiagnostic.value = null
   members.value = { kind: 'idle' }
   terminalMember.value = null
   desktopMember.value = null
@@ -454,7 +504,8 @@ watch(workspaceId, () => {
 }, { immediate: true })
 </script>
 <style scoped>
-.ws-detail { display: grid; gap: var(--space-4); }
+.ws-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.pi-section { grid-template-columns: minmax(0, 1fr); }
 .detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .detail-header h1 { font: var(--md-sys-headline-small); }
 .subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
