@@ -20,20 +20,19 @@
       <section class="submission-section" aria-labelledby="submission-evaluations-title">
         <div class="section-header">
           <h3 id="submission-evaluations-title">评测</h3>
-          <button type="button" class="filled-button small" :disabled="evaluating" data-testid="submission-evaluate" @click="triggerEvaluation">触发评测</button>
+          <button v-if="canEvaluate" type="button" class="outlined-button small" :disabled="evaluating" data-testid="submission-evaluate" @click="triggerEvaluation">再次评测（消耗一次）</button>
         </div>
-        <AsyncStateView :state="evaluations" empty-text="还没有评测。" @retry="loadEvaluations">
-          <template #success="{ data }">
-            <ul class="submission-evaluations">
-              <li v-for="evaluation in data" :key="evaluation.id">
-                <GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" size="sm" />
-                <span v-if="evaluation.result">{{ VERDICT_LABEL[evaluation.result.verdict] ?? evaluation.result.verdict }} · {{ scoreText(evaluation.result.score) }}</span>
-                <span v-else-if="isInvalidEvidence(evaluation.diagnosticCode, evaluation.status)" data-testid="submission-invalid-evidence">证据无效，转人工复核</span>
-                <button type="button" class="text-button small" :data-testid="`submission-evaluation-open-${evaluation.id}`" @click="openEvaluation(evaluation)">详情</button>
-              </li>
-            </ul>
-          </template>
-        </AsyncStateView>
+        <p v-if="!attempts.length" class="lw-hint">{{ submission.status === 'freeze_failed' ? '冻结失败。请检查文件与资源后重新提交。' : '暂无评测记录。' }}</p>
+        <ul v-else class="submission-evaluations">
+          <li v-for="evaluation in attempts" :key="evaluation.id">
+            <GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" size="sm" />
+            <span v-if="isInvalidEvidence(evaluation.diagnosticCode, evaluation.status)" data-testid="submission-invalid-evidence">证据无效，转人工复核</span>
+            <span v-else-if="evaluation.result">{{ VERDICT_LABEL[evaluation.result.verdict] ?? evaluation.result.verdict }} · {{ scoreText(evaluation.result.score) }}</span>
+            <span v-else>{{ evaluationHint(evaluation.status) }}</span>
+            <code v-if="evaluation.diagnosticCode">{{ evaluation.diagnosticCode }}</code>
+            <button type="button" class="text-button small" :aria-label="`详情 · ${formatTimestamp(evaluation.createdAt)}`" :data-testid="`submission-evaluation-open-${evaluation.id}`" @click="openEvaluation(evaluation)">详情</button>
+          </li>
+        </ul>
       </section>
 
       <section class="submission-section" aria-labelledby="submission-appeals-title">
@@ -48,7 +47,7 @@
                 </div>
                 <p class="appeal-request" data-testid="appeal-request">{{ appeal.request }}</p>
                 <p v-if="appeal.response" class="appeal-response">处理意见：{{ appeal.response }}</p>
-                <template v-if="isStaff && appeal.status === 'pending'">
+                <template v-if="isStaff && !archived && appeal.status === 'pending'">
                   <button type="button" class="text-button small" :data-testid="`appeal-resolve-open-${appeal.id}`" @click="openResolve(appeal)">处理申诉</button>
                 </template>
               </li>
@@ -56,7 +55,7 @@
           </template>
         </AsyncStateView>
 
-        <form v-if="!isStaff" class="lw-form appeal-create" @submit.prevent="createAppeal">
+        <form v-if="!isStaff && !archived && submission.status === 'frozen'" class="lw-form appeal-create" @submit.prevent="createAppeal">
           <label class="lw-field lw-field--wide">
             <span class="lw-field-label">申诉理由</span>
             <textarea v-model="appealRequest" class="text-input" rows="3" placeholder="说明你认为评分有误的理由" data-testid="appeal-request-input"></textarea>
@@ -68,7 +67,10 @@
       </section>
     </div>
 
-    <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" />
+    <DiagnosticBanner v-if="diagnostic && !resolveOpen" :diagnostic="diagnostic" :retryable="false" />
+    <template #actions>
+      <button type="button" class="text-button" @click="emit('close')">关闭</button>
+    </template>
   </FormDialog>
 
   <FormDialog :open="resolveOpen" title="处理申诉" :busy="resolveBusy" @close="resolveOpen = false">
@@ -81,9 +83,13 @@
       <span>同意重评（重评不占用学生评测次数）</span>
     </label>
     <label v-if="resolveForm.regrade" class="lw-field">
-      <span class="lw-field-label">目标 Release ID（可选）</span>
-      <input v-model.trim="resolveForm.targetReleaseId" class="text-input lw-mono" data-testid="appeal-target-release" />
+      <span class="lw-field-label">重评版本</span>
+      <select v-model="resolveForm.targetReleaseId" class="text-input" data-testid="appeal-target-release">
+        <option value="">原提交版本</option>
+        <option v-for="version in releases" :key="version.id" :value="version.id">v{{ version.version }} · {{ version.snapshot.title }}</option>
+      </select>
     </label>
+    <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" :retryable="false" />
     <span v-if="resolveError" class="lw-form-error" data-testid="appeal-resolve-error">{{ resolveError }}</span>
     <template #actions>
       <button type="button" class="text-button" @click="resolveOpen = false">取消</button>
@@ -93,29 +99,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   experimentAppeal,
   experimentEvaluate,
   experimentListAppeals,
-  experimentListEvaluations,
   experimentResolveAppeal,
 } from '@labweaver/client-sdk'
-import type { Appeal, Evaluation, ExperimentResolveAppeal, Submission } from '@labweaver/client-sdk'
+import type { Appeal, Evaluation, ExperimentResolveAppeal, Release, Submission } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
-import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
-import { APPEAL_STATUS_LABEL, EVALUATION_STATUS_LABEL, SUBMISSION_STATUS_LABEL, VERDICT_LABEL, isInvalidEvidence, scoreText } from '../labels'
+import { APPEAL_STATUS_LABEL, EVALUATION_STATUS_LABEL, SUBMISSION_STATUS_LABEL, VERDICT_LABEL, evaluationHint, evaluationInFlight, isInvalidEvidence, scoreText } from '../labels'
 
-const props = defineProps<{ open: boolean; submission: Submission | null; isStaff: boolean }>()
+const props = defineProps<{ open: boolean; submission: Submission; isStaff: boolean; archived: boolean; releases: Release[]; attempts: Evaluation[]; experimentId: string }>()
+const canEvaluate = computed(() => !props.isStaff && !props.archived && props.submission.status === 'frozen'
+  && props.attempts.length > 0 && !props.attempts.some(e => evaluationInFlight(e.status) || isInvalidEvidence(e.diagnosticCode, e.status)))
 const emit = defineEmits<{ close: []; resolved: [] }>()
 const router = useRouter()
 
-const evaluations = ref<AsyncState<Evaluation[]>>({ kind: 'idle' })
 const appeals = ref<AsyncState<Appeal[]>>({ kind: 'idle' })
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const evaluating = ref(false)
@@ -130,27 +136,10 @@ watch(() => [props.open, props.submission?.id], ([open]) => {
   if (open && props.submission) {
     diagnostic.value = null
     appealRequest.value = ''
-    void loadEvaluations()
     void loadAppeals()
   }
 }, { immediate: true })
 
-async function loadEvaluations() {
-  const submissionId = props.submission?.id
-  if (!submissionId) return
-  evaluations.value = { kind: 'loading' }
-  try {
-    const result = await experimentListEvaluations({ query: { limit: 50 } })
-    if (result.error) {
-      evaluations.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'SUBMISSION_EVALUATIONS_FAILED', '加载评测失败。') }
-      return
-    }
-    const mine = result.data.items.filter((evaluation) => evaluation.submissionId === submissionId)
-    evaluations.value = mine.length > 0 ? { kind: 'success', data: mine } : { kind: 'empty' }
-  } catch (error) {
-    evaluations.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SUBMISSION_EVALUATIONS_FAILED', '加载评测失败。') }
-  }
-}
 async function loadAppeals() {
   const submissionId = props.submission?.id
   if (!submissionId) return
@@ -177,8 +166,8 @@ async function triggerEvaluation() {
       diagnostic.value = diagnosticFromError(result.error, 'SUBMISSION_EVALUATE_FAILED', '触发评测失败。')
       return
     }
-    diagnostic.value = { ...makeDiagnostic('SUBMISSION_EVALUATE_OK', '评测已受理。', false), retryable: false }
-    await loadEvaluations()
+    diagnostic.value = null
+    emit('resolved')
   } finally {
     evaluating.value = false
   }
@@ -202,7 +191,7 @@ async function createAppeal() {
 }
 
 function openEvaluation(evaluation: Evaluation) {
-  void router.push({ path: `/experiments/evaluations/${evaluation.id}` })
+  void router.push({ path: `/experiments/evaluations/${evaluation.id}`, query: { experimentId: props.experimentId } })
 }
 function openResolve(appeal: Appeal) {
   resolveForm.value = { appealId: appeal.id, response: '', regrade: false, targetReleaseId: '' }

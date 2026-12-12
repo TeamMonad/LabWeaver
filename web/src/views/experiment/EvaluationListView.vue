@@ -2,7 +2,7 @@
   <div class="lw-page">
     <header class="lw-page-header">
       <h1>评测</h1>
-      <p>全平台评测记录。教师可按状态或提交筛选，打开详情查看判定与证据、触发重评或取消排队中的评测。重评不占用学生评测次数。</p>
+      <p>这里只显示你有权查看的评测。点击编号查看进度和结果；尚未发布的结果按实验设置隐藏。</p>
     </header>
 
     <section class="md-card lw-card" aria-labelledby="evaluation-list-title">
@@ -24,13 +24,13 @@
       <AsyncStateView :state="evaluations" empty-text="还没有评测。" @retry="load">
         <template #success="{ data }">
           <DataTable :columns="columns" :rows="filtered(data)" aria-label="评测列表" interactive @row-click="open">
-            <template #id="{ row }"><code class="lw-mono">{{ shortId(row.id) }}</code></template>
+            <template #id="{ row }"><button type="button" class="text-button" @click.stop="open(row)">{{ shortId(row.id) }}</button></template>
             <template #submissionId="{ row }"><code class="lw-mono">{{ shortId(row.submissionId) }}</code></template>
             <template #status="{ row }">
               <GcpStatusPill :state="row.status" :label="EVALUATION_STATUS_LABEL[row.status] ?? row.status" size="sm" />
             </template>
-            <template #verdict="{ row }">{{ row.result ? (VERDICT_LABEL[row.result.verdict] ?? row.result.verdict) : '—' }}</template>
-            <template #score="{ row }">{{ row.result ? scoreText(row.result.score) : '—' }}</template>
+            <template #verdict="{ row }">{{ isInvalidEvidence(row.diagnosticCode, row.status) ? '待复核' : row.result ? (VERDICT_LABEL[row.result.verdict] ?? row.result.verdict) : row.status === 'valid' ? '结果暂不可见' : '—' }}</template>
+            <template #score="{ row }">{{ row.result && !isInvalidEvidence(row.diagnosticCode, row.status) ? scoreText(row.result.score) : '—' }}</template>
             <template #diagnosticCode="{ row }">
               <span v-if="isInvalidEvidence(row.diagnosticCode, row.status)" data-testid="evaluation-invalid-flag">证据无效</span>
               <code v-else-if="row.diagnosticCode" class="lw-mono">{{ row.diagnosticCode }}</code>
@@ -53,16 +53,17 @@ import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
-import { diagnosticFromError, type AsyncState } from '@/types/async'
-import { readCursorPage } from '@/utils/cursorPagination'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import { useCollection } from './teaching'
 import { formatTimestamp, shortId } from '@/utils/format'
-import { EVALUATION_STATUS_LABEL, VERDICT_LABEL, isInvalidEvidence, scoreText } from './labels'
+import { EVALUATION_STATUS_LABEL, VERDICT_LABEL, evaluationInFlight, isInvalidEvidence, scoreText } from './labels'
 
 const router = useRouter()
-const evaluations = ref<AsyncState<Evaluation[]>>({ kind: 'idle' })
+const { state: evaluations, items, load, refresh } = useCollection(cursor => experimentListEvaluations({ query: { limit: 50, cursor } }), 'EVALUATION_LIST_FAILED', '评测')
 const statusFilter = ref('')
 const submissionFilter = ref('')
-let seen = new Set<string>()
+const polling = computed(() => items.value.some(item => evaluationInFlight(item.status)))
+useVisiblePolling(refresh, polling, 5000, 15000)
 
 const loading = computed(() => evaluations.value.kind === 'loading')
 const columns: DataTableColumn[] = [
@@ -86,18 +87,7 @@ function open(evaluation: Evaluation) {
   void router.push({ path: `/experiments/evaluations/${evaluation.id}` })
 }
 
-async function load() {
-  evaluations.value = { kind: 'loading', message: '加载评测…' }
-  seen = new Set<string>()
-  try {
-    const result = await readCursorPage((cursor) => experimentListEvaluations({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seen)
-    evaluations.value = result.items.length > 0 ? { kind: 'success', data: result.items } : { kind: 'empty' }
-  } catch (error) {
-    evaluations.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'EVALUATION_LIST_FAILED', '加载评测失败。') }
-  }
-}
-
-onMounted(() => void load())
+onMounted(load)
 </script>
 
 <style scoped>

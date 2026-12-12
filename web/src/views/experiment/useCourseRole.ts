@@ -22,17 +22,24 @@ export function useCourseRole(courseId: () => string | null): CourseRoleView {
 
   async function load() {
     const id = courseId()
+    members.value = []
+    roleState.value = { kind: 'loading', message: '读取课程角色…' }
     await loadMe()
+    if (courseId() !== id) return
+    if (me.value.kind === 'error') {
+      roleState.value = me.value
+      return
+    }
     if (!id) {
       members.value = []
       roleState.value = { kind: 'success', data: null }
       return
     }
-    roleState.value = { kind: 'loading', message: '读取课程角色…' }
     try {
       const page = await collectCursorPages((cursor) =>
         experimentListMembers({ path: { id }, query: { limit: 200, ...(cursor ? { cursor } : {}) } }),
       )
+      if (courseId() !== id) return
       members.value = page.items
       const identity = me.value.kind === 'success' ? me.value.data : null
       const match = identity
@@ -40,13 +47,13 @@ export function useCourseRole(courseId: () => string | null): CourseRoleView {
         : null
       roleState.value = { kind: 'success', data: match?.role ?? null }
     } catch (error) {
-      roleState.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'COURSE_ROLE_FAILED', '读取课程角色失败。') }
+      if (courseId() === id) roleState.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'COURSE_ROLE_FAILED', '读取课程角色失败。') }
     }
   }
 
   const role = computed(() => (roleState.value.kind === 'success' ? roleState.value.data : null))
-  const isStaff = computed(() => role.value === 'teacher' || role.value === 'assistant')
-  const isTeacher = computed(() => role.value === 'teacher')
+  const isTeacher = computed(() => role.value === 'teacher' || (me.value.kind === 'success' && me.value.data.roles.includes('platform_admin')))
+  const isStaff = computed(() => isTeacher.value || role.value === 'assistant')
 
   return { roleState, role, isStaff, isTeacher, members, load }
 }
