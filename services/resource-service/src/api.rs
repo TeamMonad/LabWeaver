@@ -213,7 +213,7 @@ async fn authenticate(
     }
     if actor.workspace_client().is_some() && !matches!((method, route),
         ("GET", "/api/v1/resources" | "/api/v1/resources/{id}" | "/api/v1/resources/operations/{id}"
-            | "/api/v1/artifacts/{artifactId}" | "/api/v1/resources/{id}/artifacts")
+            | "/api/v1/artifacts/{artifactId}" | "/api/v1/resources/{id}/artifacts" | "/api/v1/images")
         | ("POST", "/api/v1/resources/{id}/artifacts"))
     {
         return Err(Error::forbidden());

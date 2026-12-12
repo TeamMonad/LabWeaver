@@ -6,7 +6,7 @@ use contracts::{
         WorkspaceClientRequest,
     },
     resource::{
-        CreateResource, OwnerService, ResourceKind, ResourceOperation, ResourceOwner,
+        CreateResource, OwnerService, ResourceKind, ResourceOwner,
         VolumeBacking,
     },
     workspace::{DeletePolicy, ResourceFingerprint, Workspace},
@@ -202,14 +202,6 @@ impl Worker {
         {
             return Err(Error::conflict("Resource operation is not bound to the expected Agent"));
         }
-        if job.action == "cancelTask"
-            && matches!(
-                operation.status,
-                OperationStatus::Succeeded | OperationStatus::Failed | OperationStatus::Cancelled
-            )
-        {
-            return Ok(Some(Outcome::Done(Some(operation.resource_id))));
-        }
         if matches!(operation.status, OperationStatus::Failed)
             && job.request["retryResource"] == json!(true)
         {
@@ -307,30 +299,6 @@ impl Worker {
             return Ok(result);
         }
         match job.action.as_str() {
-            "cancelTask" => {
-                let operation: Uuid =
-                    serde_json::from_value(job.request["taskOperationId"].clone())?;
-                let value = self
-                    .request(
-                        job,
-                        Method::POST,
-                        "/api/v1/resources/operations/{id}/cancel",
-                        json!({"id":operation}),
-                        Value::Null,
-                        None,
-                    )
-                    .await?;
-                let result: ResourceOperation = serde_json::from_value(value)?;
-                sqlx::query("UPDATE workspace.operation_steps SET resource_operation_id=$3 WHERE operation_id=$1 AND ordinal=$2").bind(job.operation).bind(job.ordinal).bind(operation).execute(&self.state.store.pool).await?;
-                if matches!(
-                    result.status,
-                    OperationStatus::Accepted | OperationStatus::Running
-                ) {
-                    Ok(Outcome::Pending)
-                } else {
-                    Ok(Outcome::Done(job.resource))
-                }
-            }
             "discoverDelete" => self.discover_delete(job).await,
             "validateCluster" => {
                 let response = self
