@@ -166,7 +166,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .with_state(Arc::clone(&state));
     mcp::mount(rest, state, public_base, issuer)
 }
-const SERVICE_ONLY: [&str; 8] = [
+const SERVICE_ONLY: &[&str] = &[
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
