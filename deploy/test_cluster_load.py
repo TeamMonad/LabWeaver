@@ -34,6 +34,22 @@ def pod(n, phase='Running', ready=True, scheduled=None):
 
 
 class Scheduling(unittest.TestCase):
+    def test_capacity_stops_on_pressure_even_if_ready_or_other_nodes_are_idle(self):
+        healthy = {'status': {'conditions': [
+            {'type': name, 'status': 'True' if name == 'Ready' else 'False'}
+            for name in ('Ready', 'DiskPressure', 'MemoryPressure', 'PIDPressure')
+        ]}}
+        capacity.require_healthy_nodes([healthy])
+        for state in ('True', 'Unknown', None):
+            affected = deepcopy(healthy)
+            conditions = affected['status']['conditions']
+            if state is None:
+                conditions.pop(1)
+            else:
+                conditions[1]['status'] = state
+            with self.assertRaisesRegex(capacity.LoadTestError, 'DiskPressure'):
+                capacity.require_healthy_nodes([healthy, affected])
+
     def test_only_correlated_api_and_pod_ready_count(self):
         rows = {uid(i): sandbox(i, 'ready' if i > 1 else 'creating') for i in (1, 2, 3)}
         records = [dict(sandbox(i), tRequest=10) for i in (1, 2, 3)]

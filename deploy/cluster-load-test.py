@@ -13,8 +13,10 @@ Prerequisites (dev/test only):
   membership, rate, billing or quota edits during the run. The platform pool
   must support the requested CPU, memory and 5 GiB of storage per sandbox.
 * Enabled ubuntu-24.04 profile, live workers, metering, billing enabled and
-  effective container CPU and memory rates. The tool never changes billing
-  settings, rates or pools. Billing off still measures capacity but fails proof.
+  effective container CPU, memory and storage rates, and a funded dedicated
+  account. The tool never grants Credits or changes settings, rates or pools.
+  Billing off still measures capacity but fails proof. Node pressure aborts
+  admission or measurement, never cleanup.
 
 Exit 0 requires every requested environment to reach API Ready with a Ready
 Pod, successful drain of any capacity queue, verified cleanup and settled,
@@ -197,6 +199,15 @@ def items(portal, path, *, limit=200, until=None):
         url = prefix + '&' + urllib.parse.urlencode({'cursor': cursor})
 
 
+def require_healthy_nodes(nodes):
+    require(nodes, 'no Kubernetes nodes visible')
+    for node in nodes:
+        conditions = {c['type']: c['status'] for c in node['status']['conditions']}
+        require(conditions.get('Ready') == 'True', 'cluster node not Ready; refusing load')
+        for condition in ('DiskPressure', 'MemoryPressure', 'PIDPressure'):
+            require(conditions.get(condition) == 'False', f'{condition} present or unknown; refusing load')
+
+
 class Cluster:
     def __init__(self, kubeconfig):
         self.kubeconfig = kubeconfig
@@ -207,6 +218,9 @@ class Cluster:
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=35, check=False)
         require(not result.returncode, f'kubectl get {kind} failed ({result.returncode})')
         return json.loads(result.stdout)
+
+    def check_capacity(self, stage):
+        require_healthy_nodes(self.get('lw-' + stage, 'nodes')['items'])
 
     def pods(self, namespace, project, stage):
         selector = f'labweaver.io/project-id={project},labweaver.io/stage={stage},labweaver.io/owner-service=sandbox'
@@ -661,6 +675,7 @@ class Run:
     def precheck(self):
         self.portal, self.cluster, users = load_inputs(self.args)
         self.point = 'precheck'
+        self.cluster.check_capacity(self.args.stage)
         admin = self.portal.call('GET', '/api/v1/me')
         self.admin_subject = admin['subject']
         require(admin['issuer'] == self.portal.issuer and admin['consent']['accepted'] is True,
@@ -702,10 +717,6 @@ class Run:
             require(all(r['status'] == 'deleted' for r in items(self.portal, path)),
                     'dedicated project has non-deleted workloads; refusing concurrent use')
         self.check_stop()
-        self.point = 'limits'
-        self.quota = ProjectQuota(self.portal, self.project)
-        self.report['limitsBefore'] = self.quota.previous
-        self.report['limitsDuring'] = self.quota.raise_for(count)
         self.point = 'billing/settings'
         self.settings = self.portal.call('GET', '/api/v1/admin/billing-settings')
         enabled = self.settings['billingEnabled'] is True
@@ -715,13 +726,11 @@ class Run:
             self.fail(self.point, self.report['credits']['reason'])
         else:
             account = self.portal.call('GET', f'/api/v1/billing/projects/{self.project}/account')
-            if decimal(account['balance']) <= 0:
-                self.check_stop()
-                grant = self.portal.call('POST', '/api/v1/admin/credits/operations',
-                                         {'kind': 'grant', 'projectId': self.project, 'amount': '1000000.000000',
-                                          'reason': 'capacity load test funding'},
-                                         key=f'lw:loadtest:grant:{self.project}:{account["revision"]}')
-                self.report['credits']['grantOperationId'] = identifier(grant['operationId'])
+            require(decimal(account['balance']) > 0, 'dedicated Credits account must be funded before admission')
+        self.point = 'limits'
+        self.quota = ProjectQuota(self.portal, self.project)
+        self.report['limitsBefore'] = self.quota.previous
+        self.report['limitsDuring'] = self.quota.raise_for(count)
         for i in range(count):
             existing = i < len(users)
             user = users[i] if existing else {'username': f'lt-{self.run_id}-{i:04d}'}
@@ -827,6 +836,7 @@ class Run:
         last_state = previous_queue = None
         while True:
             self.check_stop()
+            self.cluster.check_capacity(args.stage)
             rows = self.listing(records)
             pods = self.pods()
             now = time.time()
@@ -886,6 +896,7 @@ class Run:
             self.before = stable_snapshot(self.portal, self.project, self.args, self.stop, self.report['credits'])
             require(decimal(self.before['account']['balance']) > 0, 'dedicated Credits account is not funded')
         self.point = 'create'
+        self.cluster.check_capacity(self.args.stage)
         self.records.extend({'index': i, 'externalSessionId': f'{self.run_id}-{i:04d}', 'status': 'not_requested'}
                             for i in range(self.args.environments))
         print(f'Creating {len(self.records)} sandboxes...', flush=True)
