@@ -297,6 +297,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("listMyDevices", "get", "/api/v1/me/devices", None, "TailnetDeviceList", 200, false, false, false),
     route!("deleteMyDevice", "delete", "/api/v1/me/devices/{deviceId}", None, "TailnetDevice", 204, false, false, false),
     route!("listAdminDevices", "get", "/api/v1/admin/devices", None, "TailnetDeviceList", 200, false, false, false),
+    route!("listAdminDeviceFlows", "get", "/api/v1/admin/devices/flows", None, "TailnetFlowPage", 200, false, true, false),
 ];
 pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     macro_rules! schema {
@@ -366,6 +367,8 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("PoolAllocation", crate::resource::PoolAllocation);
     schema!("TailnetDevice", crate::resource::TailnetDevice);
     schema!("TailnetDeviceList", crate::resource::TailnetDeviceList);
+    schema!("TailnetFlowRecord", crate::resource::TailnetFlowRecord);
+    schema!("TailnetFlowPage", Page<crate::resource::TailnetFlowRecord>);
     schema!("ResourceRequest", crate::resource::ResourceRequest);
     schema!("ResourceRequestPage", Page<crate::resource::ResourceRequest>);
     schema!("CreateResourceRequest", crate::resource::CreateResourceRequest);

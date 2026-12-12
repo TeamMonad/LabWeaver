@@ -31,6 +31,22 @@ impl SecretKeys {
             .map_err(|_| "idempotency HMAC key must be 32 bytes".to_owned())?;
         Ok(Self { ring, hmac })
     }
+    // Flow row IDs are private database UUIDs, not public UUIDv7 resource IDs.
+    // Keep them inside a signed, purpose-bound cursor.
+    pub(crate) fn flow_cursor(
+        &self,
+        position: contracts::platform::PagePosition,
+    ) -> Result<String, Error> {
+        persistence::encode_cursor("resource", &self.hmac, &"adminDeviceFlows", position)
+            .map_err(|_| Error::unavailable("Could not encode flow cursor"))
+    }
+    pub(crate) fn flow_position(
+        &self,
+        cursor: &str,
+    ) -> Result<contracts::platform::PagePosition, Error> {
+        persistence::decode_cursor("resource", &self.hmac, None, &"adminDeviceFlows", cursor)
+            .map_err(|_| Error::invalid("Invalid flow cursor"))
+    }
     fn mac(&self, value: &str) -> String {
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.hmac)
             .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
@@ -118,4 +134,25 @@ pub fn merge(
         }
     }
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contracts::platform::PagePosition;
+
+    #[test]
+    fn tailnet_flow_cursor_preserves_database_uuid_and_rejects_another_signer() {
+        let material = format!("test:{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let ring = KeyRing::parse("test".into(), &material).unwrap();
+        let keys = SecretKeys::new(ring.clone(), rand::random());
+        let position = PagePosition {
+            created_at: crate::parse_time("2026-01-01T00:00:00.123Z").unwrap(),
+            id: Uuid::from_u128(0xb85981dd_e95e_4045_8793_02ff56b847ce),
+        };
+        let cursor = keys.flow_cursor(position.clone()).unwrap();
+        assert_eq!(keys.flow_position(&cursor).unwrap(), position);
+        assert!(SecretKeys::new(ring, rand::random()).flow_position(&cursor).is_err());
+        assert!(keys.flow_position(&persistence::mutation::encode_position(&position).unwrap()).is_err());
+    }
 }

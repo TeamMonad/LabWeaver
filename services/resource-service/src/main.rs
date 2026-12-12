@@ -8,13 +8,12 @@ use auth::{
 };
 use persistence::{Domain, MigrationCatalog, SchemaVerifier};
 use resource_service::{
-    access_audit,
     api::{ApiState, router},
     execution::ExecutionTransport,
     identity::Identity,
     settings::Config,
     store::Store,
-    tailnet,
+    tailnet::sidecar,
     worker::{ClusterClients, Worker},
 };
 use service_runtime::read_secret as secret;
@@ -23,15 +22,12 @@ use uuid::Uuid;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
-    let (mode, mut config) = load_options()?;
-    if mode == Mode::TailnetDns {
-        tailnet::run_dns(config).await?;
-        return Ok(());
+    let (mode, bytes) = load_options()?;
+    if let Mode::Sidecar(role) = mode {
+        return sidecar::run(role, &bytes).await;
     }
-    if mode == Mode::AccessAudit {
-        access_audit::run(config).await?;
-        return Ok(());
-    }
+    let mut config: Config = serde_yaml::from_slice(&bytes)?;
+    drop(bytes);
     let worker_mode = mode == Mode::Worker;
     let staging = prepare_staging(&config)?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
@@ -141,7 +137,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if public_base.scheme() != "https" {
         return Err("Resource accessBaseUrl must be HTTPS".into());
     }
-    let application = with_readiness(router(state, &public_base, &config.issuer), pool, expected);
+    let mut application = router(Arc::clone(&state), &public_base, &config.issuer);
+    if state.platform.access.is_some() {
+        application = application.merge(
+            sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?,
+        );
+    }
+    let application = with_readiness(application, pool, expected);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
@@ -199,12 +201,19 @@ async fn load_authentication(
     config
         .allowed_service_client_ids
         .insert(config.service_client_id.clone());
+    if config
+        .allowed_service_client_ids
+        .iter()
+        .any(|id| sidecar::is_sidecar(id))
+    {
+        return Err("VPN sidecar clients cannot be general Resource callers".into());
+    }
     let service_config = ServiceAuthConfig::new(
         &config.issuer,
         "labweaver-resource".into(),
         std::mem::take(&mut config.allowed_service_client_ids),
         BTreeSet::from(["invoke".into()]),
-        std::mem::take(&mut config.jwt_algorithms),
+        config.jwt_algorithms.clone(),
         600,
         5,
         TransportSecurityMode::Strict,
@@ -264,7 +273,7 @@ fn with_readiness(
         }),
     )
 }
-fn load_options() -> Result<(Mode, Config), Box<dyn std::error::Error>> {
+fn load_options() -> Result<(Mode, Vec<u8>), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--mode") {
         return Err("Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into());
@@ -272,8 +281,8 @@ fn load_options() -> Result<(Mode, Config), Box<dyn std::error::Error>> {
     let mode = match args.next().as_deref() {
         Some("api") => Mode::Api,
         Some("worker") => Mode::Worker,
-        Some("tailnet-dns") => Mode::TailnetDns,
-        Some("access-audit") => Mode::AccessAudit,
+        Some("tailnet-dns") => Mode::Sidecar(sidecar::Role::Dns),
+        Some("access-audit") => Mode::Sidecar(sidecar::Role::Audit),
         _ => {
             return Err(
                 "Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into(),
@@ -284,12 +293,11 @@ fn load_options() -> Result<(Mode, Config), Box<dyn std::error::Error>> {
         return Err("Usage: resource-service --mode api|worker|tailnet-dns|access-audit".into());
     }
     let path = std::env::var("LABWEAVER_RESOURCE_CONFIG")?;
-    Ok((mode, serde_yaml::from_slice(&std::fs::read(path)?)?))
+    Ok((mode, std::fs::read(path)?))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Api,
     Worker,
-    TailnetDns,
-    AccessAudit,
+    Sidecar(sidecar::Role),
 }
