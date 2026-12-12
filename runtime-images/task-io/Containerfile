@@ -10,7 +10,9 @@ RUN if [ "$RUST_TOOLCHAIN" != "$RUST_VERSION" ]; then rustup toolchain install "
 RUN apk add --no-cache musl-dev pkgconf
 WORKDIR /workspace
 COPY . .
-RUN cargo build --locked --release -p task-io
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --locked --release -p task-io
 FROM ${TASK_IO_RUNTIME}
 # xz decodes lxc rootfs.tar.xz for oci-from-rootfs; qemu-img validates/converts disks.
 RUN apk add --no-cache ca-certificates qemu-img xz

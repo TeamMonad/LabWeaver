@@ -111,6 +111,9 @@ domains:
       - id: 21
         file: resource/0021_runtime_metering.sql
         sha256: fd9dceb0700f49f5ed4f97286ed734d6465fdb8f97bde2f4b43db92996439b8c
+      - id: 22
+        file: resource/0022_tailnet_flow_history.sql
+        sha256: a7d385f1463ccd82ea4489c58f1c38aac94356a8a7bd890559011f46c84a0fbb
   - name: sandbox
     migrations:
       - id: 1

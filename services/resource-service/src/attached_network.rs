@@ -704,6 +704,9 @@ fn access_block(block: &str) -> Result<Cidr, CoreError> {
     }
     Ok(block)
 }
+pub(crate) fn validate_access_block(block: &str) -> Result<(), CoreError> {
+    access_block(block).map(drop)
+}
 pub(crate) fn access_route_subnet(block: &str) -> Result<String, CoreError> {
     Ok(format!("{}/27", address(true, access_block(block)?.first)?))
 }
