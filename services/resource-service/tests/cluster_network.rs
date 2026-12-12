@@ -6,6 +6,32 @@ use test_support::TestResult;
 use uuid::Uuid;
 const READY: Duration = Duration::from_mins(6);
 #[tokio::test]
+async fn tailnet_sinks_refuse_users_and_flow_history_requires_an_admin() -> TestResult {
+    let http = test_support::http()?;
+    let base = test_support::https("LABWEAVER_TEST_RESOURCE_BASE_URL")?;
+    let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+    let user = test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+    let history = base.join("/api/v1/admin/devices/flows")?;
+    for request in [
+        http.get(base.join("/internal/v1/tailnet/dns-records")?),
+        http.post(base.join("/internal/v1/tailnet/flows")?).json(&json!({"flows":[]})),
+    ] {
+        assert_eq!(request.bearer_auth(&admin).send().await?.status(), 401);
+    }
+    assert_eq!(http.get(history.clone()).bearer_auth(user).send().await?.status(), 403);
+    for query in ["limit=0", "limit=201", "cursor=invalid"] {
+        let mut url = history.clone();
+        url.set_query(Some(query));
+        assert_eq!(http.get(url).bearer_auth(&admin).send().await?.status(), 400);
+    }
+    let mut url = history;
+    url.set_query(Some("limit=1"));
+    let page = http.get(url).bearer_auth(admin).send().await?.error_for_status()?
+        .json::<contracts::platform::Page<contracts::resource::TailnetFlowRecord>>().await?;
+    assert!(page.items.len() <= 1);
+    Ok(())
+}
+#[tokio::test]
 async fn mcp_protects_and_replays_project_resource_operations() -> TestResult {
     let http = test_support::http()?;
     let base = test_support::https("LABWEAVER_TEST_RESOURCE_BASE_URL")?;

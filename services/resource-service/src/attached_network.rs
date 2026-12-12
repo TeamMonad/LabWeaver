@@ -698,13 +698,20 @@ pub struct AccessLayout {
     pub route_gateway: IpAddr,
     pub candidates: Vec<String>,
 }
-pub fn access_layout(block: &str) -> Result<AccessLayout, CoreError> {
+fn access_block(block: &str) -> Result<Cidr, CoreError> {
     let block = Cidr::parse(block)?;
     if !block.v4 || block.last - block.first + 1 < 64 {
         return Err(CoreError::Invalid(
             "access network must be an IPv4 block larger than one /27",
         ));
     }
+    Ok(block)
+}
+pub(crate) fn validate_access_block(block: &str) -> Result<(), CoreError> {
+    access_block(block).map(drop)
+}
+pub fn access_layout(block: &str) -> Result<AccessLayout, CoreError> {
+    let block = access_block(block)?;
     let route = Cidr {
         first: block.first,
         last: block.first + 31,

@@ -3,14 +3,14 @@ use crate::identity::Actor;
 use crate::settings::AccessSettings;
 use crate::worker::Worker;
 use crate::Error;
-use auth::{ServiceTokenClient, ServiceTokenClientConfig, TransportSecurityMode};
+pub mod sidecar;
 use base64::Engine as _;
-use contracts::platform::AccessSubjectRef;
+use contracts::platform::{AccessSubjectRef, ListQuery, Page, PagePosition};
 use contracts::resource::{
-    TailnetDevice, TailnetDeviceList, TailnetDnsRecord, TailnetFlowBatch,
+    TailnetDevice, TailnetDeviceList, TailnetDnsRecord, TailnetFlowBatch, TailnetFlowRecord,
 };
 use http::HeaderMap;
-use axum::{Extension, Json, extract::State};
+use axum::{Extension, Json, extract::{Query, State}};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::ByteString;
 use kube::api::{Patch, PatchParams, PostParams};
@@ -767,6 +767,12 @@ pub async fn record_flows(worker: &Worker, batch: &TailnetFlowBatch) -> Result<(
     }
     let mut tx = worker.store.pool.begin().await?;
     for flow in &batch.flows {
+        if flow.proto.is_empty()
+            || flow.proto.len() > 16
+            || !flow.proto.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(Error::invalid("Invalid flow protocol"));
+        }
         let src: std::net::IpAddr = flow
             .src_ip
             .parse()
@@ -824,65 +830,12 @@ pub async fn record_flows(worker: &Worker, batch: &TailnetFlowBatch) -> Result<(
     tx.commit().await?;
     Ok(())
 }
-fn service_client(
-    config: &crate::settings::Config,
-    audience: &str,
-) -> Result<ServiceTokenClientConfig, Box<dyn std::error::Error>> {
-    Ok(ServiceTokenClientConfig::new(
-        &config.issuer,
-        config.service_client_id.clone(),
-        crate::settings::read_secret(&config.service_client_secret_ref)?,
-        audience.to_owned(),
-        BTreeSet::from(["invoke".into()]),
-        30,
-        TransportSecurityMode::Strict,
-    )?)
-}
-pub(crate) async fn sidecar_http(
-    config: &crate::settings::Config,
-    audience: &str,
-) -> Result<(reqwest::Client, ServiceTokenClient), Box<dyn std::error::Error>> {
-    let ca = std::fs::read(&config.ca_secret_ref)?;
-    let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-    let tokens = ServiceTokenClient::discover(
-        service_client(config, audience)?,
-        http.clone(),
-    )
-    .await?;
-    Ok((http, tokens))
-}
-pub(crate) fn internal_base(access: &AccessSettings) -> Result<url::Url, Box<dyn std::error::Error>> {
-    let mut base = access
-        .internal_base
-        .clone()
-        .ok_or("access.internalBase is required for sidecar modes")?;
-    if !base.path().ends_with('/') {
-        base.set_path(&format!("{}/", base.path()));
-    }
-    Ok(base)
-}
-pub async fn run_dns(config: crate::settings::Config) -> Result<(), Box<dyn std::error::Error>> {
-    let access = config
-        .access
-        .clone()
-        .ok_or("the access network is not configured")?;
-    let path = access
-        .dns_records_path
-        .clone()
-        .ok_or("access.dnsRecordsPath is required for --mode tailnet-dns")?;
-    let base = internal_base(&access)?;
-    let target = base.join("internal/v1/tailnet/dns-records")?;
-    let (http, tokens) = sidecar_http(&config, "labweaver-resource").await?;
+async fn run_dns(
+    client: sidecar::Client,
+    path: std::path::PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
     loop {
-        let mut headers = HeaderMap::new();
-        tokens
-            .bearer_auth_for(
-                &mut headers,
-                "labweaver-resource",
-                &BTreeSet::from(["invoke".into()]),
-            )
-            .await?;
-        match http.get(target.clone()).headers(headers).send().await {
+        match client.request().await?.send().await {
             Ok(response) if response.status().is_success() => {
                 match response.json::<Vec<TailnetDnsRecord>>().await {
                     Ok(records) => {
@@ -904,20 +857,14 @@ pub async fn run_dns(config: crate::settings::Config) -> Result<(), Box<dyn std:
                             );
                         }
                     }
-                    Err(error) => tracing::warn!(
-                        event = "resource.tailnet.dns_records_invalid",
-                        detail = %error
-                    ),
+                    Err(_) => tracing::warn!(event = "resource.tailnet.dns_records_invalid"),
                 }
             }
             Ok(response) => tracing::warn!(
                 event = "resource.tailnet.dns_records_fetch_failed",
                 status = response.status().as_u16()
             ),
-            Err(error) => tracing::warn!(
-                event = "resource.tailnet.dns_records_fetch_failed",
-                detail = %error
-            ),
+            Err(_) => tracing::warn!(event = "resource.tailnet.dns_records_fetch_failed"),
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
@@ -925,11 +872,15 @@ pub async fn run_dns(config: crate::settings::Config) -> Result<(), Box<dyn std:
 fn write_atomic(path: &std::path::Path, body: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
     let directory = path.parent().ok_or("dns records path has no parent")?;
-    let temporary = directory.join(format!(".extra-records.{}", std::process::id()));
-    let mut file = std::fs::File::create(&temporary)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(body)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file().set_permissions(std::fs::Permissions::from_mode(0o640))?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(path)?;
     Ok(())
 }
 
@@ -958,15 +909,92 @@ pub async fn admin_devices(
     }
     Ok(Json(all_devices(&s.store.pool).await?))
 }
-pub async fn internal_dns_records(
+pub async fn admin_flows(
+    State(s): State<std::sync::Arc<crate::api::ApiState>>,
+    Extension(actor): Extension<Actor>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Page<TailnetFlowRecord>>, Error> {
+    if !actor.admin
+        || actor.caller.is_none()
+        || !actor.delegation.is_empty()
+        || actor.service.as_ref().is_some_and(|id| !s.gateway_clients.contains(id))
+    {
+        return Err(Error::forbidden());
+    }
+    let limit = usize::from(query.limit().map_err(Error::invalid)?);
+    let position = query.cursor.as_deref()
+        .map(|value| s.worker.secrets.flow_position(value))
+        .transpose()?;
+    // A tuple bound rather than OFFSET or a nullable OR keeps deep pages
+    // indexable even when PostgreSQL switches to a generic query plan.
+    let rows = sqlx::query(
+        "SELECT id,at,host(src_ip) AS src_ip,node_id,subject,host(dst_ip) AS dst_ip, \
+         dst_port,proto,resource_id,project_id FROM resource.tailnet_flows \
+         WHERE (at,id) < (COALESCE($1::timestamptz,'infinity'::timestamptz),$2::uuid) \
+         ORDER BY at DESC,id DESC LIMIT $3",
+    )
+    .bind(position.as_ref().map(|p| p.created_at.get()))
+    .bind(position.map(|p| p.id))
+    .bind((limit + 1) as i64)
+    .fetch_all(&s.store.pool)
+    .await?;
+    let next_cursor = if rows.len() > limit {
+        let last = &rows[limit - 1];
+        Some(s.worker.secrets.flow_cursor(PagePosition {
+            created_at: crate::timestamp(last.try_get("at")?)?,
+            id: last.try_get("id")?,
+        })?)
+    } else {
+        None
+    };
+    let items = rows.into_iter().take(limit).map(|row| {
+        Ok(TailnetFlowRecord {
+            at: crate::timestamp(row.try_get("at")?)?,
+            src_ip: row.try_get("src_ip")?,
+            node_id: row.try_get("node_id")?,
+            subject: row.try_get("subject")?,
+            dst_ip: row.try_get("dst_ip")?,
+            dst_port: u16::try_from(row.try_get::<i32, _>("dst_port")?)
+                .map_err(|_| Error::invalid("Invalid stored destination port"))?,
+            proto: row.try_get("proto")?,
+            resource_id: row.try_get("resource_id")?,
+            project_id: row.try_get("project_id")?,
+        })
+    }).collect::<Result<Vec<_>, Error>>()?;
+    Ok(Json(Page { items, next_cursor }))
+}
+async fn internal_dns_records(
     State(s): State<std::sync::Arc<crate::api::ApiState>>,
 ) -> Result<Json<Vec<TailnetDnsRecord>>, Error> {
     Ok(Json(dns_records(&s.worker).await?))
 }
-pub async fn internal_flows(
+async fn internal_flows(
     State(s): State<std::sync::Arc<crate::api::ApiState>>,
     Json(batch): Json<TailnetFlowBatch>,
 ) -> Result<http::StatusCode, Error> {
     record_flows(&s.worker, &batch).await?;
     Ok(http::StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::*;
+
+    #[test]
+    fn dns_updates_replace_the_file_and_are_readable_by_the_shared_group() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("extra-records.json");
+        write_atomic(&path, b"[]").unwrap();
+        let before = std::fs::File::open(&path).unwrap();
+        let records = br#"[{"name":"machine.project.internal","type":"A","value":"10.4.1.7"}]"#;
+        write_atomic(&path, records).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), records);
+        assert_eq!(before.metadata().unwrap().len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
 }

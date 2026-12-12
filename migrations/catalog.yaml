@@ -108,6 +108,9 @@ domains:
       - id: 20
         file: resource/0020_access_subject_email.sql
         sha256: af5bef46c20688a4a9015f0a3c5247b798e94de1341437ff44af3d1559acdad8
+      - id: 22
+        file: resource/0022_tailnet_flow_history.sql
+        sha256: a7d385f1463ccd82ea4489c58f1c38aac94356a8a7bd890559011f46c84a0fbb
   - name: sandbox
     migrations:
       - id: 1

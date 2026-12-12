@@ -108,10 +108,7 @@ pub struct AccessSettings {
     pub router_secret_key: String,
     /// Headscale MagicDNS suffix: `<machine>.<project>.<base_domain>`.
     pub base_domain: String,
-    /// File the `--mode tailnet-dns` sidecar rewrites.
-    #[serde(default)]
-    pub dns_records_path: Option<PathBuf>,
-    /// Resource API base used by the tailnet-dns and access-audit sidecars.
+    /// Resource API origin used for internal gateway Host validation.
     #[serde(default)]
     pub internal_base: Option<url::Url>,
 }
@@ -259,7 +256,7 @@ impl Config {
         }
         let access = self.access.clone();
         if let Some(access) = &access {
-            crate::attached_network::access_layout(&access.network).map_err(|_| {
+            crate::attached_network::validate_access_block(&access.network).map_err(|_| {
                 "access.network must be an IPv4 stage block larger than a /27".to_owned()
             })?;
             if access.headscale_api.scheme() != "https"
@@ -289,13 +286,6 @@ impl Config {
                 .is_some_and(|url| url.scheme() != "https")
             {
                 return Err("access.internalBase must be HTTPS".into());
-            }
-            if access
-                .dns_records_path
-                .as_ref()
-                .is_some_and(|path| !path.is_absolute())
-            {
-                return Err("access.dnsRecordsPath must be absolute".into());
             }
         }
         Ok(Platform {

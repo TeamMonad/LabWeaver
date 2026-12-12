@@ -102,6 +102,9 @@ impl Identity {
                     .map_err(|_| unauthorized())?,
             )
         };
+        if crate::tailnet::sidecar::is_sidecar(caller.client_id()) {
+            return Err(Error::forbidden());
+        }
         let issuer = caller.issuer.clone();
         let subject = caller.claims.sub.clone();
         let client_id = caller.client_id().to_owned();

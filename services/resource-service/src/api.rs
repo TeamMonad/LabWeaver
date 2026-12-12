@@ -154,11 +154,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
             axum::routing::delete(crate::tailnet::delete_my_device),
         )
         .route("/api/v1/admin/devices", get(crate::tailnet::admin_devices))
-        .route(
-            "/internal/v1/tailnet/dns-records",
-            get(crate::tailnet::internal_dns_records),
-        )
-        .route("/internal/v1/tailnet/flows", post(crate::tailnet::internal_flows))
+        .route("/api/v1/admin/devices/flows", get(crate::tailnet::admin_flows))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -168,7 +164,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .with_state(Arc::clone(&state));
     mcp::mount(rest, state, public_base, issuer)
 }
-const SERVICE_ONLY: [&str; 9] = [
+const SERVICE_ONLY: [&str; 8] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
@@ -176,7 +172,6 @@ const SERVICE_ONLY: [&str; 9] = [
     "/internal/v1/pools",
     "/internal/v1/resources/",
     "/internal/v1/usage",
-    "/internal/v1/tailnet",
     "/internal/v1/nodes",
 ];
 async fn authenticate(
