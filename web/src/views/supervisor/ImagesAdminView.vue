@@ -21,8 +21,9 @@
     </div>
     <section class="md-card form-card" aria-labelledby="image-wizard-title">
       <h2 id="image-wizard-title">添加{{ KIND_LABEL[tab] }}</h2>
-      <form class="wizard" novalidate @submit.prevent="submit">
-        <fieldset class="field">
+      <a v-if="tab === 'vm_disk'" class="hint" href="/help/admin#vm_image_access" target="_blank" rel="noopener">查看 VM 镜像登录设置与撤权说明（新窗口）</a>
+      <form class="wizard" aria-labelledby="image-wizard-title" novalidate @submit.prevent="submit">
+        <fieldset class="field" :disabled="submitting">
           <legend class="field-label">来源</legend>
           <div class="checks">
             <label v-if="tab === 'container'" class="checkbox">
@@ -42,7 +43,7 @@
         </fieldset>
         <label class="field">
           <span class="field-label">名称</span>
-          <input v-model="form.name" class="text-input" data-testid="image-name" />
+          <input v-model="form.name" class="text-input" :disabled="submitting" data-testid="image-name" />
           <span v-if="errors.name" class="field-error">{{ errors.name }}</span>
         </label>
         <label v-if="form.source === 'harbor'" class="field">
@@ -54,16 +55,17 @@
         <template v-if="form.source === 'upload'">
           <label class="field">
             <span class="field-label">格式</span>
-            <AppSelect v-model="form.uploadFormat" aria-label="上传格式">
+            <AppSelect v-model="form.uploadFormat" :disabled="submitting" aria-label="上传格式">
               <option v-for="format in UPLOAD_FORMATS[tab]" :key="format.value" :value="format.value">{{ format.label }}</option>
             </AppSelect>
           </label>
           <label class="field">
             <span class="field-label">文件</span>
-            <input type="file" class="file-input" data-testid="image-file" @change="onFile" />
+            <input ref="fileInput" type="file" class="file-input" :disabled="submitting" data-testid="image-file" @change="onFile" />
             <span v-if="form.file" class="field-hint">{{ formatBytes(form.file.size) }}。浏览器会先计算 SHA-256，再直接上传到对象存储；导入时平台按该摘要校验。</span>
             <span v-if="errors.file" class="field-error">{{ errors.file }}</span>
           </label>
+          <VmImageAccessFields v-if="tab === 'vm_disk'" ref="createFields" v-model="createCaps" :disabled="submitting" />
         </template>
         <div v-if="form.source === 'lxc'" class="field">
           <span class="field-label">lxc-images 目录（amd64{{ tab === 'vm_disk' ? '，含 disk.qcow2 的版本' : '' }}）</span>
@@ -119,8 +121,18 @@
               <div v-if="row.failure" class="field-error">{{ row.failure.detail }}（{{ row.failure.code }}）</div>
             </template>
             <template #capabilities="{ row }">
-              <span v-for="badge in capabilityBadges(row)" :key="badge.label" class="badge" :class="{ 'badge--off': !badge.ok }">{{ badge.label }}</span>
-              <span v-if="capabilityBadges(row).length === 0" class="hint">{{ row.kind === 'container' ? '尚未自检' : '—' }}</span>
+              <template v-if="row.kind === 'vm_disk'">
+                <span v-if="lxcVmDisk(row)" class="hint">不适用</span>
+                <template v-else>
+                  <span v-if="row.vmCapabilities">登录用户 <code>{{ row.vmCapabilities.defaultUser }}</code></span>
+                  <span v-else class="hint">登录用户未声明</span>
+                  <div class="hint">{{ row.vmCapabilities?.guestAgent ? '已声明 Guest Agent（非自检）' : 'cloud-init（NoCloud）' }}</div>
+                </template>
+              </template>
+              <span v-else-if="!row.capabilities" class="hint">尚未自检</span>
+              <template v-else>
+                <span v-for="badge in capabilityBadges(row)" :key="badge.label" class="badge" :class="{ 'badge--off': !badge.ok }">{{ badge.label }}</span>
+              </template>
             </template>
             <template #scan="{ row }">
               <span v-if="!row.scan" class="hint">—</span>
@@ -131,6 +143,7 @@
             <template #sizeBytes="{ row }">{{ row.sizeBytes == null ? '—' : formatBytes(row.sizeBytes) }}</template>
             <template #references="{ row }">{{ row.references }}</template>
             <template #actions="{ row }">
+              <button v-if="row.kind === 'vm_disk' && 'upload' in row.source" type="button" class="text-button small" :disabled="submitting" :aria-label="`编辑登录设置：${row.name}`" @click="editAccess(row)">编辑登录设置</button>
               <button type="button" class="text-button small error" :disabled="'builtin' in row.source" @click="pendingDelete = row">删除</button>
             </template>
           </DataTable>
@@ -143,6 +156,17 @@
         </ul>
       </div>
     </section>
+    <FormDialog :open="!!editing" :title="`编辑登录设置：${editing?.name ?? ''}`" :busy="saving" @close="editing = null">
+      <form v-if="editing" id="vm-access-form" class="wizard" aria-label="编辑 VM 登录设置" novalidate @submit.prevent="saveAccess">
+        <p class="hint">只影响以后创建的 VM。取消声明并保存将恢复为登录用户未知的 NoCloud 模式，不会更改已有 VM 的公钥。</p>
+        <VmImageAccessFields ref="editFields" v-model="editCaps" :disabled="saving" />
+        <DiagnosticBanner v-if="saveFailure" :diagnostic="saveFailure" />
+      </form>
+      <template #actions>
+        <button type="button" class="text-button" :disabled="saving" @click="editing = null">取消</button>
+        <button type="submit" form="vm-access-form" class="filled-button" :disabled="saving">保存登录设置</button>
+      </template>
+    </FormDialog>
     <ConfirmDialog
       :open="pendingDelete !== null"
       title="删除镜像？"
@@ -156,18 +180,20 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { completeImageUpload, createImage, deleteImage, getLxcCatalog, listAdminImages } from '@labweaver/client-sdk'
+import { completeImageUpload, createImage, deleteImage, getLxcCatalog, listAdminImages, updateImage } from '@labweaver/client-sdk'
 import type { CreateImage, Image, ImageKind, LxcCatalogEntry } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import VmImageAccessFields from '@/components/resources/VmImageAccessFields.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure, referenceLabel, type AdminFailure } from '@/utils/adminDiagnostics'
-import { formatBytes, idempotencyKey, shortId } from '@/utils/format'
+import { formatBytes, idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import {
   KIND_LABEL,
   STATUS_LABEL,
@@ -190,6 +216,15 @@ function emptyForm(kind: ImageKind): ImageWizardForm {
 const tab = ref<ImageKind>('container')
 const images = ref<AsyncState<Image[]>>({ kind: 'idle' })
 const form = ref<ImageWizardForm>(emptyForm('container'))
+type VmDeclaration = NonNullable<Image['vmCapabilities']> | null
+const fileInput = ref<HTMLInputElement | null>(null)
+const createFields = ref<InstanceType<typeof VmImageAccessFields> | null>(null)
+const createCaps = shallowRef<VmDeclaration>(null)
+const editing = shallowRef<Image | null>(null)
+const editFields = ref<InstanceType<typeof VmImageAccessFields> | null>(null)
+const editCaps = shallowRef<VmDeclaration>(null)
+const saving = ref(false)
+const saveFailure = ref<DiagnosticViewModel | null>(null)
 const errors = ref<ImageWizardErrors>({})
 const submitting = ref(false)
 const submitFailure = ref<DiagnosticViewModel | null>(null)
@@ -242,6 +277,7 @@ function selectTab(kind: ImageKind) {
 }
 watch(tab, (kind) => {
   form.value = emptyForm(kind)
+  createCaps.value = null
   errors.value = {}
   submitFailure.value = null
   deleteFailure.value = null
@@ -249,9 +285,14 @@ watch(tab, (kind) => {
   void load()
 }, { immediate: true })
 watch(() => form.value.source, (source) => {
+  if (source !== 'upload') {
+    form.value.file = null
+    createCaps.value = null
+  }
   if (source === 'lxc' && catalog.value.kind === 'idle') void loadCatalog()
 })
 function onFile(event: Event) {
+  if (form.value.file) createCaps.value = null
   form.value.file = (event.target as HTMLInputElement).files?.[0] ?? null
   if (form.value.file && !form.value.name.trim()) form.value.name = (form.value.file as File).name ?? ''
 }
@@ -262,10 +303,39 @@ function pickProduct(entry: LxcCatalogEntry) {
 function cancelUpload() {
   uploadAbort?.abort()
 }
+function editAccess(image: Image) {
+  editing.value = image
+  editCaps.value = image.vmCapabilities ?? null
+  saveFailure.value = null
+}
+async function saveAccess() {
+  const image = editing.value
+  if (!image || !editFields.value?.validate()) return
+  saving.value = true
+  saveFailure.value = null
+  try {
+    const result = await updateImage({
+      path: { id: image.imageId },
+      headers: { 'If-Match': ifMatch(image.revision) },
+      body: { vmCapabilities: editCaps.value },
+    })
+    if (result.error) {
+      saveFailure.value = adminFailure(result.error, 'IMAGE_UPDATE_FAILED', '保存登录设置失败，请核对声明或刷新镜像列表。').diagnostic
+      return
+    }
+    if (images.value.kind === 'success') {
+      const index = images.value.data.findIndex((item) => item.imageId === image.imageId)
+      if (index >= 0) images.value.data[index] = result.data
+    }
+    editing.value = null
+  } finally {
+    saving.value = false
+  }
+}
 async function submit() {
   submitFailure.value = null
   errors.value = validateImageWizard(form.value)
-  if (Object.keys(errors.value).length > 0) return
+  if (Object.keys(errors.value).length > 0 || createFields.value?.validate() === false) return
   const value = form.value
   submitting.value = true
   uploadAbort = new AbortController()
@@ -282,6 +352,7 @@ async function submit() {
       progress.value = { label: '计算 SHA-256', percent: 0 }
       const digest = await sha256File(file, (percent) => { progress.value = { label: '计算 SHA-256', percent } }, signal)
       body = { kind: value.kind, name: value.name.trim(), source: { upload: { format: value.uploadFormat, sha256: digest, sizeBytes: file.size } } }
+      if (value.kind === 'vm_disk' && createCaps.value) body.vmCapabilities = createCaps.value
     }
     const created = await createImage({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
     if (created.error) {
@@ -303,6 +374,8 @@ async function submit() {
       }
     }
     form.value = emptyForm(value.kind)
+    createCaps.value = null
+    if (fileInput.value) fileInput.value.value = ''
     await load()
   } catch (error) {
     submitFailure.value = makeDiagnostic('IMAGE_UPLOAD_FAILED', error instanceof Error ? error.message : '上传失败。', true)

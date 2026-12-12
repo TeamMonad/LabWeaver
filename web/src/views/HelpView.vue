@@ -23,7 +23,7 @@
       </nav>
       <!-- Trusted HTML rendered from repository Markdown at build time (vite-plugin-manual.ts, raw HTML disabled). -->
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <article class="help-article" data-testid="help-article" @click="followLink" v-html="chapter.html" />
+      <article ref="article" class="help-article" data-testid="help-article" @click="followLink" v-html="chapter.html" />
     </div>
     <section v-else class="help-missing">
       <h1>没有这个章节</h1>
@@ -32,11 +32,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { chapters } from 'virtual:labweaver-manual'
 const route = useRoute()
 const router = useRouter()
+const article = ref<HTMLElement | null>(null)
 const chapter = computed(() => chapters.find((item) => item.id === route.params.chapter) ?? null)
 function followLink(event: MouseEvent) {
   const link = (event.target as HTMLElement | null)?.closest('a')
@@ -51,8 +52,11 @@ watch(
     if (!id) return
     document.title = `${chapter.value?.title} · 使用手册`
     await nextTick()
-    const target = hash ? document.getElementById(decodeURIComponent(hash.slice(1))) : null
-    target?.scrollIntoView?.({ block: 'start' })
+    const target = hash ? document.getElementById(hash.slice(1)) : null
+    if (!target || !article.value?.contains(target)) return
+    target.tabIndex = -1
+    target.focus()
+    target.scrollIntoView?.({ block: 'start' })
   },
   { immediate: true },
 )
@@ -84,20 +88,27 @@ watch(
   gap: var(--space-6);
   align-items: start;
 }
-@media (max-width: 900px) {
-.help-layout { grid-template-columns: 1fr; }
-}
 .help-toc {
-  position: sticky;
-  top: 0;
   display: grid;
   gap: var(--space-1);
   font: var(--md-sys-body-small);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+.help-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (width > 900px) {
+.help-toc {
+  position: sticky;
+  inset-block-start: 0;
+  max-block-size: calc(100dvh - var(--app-top-bar-height) - var(--space-12));
+  overflow: auto;
+}
 }
 .help-toc__item { color: var(--md-sys-color-on-surface-variant); text-decoration: none; }
 .help-toc__item:hover { color: var(--md-sys-color-primary); }
 .help-toc__item--3 { padding-left: var(--space-4); }
-.help-article { min-width: 0; font: var(--md-sys-body-large); line-height: 1.7; }
+.help-article { min-width: 0; overflow-wrap: anywhere; font: var(--md-sys-body-large); line-height: 1.7; }
 .help-article :deep(h1) { margin-bottom: var(--space-4); font: var(--md-sys-headline-medium); }
 .help-article :deep(h2) { margin: var(--space-8) 0 var(--space-3); font: var(--md-sys-headline-small); }
 .help-article :deep(h3) { margin: var(--space-6) 0 var(--space-2); font: var(--md-sys-title-large); }

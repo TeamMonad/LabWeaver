@@ -6,6 +6,7 @@ export interface VmSpec {
   memory: string
   systemDiskGiB: number
   firmware?: 'bios' | 'uefi'
+  sshAuthorizedKeys?: string[]
   interfaces?: { name: string; networkId?: string | null }[]
   gpu?: { mode: 'vm_passthrough'; count: number } | null
   nodeGroup?: string | null
@@ -119,8 +120,34 @@ export function vmStateLabel(resource: Resource): string {
     default: return '未知'
   }
 }
-export function sshHint(resourceId: string): string {
-  return `lw vm ssh ${resourceId} -- -l ubuntu`
+// Shared with the HTML pattern attribute (Unicode sets mode requires an escaped hyphen).
+export const VM_LOGIN_PATTERN = /^(?!root$)[a-z_][a-z0-9_\x2d]{0,31}$/
+export interface VmSshAccess {
+  user: string | null
+  mode: 'cloud-init' | 'guest-agent' | 'unknown'
+}
+function vmLoginUser(user: unknown): string | null {
+  return typeof user === 'string' && VM_LOGIN_PATTERN.test(user) ? user : null
+}
+export function imageSshAccess(image: Image): VmSshAccess {
+  return {
+    user: vmLoginUser(image.vmCapabilities?.defaultUser),
+    mode: image.vmCapabilities?.guestAgent ? 'guest-agent' : 'cloud-init',
+  }
+}
+export function vmSshAccess(vm: Resource): VmSshAccess {
+  // A later edit to the image must not change login instructions for an existing disk.
+  const config = vm.nativeConfig as { spec?: { template?: { metadata?: { annotations?: Record<string, unknown> } } } } | null
+  const annotations = config?.spec?.template?.metadata?.annotations
+  const mode = annotations?.['labweaver.io/ssh-key-mode']
+  return {
+    user: vmLoginUser(annotations?.['labweaver.io/ssh-user']),
+    mode: mode === 'guest-agent' || mode === 'cloud-init' ? mode : 'unknown',
+  }
+}
+export function sshHint(resourceId: string, user: string | null): string | null {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resourceId)) return null
+  return `lw vm ssh ${resourceId} -- -l ${vmLoginUser(user) ?? '登录用户名'}`
 }
 const LXC_IMAGE_DETAIL = /^LXC VM images/i
 export function vmProblemField(code: string, detail: string): { field: keyof VmForm; message?: string } | null {

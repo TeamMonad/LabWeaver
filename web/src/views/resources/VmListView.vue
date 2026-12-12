@@ -14,7 +14,7 @@
       <form class="vm-form" novalidate @submit.prevent="submit">
         <label class="field">
           <span class="field-label">镜像（VM 磁盘）</span>
-          <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" data-testid="vm-image">
+          <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" aria-describedby="vm-access-hint" data-testid="vm-image">
             <option value="" disabled>选择镜像</option>
             <option v-for="image in images" :key="image.imageId" :value="image.imageId" :disabled="lxcVmDisk(image)">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}{{ lxcVmDisk(image) ? `（不可用：${LXC_VM_DISK_REASON}）` : '' }}</option>
           </AppSelect>
@@ -22,6 +22,28 @@
           <span v-else-if="images.some(lxcVmDisk)" class="hint" data-testid="vm-image-lxc-hint">标注“不可用”的镜像来自 lxc-images：{{ LXC_VM_DISK_REASON }}。</span>
           <span v-if="errors.imageId" class="field-error" data-testid="vm-error-imageId">{{ errors.imageId }}</span>
         </label>
+        <fieldset class="field ssh-settings">
+          <legend class="field-label">SSH 登录</legend>
+          <div id="vm-access-hint" aria-live="polite">
+            <VmSshAccess v-if="access" :access="access" />
+            <p v-else class="hint">选择镜像后可查看登录用户和公钥更新方式。</p>
+          </div>
+          <p class="hint">请在<RouterLink to="/account/ssh-keys" target="_blank" rel="noopener">个人设置 → SSH 公钥（新窗口）</RouterLink>登记 <code>.pub</code> 公钥。私钥只留在本机，切勿上传。账号登记不代表项目或 VM 已同步。</p>
+          <div class="actions">
+            <span v-if="keys.kind === 'success'" class="hint">我的账号已登记 {{ keys.data.length }} 把公钥。</span>
+            <span v-else-if="keys.kind === 'empty'">你的账号还没有公钥。如需 SSH 登录，请先登记再创建 VM。</span>
+            <span v-else-if="keys.kind === 'error'" class="field-error" role="status">未能读取账号公钥，请在个人设置中核实。{{ keys.diagnostic.message }}</span>
+            <button type="button" class="text-button small" :disabled="keys.kind === 'loading' || submitting" @click="loadKeys">刷新我的公钥</button>
+          </div>
+          <details v-if="access?.mode === 'cloud-init' && keys.kind === 'success'">
+            <summary>额外写入我的公钥（可选，已选 {{ selectedKeys.length }} 把）</summary>
+            <p class="hint">刚登记、尚未同步到项目的公钥，可按指纹勾选后随这台 VM 一次性写入（最多 32 把）。不勾选不会排除项目已同步的公钥。</p>
+            <label v-for="key in keys.data" :key="key.id" class="checkbox">
+              <input v-model="selectedKeys" type="checkbox" name="extraKeys" :value="key.id" :disabled="submitting || (selectedKeys.length >= 32 && !selectedKeys.includes(key.id))" />
+              <span>{{ key.algorithm }} <code>{{ key.fingerprint }}</code></span>
+            </label>
+          </details>
+        </fieldset>
         <div class="grid">
           <label class="field">
             <span class="field-label">vCPU</span>
@@ -114,16 +136,17 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { createResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources } from '@labweaver/client-sdk'
-import type { EgressPolicySummary, Image, NodeGroup, Resource } from '@labweaver/client-sdk'
+import { createResource, listClusters, listEgressPolicySummaries, listImages, listNodeGroups, listResources, listSshKeys } from '@labweaver/client-sdk'
+import type { EgressPolicySummary, Image, NodeGroup, Resource, SshKey } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
+import VmSshAccess from '@/components/resources/VmSshAccess.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -134,7 +157,7 @@ import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { emptyVmForm, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
+import { emptyVmForm, imageSshAccess, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
 const router = useRouter()
 const projects = useProjects()
@@ -149,6 +172,13 @@ const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
 const creating = ref<string | null>(null)
 const images = ref<Image[]>([])
+const access = computed(() => {
+  const image = images.value.find((item) => item.imageId === form.value.imageId)
+  return image && !lxcVmDisk(image) ? imageSshAccess(image) : null
+})
+const keys = shallowRef<AsyncState<SshKey[]>>({ kind: 'idle' })
+const selectedKeys = ref<string[]>([])
+watch(() => form.value.imageId, () => { selectedKeys.value = [] })
 const nodeGroups = ref<NodeGroup[]>([])
 const egressPolicies = ref<EgressPolicySummary[]>([])
 const networks = ref<Resource[]>([])
@@ -202,6 +232,16 @@ async function loadMore() {
     submitDiagnostic.value = diagnosticFromError(error, 'VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
   }
 }
+async function loadKeys() {
+  keys.value = { kind: 'loading' }
+  selectedKeys.value = []
+  const result = await listSshKeys()
+  if (result.error) {
+    keys.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'SSH_KEYS_LOAD_FAILED', '请稍后重试。') }
+    return
+  }
+  keys.value = result.data.length ? { kind: 'success', data: result.data } : { kind: 'empty' }
+}
 async function loadOptions() {
   const project = projectId.value
   if (!project) return
@@ -212,6 +252,7 @@ async function loadOptions() {
     listEgressPolicySummaries(),
     listClusters({ query: { limit: 50 } }),
   ])
+  if (project !== projectId.value) return
   let failed: unknown = imageResult.error ?? groupResult.error ?? policyResult.error ?? clusterResult.error
   if (!imageResult.error) images.value = imageResult.data.items.filter((image) => image.status === 'ready')
   if (!groupResult.error) nodeGroups.value = groupResult.data.items
@@ -219,8 +260,10 @@ async function loadOptions() {
   if (!clusterResult.error) clusterId.value = clusterResult.data.items[0]?.id ?? null
   try {
     const attached = await collectCursorPages((cursor) => listResources({ query: { projectId: project, kind: 'network', limit: 200, ...(cursor ? { cursor } : {}) } }))
+    if (project !== projectId.value) return
     networks.value = attachableSubnets(attached.items)
   } catch (error) {
+    if (project !== projectId.value) return
     failed ??= error
   }
   if (failed) optionsDiagnostic.value = diagnosticFromError(failed, 'VM_OPTIONS_FAILED', '加载镜像、节点分组、出网策略或网络失败，选项可能不完整。')
@@ -237,6 +280,11 @@ async function submit() {
   }
   errors.value = {}
   if (!project || !cluster) return
+  // Let the backend resolve project membership. Only explicitly selected NoCloud
+  // additions belong in the spec; never pin an account key on an agent-managed VM.
+  if (access.value?.mode === 'cloud-init' && selectedKeys.value.length && keys.value.kind === 'success') {
+    result.spec.sshAuthorizedKeys = keys.value.data.filter((key) => selectedKeys.value.includes(key.id)).map((key) => key.publicKey)
+  }
   submitting.value = true
   try {
     const created = await createResource({ headers: { 'Idempotency-Key': idempotencyKey() }, body: vmCreateBody(project, cluster, result.spec) })
@@ -268,10 +316,13 @@ function open(vm: Resource) {
 }
 watch(projectId, () => {
   creating.value = null
+  images.value = []
+  form.value = emptyVmForm()
   void load()
   if (canWrite.value) void loadOptions()
 }, { immediate: true })
 watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptions() })
+watch(canWrite, (writable) => { if (writable) void loadKeys() }, { immediate: true })
 </script>
 <style scoped>
 .vm-list-view {
@@ -289,6 +340,9 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
 .field-label { font: var(--md-sys-label-medium); }
+.ssh-settings { min-inline-size: 0; overflow-wrap: anywhere; }
+.ssh-settings summary { cursor: pointer; font: var(--md-sys-body-medium); padding-block: var(--space-1); }
+.ssh-settings .checkbox { padding-block: var(--space-2); font: var(--md-sys-body-small); }
 .field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .checkbox, .actions, .list-header {
   display: flex;

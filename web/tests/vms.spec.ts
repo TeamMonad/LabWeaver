@@ -19,6 +19,7 @@ const sdk = vi.hoisted(() => ({
   createResourceConsole: vi.fn(),
   connectConsole: vi.fn(),
   listImages: vi.fn(),
+  listSshKeys: vi.fn(),
   listNodeGroups: vi.fn(),
   listEgressPolicySummaries: vi.fn(),
   listClusters: vi.fn(),
@@ -48,6 +49,7 @@ const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
 const CLUSTER = '0198f3a4-0000-7000-8000-0000000000c9'
 const IMAGE = '0198f3a4-0000-7000-8000-0000000000e9'
 const LXC_IMAGE = '0198f3a4-0000-7000-8000-0000000000ea'
+const AGENT_IMAGE = '0198f3a4-0000-7000-8000-0000000000eb'
 const VM_ID = '0198f3a4-0000-7000-8000-0000000000d7'
 const OP = '0198f3a4-0000-7000-8000-0000000000aa'
 
@@ -78,9 +80,11 @@ const problem = (status: number, diagnosticCode: string, detail: string, violati
 const stubs = { NoVncConsole: true, XtermConsole: true }
 
 function mockOptions(nodeGroups: NodeGroup[] = groups) {
+  sdk.listSshKeys.mockResolvedValue({ data: [] })
   sdk.listImages.mockResolvedValue({ data: { items: [
     { imageId: IMAGE, name: 'Ubuntu 24.04 cloud', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2', sha256: 'a'.repeat(64), sizeBytes: 3 << 30 } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 3 << 30 },
     { imageId: LXC_IMAGE, name: 'ubuntu noble lxc', kind: 'vm_disk', status: 'ready', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 1 << 30 },
+    { imageId: AGENT_IMAGE, name: 'Managed guest', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2' } }, vmCapabilities: { defaultUser: 'cloud-user', guestAgent: true } },
   ] }, error: undefined })
   sdk.listNodeGroups.mockResolvedValue({ data: { items: nodeGroups }, error: undefined })
   sdk.listEgressPolicySummaries.mockResolvedValue({ data: { items: [{ name: 'public-web', mode: 'public', description: '' }] }, error: undefined })
@@ -192,6 +196,56 @@ describe('VmListView', () => {
     wrapper.unmount()
   })
 
+  it('distinguishes no keys from a failed lookup and never infers a user from the disk name', async () => {
+    mockOptions()
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="vm-image"]').setValue(IMAGE)
+    const settings = wrapper.get('.ssh-settings')
+    expect(settings.text()).toContain('登录用户未声明')
+    expect(settings.text()).toContain('NoCloud')
+    expect(settings.text()).toContain('旧公钥可能仍有效')
+    expect(settings.text()).toContain('账号还没有公钥')
+    expect(settings.get('a').attributes('data-to')).toContain('/account/ssh-keys')
+    sdk.listSshKeys.mockResolvedValueOnce({ error: problem(500, 'internal_error', 'unavailable') })
+    await settings.get('button').trigger('click')
+    await flushPromises()
+    expect(settings.text()).toContain('未能读取账号公钥')
+    expect(settings.text()).not.toContain('账号还没有公钥')
+    wrapper.unmount()
+  })
+
+  it('only adds selected account keys to a NoCloud snapshot and never carries them into a managed guest', async () => {
+    mockOptions()
+    const keys = ['first', 'second'].map((id) => ({ id, algorithm: 'ssh-ed25519', fingerprint: `fingerprint-${id}`, publicKey: `ssh-ed25519 public-${id}` }))
+    sdk.listSshKeys.mockResolvedValue({ data: keys })
+    sdk.createResource.mockResolvedValue({ error: problem(409, 'egress_unavailable', 'policy unavailable') })
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    const image = wrapper.get('[data-testid="vm-image"]')
+    await image.setValue(IMAGE)
+    await wrapper.get('[data-testid="vm-egress"]').setValue('public-web')
+    const settings = wrapper.get('.ssh-settings')
+    expect(settings.text()).toContain('fingerprint-second')
+    expect(settings.text()).not.toContain('public-second')
+    await settings.findAll('input[type="checkbox"]')[1].setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(sdk.createResource.mock.calls[0][0].body.spec.sshAuthorizedKeys).toEqual([keys[1].publicKey])
+
+    await image.setValue(AGENT_IMAGE)
+    expect(settings.text()).toContain('cloud-user')
+    expect(settings.text()).toContain('Guest Agent')
+    expect(settings.text()).toContain('不保证实时撤销')
+    expect(settings.find('input[type="checkbox"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(sdk.createResource.mock.calls[1][0].body.spec).not.toHaveProperty('sshAuthorizedKeys')
+    await image.setValue(IMAGE)
+    expect(settings.findAll('input[type="checkbox"]').every((input) => !(input.element as HTMLInputElement).checked)).toBe(true)
+    wrapper.unmount()
+  })
+
   it('offers only ready subnets as extra interfaces, never links', async () => {
     mockOptions()
     const SUBNET = '0198f3a4-0000-7000-8000-0000000000e1'
@@ -273,6 +327,10 @@ describe('VmDetailView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="vm-ssh-hint"]').text()).toContain(`lw vm ssh ${VM_ID}`)
+    const login = wrapper.get('[data-testid="vm-ssh-hint"]')
+    expect(login.text()).toContain('登录用户未声明')
+    expect(login.text()).not.toContain('ubuntu')
+    expect(login.find('.command button').exists()).toBe(false)
     await wrapper.get('[data-testid="vm-tab-vnc"]').trigger('click')
     await wrapper.get('[data-testid="console-open-vnc"]').trigger('click')
     await flushPromises()
@@ -280,6 +338,46 @@ describe('VmDetailView', () => {
     expect(sdk.createResourceConsole).toHaveBeenCalledWith({ path: { id: VM_ID }, headers: { 'Idempotency-Key': expect.any(String) }, body: { kind: 'vnc' } })
     expect(sdk.connectConsole).toHaveBeenCalledWith({ path: { consoleId: 'c-1' }, headers: { 'Idempotency-Key': expect.any(String) } })
     expect(wrapper.findComponent(NoVncConsole).props('target')).toEqual({ connectUrl: '/connect/consoles/c-1' })
+    wrapper.unmount()
+  })
+
+  it('uses only the VM snapshot for a copyable SSH command and requires both observed agent conditions', async () => {
+    routeState.params = { resourceId: VM_ID }
+    const annotations = { 'labweaver.io/ssh-user': 'debian', 'labweaver.io/ssh-key-mode': 'guest-agent' }
+    const managed = { ...vm, nativeConfig: { spec: { template: { metadata: { annotations } } } } }
+    const connection = { type: 'AgentConnected', status: 'True' }
+    const synced = { type: 'AccessCredentialsSynchronized', status: 'True' }
+    sdk.getResource
+      .mockResolvedValueOnce({ data: { ...managed, conditions: [synced] } })
+      .mockResolvedValueOnce({ data: { ...managed, conditions: [connection, { ...synced, status: 'False' }] } })
+      .mockResolvedValueOnce({ data: { ...managed, conditions: [connection, synced] } })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    const hint = wrapper.get('[data-testid="vm-ssh-hint"]')
+    expect(hint.get('.command code').text()).toBe(`lw vm ssh ${VM_ID} -- -l debian`)
+    expect(hint.find('.command button').exists()).toBe(true)
+    expect(hint.text()).toContain('尚未确认代理连接')
+    const refresh = hint.get('.actions button')
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(hint.text()).toContain('尚未确认凭据同步')
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(hint.text()).toContain('VM 报告凭据已同步')
+    expect(hint.text()).toContain('不能确认某把公钥已失效')
+    wrapper.unmount()
+  })
+
+  it('never copies untrusted native annotations into a shell command', async () => {
+    routeState.params = { resourceId: VM_ID }
+    const annotations = { 'labweaver.io/ssh-user': 'user;exit', 'labweaver.io/ssh-key-mode': 'cloud-init' }
+    sdk.getResource.mockResolvedValue({ data: { ...vm, nativeConfig: { spec: { template: { metadata: { annotations } } } } } })
+    const wrapper = mount(VmDetailView, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    const hint = wrapper.get('[data-testid="vm-ssh-hint"]')
+    expect(hint.text()).toContain('NoCloud')
+    expect(hint.text()).not.toContain('user;exit')
+    expect(hint.find('.command button').exists()).toBe(false)
     wrapper.unmount()
   })
 
