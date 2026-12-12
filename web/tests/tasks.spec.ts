@@ -453,7 +453,7 @@ describe('TaskDetailView', () => {
     sdk.getResourceLogs.mockResolvedValue({ data: '', error: undefined })
     sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [row], nextCursor: null }, error: undefined })
     sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [], nextCursor: null }, error: undefined })
-    sdk.deleteArtifact.mockResolvedValue({ data: undefined, error: undefined })
+    sdk.deleteArtifact.mockResolvedValue({ status: 204, data: '', error: undefined })
     const wrapper = mount(TaskDetailView, { attachTo: document.body })
     await flushPromises()
 

@@ -3,6 +3,8 @@
   <span ref="rootRef" class="app-datetime-root" @input="onNative" @change="onNative">
   <DatePickerRoot
     :model-value="dateValue"
+    modal
+    close-on-select
     granularity="minute"
     :hour-cycle="24"
     locale="zh-CN"
@@ -198,7 +200,9 @@ function onNative(event: Event) {
 }
 .app-datetime__trigger:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 .app-datetime__content {
-  z-index: 1000;
+  z-index: var(--app-z-overlay);
+  max-height: var(--reka-popover-content-available-height);
+  overflow-y: auto;
   padding: var(--space-3);
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-large);
@@ -240,6 +244,7 @@ function onNative(event: Event) {
 .app-calendar__day:hover, .app-calendar__day[data-highlighted], .app-calendar__day:focus-visible {
   background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
 }
+.app-calendar__day:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 1px; }
 .app-calendar__day[data-today] { box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); }
 .app-calendar__day[data-selected] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
 .app-calendar__day[data-outside-view] { color: var(--md-sys-color-on-surface-variant); opacity: 0.5; }

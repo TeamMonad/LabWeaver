@@ -73,6 +73,7 @@ export interface DataTableColumn<T extends object = Record<string, unknown>> {
 interface Props {
   columns: DataTableColumn<any>[]
   rows: any[]
+  keyField?: string
   loading?: boolean
   emptyText?: string
   interactive?: boolean
@@ -81,7 +82,7 @@ interface Props {
   title?: string
   counter?: number | string
 }
-withDefaults(defineProps<Props>(), {
+const props = withDefaults(defineProps<Props>(), {
   loading: false,
   emptyText: '暂无数据',
   interactive: false,
@@ -92,6 +93,7 @@ defineEmits<{
   (e: 'row-click', row: any): void
 }>()
 function rowKey(row: any, index: number): string {
+  if (props.keyField) return String(row[props.keyField])
   const keyedRow = row as { id?: unknown; key?: unknown }
   if (keyedRow.id !== undefined && keyedRow.id !== null) return String(keyedRow.id)
   if (keyedRow.key !== undefined && keyedRow.key !== null) return String(keyedRow.key)

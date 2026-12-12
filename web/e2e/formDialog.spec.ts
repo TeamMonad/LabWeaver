@@ -1,0 +1,75 @@
+import { expect, test, type Locator } from '@playwright/test'
+import { createServer, type ViteDevServer } from 'vite'
+
+let vite: ViteDevServer
+test.beforeAll(async () => {
+  vite = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+  await vite.listen()
+})
+test.afterAll(async () => { await vite.close() })
+test.beforeEach(async ({ page }) => {
+  await page.goto(`${vite.resolvedUrls!.local[0]}e2e/formDialog.html`)
+  await page.getByRole('button', { name: '打开表单' }).press('Enter')
+  await expect(page.getByRole('textbox', { name: '名称' })).toBeFocused()
+})
+
+async function expectHitTarget(target: Locator) {
+  await expect(target).toBeVisible()
+  await expect.poll(() => target.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+  })).toBe(true)
+}
+
+test('a pointer can choose a visible option and a calendar day above the form scrim', async ({ page }) => {
+  const trigger = page.getByRole('combobox', { name: '规格' })
+  await trigger.click()
+  const option = page.getByRole('option', { name: 'Ubuntu 24.04' })
+  await expectHitTarget(option)
+  await option.click()
+  await expect(trigger).toHaveText('Ubuntu 24.04')
+  await expect(trigger).toBeFocused()
+  const calendar = page.getByRole('button', { name: '打开日历' })
+  await calendar.click()
+  const day = page.locator('.app-calendar__day').filter({ hasText: /^16$/ })
+  await expectHitTarget(day)
+  await day.click()
+  await expect(calendar).toBeFocused()
+  await expect(page.locator('.app-datetime__segments')).toContainText('16')
+  await calendar.click()
+  await expect(day).toBeVisible()
+  await page.mouse.click(10, 10)
+  await expect(calendar).toBeFocused()
+  await page.mouse.click(10, 10)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('keyboard selection and Escape return focus through nested layers in opening order', async ({ page }) => {
+  const trigger = page.getByRole('combobox', { name: '规格' })
+  await page.keyboard.press('Tab')
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('option', { name: '请选择' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('option', { name: 'Ubuntu 24.04' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(trigger).toHaveText('Ubuntu 24.04')
+  await trigger.press('Space')
+  await expect(page.getByRole('listbox')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  const calendar = page.getByRole('button', { name: '打开日历' })
+  await calendar.press('Enter')
+  await expect(page.locator('.app-calendar__day:focus')).toHaveText('15')
+  await page.keyboard.press('Escape')
+  await expect(calendar).toBeFocused()
+  const discard = page.getByRole('button', { name: '放弃修改' })
+  await discard.press('Enter')
+  const cancel = page.getByRole('alertdialog').getByRole('button', { name: '取消' })
+  await expect(cancel).toBeFocused()
+  await expectHitTarget(cancel)
+  await page.keyboard.press('Escape')
+  await expect(discard).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: '打开表单' })).toBeFocused()
+})

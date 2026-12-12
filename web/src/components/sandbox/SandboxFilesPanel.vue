@@ -28,7 +28,7 @@
           <button type="submit" class="outlined-button small" :disabled="!newFileName">新建文本文件</button>
         </form>
       </template>
-      <button type="button" class="text-button small" :disabled="listing.kind === 'loading'" @click="load">刷新</button>
+      <button type="button" class="text-button small" :disabled="loading" @click="load()">刷新</button>
     </div>
     <div v-if="upload.kind !== 'idle'" class="upload-status" role="status" data-testid="sandbox-upload-status">
       <template v-if="upload.kind === 'uploading'">
@@ -43,9 +43,10 @@
       </template>
       <DiagnosticBanner v-else :diagnostic="upload.diagnostic" />
     </div>
-    <AsyncStateView :state="listing" empty-text="目录为空。" @retry="load">
+    <DiagnosticBanner v-if="refreshDiagnostic" :diagnostic="refreshDiagnostic" severity="warning" @retry="load(true)" />
+    <AsyncStateView :state="listing" empty-text="目录为空。" @retry="load()">
       <template #success="{ data }">
-        <DataTable :columns="columns" :rows="data" aria-label="目录内容">
+        <DataTable :columns="columns" :rows="data" key-field="path" aria-label="目录内容">
           <template #name="{ row }">
             <button v-if="row.type === 'directory'" type="button" class="text-button small" @click="enter(row.path)">
               <SvgIcon name="folder" size="sm" aria-hidden="true" />
@@ -67,7 +68,7 @@
           </template>
         </DataTable>
         <div v-if="nextCursor" class="load-more">
-          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">加载更多</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore || loading" @click="loadMore">加载更多</button>
         </div>
       </template>
     </AsyncStateView>
@@ -122,6 +123,7 @@ const props = defineProps<{
   sandboxId: string
   writable: boolean
   canPublish: boolean
+  revision?: number
 }>()
 const emit = defineEmits<{ publish: [path: string]; activity: [] }>()
 const TEXT_LIMIT = 1024 * 1024
@@ -132,6 +134,8 @@ type UploadState =
   | { kind: 'error'; diagnostic: DiagnosticViewModel }
 const directory = ref('')
 const listing = ref<AsyncState<FileEntry[]>>({ kind: 'idle' })
+const loading = ref(false)
+const refreshDiagnostic = ref<DiagnosticViewModel | null>(null)
 const nextCursor = ref<string | null>(null)
 const loadingMore = ref(false)
 const upload = ref<UploadState>({ kind: 'idle' })
@@ -159,14 +163,22 @@ async function readPage(cursor: string | null) {
     query: { path: directory.value || '.', view: 'list', limit: 200, ...(cursor ? { cursor } : {}) },
   })
 }
-async function load() {
+async function load(background = false) {
   const generation = ++listGeneration
-  listing.value = { kind: 'loading', message: '读取目录…' }
-  nextCursor.value = null
+  const keepListing = background && (listing.value.kind === 'success' || listing.value.kind === 'empty')
+  refreshDiagnostic.value = null
+  loading.value = true
+  if (!keepListing) {
+    listing.value = { kind: 'loading', message: '读取目录…' }
+    nextCursor.value = null
+  }
   const result = await readPage(null)
   if (generation !== listGeneration) return
+  loading.value = false
   if (result.error || !isFileList(result.data)) {
-    listing.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'SANDBOX_FILES_LIST_FAILED', '读取目录失败。') }
+    const diagnostic = diagnosticFromError(result.error, 'SANDBOX_FILES_LIST_FAILED', '读取目录失败。')
+    if (keepListing) refreshDiagnostic.value = { ...diagnostic, message: `目录刷新失败，仍显示上次读取的内容。${diagnostic.message}` }
+    else listing.value = { kind: 'error', diagnostic }
     return
   }
   nextCursor.value = result.data.nextCursor ?? null
@@ -264,8 +276,9 @@ function closeEditor() {
   if (editor.dirty && !window.confirm('草稿尚未保存，确定关闭？')) return
   editor.close()
 }
-watch(() => [props.sandboxId, directory.value], () => { void load() }, { immediate: true })
-defineExpose({ reload: load })
+watch([() => props.sandboxId, directory, () => props.revision], ([id, path], [oldId, oldPath]) => {
+  void load(id === oldId && path === oldPath)
+}, { immediate: true })
 </script>
 <style scoped>
 .files-panel { display: grid; gap: var(--space-3); }

@@ -61,23 +61,25 @@
       :execution="selected"
       :writable="writable"
       @changed="onExecutionChanged"
+      @finished="finish"
       @close="selected = null"
     />
   </section>
 </template>
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
-import { executeSandbox, listSandboxExecutions } from '@labweaver/client-sdk'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { executeSandbox, getSandboxExecution, listSandboxExecutions } from '@labweaver/client-sdk'
 import type { ExecutionState, SandboxExecution } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import SandboxExecutionDetail from '@/components/sandbox/SandboxExecutionDetail.vue'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, shortId } from '@/utils/format'
-import { EXECUTION_STATE_LABEL } from '@/utils/sandbox'
+import { EXECUTION_STATE_LABEL, executionFinished } from '@/utils/sandbox'
 import { prepareSandboxExecution, settleSandboxExecution } from '@/utils/sandboxCommands'
 const props = defineProps<{
   sandboxId: string
@@ -85,7 +87,7 @@ const props = defineProps<{
   writable: boolean
   maxTimeoutSeconds: number
 }>()
-const emit = defineEmits<{ activity: [] }>()
+const emit = defineEmits<{ activity: []; finished: [] }>()
 const mode = ref<'argv' | 'shell'>('argv')
 const argvText = ref('')
 const shellText = ref('')
@@ -97,6 +99,19 @@ const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
 const executions = ref<AsyncState<SandboxExecution[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const selected = shallowRef<SandboxExecution | null>(null)
+// Only executions seen live (or just submitted) can invalidate the directory.
+// A stale list response must not re-arm an execution already finished by SSE.
+const tracked = shallowReactive(new Map<string, 'active' | 'finished'>())
+function finish(id: string) {
+  if (tracked.get(id) !== 'active') return
+  tracked.set(id, 'finished')
+  emit('finished')
+}
+function observe(execution: SandboxExecution) {
+  const id = execution.executionId
+  if (executionFinished(execution.state)) finish(id)
+  else if (!tracked.has(id)) tracked.set(id, 'active')
+}
 let seen = new Set<string>()
 let generation = 0
 const columns: DataTableColumn[] = [
@@ -118,6 +133,7 @@ async function load() {
   try {
     const page = await readCursorPage((cursor) => listSandboxExecutions({ path: { id: props.sandboxId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seen)
     if (current !== generation) return
+    page.items.forEach(observe)
     nextCursor.value = page.nextCursor
     executions.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
   } catch (error) {
@@ -133,6 +149,7 @@ async function loadMore() {
   try {
     const page = await readCursorPage((next) => listSandboxExecutions({ path: { id: props.sandboxId }, query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
     if (current !== generation) return
+    page.items.forEach(observe)
     nextCursor.value = page.nextCursor
     executions.value = { kind: 'success', data: [...loaded.data, ...page.items] }
   } catch (error) {
@@ -143,10 +160,33 @@ function select(execution: SandboxExecution) {
   selected.value = execution
 }
 function onExecutionChanged(execution: SandboxExecution) {
+  observe(execution)
   if (executions.value.kind === 'success') {
-    executions.value = { kind: 'success', data: executions.value.data.map((item) => (item.executionId === execution.executionId ? execution : item)) }
+    const rows = executions.value.data
+    const index = rows.findIndex((item) => item.executionId === execution.executionId)
+    if (index !== -1) rows[index] = execution
   }
 }
+// The selected execution already has a stream. If its detail is closed or
+// switched, check one outstanding command at a time, only while visible.
+const backgroundId = computed(() => {
+  for (const [id, state] of tracked) {
+    if (state === 'active' && id !== selected.value?.executionId) return id
+  }
+  return null
+})
+useVisiblePolling(async () => {
+  const executionId = backgroundId.value
+  if (!executionId) return
+  const id = props.sandboxId
+  const result = await getSandboxExecution({ path: { id, executionId } })
+  if (id !== props.sandboxId || tracked.get(executionId) !== 'active') return
+  if (!result.error) onExecutionChanged(result.data)
+  else if (result.error.retryable === false) {
+    tracked.delete(executionId)
+    submitDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_EXECUTION_READ_FAILED', '读取执行状态失败。')
+  }
+}, computed(() => Boolean(backgroundId.value)), 3_000, 15_000)
 async function submit() {
   formError.value = ''
   submitDiagnostic.value = null
@@ -188,6 +228,9 @@ async function submit() {
     }
     emit('activity')
     selected.value = result.data
+    const id = result.data.executionId
+    if (!tracked.has(id)) tracked.set(id, 'active')
+    observe(result.data)
     await load()
   } finally {
     submitting.value = false
@@ -195,8 +238,13 @@ async function submit() {
 }
 watch(() => props.sandboxId, () => {
   selected.value = null
+  tracked.clear()
   void load()
 }, { immediate: true })
+onBeforeUnmount(() => {
+  generation++
+  tracked.clear()
+})
 </script>
 <style scoped>
 .executions-panel { display: grid; gap: var(--space-4); }

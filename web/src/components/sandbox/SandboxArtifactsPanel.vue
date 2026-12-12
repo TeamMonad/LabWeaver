@@ -1,6 +1,9 @@
 <template>
   <section class="artifacts-panel" aria-labelledby="sandbox-artifacts-title">
-    <h2 id="sandbox-artifacts-title">产物</h2>
+    <header class="preview-header">
+      <h2 id="sandbox-artifacts-title">产物</h2>
+      <button type="button" class="text-button small" :disabled="artifacts.kind === 'loading'" @click="artifactDelete?.reset(); load()">刷新</button>
+    </header>
     <p class="panel-note">发布会冻结所选文件的当前内容。产物独立于会话保留，会话删除后在保留期内仍可下载；到期后不可再下载。</p>
     <form v-if="canPublish" class="publish-form" @submit.prevent="publish">
       <label class="field">
@@ -32,7 +35,7 @@
             <span class="row-actions">
               <button type="button" class="text-button small" :disabled="isExpired(row)" @click="download(row)">下载</button>
               <button v-if="previewable(row)" type="button" class="text-button small" :disabled="isExpired(row)" @click="openPreview(row)">预览</button>
-              <button v-if="canDelete" type="button" class="text-button small error" :disabled="deleting" :data-testid="`sandbox-artifact-delete-${row.artifactId}`" @click="pendingDelete = row">删除</button>
+              <button v-if="canDelete" type="button" class="text-button small error" :disabled="artifactDelete?.deleting" :data-testid="`sandbox-artifact-delete-${row.artifactId}`" @click="artifactDelete?.ask(row)">删除</button>
             </span>
           </template>
         </DataTable>
@@ -51,15 +54,7 @@
       <pre v-else class="preview-text">{{ preview.text }}</pre>
       <p v-if="preview.kind === 'text' && preview.truncated" class="panel-note">只预览前 256 KiB。</p>
     </section>
-    <ConfirmDialog
-      :open="pendingDelete !== null"
-      :title="`删除产物 ${pendingDelete?.name ?? ''}？`"
-      :description="ARTIFACT_DELETE_DESCRIPTION"
-      confirm-text="删除"
-      severity="error"
-      @confirm="runDelete"
-      @cancel="pendingDelete = null"
-    />
+    <ArtifactDeleteDialog v-if="canDelete" :key="sandboxId" ref="artifactDelete" @removed="onRemoved" />
   </section>
 </template>
 <script setup lang="ts">
@@ -67,11 +62,10 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { downloadArtifact, listSandboxArtifacts, publishSandboxArtifacts } from '@labweaver/client-sdk'
 import type { Artifact } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
-import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import ArtifactDeleteDialog from '@/components/common/ArtifactDeleteDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
-import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
 import { downloadBlob } from '@/utils/sandbox'
@@ -83,9 +77,10 @@ const props = defineProps<{
 const emit = defineEmits<{ activity: [] }>()
 const PREVIEW_TEXT_BYTES = 256 * 1024
 const PREVIEW_IMAGE_BYTES = 20 * 1024 * 1024
-type Preview =
-  | { kind: 'image'; name: string; url: string }
-  | { kind: 'text'; name: string; text: string; truncated: boolean }
+type Preview = Pick<Artifact, 'artifactId' | 'name'> & (
+  | { kind: 'image'; url: string }
+  | { kind: 'text'; text: string; truncated: boolean }
+)
 const pathsText = ref('')
 const retentionText = ref('')
 const formError = ref('')
@@ -95,8 +90,7 @@ const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifacts = ref<AsyncState<Artifact[]>>({ kind: 'idle' })
 const nextCursor = ref<string | null>(null)
 const preview = ref<Preview | null>(null)
-const pendingDelete = ref<Artifact | null>(null)
-const deleting = ref(false)
+const artifactDelete = ref<InstanceType<typeof ArtifactDeleteDialog> | null>(null)
 let seen = new Set<string>()
 let generation = 0
 const columns: DataTableColumn[] = [
@@ -203,33 +197,19 @@ async function openPreview(artifact: Artifact) {
   if (!blob) return
   closePreview()
   if (artifact.mediaType.startsWith('image/')) {
-    preview.value = { kind: 'image', name: artifact.name, url: URL.createObjectURL(blob) }
+    preview.value = { kind: 'image', artifactId: artifact.artifactId, name: artifact.name, url: URL.createObjectURL(blob) }
     return
   }
   const text = await blob.slice(0, PREVIEW_TEXT_BYTES).text()
-  preview.value = { kind: 'text', name: artifact.name, text, truncated: blob.size > PREVIEW_TEXT_BYTES }
+  preview.value = { kind: 'text', artifactId: artifact.artifactId, name: artifact.name, text, truncated: blob.size > PREVIEW_TEXT_BYTES }
 }
 function closePreview() {
   if (preview.value?.kind === 'image') URL.revokeObjectURL(preview.value.url)
   preview.value = null
 }
-async function runDelete() {
-  const artifact = pendingDelete.value
-  pendingDelete.value = null
-  if (!artifact) return
-  actionDiagnostic.value = null
-  deleting.value = true
-  try {
-    const failure = await removeArtifact(artifact.artifactId)
-    if (failure) {
-      actionDiagnostic.value = failure
-      return
-    }
-    if (preview.value?.name === artifact.name) closePreview()
-    await load()
-  } finally {
-    deleting.value = false
-  }
+function onRemoved(artifactId: string) {
+  if (preview.value?.artifactId === artifactId) closePreview()
+  void load()
 }
 watch(() => props.sandboxId, () => { void load() }, { immediate: true })
 onBeforeUnmount(closePreview)

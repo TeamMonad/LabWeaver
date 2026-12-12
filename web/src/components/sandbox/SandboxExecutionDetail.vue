@@ -60,7 +60,7 @@ const props = defineProps<{
   execution: SandboxExecution
   writable: boolean
 }>()
-const emit = defineEmits<{ changed: [execution: SandboxExecution]; close: [] }>()
+const emit = defineEmits<{ changed: [execution: SandboxExecution]; finished: [id: string]; close: [] }>()
 const CANCEL_REASON_LABEL: Record<CancelReason, string> = {
   session_deleted: '会话已删除',
   max_lifetime: '会话到达最长存活时间',
@@ -82,6 +82,7 @@ const streamStatus = ref<ExecutionStreamStatus | null>(null)
 const readDiagnostic = ref<DiagnosticViewModel | null>(null)
 const cancelling = ref(false)
 let abort: AbortController | null = null
+const lifetime = new AbortController()
 const state = computed<ExecutionState>(() => {
   void revision.value
   return output.state ?? current.value.state
@@ -131,7 +132,8 @@ const streamLabel = computed(() => {
 const canResume = computed(() => current.value.outputAvailable && (streamStatus.value === 'stopped' || streamStatus.value === 'gap'))
 async function refresh() {
   readDiagnostic.value = null
-  const result = await getSandboxExecution({ path: { id: props.sandboxId, executionId: props.execution.executionId } })
+  const result = await getSandboxExecution({ path: { id: props.sandboxId, executionId: props.execution.executionId }, signal: lifetime.signal })
+  if (lifetime.signal.aborted) return
   if (result.error) {
     readDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_EXECUTION_READ_FAILED', '读取执行状态失败。')
     return
@@ -158,7 +160,9 @@ function startStream() {
     },
     onOutput: () => { revision.value += 1 },
   }).then((status) => {
-    if (status === 'finished' || status === 'released') void refresh()
+    if (signal.aborted) return
+    if (status === 'finished') emit('finished', props.execution.executionId)
+    if (status === 'released' || (status === 'finished' && !executionFinished(current.value.state))) void refresh()
   })
 }
 async function cancel() {
@@ -184,6 +188,7 @@ async function cancel() {
 let queuedTimer: ReturnType<typeof setTimeout> | undefined
 async function waitForStart() {
   await refresh()
+  if (lifetime.signal.aborted) return
   if (current.value.state === 'queued') {
     queuedTimer = setTimeout(() => { void waitForStart() }, 3_000)
     return
@@ -193,6 +198,7 @@ async function waitForStart() {
 if (current.value.state === 'queued') void waitForStart()
 else if (current.value.outputAvailable) startStream()
 onBeforeUnmount(() => {
+  lifetime.abort()
   clearTimeout(queuedTimer)
   abort?.abort()
 })

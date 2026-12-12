@@ -121,6 +121,9 @@
   --layout-field-gap: var(--space-5);                /* form field ↔ field */
   --layout-field-label-gap: var(--space-1);          /* label ↔ control ↔ constraint */
   --layout-flashbar-gap: var(--space-2);             /* stacked notifications */
+  /* Reka portals share a stacking level: DOM order paints each scrim, its
+   * dialog, then that dialog's pickers, below the next dialog's scrim. */
+  --app-z-overlay: 2000;
   /* ---- Layout ---- */
   --app-top-bar-height: 64px;
   --nav-drawer-expanded: 256px;

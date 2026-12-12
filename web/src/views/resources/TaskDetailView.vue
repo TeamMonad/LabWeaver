@@ -50,7 +50,7 @@
         <section class="md-card section-card" aria-labelledby="task-artifacts-title">
           <div class="section-header">
             <h2 id="task-artifacts-title">产物</h2>
-            <button type="button" class="text-button small" @click="loadArtifacts">刷新</button>
+            <button type="button" class="text-button small" @click="artifactDelete?.reset(); loadArtifacts()">刷新</button>
           </div>
           <p class="hint">任务成功结束后，输出路径中的文件发布为产物；镜像构建不产生产物。产物 ID 可以作为其他任务的输入。</p>
           <AsyncStateView :state="artifacts" empty-text="还没有产物。" @retry="loadArtifacts">
@@ -63,7 +63,7 @@
                 <template #actions="{ row }">
                   <span class="row-actions">
                     <button type="button" class="text-button small" :disabled="isExpired(row)" :data-testid="`task-artifact-download-${row.artifactId}`" @click="download(row)">下载</button>
-                    <button v-if="mutable" type="button" class="text-button small error" :disabled="artifactDeleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="pendingArtifactDelete = row">删除</button>
+                    <button v-if="mutable" type="button" class="text-button small error" :disabled="artifactDelete?.deleting" :data-testid="`task-artifact-delete-${row.artifactId}`" @click="artifactDelete?.ask(row)">删除</button>
                   </span>
                 </template>
               </DataTable>
@@ -73,6 +73,7 @@
             </template>
           </AsyncStateView>
           <DiagnosticBanner v-if="artifactDiagnostic" :diagnostic="artifactDiagnostic" />
+          <ArtifactDeleteDialog v-if="mutable" :key="resourceId" ref="artifactDelete" @removed="loadArtifacts" />
         </section>
       </template>
     </AsyncStateView>
@@ -96,15 +97,6 @@
       @confirm="runDelete"
       @cancel="confirmDelete = false"
     />
-    <ConfirmDialog
-      :open="pendingArtifactDelete !== null"
-      :title="`删除产物 ${pendingArtifactDelete?.name ?? ''}？`"
-      :description="ARTIFACT_DELETE_DESCRIPTION"
-      confirm-text="删除"
-      severity="error"
-      @confirm="runArtifactDelete"
-      @cancel="pendingArtifactDelete = null"
-    />
   </div>
 </template>
 <script setup lang="ts">
@@ -112,6 +104,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { deleteResource, downloadArtifact, getResource, getResourceLogs, listResourceArtifacts, stopResource } from '@labweaver/client-sdk'
 import type { Artifact, Resource } from '@labweaver/client-sdk'
+import ArtifactDeleteDialog from '@/components/common/ArtifactDeleteDialog.vue'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CopyButton from '@/components/common/CopyButton.vue'
@@ -123,7 +116,6 @@ import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { ARTIFACT_DELETE_DESCRIPTION, removeArtifact } from '@/utils/artifacts'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, canOperate } from '@/utils/projectAccess'
@@ -150,8 +142,7 @@ const logsDiagnostic = ref<DiagnosticViewModel | null>(null)
 const artifacts = ref<AsyncState<Artifact[]>>({ kind: 'idle' })
 const artifactCursor = ref<string | null>(null)
 const artifactDiagnostic = ref<DiagnosticViewModel | null>(null)
-const pendingArtifactDelete = ref<Artifact | null>(null)
-const artifactDeleting = ref(false)
+const artifactDelete = ref<InstanceType<typeof ArtifactDeleteDialog> | null>(null)
 let artifactSeen = new Set<string>()
 const artifactColumns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
@@ -237,23 +228,6 @@ async function download(artifact: Artifact) {
     return
   }
   downloadBlob(result.data, artifact.name)
-}
-async function runArtifactDelete() {
-  const artifact = pendingArtifactDelete.value
-  pendingArtifactDelete.value = null
-  if (!artifact) return
-  artifactDiagnostic.value = null
-  artifactDeleting.value = true
-  try {
-    const failure = await removeArtifact(artifact.artifactId)
-    if (failure) {
-      artifactDiagnostic.value = failure
-      return
-    }
-    await loadArtifacts()
-  } finally {
-    artifactDeleting.value = false
-  }
 }
 function cancellable(data: Resource) {
   return data.status !== 'deleting' && data.status !== 'deleted' && taskCancellable(data.observation?.phase)
