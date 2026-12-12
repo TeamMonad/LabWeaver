@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { client } from '@labweaver/client-sdk/client.gen';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { login, logout, accessToken, credentialSource } from './oauth.js';
 import { required, resolveSshTarget, resolveDevicesCommand, formatDeviceTable } from './commands.js';
@@ -136,13 +137,38 @@ async function ssh(id: string): Promise<typeof streamed> {
   const proxy = [process.execPath, fileURLToPath(import.meta.url), 'vm', 'tunnel', id].map(quote).join(' ').replaceAll('%', '%%');
   const host = `lw-${id}`;
   const { options, command } = sshInvocation(argv);
-  const child = spawn('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, ...options, host, ...command], { stdio: 'inherit' });
+  return interactive('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, ...options, host, ...command]);
+}
+async function interactive(program: string, args: string[], env = process.env): Promise<typeof streamed> {
+  const child = spawn(program, args, { stdio: 'inherit', env });
   const ignore = () => {}; process.on('SIGINT', ignore);
   try {
     const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
     process.exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
   } finally { process.off('SIGINT', ignore); }
   return streamed;
+}
+async function localPi(): Promise<typeof streamed> {
+  // The user owns the model configuration. Do not accept provider secrets,
+  // alternate extensions or arbitrary pi subcommands on this entry point.
+  if (words.length !== 1 || argv.length || lists.size || [...flags.keys()].some(k => k !== 'config' && k !== 'json')) {
+    throw new Error('Use lw pi --config FILE [--json]; send a one-shot prompt on stdin');
+  }
+  const config = resolve(required('--config', flags.get('config')));
+  const file = await lstat(config);
+  if (!file.isFile() || file.nlink !== 1 || (file.mode & 0o777) !== 0o600 || file.uid !== process.getuid?.()) {
+    throw new Error('Use an owner-only pi configuration file (chmod 600)');
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, LABWEAVER_PI_LOCAL_CONFIG: config };
+  delete env.LABWEAVER_TOKEN;
+  delete env.LABWEAVER_CREDENTIALS_FILE;
+  const extension = fileURLToPath(new URL('./pi-labweaver.mjs', import.meta.url));
+  return interactive('pi', [
+    '--provider', 'qengine', '--model', 'qwen4-35b-a3b',
+    '--no-approve', '--no-extensions', '--no-mcp', '--no-builtin-tools', '--no-context-files',
+    '--no-prompt-templates', '--no-skills', '--no-themes', '--no-session', '--extension', extension,
+    ...(flags.has('json') ? ['--mode', 'json', '--print'] : []),
+  ], env);
 }
 async function waitSandbox(value: Json): Promise<Json> {
   if (!flags.has('wait')) return value;
@@ -180,6 +206,7 @@ async function executionWait(sandbox: string, value: Json): Promise<Json> {
 async function main(): Promise<unknown> {
   if (words[0] === 'login') { await login(); return { loggedIn: true }; }
   if (words[0] === 'logout') { await logout(); return { loggedOut: true }; }
+  if (words[0] === 'pi') return localPi();
   const target = new URL(required('LABWEAVER_BASE_URL', base)); if (target.protocol !== 'https:' || target.username || target.password) throw new Error('LABWEAVER_BASE_URL must be HTTPS without credentials');
   client.setConfig({ baseURL: target.origin });
   const [group, action, id, path] = words;
@@ -294,7 +321,7 @@ async function main(): Promise<unknown> {
     await client.request<unknown, unknown, true>({ method: 'PUT', url: created.upload.url, data: createReadStream(file), headers: { ...created.upload.requiredHeaders, 'Content-Type': 'application/octet-stream', 'Content-Length': String(size) }, throwOnError: true, maxBodyLength: Infinity, maxContentLength: Infinity });
     return request('post', `/api/v1/images/${created.image.imageId}/complete`);
   }
-  throw new Error('Commands: login/logout; ssh RESOURCE_ID [-- ssh arguments]; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; devices list|delete; images list|upload. See README.md for arguments.');
+  throw new Error('Commands: login/logout; pi --config FILE [--json]; ssh RESOURCE_ID [-- ssh arguments]; sandbox create/list/get/delete/renew; files put/get/list/read/write; exec [run|get|cancel]; artifacts publish/get/download; vm list/create/get/start/stop/delete/tunnel/ssh; task create/get/logs/cancel; devices list|delete; images list|upload. See README.md for arguments.');
 }
 try { const value = await main(); if (value !== streamed) process.stdout.write(`${JSON.stringify(value)}\n`); }
 catch (error) {

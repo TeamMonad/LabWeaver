@@ -1,19 +1,20 @@
 {
   "name": "labweaver-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "bin": {
     "lw": "dist/lw.mjs"
   },
   "files": [
-    "dist/lw.mjs"
+    "dist/lw.mjs",
+    "dist/pi-labweaver.mjs"
   ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/lw.mjs --alias:@labweaver/client-sdk/client.gen=../../packages/client-sdk/dist/generated/client.gen.js \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build": "esbuild lw=src/main.ts pi-labweaver=../../packages/pi-labweaver/src/local.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --out-extension:.js=.mjs --alias:@labweaver/client-sdk/client.gen=../../packages/client-sdk/dist/generated/client.gen.js --alias:@labweaver/client-sdk/client=../../packages/client-sdk/dist/generated/client/index.js \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "test": "esbuild src/oauth.ts --platform=node --format=esm --outfile=dist/oauth.mjs && esbuild src/commands.ts --platform=node --format=esm --outfile=dist/commands.mjs && node --test test/",
     "pack": "npm pack"
   },

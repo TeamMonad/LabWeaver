@@ -4,10 +4,12 @@ This ESM reference client uses the single `@labweaver/client-sdk` transport. It 
 
 ```sh
 pnpm --dir packages/client-sdk build
-npm install --prefix examples/sandbox-client
+pnpm --dir packages/pi-labweaver install --frozen-lockfile --ignore-scripts
+npm ci --prefix examples/sandbox-client
 npm run build --prefix examples/sandbox-client
 export PATH="$PWD/examples/sandbox-client:$PATH"
-# The build bundles the SDK into a single dependency-free dist/lw.mjs. `npm pack` produces labweaver-cli-<version>.tgz; `cargo xtask cluster build` publishes it (with its sha256) to the portal's /downloads page, so users run `npm install -g https://<portal>/downloads/labweaver-cli-<version>.tgz`. The checked-in launcher uses the built dist/lw.mjs.
+# The package contains dist/lw.mjs and the standalone dist/pi-labweaver.mjs extension.
+# `cargo xtask cluster build` publishes the npm tarball and checksum at /downloads.
 ```
 
 Set `LABWEAVER_BASE_URL` to the stage's HTTPS portal and `LABWEAVER_OAUTH_CONFIG` to a JSON file containing `{"issuer":"https://<identity-host>/realms/<stage>"}`. Use `NODE_EXTRA_CA_CERTS` for the stage CA; TLS verification is never disabled. `lw login` uses Device Authorization Grant with public client `labweaver-cli`; the URL and user code go to stderr. Token/refresh credentials are stored at `$XDG_CONFIG_HOME/labweaver/tokens.json` (or `$HOME/.config/labweaver/tokens.json`), mode 0600, with a mode 0700 directory. `lw logout` removes that file. For a provisioned external consumer, `LABWEAVER_CREDENTIALS_FILE` may identify a mode0600 JSON file with `issuer,clientId,clientSecret`; each process obtains a fresh short-lived API token. Do not commit this file.
@@ -20,7 +22,9 @@ A personal access token (created on the portal's account token page, shown once,
 
 `LABWEAVER_TOKEN` must match `lwpat_[A-Za-z0-9_-]+`; any other value (for example a raw JWT) is refused without echoing it. A revoked or deleted token yields HTTP 401 `unauthenticated`, an expired one 401 `token_expired`; create a new token in the portal. Prefer `LABWEAVER_TOKEN="$(cat token-file)"` to typing the value on the command line. `npm test --prefix examples/sandbox-client` checks this selection offline.
 
-All commands print JSON (download commands write bytes to a new `--output` file). Examples:
+For local BYOK, install native `@earendil-works/pi-coding-agent@1.5.2`, configure your own qengine provider and model `qwen4-35b-a3b` in native pi, and start `lw pi --config /absolute/path/to/workspace.json`. The owner-only JSON file contains `baseUrl` (the HTTPS portal origin), `projectId`, `workspaceId`, and `tokenFile` (an absolute path to a separate owner-only file holding your personal access token). Never put the model key in either file or in a shared workspace. This command loads only the bundled LabWeaver extension, without local shell or file tools. Pipe a prompt to `lw pi --config FILE --json` for native JSON events.
+
+Ordinary API commands print JSON (download commands write bytes to a new `--output` file). Examples:
 
 ```sh
 lw login

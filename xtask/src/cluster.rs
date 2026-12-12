@@ -621,9 +621,9 @@ fn bootstrap(root: &Path, stage: Stage) -> Result<(), AppError> {
 /// directory is gitignored and never committed.
 fn pack_cli(root: &Path) -> Result<(), AppError> {
     let package = root.join("examples/sandbox-client");
-    if !package.join("dist/lw.mjs").is_file() {
+    if !package.join("dist/lw.mjs").is_file() || !package.join("dist/pi-labweaver.mjs").is_file() {
         return Err(invalid(
-            "examples/sandbox-client/dist/lw.mjs is missing; build the CLI first (pnpm --dir packages/client-sdk build, then npm install and npm run build in examples/sandbox-client)",
+            "Build both CLI bundles first: build packages/client-sdk, install packages/pi-labweaver dependencies, then npm ci and npm run build in examples/sandbox-client",
         ));
     }
     let manifest: Value =
