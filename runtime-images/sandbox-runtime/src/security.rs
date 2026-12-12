@@ -45,6 +45,13 @@ pub fn root_caps() -> Result<()> {
     caps((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7))
     // CHOWN,DAC_OVERRIDE,FOWNER,KILL,SETGID,SETUID
 }
+pub fn agent_caps() -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("native pi supervision requires UID0".into());
+    }
+    no_new_privileges()?;
+    caps((1 << 0) | (1 << 5) | (1 << 6) | (1 << 7)) // CHOWN,KILL,SETGID,SETUID
+}
 fn no_new_privileges() -> Result<()> {
     // SAFETY: fixed prctl argument.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {

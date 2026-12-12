@@ -75,13 +75,123 @@ pub enum Request {
         #[serde(rename = "terminalId")]
         terminal_id: uuid::Uuid,
     },
+    PiCredentials {
+        #[serde(flatten)]
+        credentials: PiCredentials,
+    },
+    PiStart {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        mode: PiMode,
+        resume: bool,
+        #[serde(
+            rename = "deliveryId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        delivery_id: Option<uuid::Uuid>,
+    },
+    PiStatus {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+    },
+    PiStop {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        #[serde(
+            rename = "deliveryId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        delivery_id: Option<uuid::Uuid>,
+    },
+    PiWriterAcquire {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        #[serde(rename = "writerId")]
+        writer_id: uuid::Uuid,
+        #[serde(
+            rename = "deliveryId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        delivery_id: Option<uuid::Uuid>,
+    },
+    PiWriterRelease {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        #[serde(rename = "writerId")]
+        writer_id: uuid::Uuid,
+        #[serde(
+            rename = "deliveryId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        delivery_id: Option<uuid::Uuid>,
+    },
+    PiWriterRenew {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        #[serde(rename = "writerId")]
+        writer_id: uuid::Uuid,
+    },
+    PiInput {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        #[serde(rename = "writerId")]
+        writer_id: uuid::Uuid,
+        #[serde(rename = "deliveryId")]
+        delivery_id: uuid::Uuid,
+        record: Value,
+    },
+    PiOutput {
+        #[serde(rename = "sessionId")]
+        session_id: uuid::Uuid,
+        after: u64,
+        limit: u32,
+    },
 }
 impl Request {
+    pub fn is_pi(&self) -> bool {
+        matches!(
+            self,
+            Self::PiCredentials { .. }
+                | Self::PiStart { .. }
+                | Self::PiStatus { .. }
+                | Self::PiStop { .. }
+                | Self::PiWriterAcquire { .. }
+                | Self::PiWriterRelease { .. }
+                | Self::PiWriterRenew { .. }
+                | Self::PiInput { .. }
+                | Self::PiOutput { .. }
+        )
+    }
     pub fn is_file(&self) -> bool {
         matches!(
             self,
             Self::FileList { .. } | Self::FileRead { .. } | Self::FileWrite { .. }
         )
+    }
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PiMode {
+    Interactive,
+    Rpc,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PiCredentials {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub base_url: String,
+    pub project_id: uuid::Uuid,
+    pub workspace_id: uuid::Uuid,
+}
+impl std::fmt::Debug for PiCredentials {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str("PiCredentials([REDACTED])")
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +384,10 @@ pub fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value
             Some(libc::EDQUOT) => (507, "quota_exceeded"),
             _ => (500, "runtime_error"),
         }
+    } else if message.starts_with("forbidden") {
+        (403, "forbidden")
+    } else if message.starts_with("delivery_interrupted") {
+        (409, "delivery_interrupted")
     } else if message.starts_with("conflict") {
         (409, "conflict")
     } else if message.starts_with("not_found") {

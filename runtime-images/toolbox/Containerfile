@@ -71,7 +71,8 @@ COPY runtime-images ./runtime-images
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
-    cargo build --release --locked -p sandbox-runtime --target x86_64-unknown-linux-musl \
+    touch runtime-images/sandbox-runtime/src/*.rs \
+    && cargo build --release --locked -p sandbox-runtime --target x86_64-unknown-linux-musl \
     && install -D -m 0755 target/x86_64-unknown-linux-musl/release/lw-runtime /out/opt/labweaver/bin/lw-runtime \
     && file /out/opt/labweaver/bin/lw-runtime | grep -q 'static' \
     && ! readelf -l /out/opt/labweaver/bin/lw-runtime 2>/dev/null | grep -q INTERP

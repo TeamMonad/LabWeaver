@@ -35,9 +35,15 @@ pub fn attach(id: uuid::Uuid) -> Result<()> {
     }
     let slave = unsafe { File::from_raw_fd(slave) };
     let mut command = Command::new(user::TMUX);
+    // Never infer Agent identity from files or sockets writable by a sandbox user.
+    let socket = if crate::pi::enabled() {
+        crate::pi_process::socket(id)
+    } else {
+        "/run/labweaver/activity/tmux.sock".into()
+    };
     command.args([
         "-S",
-        "/run/labweaver/activity/tmux.sock",
+        &socket,
         "attach-session",
         "-t",
         &format!("t-{}", id.simple()),
