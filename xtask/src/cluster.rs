@@ -30,6 +30,13 @@ const COMPONENTS: &[&str] = &[
     "workspace-service",
 ];
 
+const FULL_COMPONENTS: &[&str] = &[
+    "experiment-service",
+    "access-audit",
+    "pi",
+    "grader-reference",
+    "grader-templates",
+];
 const RUNTIME_COMPONENTS: &[&str] = &[
     "toolbox",
     "ubuntu-24.04",
@@ -47,12 +54,7 @@ fn is_false(value: &bool) -> bool {
 fn known_components(features: Features) -> Vec<&'static str> {
     let mut all = COMPONENTS.to_vec();
     if matches!(features, Features::Full) {
-        all.push("experiment-service");
-        all.push("access-audit");
-        // The Agent runtime and the VM-probe grader only exist for the full
-        // product; a sandbox-only stage has no Workspace or evaluation path.
-        all.push("pi");
-        all.extend(["grader-reference", "grader-templates"]);
+        all.extend_from_slice(FULL_COMPONENTS);
     }
     all
 }
@@ -326,11 +328,8 @@ impl DigestManifest {
             return Err(invalid("invalid digest manifest identity/components"));
         }
         for (component, reference) in &self.images {
-            // Runtime images and the full-product services are components too;
-            // a mask that only knew COMPONENTS rejected every full manifest.
             if !COMPONENTS.contains(&component.as_str())
-                && !RUNTIME_COMPONENTS.contains(&component.as_str())
-                && !["workspace-service", "experiment-service"].contains(&component.as_str())
+                && !FULL_COMPONENTS.contains(&component.as_str())
             {
                 return Err(invalid("unknown image component"));
             }
@@ -1004,7 +1003,7 @@ fn apply(
         return Err(invalid("apply stage mismatch"));
     }
     if matches!(features, Features::Full)
-        && !["workspace-service", "experiment-service", "access-audit", "pi", "grader-reference", "grader-templates"]
+        && !FULL_COMPONENTS
             .iter()
             .all(|name| manifest.images.contains_key(*name))
     {
