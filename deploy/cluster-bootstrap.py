@@ -75,6 +75,7 @@ config = yaml.safe_load(private_file(args.config).read_text())
 from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, Site
 import cluster_identity
 import cluster_barman
+import cluster_tailnet
 from cluster_identity import bind_default_scopes
 from cluster_bootstrap_checks import wait_forwarded_port
 
@@ -1198,10 +1199,15 @@ elif args.action == 'vpn':
         patch = [{'op': 'test', 'path': '/metadata/uid', 'value': gateway['metadata']['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': gateway['metadata']['resourceVersion']}, {'op': 'add', 'path': '/spec/listeners/-', 'value': listener}]
         kubectl('-n', 'lw-ingress', 'patch', 'gateway', 'labweaver-public', '--type=json', '-p', json.dumps(patch))
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
-    # The image fence admits the pinned Headscale and Tailscale images for
-    # every VPN pod, and additionally the locked restic/SQLite images for
-    # the labelled backup CronJob Pod (headscale SQLite + object store
-    # upload). Any other image is still refused.
+    # Stage identity precedes VPN, but the first apply follows bootstrap.
+    # No sidecar or credentials are installed until its full release is live.
+    sidecars = cluster_tailnet.images_for_stage(ROOT / '.tmp/cluster' / STAGE, REGISTRY, NS, get)
+    sidecar_checksums = {}
+    if sidecars:
+        path = private / ('tailnet-clients-' + STAGE + '.json')
+        if not path.is_file():
+            raise ValueError('bootstrap the stage identities before enabling VPN sidecars')
+        sidecar_checksums = cluster_tailnet.configure(SITE, STAGE, json.loads(private_file(path).read_text()), get, secret)
     restic_image = lock['platform_container_images']['restic']
     # The SQLite copy runs from an image the nodes can actually pull: the
     # stage's migration image (Harbor) when the release manifest is available,
@@ -1220,12 +1226,8 @@ elif args.action == 'vpn':
         if not re.fullmatch(re.escape(REGISTRY) + r'/labweaver/migration@sha256:[0-9a-f]{64}', migration_image):
             raise ValueError('untrusted Headscale backup image')
         sqlite_image = migration_image
-    vpn_images = [headscale_image, tailscale_image]
-    vpn_fence = ('variables.containers.all(c, c.image in ' + json.dumps(vpn_images) + ') || '
-                 "(has(object.metadata.labels) && 'labweaver.io/backup' in object.metadata.labels && "
-                 "object.metadata.labels['labweaver.io/backup'] == 'true' && "
-                 'variables.containers.all(c, c.image in ' + json.dumps([*vpn_images, restic_image, sqlite_image]) + '))')
-    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': vpn_fence, 'message': 'VPN namespace Pods may only run the pinned Headscale and Tailscale images.'}]}})
+    vpn_fence = cluster_tailnet.image_fence([headscale_image, tailscale_image], [restic_image, sqlite_image], sidecars)
+    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': vpn_fence, 'message': 'VPN Pods must use the pinned images authorized for their workload.'}]}})
     apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'policyName': NS + '-vpn-pods', 'validationActions': ['Deny'], 'matchResources': {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': [vpn_ns]}]}}}})
     # Kube-OVN access Vpc for the stage. A divergent existing object is an
     # error, never silently rewritten (the same contract as priorityclasses).
@@ -1274,7 +1276,7 @@ elif args.action == 'vpn':
         'derp': {'server': {'enabled': True, 'region_id': 999, 'region_code': 'labweaver', 'region_name': 'LabWeaver DERP', 'stun_listen_addr': '0.0.0.0:' + str(stun_port), 'ipv4': control['address'], 'private_key_path': '/var/lib/headscale/derp_server_private.key'}},
         'node': {'expiry': '90d'}, 'database': {'type': 'sqlite', 'sqlite': {'path': '/var/lib/headscale/db.sqlite', 'write_ahead_log': True}},
         'policy': {'mode': 'database'},
-        'dns': {'magic_dns': True, 'base_domain': base_domain, 'override_local_dns': True, 'nameservers': {'global': ['1.1.1.1']}, 'extra_records_path': '/var/lib/headscale/shared/extra-records.json'},
+        'dns': {'magic_dns': True, 'base_domain': base_domain, 'override_local_dns': True, 'nameservers': {'global': ['1.1.1.1']}, 'extra_records_path': cluster_tailnet.RECORDS},
         'tls_cert_path': '/etc/headscale/tls/tls.crt', 'tls_key_path': '/etc/headscale/tls/tls.key',
         'unix_socket': '/var/lib/headscale/headscale.sock',
         'oidc': {
@@ -1286,7 +1288,8 @@ elif args.action == 'vpn':
     headscale_template = {'labels': {**labels, 'app': 'headscale'}, 'annotations': {'labweaver.io/config-sha256': hashlib.sha256(headscale_config.encode()).hexdigest()}}
     apply({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': {'name': 'headscale-data', 'namespace': vpn_ns, 'labels': labels}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '2Gi'}}}})
     apply({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'selector': {'app': 'headscale'}, 'ports': [{'name': 'https', 'port': 8443, 'targetPort': 8443}]}})
-    apply({'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': headscale_template, 'spec': {
+    headscale = {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'headscale', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'headscale'}}, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'selector': {'matchLabels': {'app': 'headscale'}}, 'template': {'metadata': headscale_template, 'spec': {
+        'automountServiceAccountToken': False,
         'imagePullSecrets': [{'name': 'harbor-pull'}], 'nodeSelector': {'kubernetes.io/hostname': control['name']},
         'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}],
         'initContainers': [{'name': 'shared-init', 'image': tailscale_image, 'command': ['sh', '-c', 'test -f /var/lib/headscale/shared/extra-records.json || printf "[]" > /var/lib/headscale/shared/extra-records.json'], 'volumeMounts': [{'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}]}],
@@ -1298,7 +1301,7 @@ elif args.action == 'vpn':
                 {'name': 'tls', 'mountPath': '/etc/headscale/tls', 'readOnly': True},
                 {'name': 'oidc', 'mountPath': '/etc/headscale/oidc', 'readOnly': True},
                 {'name': 'data', 'mountPath': '/var/lib/headscale'},
-                {'name': 'shared', 'mountPath': '/var/lib/headscale/shared'}, {'name': 'tmp', 'mountPath': '/tmp'},
+                {'name': 'shared', 'mountPath': cluster_tailnet.SHARED, 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'},
             ],
             'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
         }],
@@ -1308,7 +1311,9 @@ elif args.action == 'vpn':
             {'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data'}},
             {'name': 'shared', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}},
         ],
-    }}}})
+    }}}}
+    cluster_tailnet.attach(headscale, cluster_tailnet.DNS, sidecars, sidecar_checksums, STAGE)
+    apply(headscale)
     apply({'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': labels}})
     # An existing pair used one shared machine identity. Keep that identity
     # on ordinal zero only. New installations need no Kubernetes state access.
@@ -1346,7 +1351,15 @@ elif args.action == 'vpn':
         'securityContext': {'capabilities': {'add': ['NET_ADMIN']}},
         'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/tailscale'}, {'name': 'tun', 'mountPath': '/dev/net/tun'}],
     }
+    router_volumes = [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}]
     if legacy_state:
+        # Mount the API token only in containerboot, never the audit sidecar.
+        router_volumes.append({'name': 'router-identity', 'projected': {'defaultMode': 0o400, 'sources': [
+            {'serviceAccountToken': {'path': 'token', 'expirationSeconds': 3600}},
+            {'configMap': {'name': 'kube-root-ca.crt', 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}},
+            {'downwardAPI': {'items': [{'path': 'namespace', 'fieldRef': {'fieldPath': 'metadata.namespace'}}]}},
+        ]}})
+        router['volumeMounts'].append({'name': 'router-identity', 'mountPath': '/var/run/secrets/kubernetes.io/serviceaccount', 'readOnly': True})
         # StatefulSet rolls out the highest ordinal first. An explicitly empty
         # TS_KUBE_SECRET selects that replica's PVC instead of the shared Secret.
         router['command'] = ['sh', '-ec', 'if [ "$TS_HOSTNAME" != access-router-0 ]; then export TS_KUBE_SECRET=""; fi\nexec /usr/local/bin/containerboot']
@@ -1357,7 +1370,7 @@ elif args.action == 'vpn':
         'command': ['sh', '-ec', 'echo 1 > /proc/sys/net/ipv4/ip_forward\n'
                     f'ip -4 route replace {access_block} via {route_gateway} dev access0'],
     }
-    apply({'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {
+    access_router = {'apiVersion': 'apps/v1', 'kind': 'StatefulSet', 'metadata': {'name': 'access-router', 'namespace': vpn_ns, 'labels': {**labels, 'app': 'access-router'}}, 'spec': {
         'serviceName': 'access-router', 'replicas': 2, 'selector': {'matchLabels': {'app': 'access-router'}},
         'template': {
             'metadata': {'labels': {**labels, 'app': 'access-router'}, 'annotations': {
@@ -1366,14 +1379,16 @@ elif args.action == 'vpn':
             }},
             'spec': {
                 'imagePullSecrets': [{'name': 'harbor-pull'}], 'serviceAccountName': 'access-router',
-                'automountServiceAccountToken': legacy_state,
+                'automountServiceAccountToken': False,
                 'affinity': {'podAntiAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{'labelSelector': {'matchLabels': {'app': 'access-router'}}, 'topologyKey': 'kubernetes.io/hostname'}]}},
                 'initContainers': [router_init], 'containers': [router],
-                'volumes': [{'name': 'tun', 'hostPath': {'path': '/dev/net/tun', 'type': 'CharDevice'}}],
+                'volumes': router_volumes,
             },
         },
         'volumeClaimTemplates': [{'metadata': {'name': 'state'}, 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': 'local-path', 'resources': {'requests': {'storage': '1Gi'}}}}],
-    }})
+    }}
+    cluster_tailnet.attach(access_router, cluster_tailnet.AUDIT, sidecars, sidecar_checksums, STAGE)
+    apply(access_router)
 
     # M12 backup: consistent Headscale SQLite copy on the control-plane node,
     # uploaded to the stage object store (the VPN namespace cannot reach
@@ -1389,7 +1404,7 @@ elif args.action == 'vpn':
     key_path = private / ('headscale-api-key-' + STAGE + '.json')
     if not key_path.exists():
         wait('deployment', 'headscale', vpn_ns, 'Available')
-        output = kubectl('-n', vpn_ns, 'exec', 'deploy/headscale', '--',
+        output = kubectl('-n', vpn_ns, 'exec', 'deploy/headscale', '-c', 'headscale', '--',
                          'headscale', 'apikeys', 'create', '--expiration', '2160h')
         if isinstance(output, bytes):
             output = output.decode()
@@ -1561,7 +1576,13 @@ elif args.action == 'stage':
     client_defs += [{'clientId': 'labweaver-supervisor-admin', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     if STAGE != 'prod':
         client_defs += [{'clientId': 'labweaver-verification', 'publicClient': False, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': True}]
+    vpn_clients = set(cluster_tailnet.CLIENTS.values())
+    client_defs += [{'clientId': cid, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}
+                    for cid in sorted(vpn_clients)]
+    edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource', 'experiment'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
+    callers = {**edges, **{cid: ['resource'] for cid in vpn_clients}}
     client_secrets = {}
+    vpn_secrets = {}
     available_scopes = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
     scope_evidence = {}
     interactive = ('labweaver-web', 'labweaver-cli', 'labweaver-pi', cluster_identity.PAT_CLIENT, 'labweaver-verification')
@@ -1571,8 +1592,10 @@ elif args.action == 'stage':
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
-        edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource', 'experiment'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
-        audiences = ['labweaver-' + d for d in edges[cid]] if cid in edges else ['labweaver-api']
+        if cid in vpn_clients:
+            definition['defaultClientScopes'] = ['basic', 'roles']
+            definition['attributes'] = {'labweaver-managed-by': 'v3-tailnet'}
+        audiences = ['labweaver-' + d for d in callers[cid]] if cid in callers else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']
         definition['protocolMappers'] = [{'name': 'audience-' + audience, 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper', 'config': {'included.custom.audience': audience, 'access.token.claim': 'true'}} for audience in audiences]
@@ -1581,6 +1604,8 @@ elif args.action == 'stage':
             definition['protocolMappers'] += [cluster_identity.attribute_claim(attribute) for attribute in cluster_identity.CAMPUS_ATTRIBUTES]
         found = next((c for c in clients if c['clientId'] == cid), None)
         if found:
+            if cid in vpn_clients and found.get('attributes', {}).get('labweaver-managed-by') != 'v3-tailnet':
+                raise ValueError('refusing to adopt an unowned VPN service client')
             definition['id'] = found['id']
             http(admin_url + '/clients/' + found['id'], 'PUT', definition, token=token)
         else:
@@ -1588,11 +1613,12 @@ elif args.action == 'stage':
             found = http(admin_url + '/clients?clientId=' + cid, token=token)[0]
         # Client PUT ignores protocolMappers; reconcile them so existing clients gain new mappers.
         cluster_identity.ensure_named(http, admin_url + '/clients/' + found['id'] + '/protocol-mappers/models', token, definition['protocolMappers'], 'protocolMapper')
-        scope_evidence[cid] = bind_default_scopes(http, admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token)
-        if cid == cluster_identity.PAT_CLIENT:
+        scope_evidence[cid] = bind_default_scopes(http, admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token, exact=cid in vpn_clients)
+        if cid == cluster_identity.PAT_CLIENT or cid in vpn_clients:
             scope_evidence[cid]['optional'] = cluster_identity.bind_optional_scopes(http, admin_url, found['id'], definition['optionalClientScopes'], available_scopes, token)
         if not definition['publicClient']:
-            client_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
+            target_secrets = vpn_secrets if cid in vpn_clients else client_secrets
+            target_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
         if cid in interactive:
             # fullScopeAllowed=false: tokens carry only scope-mapped realm roles; offline_access is PAT-only.
             mapped = ['platform_admin', 'teacher'] + (['offline_access'] if cid == cluster_identity.PAT_CLIENT else [])
@@ -1621,7 +1647,7 @@ elif args.action == 'stage':
         if not any(r['name'] == 'invoke' for r in http(role_url, token=token)):
             http(role_url, 'POST', {'name': 'invoke'}, token=token)
         invoke_roles[target] = http(role_url + '/invoke', token=token)
-    for caller, targets in edges.items():
+    for caller, targets in callers.items():
         caller_id = registered[caller]['id']
         service_user = http(admin_url + '/clients/' + caller_id + '/service-account-user', token=token)['id']
         for target in targets:
@@ -1630,6 +1656,8 @@ elif args.action == 'stage':
             role = invoke_roles[target]
             http(admin_url + '/users/' + service_user + '/role-mappings/clients/' + target_id, 'POST', [role], token=token)
             http(admin_url + '/clients/' + caller_id + '/scope-mappings/clients/' + target_id, 'POST', [role], token=token)
+        if caller in vpn_clients:
+            cluster_identity.verify_tailnet_grants(http, admin_url, token, caller_id, service_user, registered['labweaver-resource']['id'])
     management_id = registered['realm-management']['id']
     management_client = registered['labweaver-supervisor-admin']['id']
     management_user = http(admin_url + '/clients/' + management_client + '/service-account-user', token=token)['id']
@@ -1642,7 +1670,12 @@ elif args.action == 'stage':
         retired = [r for r in http(admin_url + mapping + management_id, token=token) if r['name'] == 'manage-identity-providers']
         if retired:
             http(admin_url + mapping + management_id, 'DELETE', retired, token=token)
+    if set(vpn_secrets.values()).intersection(client_secrets.values()):
+        raise ValueError('VPN credentials must not be shared with other services')
     save(private / ('v3-' + STAGE + '-clients.json'), client_secrets)
+    # Preserve the existing client receipt byte-for-byte on an additive rollout.
+    vpn_credentials = 'tailnet-clients-' + STAGE + '.json'
+    save(private / vpn_credentials, vpn_secrets)
     users = [('admin', account['adminPassword'])]
     if STAGE != 'prod':
         users += [('user-' + str(i + 1), p) for i, p in enumerate(account['testPasswords'])]
@@ -1665,7 +1698,7 @@ elif args.action == 'stage':
         upstream = cluster_identity.campus_upstream(config)
     campus = cluster_identity.campus_identity_provider(http, admin_url, token, upstream) if upstream else None
     save(private / ('realm-policy-' + STAGE + '.json'), {**realm_evidence, 'campusIdentityProvider': campus})
-    identities = {'realmId': http(admin_url, token=token)['id'], 'clients': {d['clientId']: registered[d['clientId']]['id'] for d in client_defs}, 'users': user_ids, 'credentialSha256': {name: hashlib.sha256((private / name).read_bytes()).hexdigest() for name in ('v3-shared.json', 'v3-registry-robot.json', 'v3-' + STAGE + '.json', 'v3-' + STAGE + '-clients.json')}}
+    identities = {'realmId': http(admin_url, token=token)['id'], 'clients': {d['clientId']: registered[d['clientId']]['id'] for d in client_defs}, 'users': user_ids, 'credentialSha256': {name: hashlib.sha256((private / name).read_bytes()).hexdigest() for name in ('v3-shared.json', 'v3-registry-robot.json', 'v3-' + STAGE + '.json', 'v3-' + STAGE + '-clients.json', vpn_credentials)}}
     identity_path = private / ('identities-' + STAGE + '.json')
     if identity_path.exists() and cluster_identity.identity_drift(json.loads(private_file(identity_path).read_text()), identities):
         raise ValueError('bootstrap re-run changed a recorded identity or credential')

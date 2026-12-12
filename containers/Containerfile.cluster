@@ -48,6 +48,23 @@ RUN rustc --edition=2024 -O containers/credential-read.rs -o /out/lw-read-client
 FROM service AS supervisor
 COPY --from=supervisor-helper /out/lw-read-client-credential /usr/local/bin/lw-read-client-credential
 
+# Both build and runtime use Debian 12. Keep conntrack and its shared library
+# closure out of the general service image and the compiler out of the router.
+FROM rust-base AS conntrack-tools
+RUN apt-get update && apt-get install --yes --no-install-recommends conntrack \
+    && install -D -m 0555 "$(command -v conntrack)" /out/usr/local/bin/conntrack \
+    && ldd /out/usr/local/bin/conntrack > /tmp/conntrack-libs \
+    && ! grep -q 'not found' /tmp/conntrack-libs \
+    && awk '$2 == "=>" && $1 != "libc.so.6" { print $3 }' /tmp/conntrack-libs \
+        | xargs install -D -m 0555 -t /out/usr/lib/x86_64-linux-gnu
+
+FROM ${RUST_RUNTIME} AS access-audit
+COPY --from=rust-build /out/service /usr/local/bin/labweaver-service
+COPY --from=conntrack-tools /out/ /
+ENV PATH=/usr/local/bin:/usr/bin:/bin
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/labweaver-service"]
+
 FROM ${NODE_BUILDER} AS web-build
 ARG PNPM_VERSION
 WORKDIR /workspace
