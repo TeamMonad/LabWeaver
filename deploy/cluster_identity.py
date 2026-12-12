@@ -168,14 +168,17 @@ def ensure_named(http, collection, token, desired, kind):
             http(collection + '/' + found['id'], 'PUT', {**item, 'id': found['id']}, token=token)
 
 
-def bind_default_scopes(http, admin_url, client_id, names, available, token):
+def bind_default_scopes(http, admin_url, client_id, names, available, token, *, exact=False):
     endpoint = admin_url + '/clients/' + client_id + '/default-client-scopes'
     before = {scope['name'] for scope in http(endpoint, token=token)}
+    if exact:
+        for name in before.difference(names):
+            http(endpoint + '/' + available[name], 'DELETE', token=token)
     for name in names:
         if name not in before:
             http(endpoint + '/' + available[name], 'PUT', token=token)
     after = sorted(scope['name'] for scope in http(endpoint, token=token))
-    if not set(names).issubset(after):
+    if not set(names).issubset(after) or (exact and sorted(names) != after):
         raise ValueError('Keycloak did not retain required standard client scope bindings')
     return {'before': sorted(before), 'after': after}
 
@@ -194,6 +197,21 @@ def bind_optional_scopes(http, admin_url, client_id, names, available, token):
     if after != sorted(names):
         raise ValueError('Keycloak optional client scopes differ from the plan')
     return {'before': sorted(before), 'after': after}
+
+
+def verify_tailnet_grants(http, admin_url, token, client_id, user_id, resource_id):
+    """Existing service accounts must not retain another service's grants."""
+    base = admin_url + '/clients/' + client_id
+    for endpoint in (base + '/scope-mappings', admin_url + '/users/' + user_id + '/role-mappings'):
+        mappings = http(endpoint, token=token)
+        grants = {(client['id'], role['name']) for client in mappings.get('clientMappings', {}).values()
+                  for role in client.get('mappings', [])}
+        if grants != {(resource_id, 'invoke')} or (endpoint.startswith(base) and mappings.get('realmMappings')):
+            raise ValueError('VPN clients must be scoped exclusively to Resource invoke')
+    mappers = http(base + '/protocol-mappers/models', token=token)
+    audiences = [m['config'].get('included.custom.audience') for m in mappers if m['protocolMapper'] == 'oidc-audience-mapper']
+    if audiences != ['labweaver-resource']:
+        raise ValueError('unexpected VPN service client audience')
 
 
 def mock_users():

@@ -158,7 +158,6 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                     'routerSecret': 'lw-tailnet-router-key',
                     'routerSecretKey': 'authkey',
                     'baseDomain': 'labweaver.internal' if stage == 'prod' else stage + '.labweaver.internal',
-                    'dnsRecordsPath': '/var/lib/headscale/shared/extra-records.json',
                     'internalBase': service_url('resource-service'),
                 }
             files['restic-password'] = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password']
