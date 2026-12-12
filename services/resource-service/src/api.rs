@@ -1320,9 +1320,18 @@ async fn retry_operation(
     )
         .into_response())
 }
-fn cluster_row(row: &sqlx::postgres::PgRow) -> Result<Cluster, Error> {
+fn cluster_row(row: &sqlx::postgres::PgRow, primary: Uuid) -> Result<Cluster, Error> {
+    let id: Uuid = row.try_get("id")?;
+    // A killed leader cannot mark itself unavailable. Use the database clock
+    // for both timestamps and stop reporting ready after one missed Lease.
+    let now: time::OffsetDateTime = row.try_get("observed_now")?;
+    let last_seen: Option<time::OffsetDateTime> = row.try_get("last_observed_at")?;
+    let fresh = id != primary
+        || last_seen.is_some_and(|at| {
+            at > now - time::Duration::seconds(i64::from(crate::worker::LEASE_SECONDS))
+        });
     Ok(Cluster {
-        id: row.try_get("id")?,
+        id,
         name: row.try_get("name")?,
         kube_system_uid: row
             .try_get::<Option<String>, _>("kube_system_uid")?
@@ -1331,7 +1340,7 @@ fn cluster_row(row: &sqlx::postgres::PgRow) -> Result<Cluster, Error> {
         access_base_url: row.try_get("access_base_url")?,
         labels: serde_json::from_value(row.try_get("labels")?)?,
         status: match row.try_get::<String, _>("status")?.as_str() {
-            "ready" => ClusterStatus::Ready,
+            "ready" if fresh => ClusterStatus::Ready,
             _ => ClusterStatus::Unknown,
         },
         created_at: crate::timestamp(row.try_get("created_at")?)?,
@@ -1342,12 +1351,12 @@ async fn get_cluster(
     Extension(_a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Cluster>, Error> {
-    let row = sqlx::query("SELECT * FROM resource.clusters WHERE id=$1")
+    let row = sqlx::query("SELECT *, now() AS observed_now FROM resource.clusters WHERE id=$1")
         .bind(id)
         .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
-    Ok(Json(cluster_row(&row)?))
+    Ok(Json(cluster_row(&row, s.worker.cluster_id)?))
 }
 async fn list_clusters(
     State(s): State<Arc<ApiState>>,
@@ -1360,12 +1369,12 @@ async fn list_clusters(
         .as_deref()
         .map(persistence::mutation::decode_position)
         .transpose()?;
-    let rows=sqlx::query("SELECT * FROM resource.clusters WHERE ($1::timestamptz IS NULL OR (created_at,id)<($1,$2)) ORDER BY created_at DESC,id DESC LIMIT $3").bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
+    let rows=sqlx::query("SELECT *, now() AS observed_now FROM resource.clusters WHERE ($1::timestamptz IS NULL OR (created_at,id)<($1,$2)) ORDER BY created_at DESC,id DESC LIMIT $3").bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
     let more = rows.len() > usize::from(limit);
     let items = rows
         .iter()
         .take(usize::from(limit))
-        .map(cluster_row)
+        .map(|row| cluster_row(row, s.worker.cluster_id))
         .collect::<Result<Vec<_>, _>>()?;
     let next_cursor = if more {
         items

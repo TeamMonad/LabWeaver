@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 pub const DATA_ACTIONS: [&str; 4] = ["fileWrite", "artifactPublish", "terminal", "pi"];
 const DATA_OPERATION_DEADLINE: time::Duration = time::Duration::minutes(10);
+pub(crate) const LEASE_SECONDS: i32 = 15;
 /// The PriorityClass reservation holds run under: above ordinary users but below
 /// a classroom window, and never preempting anything.
 const RESERVATION_HOLD_PRIORITY_CLASS: &str = "lw-reservation-hold";
@@ -183,7 +184,7 @@ impl Worker {
                 .as_ref()
                 .ok_or_else(|| Error::unavailable("Worker Lease missing spec"))?;
             let expired = spec.renew_time.as_ref().is_none_or(|t| {
-                (now - t.0).num_seconds() > i64::from(spec.lease_duration_seconds.unwrap_or(15))
+                (now - t.0).num_seconds() > i64::from(spec.lease_duration_seconds.unwrap_or(LEASE_SECONDS))
             });
             if spec.holder_identity.as_deref() != Some(&self.holder) && !expired {
                 return Ok(false);
@@ -193,7 +194,7 @@ impl Worker {
         lease.metadata.name = Some(name.clone());
         lease.spec = Some(LeaseSpec {
             holder_identity: Some(self.holder.clone()),
-            lease_duration_seconds: Some(15),
+            lease_duration_seconds: Some(LEASE_SECONDS),
             renew_time: Some(MicroTime(now)),
             ..LeaseSpec::default()
         });
@@ -297,6 +298,23 @@ impl Worker {
                 self.project(update).await?;
             }
             Ok::<(), Error>(())
+        };
+        // Acquiring this Lease required a successful Kubernetes write after
+        // register_primary verified kube-system's UID. Never let a test worker
+        // or a standby advertise health, or block Lease renewal on the DB.
+        let heartbeat = async {
+            if self.project_scope.is_some() {
+                return Ok::<(), Error>(());
+            }
+            let store = crate::clusters::ClusterStore::new(self.store.pool.clone());
+            let mut tick = tokio::time::interval(Duration::from_secs(6));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if store.mark_observation(self.cluster_id, Ok(())).await.is_err() {
+                    tracing::warn!(event = "resource.cluster.observation_failed", cluster_id = %self.cluster_id);
+                }
+            }
         };
         let namespace_tracking = async {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -426,6 +444,7 @@ impl Worker {
             projections,
             operations,
             namespace_tracking,
+            heartbeat,
             crate::billing::run(self),
             async {
                 if self.project_scope.is_none() {
