@@ -140,7 +140,7 @@ impl Store {
             ));
         }
         let action: String = row.try_get("action")?;
-        if !["create", "delete", "start", "stop", "update", "manifest"].contains(&action.as_str()) {
+        if !["create", "delete", "start", "stop", "update", "manifest", "pi"].contains(&action.as_str()) {
             return Err(Error::conflict(
                 "This operation requires a new explicit action instead of retry",
             ));
@@ -153,7 +153,7 @@ impl Store {
                 "UPDATE resource.resource_locations SET lifecycle='creating',diagnostic_code=NULL \
                  WHERE resource_id=$1 AND lifecycle='failed' AND NOT EXISTS (\
                    SELECT 1 FROM resource.operations WHERE object_id=$1 AND action='delete' \
-                   AND status IN ('accepted','running')) RETURNING project_id,kind,owner_service",
+                   AND status IN ('accepted','running')) RETURNING project_id,kind,owner_service,spec",
             )
             .bind(resource)
             .fetch_optional(&mut *tx)
@@ -162,6 +162,7 @@ impl Store {
             // Pre-upgrade failed creates could have lost their address. Never
             // restart one onto a machine network without a real reservation.
             if let Some(block) = access_block
+                && crate::pi::private_volume(&retry.try_get::<Value, _>("spec")?).is_none()
                 && crate::networks::access_machine(
                     from_text(retry.try_get("kind")?)?,
                     from_text(retry.try_get("owner_service")?)?,
@@ -360,6 +361,7 @@ impl Store {
             sqlx::query("INSERT INTO resource.resource_projection(resource_id,status) VALUES($1,'creating')").bind(resource_id).execute(&mut *tx).await?;
             if let Some(block) = access_block
                 && crate::networks::access_machine(create.kind, create.owner.owner_service)
+                && crate::pi::private_volume(&request["create"]["spec"]).is_none()
             {
                 crate::attached_network::allocate_access(
                     &mut tx,
@@ -429,7 +431,8 @@ impl Store {
             &response,
         )
         .await?;
-        sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(operation_id).bind(project_id).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(resource_id).bind(action).bind(if ["execution","cancelExecution"].contains(&action){"succeeded"}else{"accepted"}).bind(request).execute(&mut *tx).await?;
+        let synchronous = matches!(action, "execution" | "cancelExecution" | "piCredentials");
+        sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(operation_id).bind(project_id).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(resource_id).bind(action).bind(if synchronous {"succeeded"}else{"accepted"}).bind(request).execute(&mut *tx).await?;
         persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         sqlx::query("INSERT INTO resource.resource_events(resource_id,event_id,action,actor) VALUES($1,$2,$3,$4)").bind(resource_id).bind(operation_id).bind(action).bind(serde_json::to_value(actor)?).execute(&mut *tx).await?;
         let response = if response.is_null() {

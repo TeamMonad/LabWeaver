@@ -169,6 +169,10 @@ fn rest_router(state: Arc<ApiState>) -> Router {
             get(internal_operation),
         )
         .route(
+            "/internal/v1/workspaces/{id}/pi-sessions/{session}",
+            get(internal_pi_binding),
+        )
+        .route(
             "/healthz",
             get(|| async { Json(json!({"service":"workspace-service","status":"ok"})) }),
         )
@@ -255,6 +259,19 @@ async fn authenticate(
                 Some(&caller),
             )
             .await?;
+        if caller.client_id().starts_with("lw-workspace-") {
+            let workspace = policy.workspace_id.ok_or_else(Error::forbidden)?;
+            let route = request.extensions().get::<axum::extract::MatchedPath>()
+                .ok_or_else(Error::forbidden)?.as_str();
+            if caller.client_id() != format!("lw-workspace-{}", workspace.simple())
+                || !matches!((request.method().as_str(), route),
+                    ("GET", "/api/v1/workspaces/{id}" | "/api/v1/workspaces/operations/{id}")
+                    | ("POST", "/api/v1/workspaces/{id}/resources"
+                        | "/api/v1/workspaces/{id}/resources/{resourceId}/cancel"))
+            {
+                return Err(Error::forbidden());
+            }
+        }
         let actor = Actor {
             issuer: caller.issuer.clone(),
             subject: caller.claims.sub.clone(),
@@ -367,6 +384,9 @@ pub(crate) async fn workspace(
     if context.restricted_workspace.is_some_and(|bound| bound != id) {
         return Err(Error::not_found());
     }
+    if context.restricted_workspace.is_some() && (!workspace.pi_enabled || workspace.status != "ready") {
+        return Err(Error::forbidden());
+    }
     if context.source_operation.is_some()
         && context.continuation["intent"]["workspaceId"] != json!(id)
         && context.continuation["intent"]["oldWorkspaceId"] != json!(id)
@@ -453,6 +473,9 @@ pub(crate) fn create_step(
     cluster: Uuid,
     resource: &TemplateResource,
 ) -> Result<Step, Error> {
+    if resource.name.starts_with('$') {
+        return Err(Error::invalid("Names starting with $ are reserved for Workspace operations"));
+    }
     Ok(Step {
         name: resource.name.clone(),
         action: "create".into(),
@@ -940,47 +963,62 @@ async fn batch(
             before: None,
         });
     }
+    let (mut tx, replay) = state.store.begin(
+        &context.actor, key(headers)?, method, route,
+        &json!({"id":id,"resourceId":only}), &body,
+    ).await?;
+    if let Some(replay) = replay {
+        return response(replay);
+    }
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM workspace.workspaces WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if matches!(status.as_str(), "creating" | "upgrading" | "deleting" | "updating" | "deleted") {
+        return Err(Error::conflict("Another Workspace operation is active or Workspace deleted"));
+    }
+    let mut private_volume: Option<Uuid> = None;
     if only.is_none() {
-        let agent=sqlx::query("SELECT resource_id,private_volume_id,client_id FROM workspace.agent_bindings WHERE workspace_id=$1").bind(id).fetch_optional(&state.store.pool).await?;
+        // Serialize the cleanup snapshot with Pi acceptance and retries.
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workspace.operations WHERE object_id=$1 \
+             AND action IN ('pi_create','pi_stop','pi_resume') AND status IN ('accepted','running'))",
+        ).bind(id).fetch_one(&mut *tx).await?;
+        if active {
+            return Err(Error::conflict("A native pi operation is active"));
+        }
+        let agent = sqlx::query(
+            "SELECT resource_id,private_volume_id,client_id,EXISTS(SELECT 1 FROM workspace.operation_steps \
+             WHERE operation_id=creation_operation_id AND action='agentCredentials' \
+             AND request->>'credentialAttempted'='true') AS attempted \
+             FROM workspace.agent_bindings WHERE workspace_id=$1",
+        ).bind(id).fetch_optional(&mut *tx).await?;
         if let Some(agent) = agent {
             if action == "delete" {
-                let sessions=sqlx::query("SELECT id,mode FROM workspace.pi_sessions WHERE workspace_id=$1 AND status NOT IN ('stopped','deleted') ORDER BY created_at,id").bind(id).fetch_all(&state.store.pool).await?;
+                // Pod deletion reaps every process even if PID1 is unreachable.
                 let mut cleanup = Vec::new();
-                for session in sessions {
-                    let session_id: Uuid = session.try_get("id")?;
+                if agent.try_get::<bool, _>("attempted")? || agent.try_get::<Option<String>, _>("client_id")?.is_some() {
                     cleanup.push(Step {
-                        name: format!("$pi-{session_id}"),
-                        action: "piStop".into(),
+                        name: "$agent-disable".into(),
+                        action: "clientDisable".into(),
                         resource_id: None,
-                        request: json!({"sessionId":session_id}),
+                        request: json!({}),
                         before: None,
                     });
                 }
-                cleanup.push(Step {
-                    name: "$agent-disable".into(),
-                    action: "clientDisable".into(),
-                    resource_id: None,
-                    request: json!({}),
-                    before: None,
-                });
-                for (field, name, step_action) in [
-                    ("resource_id", "$agent-delete", "agentDelete"),
-                    (
-                        "private_volume_id",
-                        "$agent-volume-delete",
-                        "agentVolumeDelete",
-                    ),
-                ] {
-                    if let Some(resource) = agent.try_get::<Option<Uuid>, _>(field)? {
-                        cleanup.push(Step {
-                            name: name.into(),
-                            action: step_action.into(),
-                            resource_id: Some(resource),
-                            request: json!({}),
-                            before: None,
-                        });
-                    }
+                if let Some(resource) = agent.try_get::<Option<Uuid>, _>("resource_id")? {
+                    cleanup.push(Step {
+                        name: "$agent-delete".into(),
+                        action: "agentDelete".into(),
+                        resource_id: Some(resource),
+                        request: json!({}),
+                        before: None,
+                    });
                 }
+                // An Agent create reply may have been lost before the resource
+                // ID was bound. Discover and reclaim it before removing its PVC.
+                private_volume = agent.try_get("private_volume_id")?;
                 cleanup.extend(steps);
                 steps = cleanup;
             } else if let Some(resource) = agent.try_get::<Option<Uuid>, _>("resource_id")? {
@@ -999,31 +1037,9 @@ async fn batch(
             name: "$discover-delete".into(),
             action: "discoverDelete".into(),
             resource_id: None,
-            request: json!({}),
+            request: json!({"privateVolumeId":private_volume}),
             before: None,
         });
-    }
-    let (mut tx, replay) = state
-        .store
-        .begin(
-            &context.actor,
-            key(headers)?,
-            method,
-            route,
-            &json!({"id":id,"resourceId":only}),
-            &body,
-        )
-        .await?;
-    if let Some(replay) = replay {
-        return response(replay);
-    }
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM workspace.workspaces WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if matches!(status.as_str(), "creating" | "upgrading" | "deleting") {
-        return Err(Error::conflict("Another Workspace operation is active"));
     }
     let operation = Store::accept(
         &mut tx,
@@ -1256,6 +1272,9 @@ async fn add_resource(
 ) -> Result<Response, Error> {
     let workspace = workspace(&state, &context, id, true).await?;
     let body: TemplateResource = serde_json::from_value(raw.clone())?;
+    if context.restricted_workspace.is_some() && body.kind != ResourceKind::Task {
+        return Err(Error::forbidden());
+    }
     if !matches!(workspace.status.as_str(), "ready" | "stopped") {
         return Err(Error::conflict(
             "Workspace must be ready or stopped before adding resources",
@@ -1388,6 +1407,27 @@ async fn get_operation(
     workspace(&state, &context, authorization.workspace_id, false).await?;
     Ok(Json(operation))
 }
+async fn internal_pi_binding(
+    State(state): State<Arc<ApiState>>,
+    Path((workspace, session)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Error> {
+    let identity = state.services.authenticate_with_permission(&headers, "invoke")
+        .await.map_err(|_| unauthenticated())?;
+    if identity.client_id != state.resource_client_id {
+        return Err(Error::forbidden());
+    }
+    let binding = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('sessionId',s.id,'mode',s.mode,'workspaceId',w.id,\
+             'projectId',w.project_id,'resourceId',a.resource_id,'privateVolumeId',a.private_volume_id) \
+         FROM workspace.pi_sessions s JOIN workspace.workspaces w ON w.id=s.workspace_id \
+         JOIN workspace.agent_bindings a ON a.workspace_id=w.id AND a.resource_id=s.resource_id \
+         WHERE w.id=$1 AND s.id=$2 AND w.pi_enabled AND w.status='ready' AND s.status='running' \
+         AND (s.mode='rpc' OR s.terminal_id=s.id) AND a.credential_delivered AND a.private_volume_id IS NOT NULL",
+    ).bind(workspace).bind(session).fetch_optional(&state.store.pool).await?
+        .ok_or_else(Error::forbidden)?;
+    Ok(Json(binding))
+}
 async fn internal_operation(
     State(state): State<Arc<ApiState>>,
     Path(id): Path<Uuid>,
@@ -1402,7 +1442,28 @@ async fn internal_operation(
         return Err(Error::forbidden());
     }
     let (authorization, _) = state.store.operation(id).await?;
+    let pi = matches!(authorization.action.as_str(), "pi_create" | "pi_resume" | "pi_stop");
     let mut result = serde_json::to_value(authorization)?;
+    if pi {
+        // Issue only the current step's capability. Never expose previous
+        // credentials (not even their digest) to a later step or completed job.
+        result["intent"] = sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('step',st.action,'resourceOperationId',st.resource_operation_id,\
+                 'resourceRequests',jsonb_build_array(st.request->'resourceRequest'),\
+                 'piEnabled',w.pi_enabled,'agentResourceId',a.resource_id,'privateVolumeId',a.private_volume_id,\
+                 'sharedVolumeId',(SELECT resource_id FROM workspace.resource_bindings \
+                     WHERE workspace_id=w.id AND shared),\
+                 'creationOperationId',a.creation_operation_id,'credentialDelivered',a.credential_delivered,\
+                 'sessionId',s.id,'mode',s.mode) \
+             FROM workspace.operations o JOIN workspace.workspaces w ON w.id=o.object_id \
+             JOIN workspace.pi_sessions s ON s.operation_id=o.operation_id AND s.workspace_id=w.id \
+             JOIN workspace.agent_bindings a ON a.workspace_id=w.id \
+             JOIN workspace.operation_steps st ON st.operation_id=o.operation_id \
+             WHERE o.operation_id=$1 AND o.status='running' AND w.status='ready' \
+             AND st.status IN ('pending','running') ORDER BY st.ordinal LIMIT 1",
+        ).bind(id).fetch_optional(&state.store.pool).await?.ok_or_else(Error::forbidden)?;
+        return Ok(Json(result));
+    }
     let rows = sqlx::query("SELECT request FROM workspace.operation_steps WHERE operation_id=$1")
         .bind(id)
         .fetch_all(&state.store.pool)
@@ -1485,8 +1546,26 @@ async fn retry_operation(
     if let Some(replay) = replay {
         return response(replay);
     }
+    let pi = matches!(authorization.action.as_str(), "pi_create" | "pi_resume" | "pi_stop");
+    if pi {
+        lock_ready(&mut tx, workspace.id, authorization.action != "pi_stop").await?;
+    }
+    let claimed = sqlx::query("UPDATE workspace.operations SET status='accepted',lease_token=NULL,lease_until=NULL WHERE operation_id=$1 AND status='failed'")
+        .bind(id).execute(&mut *tx).await?.rows_affected();
+    if claimed != 1 {
+        return Err(Error::conflict("Only a failed operation can be retried"));
+    }
+    let session_id = if pi {
+        Some(sqlx::query_scalar::<_, Uuid>(
+            "UPDATE workspace.pi_sessions SET status=$3,terminal_id=NULL \
+             WHERE workspace_id=$1 AND operation_id=$2 AND status='failed' RETURNING id",
+        ).bind(workspace.id).bind(id)
+            .bind(if authorization.action == "pi_stop" { "stopping" } else { "creating" })
+            .fetch_optional(&mut *tx).await?.ok_or_else(|| Error::conflict("Pi operation superseded"))?)
+    } else {
+        None
+    };
     sqlx::query("UPDATE workspace.operation_steps SET status='pending',diagnostic=NULL,request=jsonb_set(jsonb_set(request,'{retryResource}','true'),'{retryAttempt}',to_jsonb(COALESCE((request->>'retryAttempt')::bigint,0)+1)) WHERE operation_id=$1 AND status='failed'").bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE workspace.operations SET status='accepted',lease_token=NULL,lease_until=NULL WHERE operation_id=$1 AND status='failed'").bind(id).execute(&mut *tx).await?;
     let receipt_operation = Store::accept(
         &mut tx,
         &context.actor,
@@ -1501,7 +1580,10 @@ async fn retry_operation(
         .bind(receipt_operation)
         .execute(&mut *tx)
         .await?;
-    let result = accepted(authorization.workspace_id, id)?;
+    let mut result = accepted(authorization.workspace_id, id)?;
+    if let Some(session_id) = session_id {
+        result.body["piSessionId"] = json!(session_id);
+    }
     Store::receipt(
         &mut tx,
         &context.actor,

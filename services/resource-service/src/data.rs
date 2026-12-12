@@ -69,7 +69,9 @@ pub async fn files(
     Path(id): Path<Uuid>,
     Query(q): Query<FileQuery>,
 ) -> Result<Response, Error> {
-    authorized(&s, &a, id, Access::View, false).await?;
+    if crate::pi::is_agent(&authorized(&s, &a, id, Access::View, false).await?) {
+        return Err(Error::forbidden());
+    }
     checked_path(&q.path)?;
     let target = s.worker.target(id).await?;
     match q.view.as_deref().unwrap_or("list") {
@@ -909,6 +911,28 @@ pub async fn get_terminal(
     authorized(&s, &a, terminal.resource_id, Access::View, false).await?;
     Ok(Json(terminal))
 }
+async fn terminal_access(
+    state: &ApiState,
+    actor: &Actor,
+    terminal: &Terminal,
+) -> Result<(Resource, Option<contracts::platform::EffectiveProjectRole>), Error> {
+    let (resource, role) = api::checked_resource(
+        state, actor, terminal.resource_id, Access::Operate, false,
+    ).await?;
+    if matches!(resource.status, ResourceStatus::Deleting | ResourceStatus::Deleted) {
+        return Err(Error::not_found());
+    }
+    if crate::pi::is_agent(&resource) {
+        if !actor.service.as_ref().is_some_and(|service| state.gateway_clients.contains(service))
+            || actor.caller.is_none() || terminal.project_id != resource.project_id
+        {
+            return Err(Error::forbidden());
+        }
+        crate::identity::permits(role.ok_or_else(Error::forbidden)?, Access::Mutate)?;
+        crate::pi::live_session(&state.identity, &resource, terminal.terminal_id, "interactive").await?;
+    }
+    Ok((resource, role))
+}
 pub async fn terminal_authorize(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -918,15 +942,7 @@ pub async fn terminal_authorize(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let (resource, role) =
-        crate::api::authorized_with_role(&s, &a, terminal.resource_id, Access::Operate, false)
-            .await?;
-    if matches!(
-        resource.status,
-        ResourceStatus::Deleting | ResourceStatus::Deleted
-    ) {
-        return Err(Error::not_found());
-    }
+    let (resource, role) = terminal_access(&s, &a, &terminal).await?;
     crate::console::authorized_endpoint(&resource, role)
 }
 pub async fn terminal_stream(
@@ -940,25 +956,27 @@ pub async fn terminal_stream(
         return Err(Error::forbidden());
     }
     let terminal = s.store.terminal(id).await?;
-    let resource = authorized(&s, &a, terminal.resource_id, Access::Operate, false).await?;
-    if matches!(
-        resource.status,
-        ResourceStatus::Deleting | ResourceStatus::Deleted
-    ) {
-        return Err(Error::not_found());
-    }
+    let (resource, _) = terminal_access(&s, &a, &terminal).await?;
     let target = s.worker.target(terminal.resource_id).await?;
     let runtime: Option<Value> =
         sqlx::query_scalar("SELECT runtime FROM resource.terminals WHERE id=$1")
             .bind(id)
             .fetch_one(&s.store.pool)
             .await?;
-    validate_terminal_attach(
-        runtime
-            .as_ref()
-            .ok_or_else(|| Error::conflict("Terminal is not open"))?,
-        id,
-    )?;
+    let runtime = runtime.as_ref().ok_or_else(|| Error::conflict("Terminal is not open"))?;
+    validate_terminal_attach(runtime, id)?;
+    if crate::pi::is_agent(&resource) {
+        validate_pi_start(runtime, id, "interactive")?;
+        let status: Value = runtime_result(s.worker.transport.request_json(
+            &target, &json!({"op":"piStatus","sessionId":id}),
+        ).await?)?;
+        validate_pi_start(&status, id, "interactive")?;
+        if status["incarnation"] != runtime["incarnation"] {
+            return Err(Error::conflict("Native pi incarnation changed"));
+        }
+    } else if runtime.get("sessionId").is_some() {
+        return Err(Error::forbidden());
+    }
     Ok(ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
@@ -1019,7 +1037,8 @@ async fn bridge_terminal(
             _=timer.tick()=>{
                 let current=if forwarded_valid{
                     match s.identity.authenticate(&headers).await{
-                        Ok(actor)=>authorized(&s,&actor,resource.resource_id,Access::Operate,false).await?,
+                        Ok(actor)=>api::checked_resource(&s,&actor,resource.resource_id,
+                            if crate::pi::is_agent(&resource) {Access::Mutate} else {Access::Operate},false).await?.0,
                         Err(error) if error.status==http::StatusCode::UNAUTHORIZED=>{forwarded_valid=false;s.store.resource(resource.resource_id).await?}
                         Err(error)=>return Err(error),
                     }
@@ -1080,53 +1099,48 @@ pub async fn pi(
     } else {
         Access::Mutate
     };
-    let resource = authorized(&s, &a, id, access, false).await?;
-    if resource.owner.owner_service != OwnerService::Workspace {
+    let (resource, _) = api::checked_resource(&s, &a, id, access, false).await?;
+    if !crate::pi::is_agent(&resource) {
         return Err(Error::forbidden());
     }
-    let gateway = a
-        .service
-        .as_ref()
-        .is_some_and(|client| s.gateway_clients.contains(client));
-    let data_plane = [
-        "piStatus",
-        "piOutput",
-        "piWriterAcquire",
-        "piWriterRelease",
-        "piInput",
-        "piWriterRenew",
-    ]
-    .contains(&op.as_str());
-    if !gateway || !data_plane {
+    if body["op"] != op || body.get("deliveryId").is_some() {
+        return Err(Error::invalid("Invalid pi operation"));
+    }
+    let session = crate::identity::fact_id(&body["sessionId"])?;
+    if let Some(facts) = &a.continuation {
         s.identity.owner_allowed(&a, OwnerService::Workspace)?;
-    }
-    if op == "piWriterRenew" && (!gateway || a.caller.is_none()) {
+        let step = match op.as_str() {
+            "piStart" => "piStart",
+            "piStop" | "piStatus" => "piStop",
+            _ => return Err(Error::forbidden()),
+        };
+        let intent = crate::pi::bound_step(&resource, facts, step)?;
+        if intent["sessionId"] != body["sessionId"]
+            || (op == "piStart" && (body["mode"] != intent["mode"]
+                || body["resume"] != (facts["action"] == "pi_resume")))
+        {
+            return Err(Error::forbidden());
+        }
+        if !observation {
+            s.identity.continuation_request(
+                &a, "POST", crate::pi::COMMAND, &json!({"id":id,"op":op}),
+                &raw, resource.owner.owner_id,
+            )?;
+        }
+    } else if a.caller.is_none() {
         return Err(Error::forbidden());
-    }
-    if ![
-        "piStart",
-        "piStatus",
-        "piStop",
-        "piWriterAcquire",
-        "piWriterRelease",
-        "piInput",
-        "piOutput",
-        "piWriterRenew",
-    ]
-    .contains(&op.as_str())
-        || body["op"] != op
-    {
-        return Err(Error::invalid("Unsupported pi operation"));
-    }
-    if !observation {
-        s.identity.continuation_request(
-            &a,
-            "POST",
-            "/internal/v1/resources/{id}/pi/{op}",
-            &json!({"id":id,"op":op}),
-            &raw,
-            resource.owner.owner_id,
-        )?;
+    } else if a.service.as_ref().is_some_and(|client| s.gateway_clients.contains(client)) {
+        if !matches!(op.as_str(), "piStatus" | "piOutput" | "piWriterAcquire"
+            | "piWriterRelease" | "piInput" | "piWriterRenew")
+        {
+            return Err(Error::forbidden());
+        }
+        crate::pi::live_session(&s.identity, &resource, session, "rpc").await?;
+    } else {
+        s.identity.owner_allowed(&a, OwnerService::Workspace)?;
+        if op != "piStatus" {
+            return Err(Error::forbidden());
+        }
     }
     let target = s.worker.target(id).await?;
     if observation {
@@ -1160,53 +1174,39 @@ pub async fn pi_credentials(
     MutationJson { typed: body, raw }: MutationJson<Value>,
 ) -> Result<StatusCode, Error> {
     let resource = authorized(&s, &a, id, Access::Mutate, true).await?;
-    if resource.owner.owner_service != OwnerService::Workspace {
-        return Err(Error::forbidden());
-    }
+    let facts = a.continuation.as_ref().ok_or_else(Error::forbidden)?;
+    let intent = crate::pi::bound_step(&resource, facts, "agentCredentials")?;
     if body["projectId"] != resource.project_id.to_string()
         || body["workspaceId"] != resource.owner.owner_id.to_string()
+        || body["clientId"] != format!("lw-workspace-{}", resource.owner.owner_id.simple())
+        || body.as_object().is_none_or(|fields| fields.len() != 6)
+        || body["clientSecret"].as_str().is_none_or(str::is_empty)
+        || !["issuer", "baseUrl"].iter().all(|field|
+            body[*field].as_str().is_some_and(|v| v.starts_with("https://")))
     {
         return Err(Error::forbidden());
     }
     let digest = persistence::Sha256Digest::of_canonical(&raw)
         .map_err(|_| Error::invalid("Invalid credential JSON"))?
         .to_string();
-    let Some(facts) = &a.continuation else {
-        return Err(Error::forbidden());
-    };
-    let expected = json!({"method":"PUT","routeTemplate":"/internal/v1/resources/{id}/pi/credentials","pathParameters":{"id":id},"bodySha256":digest});
-    if !facts["intent"]["resourceRequests"]
-        .as_array()
-        .is_some_and(|requests| requests.iter().any(|r| r == &expected))
-    {
+    let params = json!({"id":id});
+    let expected = json!({"method":"PUT","routeTemplate":crate::pi::CREDENTIALS,"pathParameters":params,"bodySha256":digest});
+    if intent["resourceRequests"] != json!([expected]) {
         return Err(Error::forbidden());
     }
-    let accepted = s
-        .store
-        .accept(
-            &a,
-            key(&h)?,
-            "PUT",
-            "/internal/v1/resources/{id}/pi/credentials",
-            &json!({"id":id}),
-            &json!({"sha256":digest}),
-            id,
-            resource.project_id,
-            "piCredentials",
-            &json!({"bodySha256":digest}),
-            200,
-            json!({"delivered":true}),
-        )
-        .await?;
-    let op = s.store.operation(accepted.operation_id).await?;
-    if op.status != OperationStatus::Succeeded {
+    let key = key(&h)?;
+    let receipt = json!({"sha256":digest});
+    if s.store.replay(&a, key, "PUT", crate::pi::CREDENTIALS, &params, &receipt, "piCredentials").await?.is_none() {
         let target = s.worker.target(id).await?;
         let mut request = body;
         request["op"] = json!("piCredentials");
         let _: Value = runtime_result(s.worker.transport.request_json(&target, &request).await?)?;
-        let mut tx = s.store.pool.begin().await?;
-        finish(&mut tx, accepted.operation_id, &json!({"delivered":true})).await?;
-        tx.commit().await?;
+        // No recoverable plaintext exists in Resource: only record a receipt after
+        // atomic delivery. Lost replies are recovered by Workspace through rotation.
+        s.store.accept(
+            &a, key, "PUT", crate::pi::CREDENTIALS, &params, &receipt, id, resource.project_id,
+            "piCredentials", &receipt, 204, json!({"delivered":true}),
+        ).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1298,6 +1298,9 @@ pub async fn advance(
             serde_json::to_value(terminal)?
         }
         "pi" => {
+            if !crate::pi::is_agent(resource) {
+                return Err(Error::forbidden());
+            }
             let mut runtime_request = request["runtimeRequest"].clone();
             runtime_request["deliveryId"] = json!(operation);
             runtime_result(
@@ -1317,6 +1320,9 @@ pub async fn advance(
     };
     let mut tx = worker.store.pool.begin().await?;
     if action == "pi" && request["runtimeRequest"]["op"] == "piStart" {
+        let launch = &request["runtimeRequest"];
+        let session = crate::identity::fact_id(&launch["sessionId"])?;
+        validate_pi_start(&result, session, launch["mode"].as_str().ok_or_else(Error::forbidden)?)?;
         record_pi_terminal(&mut tx, resource, &result).await?;
     }
     if action == "artifactPublish" {
@@ -1672,6 +1678,47 @@ fn validate_terminal_attach(runtime: &Value, id: Uuid) -> Result<(), Error> {
     }
     Ok(())
 }
+fn validate_pi_start(result: &Value, session: Uuid, mode: &str) -> Result<(), Error> {
+    if result["sessionId"] != json!(session) || result["mode"] != mode
+        || result["status"] != "running" || crate::identity::fact_id(&result["incarnation"]).is_err()
+    {
+        return Err(Error::conflict("Runtime did not start the requested native pi process"));
+    }
+    match mode {
+        "interactive" if result["terminalId"] == json!(session)
+            && result["session"] == format!("t-{}", session.simple()) =>
+                validate_terminal_attach(result, session),
+        "rpc" if result["terminalId"].is_null() && result["attachArgv"].is_null()
+            && result["session"].is_null() && result["socketPath"].is_null() => Ok(()),
+        _ => Err(Error::conflict("Unexpected native pi terminal binding")),
+    }
+}
+#[cfg(test)]
+#[test]
+fn pi_start_cannot_register_a_shell_or_reuse_another_terminal() {
+    let session = Uuid::from_u128(1);
+    let mut result = json!({
+        "mode":"interactive", "sessionId":session, "terminalId":session, "status":"running",
+        "incarnation":Uuid::from_u128(2), "session":format!("t-{}",session.simple()),
+        "attachArgv":[crate::container::RUNTIME_BINARY,"terminal-attach",session],
+    });
+    assert!(validate_pi_start(&result, session, "interactive").is_ok());
+    assert!(validate_pi_start(&result, session, "rpc").is_err());
+    for path in ["/sessionId", "/terminalId", "/attachArgv/2"] {
+        let mut other = result.clone();
+        if let Some(slot) = other.pointer_mut(path) {
+            *slot = json!(Uuid::from_u128(3));
+        }
+        assert!(validate_pi_start(&other, session, "interactive").is_err());
+    }
+    result["attachArgv"][1] = json!("serve");
+    assert!(validate_pi_start(&result, session, "interactive").is_err());
+    result["mode"] = json!("rpc");
+    result["terminalId"] = Value::Null;
+    result["session"] = Value::Null;
+    result["attachArgv"] = Value::Null;
+    assert!(validate_pi_start(&result, session, "rpc").is_ok());
+}
 async fn record_pi_terminal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource: &Resource,
@@ -1683,13 +1730,11 @@ async fn record_pi_terminal(
     let id: Uuid = id
         .parse()
         .map_err(|_| Error::unavailable("Invalid pi terminal UUID"))?;
-    validate_terminal_attach(result, id)?;
     let session = result
         .get("session")
-        .or_else(|| result.get("tmuxSession"))
         .and_then(Value::as_str)
         .ok_or_else(|| Error::unavailable("Pi terminal session mapping missing"))?;
-    let affected=sqlx::query("INSERT INTO resource.terminals(id,resource_id,project_id,tmux_session,runtime) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET runtime=$5 WHERE resource.terminals.resource_id=$2 AND resource.terminals.tmux_session=$4").bind(id).bind(resource.resource_id).bind(resource.project_id).bind(session).bind(result).execute(&mut **tx).await?.rows_affected();
+    let affected=sqlx::query("INSERT INTO resource.terminals(id,resource_id,project_id,tmux_session,runtime) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET runtime=$5 WHERE resource.terminals.resource_id=$2 AND resource.terminals.project_id=$3 AND resource.terminals.tmux_session=$4 AND resource.terminals.runtime->>'sessionId'=$1::uuid::text").bind(id).bind(resource.resource_id).bind(resource.project_id).bind(session).bind(result).execute(&mut **tx).await?.rows_affected();
     if affected != 1 {
         return Err(Error::conflict(
             "Pi terminal identity belongs to another resource",

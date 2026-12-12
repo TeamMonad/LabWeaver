@@ -145,6 +145,8 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/internal/v1/pools/{id}", axum::routing::delete(crate::pools::delete_internal))
         .route("/internal/v1/pools/{id}/allocation", get(crate::pools::allocation))
         .route("/internal/v1/resources/{id}/activity", post(record_activity))
+        .route(crate::pi::CREDENTIALS, axum::routing::put(data::pi_credentials))
+        .route(crate::pi::COMMAND, post(data::pi))
         .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
         .route("/internal/v1/subjects/offboard", post(crate::offboard::offboard))
         .route("/internal/v1/projects/{id}/purge", get(crate::purge::status).post(crate::purge::request))
@@ -168,13 +170,12 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .with_state(Arc::clone(&state));
     mcp::mount(rest, state, public_base, issuer)
 }
-const SERVICE_ONLY: [&str; 9] = [
+const SERVICE_ONLY: [&str; 8] = [
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
     "/internal/v1/subjects/offboard",
     "/internal/v1/projects/",
     "/internal/v1/pools",
-    "/internal/v1/resources/",
     "/internal/v1/usage",
     "/internal/v1/tailnet",
     "/internal/v1/nodes",
@@ -184,9 +185,17 @@ async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Result<Response, Error> {
-    let service_only = SERVICE_ONLY
-        .iter()
-        .any(|prefix| request.uri().path().starts_with(prefix));
+    let route = request.extensions().get::<MatchedPath>().ok_or_else(Error::forbidden)?.as_str();
+    // Pi needs either an authenticated continuation or the original caller as
+    // well as the service token. Never erase it via service-only authentication.
+    if matches!(route, crate::pi::CREDENTIALS | crate::pi::COMMAND) {
+        let continuations = request.headers().get_all("x-labweaver-on-behalf-of-operation").iter().count();
+        if continuations > 1 || (continuations == 1 && request.headers().contains_key(CALLER_TOKEN)) {
+            return Err(Error::forbidden());
+        }
+    }
+    let service_only = route == "/internal/v1/resources/{id}/activity"
+        || SERVICE_ONLY.iter().any(|prefix| route.starts_with(prefix));
     let actor = if service_only {
         s.identity.authenticate_service(request.headers()).await?
     } else {
@@ -198,12 +207,30 @@ async fn authenticate(
     if !service_only && request.headers().contains_key(CALLER_TOKEN) && actor.caller.is_none() {
         return Err(Error::forbidden());
     }
+    let method = request.method().as_str();
     if let Some(facts) = s.identity.experiment_operation(&actor) {
-        let route = request
-            .extensions()
-            .get::<MatchedPath>()
-            .ok_or_else(Error::forbidden)?;
-        crate::identity::experiment_route(facts, request.method().as_str(), route.as_str())?;
+        crate::identity::experiment_route(facts, method, route)?;
+    }
+    if actor.workspace_client().is_some() && !matches!((method, route),
+        ("GET", "/api/v1/resources" | "/api/v1/resources/{id}" | "/api/v1/resources/operations/{id}"
+            | "/api/v1/artifacts/{artifactId}" | "/api/v1/resources/{id}/artifacts")
+        | ("POST", "/api/v1/resources/{id}/artifacts"))
+    {
+        return Err(Error::forbidden());
+    }
+    if let Some(facts) = &actor.continuation
+        && matches!(facts["action"].as_str(), Some("pi_create" | "pi_resume" | "pi_stop"))
+    {
+        s.identity.owner_allowed(&actor, OwnerService::Workspace)?;
+        let step = facts["intent"]["step"].as_str().ok_or_else(Error::forbidden)?;
+        crate::pi::step(facts, step)?;
+        if !matches!((method, route),
+            ("GET", "/api/v1/resources/{id}" | "/api/v1/resources/operations/{id}")
+            | ("POST", "/api/v1/resources" | "/api/v1/resources/operations/{id}/retry" | crate::pi::COMMAND)
+            | ("PUT", crate::pi::CREDENTIALS))
+        {
+            return Err(Error::forbidden());
+        }
     }
     request.extensions_mut().insert(actor);
     let response = next.run(request).await;
@@ -269,8 +296,21 @@ pub async fn authorized_with_role(
     access: Access,
     owner_mutation: bool,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
+    let (r, role) = checked_resource(s, a, id, access, owner_mutation).await?;
+    if crate::pi::is_agent(&r) && access != Access::View
+        && (!owner_mutation || a.continuation.is_none())
+    {
+        return Err(Error::forbidden());
+    }
+    Ok((r, role))
+}
+pub(crate) async fn checked_resource(
+    s: &ApiState, a: &Actor, id: Uuid, access: Access, owner_mutation: bool,
+) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
-    if a.mapped_project.is_some_and(|project| project != r.project_id) {
+    if a.workspace_client().is_some_and(|workspace|
+        r.owner.owner_service != OwnerService::Workspace || r.owner.owner_id != workspace)
+        || a.mapped_project.is_some_and(|project| project != r.project_id) {
         return Err(Error::not_found());
     }
     if let Some(facts) = s.identity.experiment_operation(a) {
@@ -292,6 +332,12 @@ async fn get_resource(
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Resource>, Error> {
+    if let Some(facts) = &a.continuation
+        && matches!(facts["action"].as_str(), Some("pi_create" | "pi_resume" | "pi_stop"))
+        && facts["intent"]["agentResourceId"] != json!(id)
+    {
+        return Err(Error::forbidden());
+    }
     Ok(Json(authorized(&s, &a, id, Access::View, false).await?))
 }
 async fn list(
@@ -299,6 +345,14 @@ async fn list(
     Extension(a): Extension<Actor>,
     Query(mut q): Query<ResourceListQuery>,
 ) -> Result<Json<Page<Resource>>, Error> {
+    if let Some(workspace) = a.workspace_client() {
+        if q.owner_id.is_some_and(|owner| owner != workspace) {
+            return Err(Error::not_found());
+        }
+        q.owner_id = Some(workspace);
+        let project = a.mapped_project.ok_or_else(Error::forbidden)?;
+        return Ok(Json(s.store.list(&[project], &q, Some(OwnerService::Workspace)).await?));
+    }
     let mut projects = s.identity.projects(&a).await?;
     if let Some(project) = a.mapped_project {
         projects.retain(|id| *id == project);
@@ -426,6 +480,7 @@ async fn create(
         if !spec.secret_env_names.is_empty() {
             return Err(Error::invalid("secretEnvNames is assigned by Resource"));
         }
+        let agent = crate::pi::agent_create(a.continuation.as_ref(), &spec)?;
         crate::secret::validate(&spec.env, &spec.secret_env)?;
         let secret_values = std::mem::take(&mut spec.secret_env);
         if !secret_values.is_empty() {
@@ -472,7 +527,7 @@ async fn create(
             let volume_spec: VolumeResourceSpec = serde_json::from_value(volume.spec)?;
             crate::profile::check_mount_backing(volume_spec.backing)?;
             if volume_spec.private
-                && (body.owner.owner_service != OwnerService::Workspace
+                && (!agent || body.owner.owner_service != OwnerService::Workspace
                     || volume.owner.owner_service != OwnerService::Workspace
                     || volume.owner.owner_id != body.owner.owner_id)
             {
@@ -483,7 +538,7 @@ async fn create(
             }
             let path = std::path::Path::new(&mount.mount_path);
             let allowed = if volume_spec.private {
-                mount.mount_path == "/var/lib/labweaver"
+                mount.mount_path == crate::pi::PRIVATE && volume.status == ResourceStatus::Ready
             } else {
                 mount.mount_path == "/workspace" || mount.mount_path.starts_with("/workspace/")
             };
@@ -573,6 +628,14 @@ async fn create(
             || spec.private && (spec.shared || body.owner.owner_service != OwnerService::Workspace)
         {
             return Err(Error::invalid("Invalid volume capacity/privacy"));
+        }
+        if spec.private {
+            let intent = crate::pi::step(a.continuation.as_ref().ok_or_else(Error::forbidden)?, "agentVolume")?;
+            if !intent["privateVolumeId"].is_null() || spec.backing != VolumeBacking::Local
+                || spec.delete_policy != contracts::resource::VolumeDeletePolicy::Delete
+            {
+                return Err(Error::forbidden());
+            }
         }
         let (class, mode) = match spec.backing {
             VolumeBacking::Local => (&s.platform.workspace_storage_class, "ReadWriteOnce"),
@@ -682,6 +745,14 @@ async fn operation(
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
     authorized(&s, &a, op.resource_id, Access::View, false).await?;
+    if op.action == "pi" && a.continuation.is_none() {
+        s.identity.authorize(&a, op.project_id, Access::Mutate).await?;
+    }
+    if a.continuation.as_ref().is_some_and(|facts|
+        matches!(facts["action"].as_str(), Some("pi_create" | "pi_resume" | "pi_stop"))
+        && facts["intent"]["resourceOperationId"] != json!(id)) {
+        return Err(Error::forbidden());
+    }
     Ok(Json(op))
 }
 async fn cancel_operation(
@@ -1221,6 +1292,14 @@ async fn retry_operation(
         &Value::Null,
         resource.owner.owner_id,
     )?;
+    if operation.action == "pi" {
+        let facts = a.continuation.as_ref().ok_or_else(Error::forbidden)?;
+        let step = if facts["action"] == "pi_stop" { "piStop" } else { "piStart" };
+        let intent = crate::pi::bound_step(&resource, facts, step)?;
+        if intent["resourceOperationId"] != json!(id) {
+            return Err(Error::forbidden());
+        }
+    }
     if operation.action == "start" {
         // Retrying a failed start is another allocation of compute, so it faces the
         // same Credits and rate gate as a fresh start.

@@ -27,6 +27,7 @@ pub mod network;
 pub mod networks;
 pub mod nodes;
 pub mod offboard;
+mod pi;
 pub mod pools;
 pub mod profile;
 pub mod project_reclaim;

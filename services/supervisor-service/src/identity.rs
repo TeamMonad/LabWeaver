@@ -85,6 +85,24 @@ async fn resolve(
         mapped_project: None,
         service,
     };
+    if actor.client_id.starts_with("lw-workspace-") {
+        delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
+        let binding: (Uuid, Uuid) = sqlx::query_as(
+            "SELECT c.workspace_id,c.project_id FROM platform.workspace_clients c \
+             JOIN platform.projects p ON p.id=c.project_id \
+             WHERE c.client_id=$1 AND c.enabled AND c.state='ready' AND p.deleted_at IS NULL",
+        ).bind(&actor.client_id).fetch_optional(pool).await?.ok_or_else(Error::forbidden)?;
+        let claims = &caller.claims.claims;
+        if actor.service.is_none() || actor.client_id != format!("lw-workspace-{}", binding.0.simple())
+            || claims.get("labweaver_workspace_id").and_then(|v| v.as_str()) != Some(&binding.0.to_string())
+            || claims.get("labweaver_project_id").and_then(|v| v.as_str()) != Some(&binding.1.to_string())
+            || claims.get("labweaver_workspace_role").and_then(|v| v.as_str()) != Some("editor")
+        {
+            return Err(Error::forbidden());
+        }
+        actor.mapped_project = Some(binding.1);
+        return Ok(actor);
+    }
     if let Some(consumer) = consumer {
         if !consumer.try_get::<bool, _>("enabled")?
             || consumer.try_get::<String, _>("provisioning_state")? != "ready"

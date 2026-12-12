@@ -53,6 +53,13 @@ pub struct Actor {
     #[serde(skip)]
     pub continuation: Option<Value>,
 }
+impl Actor {
+    /// Only a verified caller resolved by Supervisor has this scope. A durable
+    /// Workspace continuation has its own request-bound authority instead.
+    pub(crate) fn workspace_client(&self) -> Option<Uuid> {
+        self.caller.as_ref()?.client_id().strip_prefix("lw-workspace-")?.parse().ok()
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScenarioEndpoint {
@@ -210,6 +217,13 @@ impl Identity {
         let scope = MutationScope::deserialize(facts.get("scope").ok_or_else(|| {
             Error::invalid("Accepted operation lacks verified idempotency scope")
         })?)?;
+        if matches!(facts["action"].as_str(), Some("pi_create" | "pi_resume" | "pi_stop"))
+            && (client_id.starts_with("lw-workspace-")
+                || !matches!(&scope, MutationScope::User { issuer: i, subject: s, client_id: c }
+                    if i == &issuer && s == &subject && c == &client_id))
+        {
+            return Err(Error::forbidden());
+        }
         Ok(Actor {
             issuer,
             subject,
@@ -253,6 +267,18 @@ impl Identity {
         })
     }
     async fn resolve_consumer(&self, actor: &mut Actor, headers: &HeaderMap) -> Result<(), Error> {
+        if actor.client_id.starts_with("lw-workspace-") {
+            auth::caller::delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
+            let workspace = actor.workspace_client().ok_or_else(Error::forbidden)?;
+            let policy: contracts::platform::CallerAuthorization =
+                self.supervisor_get(actor, "/internal/v1/authorization").await?;
+            if policy.workspace_id != Some(workspace) || policy.platform_admin || policy.project_id.is_none() {
+                return Err(Error::forbidden());
+            }
+            actor.admin = false;
+            actor.mapped_project = policy.project_id;
+            return Ok(());
+        }
         if self.interactive.contains(&actor.client_id) {
             auth::caller::delegation_headers(headers, false).map_err(|_| Error::forbidden())?;
             return Ok(());

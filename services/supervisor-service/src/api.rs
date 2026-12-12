@@ -141,6 +141,22 @@ async fn authenticate(
     {
         return Err(Error::forbidden());
     }
+    if actor.client_id.starts_with("lw-workspace-") {
+        // This is not a person or a project-wide consumer. Only Resource and
+        // Workspace may resolve its local role; it cannot mutate Supervisor.
+        let service = actor.service.as_ref().ok_or_else(Error::forbidden)?;
+        let path = request.uri().path();
+        let project = actor.mapped_project.ok_or_else(Error::forbidden)?;
+        if request.method() != http::Method::GET
+            || !(service == &state.resource_service_client_id
+                || state.operation_sources.get(service).is_some_and(|source| source == "workspace"))
+            || !(path == "/internal/v1/authorization"
+                || path == format!("/internal/v1/projects/{project}/authorization")
+                || path == format!("/api/v1/projects/{project}"))
+        {
+            return Err(Error::forbidden());
+        }
+    }
     request.extensions_mut().insert(actor);
     let response = next.run(request).await;
     if matches!(

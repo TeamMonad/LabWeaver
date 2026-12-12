@@ -189,7 +189,7 @@ async fn input_rows(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
-        "SELECT a.id,a.name,a.size,a.sha256,a.source_resource_id,a.object_key,a.object_version, \
+        "SELECT a.id,a.name,a.size,a.sha256,a.source_resource_id,a.object_key,a.object_version,l.owner_id,l.owner_service, \
          o.request->>'experimentSubmissionId' AS submission \
          FROM unnest($1::uuid[]) WITH ORDINALITY AS i(id,n) \
          JOIN resource.artifacts a ON a.id=i.id \
@@ -317,7 +317,7 @@ async fn evaluation_spec(
         materials,
     })
 }
-async fn ordinary_spec(s: &ApiState, body: &CreateResource) -> Result<AuthorizedTask, Error> {
+async fn ordinary_spec(s: &ApiState, actor: &Actor, body: &CreateResource) -> Result<AuthorizedTask, Error> {
     let spec = TaskResourceSpec::deserialize(&body.spec)?;
     check_spec(&spec)?;
     let pool = &s.store.pool;
@@ -360,6 +360,15 @@ async fn ordinary_spec(s: &ApiState, body: &CreateResource) -> Result<Authorized
     let build = spec.class == TaskClass::Build;
     let ids: Vec<_> = spec.input_artifacts.iter().map(|i| i.artifact_id).collect();
     let rows = input_rows(pool, body.project_id, &ids).await?;
+    if actor.client_id.starts_with("lw-workspace-") {
+        for row in &rows {
+            if row.try_get::<String, _>("owner_service")? != "workspace"
+                || row.try_get::<Uuid, _>("owner_id")? != body.owner.owner_id
+            {
+                return Err(Error::not_found());
+            }
+        }
+    }
     let inputs = rows.iter().zip(spec.input_artifacts)
         .map(|(row, input)| input_artifact(row, input.path))
         .collect::<Result<_, _>>()?;
@@ -396,7 +405,7 @@ pub async fn authorize_create(
     let AuthorizedTask { spec, class, image_name, node_group, egress_policy, materials } = if experiment {
         evaluation_spec(s, actor, body).await?
     } else {
-        ordinary_spec(s, body).await?
+        ordinary_spec(s, actor, body).await?
     };
     let pool = &s.store.pool;
     let (egress, egress_revision) = profile::egress_mode(pool, &egress_policy)

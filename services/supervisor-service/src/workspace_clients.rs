@@ -51,7 +51,10 @@ async fn change(
                 "Workspace service authentication is required",
             )
         })?;
-    if !state.allowed_clients.contains(&identity.client_id) {
+    if !state.allowed_clients.contains(&identity.client_id)
+        || headers.contains_key(auth::caller::CALLER_TOKEN)
+        || headers.contains_key("x-labweaver-on-behalf-of-operation")
+    {
         return Err(Error::forbidden());
     }
     let action = match body.action {
@@ -66,8 +69,9 @@ async fn change(
         if body.action==WorkspaceClientAction::Disable && delivery.try_get::<uuid::Uuid,_>("workspace_id")?==body.workspace_id && delivery.try_get::<String,_>("action")?==action{return Ok(Json(WorkspaceClientCredential{client_id,client_secret:None,project_id:body.project_id,workspace_id:body.workspace_id,revision:u64::try_from(delivery.try_get::<i64,_>("credential_revision")?).map_err(|_|Error::invalid("Invalid stored revision"))?,enabled:delivery.try_get("enabled")?}));}
         return Err(Error::conflict("Credential already delivered; rotate using a new operation ID if delivery was lost"));
     }
-    let project = sqlx::query("SELECT id FROM platform.projects WHERE id=$1")
+    let project = sqlx::query("SELECT id FROM platform.projects WHERE id=$1 AND (deleted_at IS NULL OR $2)")
         .bind(body.project_id)
+        .bind(body.action == WorkspaceClientAction::Disable)
         .fetch_optional(&mut *tx)
         .await?;
     if project.is_none() {
@@ -89,6 +93,11 @@ async fn change(
         return Err(Error::conflict(
             "Workspace credential change is already running",
         ));
+    }
+    if body.action != WorkspaceClientAction::Disable
+        && existing.try_get::<String, _>("action")? == "disable"
+    {
+        return Err(Error::conflict("A revoked Workspace client cannot be reactivated"));
     }
     if body.action == WorkspaceClientAction::Create
         && existing.try_get::<String, _>("state")? == "ready"
@@ -131,7 +140,7 @@ async fn apply(
     admin: &KeycloakAdmin,
     body: &WorkspaceClientRequest,
     client_id: &str,
-) -> Result<(String, Option<String>), Error> {
+) -> Result<(Option<String>, Option<String>), Error> {
     let path = format!("clients?clientId={client_id}&search=false");
     let clients: Vec<Value> = admin
         .request(reqwest::Method::GET, &path, None)
@@ -146,9 +155,13 @@ async fn apply(
     if matched.next().is_some()
         || existing.as_ref().is_some_and(|client| {
             client["attributes"]["labweaver.workspaceId"] != json!(body.workspace_id)
+                || client["attributes"]["labweaver.projectId"] != json!(body.project_id)
         })
     {
         return Err(Error::conflict("OAuth client belongs to another owner"));
+    }
+    if body.action == WorkspaceClientAction::Disable && existing.is_none() {
+        return Ok((None, None));
     }
     let secret = if body.action == WorkspaceClientAction::Disable {
         None
@@ -196,5 +209,5 @@ async fn apply(
             .ok_or_else(|| Error::invalid("Keycloak client creation was not observed"))?
             .to_owned()
     };
-    Ok((id, secret))
+    Ok((Some(id), secret))
 }
