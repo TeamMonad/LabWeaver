@@ -498,6 +498,21 @@ pub struct TailnetDevice {
 pub struct TailnetDeviceList {
     pub items: Vec<TailnetDevice>,
 }
+/// A connection observed by the stage access router. Identity and destination
+/// references are null if they could not be resolved when the flow was recorded.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TailnetFlowRecord {
+    pub at: crate::UtcTimestamp,
+    pub src_ip: String,
+    pub node_id: Option<String>,
+    pub subject: Option<String>,
+    pub dst_ip: String,
+    pub dst_port: u16,
+    pub proto: String,
+    pub resource_id: Option<uuid::Uuid>,
+    pub project_id: Option<uuid::Uuid>,
+}
 /// One name the `--mode tailnet-dns` sidecar turns into a Headscale A record.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
