@@ -35,9 +35,23 @@
           </dl>
           <div class="ssh-hint" data-testid="vm-ssh-hint">
             <h2>SSH 登录</h2>
-            <p>安装 <code>lw</code> 命令行工具并登录后，经平台隧道连接 VM 的 22 端口，不需要公网 IP：</p>
-            <p class="command"><code>{{ sshHint(data.resourceId) }}</code><CopyButton :text="sshHint(data.resourceId)" label="复制命令" /></p>
-            <p class="hint">登录用户取决于镜像（Ubuntu 云镜像为 <code>ubuntu</code>）。<code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。项目 owner、editor 和组织管理员可以建立隧道，viewer 不能。</p>
+            <VmSshAccess v-if="access" :access="access" />
+            <div v-if="access?.mode === 'guest-agent'" class="actions">
+              <p role="status" class="hint">
+                <template v-if="data.status !== 'ready'">请在 VM 运行后核实代理与公钥同步状态。</template>
+                <template v-else-if="agentConnected && keysSynchronized">上次观测：代理已连接，VM 报告凭据已同步。这不能确认某把公钥已失效，仍需验证。</template>
+                <template v-else>上次观测：{{ agentConnected ? '代理已连接，尚未确认凭据同步' : '尚未确认代理连接' }}。请稍后刷新，持续异常请联系管理员。</template>
+                <span v-if="data.lastObservedAt">（{{ formatTimestamp(data.lastObservedAt) }}）</span>
+              </p>
+              <button type="button" class="text-button small" @click="load">刷新同步状态</button>
+            </div>
+            <p>在<RouterLink to="/account/ssh-keys">个人设置 → SSH 公钥</RouterLink>核对已登记的公钥，私钥只留在本机。安装 <RouterLink to="/downloads">lw 命令行工具</RouterLink>并登录后，经平台隧道连接 VM 的 22 端口，不需要公网 IP。</p>
+            <p v-if="command && !access?.user" class="hint">将下面的「登录用户名」替换为已确认的系统用户名再执行。</p>
+            <p v-if="command" class="command">
+              <code>{{ command }}</code>
+              <CopyButton v-if="access?.user" :text="command" label="复制命令" aria-label="复制 SSH 登录命令" />
+            </p>
+            <p class="hint"><code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。能建立隧道不代表拥有机内公钥；viewer 不能建立隧道。</p>
           </div>
         </section>
         <section v-else class="md-card section-card">
@@ -75,14 +89,15 @@ import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
 import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
+import VmSshAccess from '@/components/resources/VmSshAccess.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { idempotencyKey, shortId } from '@/utils/format'
+import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, canOperate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
+import { sshHint, vmCapacitySummary, vmGpuLabel, vmSpecOf, vmSshAccess, vmStateLabel, vmWaitingForNodes, vmWaitingForQuota } from '@/utils/vms'
 type Tab = 'overview' | 'vnc' | 'serial'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: '概况与 SSH' },
@@ -103,6 +118,10 @@ const confirmDelete = ref(false)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const operation = ref<{ statusUrl: string; label: string } | null>(null)
 const spec = computed(() => (vm.value.kind === 'success' ? vmSpecOf(vm.value.data) : null))
+const access = computed(() => vm.value.kind === 'success' ? vmSshAccess(vm.value.data) : null)
+const command = computed(() => vm.value.kind === 'success' && access.value ? sshHint(vm.value.data.resourceId, access.value.user) : null)
+const agentConnected = computed(() => vm.value.kind === 'success' && vm.value.data.conditions.some((item) => item.type === 'AgentConnected' && item.status === 'True'))
+const keysSynchronized = computed(() => vm.value.kind === 'success' && vm.value.data.conditions.some((item) => item.type === 'AccessCredentialsSynchronized' && item.status === 'True'))
 const transitional = computed(() => vm.value.kind === 'success' && ['creating', 'deleting'].includes(vm.value.data.status))
 useVisiblePolling(() => load(), transitional, 5_000, 15_000)
 async function load() {
@@ -173,7 +192,7 @@ watch(resourceId, () => {
   gap: var(--space-3);
 }
 .detail-header h1 { font: var(--md-sys-headline-small); }
-.actions { display: flex; gap: var(--space-2); }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .tab {
   padding: var(--space-2) var(--space-4);
@@ -193,7 +212,7 @@ watch(resourceId, () => {
   font: var(--md-sys-body-medium);
 }
 .facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
-.ssh-hint { display: grid; gap: var(--space-2); }
+.ssh-hint { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
 .ssh-hint h2 { font: var(--md-sys-title-small); }
 .command {
   display: flex;

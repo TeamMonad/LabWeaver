@@ -1,23 +1,24 @@
 import { readonly, shallowRef } from 'vue'
+import { vpnLoginServer } from '@/utils/accessNetwork'
 export const RUNTIME_CONFIG_PATH = '/runtime-config.json'
 export type DeployedFeatures = 'sandbox' | 'full'
 export type RuntimeConfigState =
   | { kind: 'loading' }
-  | { kind: 'ready'; features: DeployedFeatures }
+  | { kind: 'ready'; features: DeployedFeatures; vpnLoginServer: string | null }
   | { kind: 'unavailable'; reason: string }
 const state = shallowRef<RuntimeConfigState>({ kind: 'loading' })
 export const runtimeConfig = readonly(state)
-export function parseRuntimeConfig(body: unknown): DeployedFeatures {
+export function parseRuntimeConfig(body: unknown): Extract<RuntimeConfigState, { kind: 'ready' }> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('runtime config is not a JSON object')
-  const features = (body as Record<string, unknown>).features
+  const { features, vpnHostname } = body as Record<string, unknown>
   if (features !== 'sandbox' && features !== 'full') throw new Error('runtime config features must be "sandbox" or "full"')
-  return features
+  return { kind: 'ready', features, vpnLoginServer: vpnLoginServer(vpnHostname) }
 }
 const CACHE_KEY = 'lw:runtime-config'
 function readCachedFeatures(): DeployedFeatures | null {
   try {
     const raw = window.sessionStorage.getItem(CACHE_KEY)
-    return raw ? parseRuntimeConfig(JSON.parse(raw)) : null
+    return raw ? parseRuntimeConfig(JSON.parse(raw)).features : null
   } catch {
     return null
   }
@@ -25,15 +26,16 @@ function readCachedFeatures(): DeployedFeatures | null {
 export async function loadRuntimeConfig(fetchConfig: typeof fetch = fetch): Promise<RuntimeConfigState> {
   const defaultTransport = fetchConfig === fetch && typeof window !== 'undefined'
   const cached = defaultTransport ? readCachedFeatures() : null
-  if (cached) state.value = { kind: 'ready', features: cached }
+  // Cached features may unblock navigation, but never offer a stale login destination.
+  if (cached) state.value = { kind: 'ready', features: cached, vpnLoginServer: null }
   const refresh = (async () => {
     try {
       const response = await fetchConfig(RUNTIME_CONFIG_PATH, { cache: 'no-store', headers: { Accept: 'application/json' } })
       if (!response.ok) throw new Error(`runtime config returned HTTP ${response.status}`)
-      const features = parseRuntimeConfig(await response.json())
-      state.value = { kind: 'ready', features }
+      const config = parseRuntimeConfig(await response.json())
+      state.value = config
       if (defaultTransport) {
-        try { window.sessionStorage.setItem(CACHE_KEY, JSON.stringify({ features })) } catch { /* ignore */ }
+        try { window.sessionStorage.setItem(CACHE_KEY, JSON.stringify({ features: config.features })) } catch { /* ignore */ }
       }
     } catch (error) {
       if (!cached) {

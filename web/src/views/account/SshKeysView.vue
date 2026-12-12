@@ -3,24 +3,31 @@
     <header class="lw-page-header">
       <h1>SSH 公钥</h1>
       <p>登记的公钥属于你的账号。只接受 ed25519、ECDSA P-256/P-384 和不少于 3072 位的 RSA。</p>
+      <p>VM 使用 cloud-init（NoCloud）时，只在创建时取一次公钥，之后增删不会更新已有 VM。使用 Guest Agent 的 VM 要等项目和虚拟机同步成功，删除公钥不保证立即失效。</p>
     </header>
     <section class="md-card lw-card" aria-labelledby="ssh-add-title">
       <h2 id="ssh-add-title">添加公钥</h2>
       <form class="lw-form" @submit.prevent="add">
-        <label class="lw-field">
-          <span class="lw-field-label">公钥（一行，例如 ~/.ssh/id_ed25519.pub 的内容）</span>
+        <div class="lw-field">
+          <label for="ssh-public-key" class="lw-field-label">OpenSSH 公钥（一行）</label>
+          <span id="ssh-key-privacy">只填写 <code>.pub</code> 文件的内容，例如 <code>~/.ssh/id_ed25519.pub</code>。私钥必须留在本机，切勿上传或粘贴。</span>
           <textarea
+            id="ssh-public-key"
             v-model="publicKey"
             class="text-input lw-mono"
             rows="3"
             maxlength="16384"
+            name="publicKey"
+            :aria-describedby="inputError ? 'ssh-key-privacy ssh-key-error' : 'ssh-key-privacy'"
+            autocapitalize="none"
+            autocorrect="off"
             spellcheck="false"
             placeholder="ssh-ed25519 AAAA… user@host"
             :aria-invalid="Boolean(inputError || addFailure)"
             data-testid="ssh-key-input"
           />
-        </label>
-        <p v-if="inputError" class="lw-form-error" role="alert" data-testid="ssh-key-error">{{ inputError }}</p>
+        </div>
+        <p v-if="inputError" id="ssh-key-error" class="lw-form-error" role="alert" data-testid="ssh-key-error">{{ inputError }}</p>
         <DiagnosticBanner v-if="addFailure" :diagnostic="addFailure" data-testid="ssh-key-failure" />
         <div class="lw-actions">
           <button type="submit" class="filled-button" :disabled="adding" data-testid="ssh-key-add">添加</button>
@@ -47,7 +54,7 @@
     <ConfirmDialog
       :open="Boolean(pendingDelete)"
       title="删除公钥？"
-      :description="`删除指纹为 ${pendingDelete?.fingerprint ?? ''} 的公钥。之后用它登录平台管理的环境会被拒绝。`"
+      :description="`从账号删除指纹为 ${pendingDelete?.fingerprint ?? ''} 的公钥。同步需要时间，已建立的连接不会因此断开。NoCloud 不会撤销已有 VM 中的公钥，请在机内移除旧公钥并核实。`"
       confirm-text="删除"
       severity="error"
       @confirm="remove"
