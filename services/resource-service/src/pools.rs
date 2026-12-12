@@ -17,6 +17,10 @@ use axum::{
 use contracts::resource::{
     CreatePool, Pool, PoolAllocation, PoolKind, RequestedResources, ReserveProject, UpdatePool,
 };
+use persistence::{
+    Domain, MutationJson,
+    mutation::{self, MutationDecision, MutationRequest, MutationResponse},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -237,7 +241,12 @@ async fn allocated_in(
     owner_id: Option<Uuid>,
 ) -> Result<Quantities, Error> {
     let mut total = Quantities::default();
-    for row in sqlx::query("SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE parent_pool_id=$1")
+    // New child pools have a zero ceiling until a grant. They cannot
+    // consume parent capacity, and "0" is not a positive resource request.
+    for row in sqlx::query(
+        "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE parent_pool_id=$1 \
+         AND (cpu<>'0' OR memory<>'0' OR storage_gib>0 OR gpu<>'0' OR vm_count>0)",
+    )
         .bind(pool)
         .fetch_all(&mut **tx)
         .await?
@@ -801,20 +810,88 @@ pub async fn get(
     Ok(Json(pool_from(&row)?))
 }
 
+/// The same lock as BillingStore::configure. Acquire it before touching a
+/// binding, then inspect both settings and balances in a fresh statement.
+async fn lock_billing(tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
+    sqlx::query("SELECT id FROM resource.billing_configuration_lock FOR UPDATE")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Check the post-change state inside the transaction. A later disable does
+/// not cancel an earlier scheduled enable; at equal instants only the highest
+/// version wins. A stale historical enable must not prevent cleanup.
+async fn require_billing_account(tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
+    let needed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ( \
+           SELECT DISTINCT ON (effective_from) billing_enabled FROM resource.billing_settings \
+           WHERE effective_from >= COALESCE((SELECT max(effective_from) FROM resource.billing_settings \
+             WHERE effective_from <= statement_timestamp()), '-infinity'::timestamptz) \
+           ORDER BY effective_from,version DESC \
+         ) effective WHERE billing_enabled)",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !needed {
+        return Ok(());
+    }
+    let funded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resource.pools p JOIN resource.credit_accounts a \
+           ON a.project_id=p.credits_account_project_id WHERE a.balance>0 FOR SHARE OF a)",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !funded {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "billing_account_required",
+            "Active or scheduled billing requires a funded pool account. Bind another funded account first.",
+        ));
+    }
+    Ok(())
+}
+
+fn account_scope(kind: PoolKind, owner: Option<Uuid>) -> Result<Option<Uuid>, Error> {
+    match (kind, owner) {
+        (PoolKind::Platform, _) => Ok(None),
+        (PoolKind::Organization, Some(org)) => Ok(Some(org)),
+        _ => Err(Error::invalid("Pool has no assignable Credits account scope")),
+    }
+}
+
+fn pool_account(
+    kind: PoolKind,
+    current: Option<Uuid>,
+    patch: Option<Option<Uuid>>,
+) -> Result<Option<Uuid>, Error> {
+    if kind == PoolKind::Course && patch.is_some() {
+        return Err(Error::invalid(
+            "The course manages its own Credits account; omit creditsAccountProjectId",
+        ));
+    }
+    Ok(patch.unwrap_or(current))
+}
+
 pub async fn update(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    body: Json<UpdatePool>,
+    MutationJson { typed: body, raw }: MutationJson<UpdatePool>,
 ) -> Result<Json<Pool>, Error> {
     if !a.admin {
         return Err(Error::forbidden());
     }
-    let revision: i64 = crate::api::if_match(&headers)
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value >= 0)
-        .ok_or_else(|| Error::invalid("If-Match revision required"))?;
+    let key = crate::api::key(&headers)?;
+    if headers.get_all("If-Match").iter().count() != 1 {
+        return Err(Error::invalid("Exactly one If-Match revision is required"));
+    }
+    let revision = i64::try_from(crate::api::revision(&headers)?)
+        .map_err(|_| Error::invalid("Invalid pool revision"))?;
+    if body.storage_gib < 0 || body.vm_count < 0 {
+        return Err(Error::invalid("Storage and VM limits must be non-negative"));
+    }
     let quantities = Quantities::parse(
         &body.cpu,
         &body.memory,
@@ -822,51 +899,66 @@ pub async fn update(
         &body.gpu,
         i64::from(body.vm_count),
     )?;
+    const ACTION: &str = "pool.update";
+    let digest = MutationRequest {
+        method: "PATCH",
+        route_template: "/api/v1/pools/{id}",
+        path_parameters: &json!({"id":id, "revision":revision}),
+        body: &raw,
+        byte_sha256: None,
+    }.digest()?;
     let mut tx = s.store.pool.begin().await?;
-    lock_pools(&mut tx, &[id]).await?;
-    let row = sqlx::query("SELECT parent_pool_id,owner_id,kind FROM resource.pools WHERE id=$1")
-        .bind(id)
+    match mutation::reserve_mutation(&mut tx, Domain::Resource, &a.scope, ACTION, key, digest).await? {
+        MutationDecision::Replay(response) => {
+            tx.commit().await?;
+            return Ok(Json(serde_json::from_value(response.body)?));
+        }
+        MutationDecision::Conflict => {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "Key was already used for another pool update",
+            ));
+        }
+        MutationDecision::Reserved => {}
+    }
+    if body.credits_account_project_id.is_some() {
+        lock_billing(&mut tx).await?;
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*format!(
+        "SELECT {POOL_COLUMNS} FROM resource.pools WHERE id=$1 FOR UPDATE"
+    )))
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    let previous = pool_from(&row)?;
+    if previous.revision != revision {
+        return Err(Error::conflict("Pool revision changed"));
+    }
+    let current = previous.credits_account_project_id;
+    let next = pool_account(previous.kind, current, body.credits_account_project_id)?;
+    if let Some(project) = next && current != next {
+        // Do not disclose whether the requested account exists in another
+        // organization, or whether it has a balance.
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM resource.access_projects WHERE project_id=$1 \
+             AND organization_id IS NOT DISTINCT FROM $2::uuid FOR SHARE)",
+        )
+        .bind(project)
+        .bind(account_scope(previous.kind, previous.owner_id)?)
         .fetch_one(&mut *tx)
         .await?;
-    let kind: String = row.try_get("kind")?;
-    if let Some(project) = body.credits_account_project_id {
-        let project_org: Option<Option<Uuid>> =
-            sqlx::query_scalar("SELECT organization_id FROM resource.access_projects WHERE project_id=$1")
-                .bind(project)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(project_org) = project_org else {
-            return Err(Error::invalid(
-                "Credits account project is not visible to Resource yet",
-            ));
-        };
-        match kind.as_str() {
-            "organization" if project_org == row.try_get("owner_id")? => {}
-            "organization" => {
-                return Err(Error::invalid(
-                    "Credits account project must belong to the pool organization",
-                ));
-            }
-            "platform" if project_org.is_none() => {}
-            "platform" => {
-                return Err(Error::invalid(
-                    "Platform pool Credits account must be a platform project",
-                ));
-            }
-            _ => {
-                return Err(Error::invalid(
-                    "Only organization and platform pools bind Credits accounts",
-                ));
-            }
+        if !allowed {
+            return Err(Error::invalid("Credits account must be a visible project in this pool's scope"));
         }
     }
-    let owner: Option<Uuid> = row.try_get("owner_id")?;
-    let allocated = allocated_in(&mut tx, id, owner).await?;
+    let allocated = allocated_in(&mut tx, id, previous.owner_id).await?;
     // A ceiling below the current allocation is allowed; the pool is marked
     // overcommitted and only new allocations are refused.
     let overcommitted = !allocated.fits_within(&quantities);
     let updated = sqlx::query(sqlx::AssertSqlSafe(&*format!(
-        "UPDATE resource.pools SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,overcommitted=$7,credits_account_project_id=COALESCE($9,credits_account_project_id),revision=revision+1,updated_at=now() \
+        "UPDATE resource.pools SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,overcommitted=$7,credits_account_project_id=$9,revision=revision+1,updated_at=now() \
          WHERE id=$1 AND revision=$8 RETURNING {POOL_COLUMNS}"
     )))
     .bind(id)
@@ -877,11 +969,37 @@ pub async fn update(
     .bind(body.vm_count)
     .bind(overcommitted)
     .bind(revision)
-    .bind(body.credits_account_project_id)
+    .bind(next)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| Error::conflict("Pool revision changed"))?;
+    if current.is_some() && next != current {
+        require_billing_account(&mut tx).await?;
+    }
     let pool = pool_from(&updated)?;
+    let operation = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,actor_issuer) \
+         VALUES($1,$2,$3,$4,$5,'succeeded',$6)",
+    )
+    .bind(operation)
+    .bind(&a.subject)
+    .bind(&a.client_id)
+    .bind(id)
+    .bind(ACTION)
+    .bind(&a.issuer)
+    .execute(&mut *tx)
+    .await?;
+    mutation::complete_mutation(
+        &mut tx,
+        Domain::Resource,
+        &a.scope,
+        ACTION,
+        key,
+        id,
+        operation,
+        &MutationResponse { status: 200, body: serde_json::to_value(&pool)? },
+    ).await?;
     let root_configured =
         pool.kind == PoolKind::Platform && quantities != Quantities::default();
     tx.commit().await?;
@@ -1284,6 +1402,7 @@ pub async fn delete_internal(
         return Err(Error::forbidden());
     }
     let mut tx = s.store.pool.begin().await?;
+    lock_billing(&mut tx).await?;
     lock_pools(&mut tx, &[id]).await?;
     let row = sqlx::query("SELECT owner_id FROM resource.pools WHERE id=$1")
         .bind(id)
@@ -1305,14 +1424,45 @@ pub async fn delete_internal(
     .fetch_one(&mut *tx)
     .await?;
     let pool = pool_from(&deleted)?;
+    if pool.kind != PoolKind::Course && pool.credits_account_project_id.is_some() {
+        require_billing_account(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(Json(pool))
 }
 
 #[cfg(test)]
 mod ceiling_tests {
-    use super::{Quantities, raised_ceiling};
+    use super::{PoolKind, Quantities, account_scope, pool_account, raised_ceiling};
     use http::StatusCode;
+    use uuid::Uuid;
+
+    #[test]
+    fn an_orphaned_organization_cannot_bind_a_platform_project() {
+        assert_eq!(account_scope(PoolKind::Organization, None).unwrap_err().status, StatusCode::BAD_REQUEST);
+        assert_eq!(account_scope(PoolKind::Platform, None).unwrap(), None);
+        let owner = Some(Uuid::from_u128(1));
+        assert_eq!(account_scope(PoolKind::Organization, owner).unwrap(), owner);
+    }
+
+    #[test]
+    fn quota_only_patch_preserves_all_bindings_and_courses_reject_reassignment() {
+        let current = Some(Uuid::from_u128(1));
+        let other = Some(Uuid::from_u128(2));
+        for kind in [PoolKind::Organization, PoolKind::Platform, PoolKind::Course] {
+            assert_eq!(pool_account(kind, current, None).unwrap(), current);
+            if kind == PoolKind::Course {
+                for patch in [Some(None), Some(other)] {
+                    let error = pool_account(kind, current, patch).unwrap_err();
+                    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+                    assert_eq!(error.code, "invalid_argument");
+                }
+            } else {
+                assert_eq!(pool_account(kind, current, Some(None)).unwrap(), None);
+                assert_eq!(pool_account(kind, current, Some(other)).unwrap(), other);
+            }
+        }
+    }
 
     fn quantities(cpu: &str, memory: &str, storage: i64, gpu: &str, vm: i64) -> Quantities {
         Quantities::parse(cpu, memory, storage, gpu, vm).unwrap_or_else(|error| panic!("{error}"))

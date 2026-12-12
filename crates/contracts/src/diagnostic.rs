@@ -70,6 +70,7 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "invalid_argument",
     "quota_exceeded",
     "insufficient_credits",
+    "billing_account_required",
     "rate_missing",
     "capability_unavailable",
     "cluster_unavailable",
