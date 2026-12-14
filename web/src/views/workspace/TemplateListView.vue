@@ -8,7 +8,10 @@
     <div v-if="published" class="md-card lw-card published" data-testid="tpl-published">
       <p role="status">已发布「{{ templateVersionLabel(published) }}」 · {{ scopeLabel(published) }}</p>
       <RouterLink v-if="targetProject(published)" class="filled-button" :to="createLink(published)" data-testid="tpl-create-workspace">用此版本创建工作区</RouterLink>
-      <RouterLink v-else-if="published.visibility === 'course'" to="/experiments/experiments">前往实验</RouterLink>
+      <RouterLink
+        v-else-if="published.visibility === 'course'"
+        :to="{ path: '/experiments/experiments', query: { courseId: published.ownerId } }"
+      >前往本课程实验</RouterLink>
       <span v-else class="hint">请先选择一个有编辑权限的项目。</span>
     </div>
 
@@ -29,7 +32,15 @@
             <span class="hint">名称</span>
             <input v-model.trim="search" class="text-input" placeholder="搜索模板名称" data-testid="tpl-search" />
           </label>
-          <button type="button" class="text-button small" :disabled="loading" @click="load()">刷新</button>
+          <button
+            type="button"
+            class="text-button small"
+            :disabled="loading"
+            data-testid="tpl-refresh"
+            @click="refresh"
+          >
+            刷新
+          </button>
           <button v-if="canPublish" type="button" class="filled-button small" data-testid="tpl-new" @click="openEditor(null)">新建模板</button>
         </div>
       </div>
@@ -52,11 +63,34 @@
           </DataTable>
         </template>
       </AsyncStateView>
-      <p v-if="!canPublish" class="hint" data-testid="tpl-readonly">发布项目模板需要项目 owner 或 editor 权限。平台模板由平台管理员维护。</p>
+      <p
+        v-if="checkingCourses"
+        class="hint"
+        role="status"
+      >
+        正在核实可发布课程，请稍候…
+      </p>
+      <p
+        v-else-if="!canPublish"
+        class="hint"
+        data-testid="tpl-readonly"
+      >
+        发布项目模板需要项目 owner 或 editor 权限。课程模板仅限未归档课程的任课教师或平台管理员发布。平台模板由平台管理员维护。
+      </p>
+      <p
+        v-if="accessNotice"
+        role="status"
+      >
+        {{ accessNotice }}
+      </p>
       <button v-if="projects.hasMore" type="button" class="text-button small" :disabled="projects.loadingMore" @click="projects.loadMore()">加载更多项目</button>
       <DiagnosticBanner v-if="projects.loadMoreError" :diagnostic="projects.loadMoreError" @retry="projects.loadMore()" />
       <DiagnosticBanner v-if="projects.projects.kind === 'error'" :diagnostic="projects.projects.diagnostic" @retry="projects.load()" />
-      <DiagnosticBanner v-if="courseError" :diagnostic="courseError" @retry="loadCourses" />
+      <DiagnosticBanner
+        v-if="courseError"
+        :diagnostic="courseError"
+        @retry="refresh"
+      />
     </section>
 
     <FormDialog :open="detailOpen" :title="detailGroup ? `模板「${detailGroup.name}」` : ''" data-testid="tpl-detail-dialog" @close="detailOpen = false">
@@ -117,9 +151,13 @@
       :more-projects="projects.hasMore"
       :loading-more="projects.loadingMore"
       :more-error="projects.loadMoreError"
-      :courses="courses"
+      :courses="writableCourses"
       :admin="isAdmin"
-      :can-teach="hasCourse"
+      :checking-courses="checkingCourses"
+      :course-error="courseError"
+      :verify-course="verify"
+      @reload-courses="refreshCourses()"
+      @denied="revoke"
       @more="projects.loadMore()"
       @close="editorOpen = false"
       @published="onPublished"
@@ -127,20 +165,20 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { experimentListCourses, listTemplates, type Course, type TemplateVersion } from '@labweaver/client-sdk'
+import { listTemplates, type TemplateVersion } from '@labweaver/client-sdk'
+import { sessionEpoch } from '@/api/session'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
-import { useAuth } from '@/composables/useAuth'
 import { useProjects } from '@/composables/useProjects'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { useTeachingCourses } from '@/composables/useTeachingCourses'
+import { diagnosticFromError, type AsyncState } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
-import { isPlatformAdmin, rolesFromProfile } from '@/utils/navigation'
 import { canMutate } from '@/utils/projectAccess'
 import { groupTemplates, memberProfile, resourceKindLabel, sharedDirectoryLabel, templateMemberSummary, templateVersionLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
 import TemplateEditorDialog from './TemplateEditorDialog.vue'
@@ -152,20 +190,20 @@ const detailGroup = ref<TemplateGroup | null>(null)
 const detailVersionId = ref('')
 const editorOpen = ref(false)
 const editorFamily = ref<TemplateVersion | null>(null)
-const auth = useAuth()
-const isAdmin = computed(() => isPlatformAdmin(auth.user.value?.profile))
 const projects = useProjects()
 const published = ref<TemplateVersion | null>(null)
-const courses = ref<Course[]>([])
-const courseError = ref<DiagnosticViewModel | null>(null)
-const canTeach = computed(() => isAdmin.value || rolesFromProfile(auth.user.value?.profile).includes('teacher'))
+const accessNotice = ref('')
+const {
+  admin: isAdmin, courses, taught, writableCourses, busy: checkingCourses,
+  error: courseError, refresh: refreshCourses, verify, revoke,
+} = useTeachingCourses()
 const allProjects = computed(() => projects.projects.kind === 'success' ? projects.projects.data : [])
 const writable = computed(() => allProjects.value.filter((item) => canMutate(item.effectiveRole)))
-const hasCourse = computed(() => canTeach.value && courses.value.some((course) => !course.archivedAt))
-const canPublish = computed(() => writable.value.length > 0 || isAdmin.value || hasCourse.value)
+const canPublish = computed(() => writable.value.length > 0 || (!checkingCourses.value && (isAdmin.value || writableCourses.value.length > 0)))
 function canEdit(version: TemplateVersion) {
   if (version.visibility === 'project') return writable.value.some((item) => item.id === version.ownerId)
-  if (version.visibility === 'course') return canTeach.value && courses.value.some((item) => item.id === version.ownerId && !item.archivedAt)
+  if (checkingCourses.value) return false
+  if (version.visibility === 'course') return writableCourses.value.some(item => item.id === version.ownerId)
   return isAdmin.value
 }
 function scopeLabel(version: TemplateVersion) {
@@ -181,14 +219,10 @@ function targetProject(version: TemplateVersion) {
 function createLink(version: TemplateVersion) {
   return { path: '/workspaces', query: { projectId: targetProject(version)?.id, templateVersionId: version.id } }
 }
-async function loadCourses() {
-  courseError.value = null
-  try {
-    const page = await collectCursorPages((cursor) => experimentListCourses({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
-    courses.value = page.items
-  } catch (error) {
-    courseError.value = diagnosticFromError(error, 'TEMPLATE_COURSES_FAILED', '加载课程失败，暂时不能选择课程。')
-  }
+function refresh() {
+  accessNotice.value = ''
+  void refreshCourses()
+  void load()
 }
 const baseColumns: DataTableColumn[] = [
   { key: 'name', title: '模板' },
@@ -205,18 +239,23 @@ const loading = computed(() => templates.value.kind === 'loading')
 const detailVersion = computed(() => detailGroup.value?.versions.find((version) => version.id === detailVersionId.value) ?? null)
 function filtered(groups: readonly TemplateGroup[]): TemplateGroup[] {
   return groups.filter((group) => {
+    if (group.latest.visibility === 'course' && !taught.value.has(group.latest.ownerId ?? '')) return false
     if (visibility.value && (group.latest.visibility ?? 'platform') !== visibility.value) return false
     if (search.value && !group.name.toLowerCase().includes(search.value.toLowerCase())) return false
     return true
   })
 }
-async function load(quiet = false) {
-  if (!quiet) templates.value = { kind: 'loading', message: '加载模板…' }
+let generation = 0
+onScopeDispose(() => { generation++ })
+async function load() {
+  const current = ++generation
+  templates.value = { kind: 'loading', message: '加载模板…' }
   try {
     const result = await collectCursorPages((cursor) => listTemplates({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
+    if (generation !== current) return
     templates.value = result.items.length > 0 ? { kind: 'success', data: groupTemplates(result.items) } : { kind: 'empty' }
   } catch (error) {
-    if (!quiet) templates.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'TEMPLATE_LIST_FAILED', '加载模板失败。') }
+    if (generation === current) templates.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'TEMPLATE_LIST_FAILED', '加载模板失败。') }
   }
 }
 function openGroup(group: TemplateGroup) {
@@ -225,6 +264,7 @@ function openGroup(group: TemplateGroup) {
   detailOpen.value = true
 }
 function openEditor(family: TemplateGroup | null) {
+  if (!canPublish.value || (family && !canEdit(family.latest))) return
   editorFamily.value = family ? family.latest : null
   editorOpen.value = true
 }
@@ -233,8 +273,25 @@ function onPublished(version: TemplateVersion) {
   published.value = version
   void load()
 }
-if (canTeach.value) void loadCourses()
-void load()
+watch([writableCourses, isAdmin, checkingCourses], () => {
+  if (checkingCourses.value) return
+  if (detailGroup.value?.latest.visibility === 'course' && !taught.value.has(detailGroup.value.latest.ownerId ?? '')) {
+    detailGroup.value = null
+    detailOpen.value = false
+  }
+  if (published.value && !canEdit(published.value)) published.value = null
+  if (editorOpen.value && (!canPublish.value || (editorFamily.value && !canEdit(editorFamily.value)))) {
+    editorOpen.value = false
+    accessNotice.value = '发布权限已变化。请刷新并重新选择有权限的范围。'
+  }
+})
+watch(sessionEpoch, (_, previous) => {
+  published.value = editorFamily.value = null
+  detailGroup.value = null
+  editorOpen.value = detailOpen.value = false
+  if (previous !== undefined) accessNotice.value = '登录账号已变化，已关闭原账号的编辑窗口。请核对当前课程和项目。'
+  void load()
+}, { immediate: true })
 </script>
 <style scoped>
 .lw-page { display: grid; gap: var(--space-5); }

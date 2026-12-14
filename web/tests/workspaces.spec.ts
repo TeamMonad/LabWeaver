@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { advanceSessionEpoch } from '@/api/session'
 import type { Resource, TemplateVersion, Workspace } from '@labweaver/client-sdk'
 import TemplateListView from '@/views/workspace/TemplateListView.vue'
 import WorkspaceDetailView from '@/views/workspace/WorkspaceDetailView.vue'
@@ -18,6 +19,9 @@ const sdk = vi.hoisted(() => ({
   listSandboxProfiles: vi.fn(),
   listImages: vi.fn(),
   experimentListCourses: vi.fn(),
+  getMe: vi.fn(),
+  experimentListMembers: vi.fn(),
+  experimentGetCourse: vi.fn(),
   createResourceTerminal: vi.fn(),
   connectTerminal: vi.fn(),
   retryWorkspaceOperation: vi.fn(),
@@ -39,7 +43,7 @@ const sdk = vi.hoisted(() => ({
   connectConsole: vi.fn(),
 }))
 const projectState = vi.hoisted(() => ({ role: 'editor' as string }))
-const authState = vi.hoisted(() => ({ roles: ['editor'] as string[] }))
+const account = { issuer: 'school', subject: 'instructor', roles: ['teacher'] }
 const routeState = vi.hoisted(() => ({ params: {} as Record<string, string>, query: {} as Record<string, string> }))
 const routerPush = vi.hoisted(() => vi.fn())
 
@@ -63,7 +67,7 @@ vi.mock('@/composables/useProjects', () => ({
   },
 }))
 vi.mock('@/composables/useAuth', () => ({
-  useAuth: () => ({ user: { value: { expired: false, profile: { actor_id: '0198f3a4-0000-7000-8000-0000000000a1', roles: authState.roles } } } }),
+  useAuth: () => ({ user: { value: { expired: false, profile: { actor_id: '0198f3a4-0000-7000-8000-0000000000a1', roles: [] } } } }),
 }))
 
 const PROJECT = '0198f3a4-0000-7000-8000-0000000000b1'
@@ -196,10 +200,14 @@ function clickBody(testId: string) {
   element.click()
 }
 
+beforeEach(() => {
+  advanceSessionEpoch()
+  sdk.getMe.mockResolvedValue({ data: { ...account, roles: [] } })
+  sdk.experimentListCourses.mockResolvedValue({ data: { items: [], nextCursor: null } })
+})
 afterEach(() => {
   for (const mock of Object.values(sdk)) mock.mockReset()
   projectState.role = 'editor'
-  authState.roles = ['editor']
   routeState.params = {}
   routeState.query = {}
   document.body.innerHTML = ''
@@ -755,6 +763,236 @@ describe('TemplateListView', () => {
   })
 })
 
+describe('course template authority', () => {
+  const taught = { id: 'taught', name: '本学期任课', archivedAt: null, viewerRole: 'teacher' }
+  const attending = { id: 'attending', name: '旁听课程', archivedAt: null, viewerRole: 'student' }
+  const assisting = { id: 'assisting', name: '助教课程', archivedAt: null, viewerRole: 'assistant' }
+  const archived = { id: 'old', name: '归档课程', archivedAt: '2026-09-01', viewerRole: 'teacher' }
+  const page = (items: unknown[], nextCursor: string | null = null) => ({ data: { items, nextCursor } })
+  const courseTemplate = (courseId: string) => ({ ...templates[0], id: `template-${courseId}`, name: `模板-${courseId}`, visibility: 'course', ownerId: courseId })
+  beforeEach(() => {
+    mockCatalog()
+    projectState.role = 'viewer'
+    sdk.getMe.mockResolvedValue({ data: account })
+    sdk.experimentListCourses.mockImplementation(async ({ query }) => query.cursor ? page([taught, archived]) : page([attending, assisting], 'second'))
+    sdk.experimentGetCourse.mockResolvedValue({ data: taught })
+    sdk.listTemplates.mockResolvedValue(page([taught, attending, assisting, archived].map(course => courseTemplate(course.id))))
+  })
+
+  it('lets a teacher without an OIDC role publish only to a currently taught course, including later pages', async () => {
+    sdk.createTemplate.mockImplementation(async ({ body }) => ({ data: { ...body, id: TPL_A_V2 } }))
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain('模板-taught')
+    expect(view.text()).toContain('模板-old')
+    expect(view.text()).not.toMatch(/模板-attending|模板-assisting/)
+    expect(view.findAll('[data-testid="tpl-new-version"]')).toHaveLength(1)
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    const selector = document.querySelector<HTMLSelectElement>('[data-testid="tpl-course"]')!
+    expect([...selector.options].map(option => option.value)).toEqual(['', taught.id])
+    await setInput('tpl-name', '任课专用')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.activeElement).toBe(selector)
+    expect(selector.getAttribute('aria-invalid')).toBe('true')
+    await setSelect('tpl-course', taught.id)
+    expect(sdk.experimentGetCourse).not.toHaveBeenCalled()
+    sdk.getMe.mockClear()
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.experimentListMembers).not.toHaveBeenCalled()
+    expect(sdk.getMe).toHaveBeenCalledTimes(1)
+    expect(sdk.experimentGetCourse).toHaveBeenCalledTimes(1)
+    expect(sdk.experimentGetCourse).toHaveBeenCalledWith(expect.objectContaining({ path: { id: taught.id } }))
+    expect(sdk.createTemplate.mock.calls[0][0].body).toMatchObject({ visibility: 'course', ownerId: taught.id })
+    expect(JSON.parse(view.get('[data-testid="tpl-published"] a').attributes('data-to'))).toEqual({
+      path: '/experiments/experiments', query: { courseId: taught.id },
+    })
+    view.unmount()
+  })
+
+  it.each(['student', 'assistant', null, undefined])('hides all course publishing actions when viewerRole is %s even for a global teacher', async viewerRole => {
+    sdk.experimentListCourses.mockResolvedValue(page([{ ...taught, viewerRole }]))
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    expect(view.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
+    expect(view.text()).not.toContain('模板-taught')
+    view.unmount()
+  })
+
+  it('allows the platform administrator only active course choices without a roster', async () => {
+    sdk.getMe.mockResolvedValue({ data: { ...account, roles: ['platform_admin'] } })
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setSelect('tpl-scope', 'course')
+    const menu = document.querySelector<HTMLSelectElement>('[data-testid="tpl-course"]')!
+    expect([...menu.options].map(option => option.value)).toEqual(['', attending.id, assisting.id, taught.id])
+    expect(sdk.experimentListMembers).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('rechecks the existing family before writing and closes the editor on revocation', async () => {
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new-version"]').trigger('click')
+    await flushPromises()
+    const textarea = document.querySelector<HTMLTextAreaElement>('[data-testid="tpl-editor-json"]')!
+    await setInput('tpl-editor-json', JSON.stringify({ ...JSON.parse(textarea.value), version: 'v3' }))
+    sdk.experimentGetCourse.mockResolvedValue({ data: { ...taught, viewerRole: null } })
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplateVersion).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="tpl-editor-submit"]')).toBeNull()
+    expect(view.text()).toContain('任课权限已变化')
+    expect(view.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('removes a course archived after selection without writing or silently changing to a project', async () => {
+    projectState.role = 'editor'
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setSelect('tpl-scope', 'course')
+    await setSelect('tpl-course', taught.id)
+    await setInput('tpl-name', '本学期')
+    sdk.experimentGetCourse.mockResolvedValue({ data: { ...taught, archivedAt: '2026-12-14' } })
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('课程已归档')
+    const scope = document.querySelector<HTMLSelectElement>('[data-testid="tpl-scope"]')!
+    expect(scope.value).toBe('course')
+    expect(scope.selectedOptions[0].disabled).toBe(true)
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('keeps the course scope through a failed detail read and requires reselection before retrying a write', async () => {
+    projectState.role = 'editor'
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setSelect('tpl-scope', 'course')
+    await setSelect('tpl-course', taught.id)
+    await setInput('tpl-name', '课件')
+    sdk.experimentGetCourse.mockResolvedValueOnce({ error: problem(503, 'unavailable', '暂时无法确认课程') })
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('暂时无法确认课程')
+    lastDialogButton('重试')?.click()
+    await flushPromises()
+    const scope = document.querySelector<HTMLSelectElement>('[data-testid="tpl-scope"]')!
+    expect(scope.value).toBe('course')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('tpl-course')
+    await setSelect('tpl-course', taught.id)
+    sdk.createTemplate.mockImplementation(async ({ body }) => ({ data: { ...body, id: TPL_A_V2 } }))
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate).toHaveBeenCalledTimes(1)
+    expect(sdk.createTemplate.mock.calls[0][0].body).toMatchObject({ ownerId: taught.id, visibility: 'course' })
+    expect(sdk.experimentListMembers).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('recovers from a failed catalog or later page without stale grants', async () => {
+    sdk.experimentListCourses.mockResolvedValueOnce({ error: problem(503, 'unavailable', '课程目录不可用') })
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain('未核实的课程不可编辑')
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    await view.get('.diagnostic-retry').trigger('click')
+    await flushPromises()
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(true)
+    sdk.experimentListCourses.mockResolvedValueOnce(page([taught], 'second'))
+      .mockResolvedValueOnce({ error: problem(403, 'forbidden', '课程权限不可用') })
+    await view.get('[data-testid="tpl-refresh"]').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('课程权限不可用')
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('loads the next account’s own courses after a switch and discards the original open draft', async () => {
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new-version"]').trigger('click')
+    await flushPromises()
+    sdk.getMe.mockResolvedValue({ data: { ...account, subject: 'next-teacher' } })
+    sdk.experimentListCourses.mockResolvedValue(page([{ ...taught, viewerRole: 'student' }, { ...attending, viewerRole: 'teacher' }]))
+    advanceSessionEpoch()
+    await flushPromises()
+    expect(document.querySelector('[data-testid="tpl-editor-submit"]')).toBeNull()
+    expect(view.text()).not.toContain('模板-taught')
+    expect(view.text()).toContain('模板-attending')
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    const selector = document.querySelector<HTMLSelectElement>('[data-testid="tpl-course"]')!
+    expect([...selector.options].map(option => option.value)).toEqual(['', attending.id])
+    view.unmount()
+  })
+
+  it('honors a server-side permission change during publication without replaying a write', async () => {
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    sdk.createTemplate.mockResolvedValue({ error: problem(403, 'forbidden', 'Not authorized to publish') })
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setSelect('tpl-course', taught.id)
+    await setInput('tpl-name', '课程实验')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(view.text()).toContain('任课权限已变化')
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    await view.get('.diagnostic-retry').trigger('click')
+    await flushPromises()
+    expect(sdk.createTemplate).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
+  it('rechecks permissions on return, including archiving, without requiring a page reload', async () => {
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.find('[data-testid="tpl-new-version"]').exists()).toBe(true)
+    sdk.experimentListCourses.mockResolvedValue(page([{ ...taught, archivedAt: '2026-12-14' }]))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(view.text()).toContain('模板-taught')
+    expect(view.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('discards late course reads and templates after account replacement', async () => {
+    const stale = Promise.withResolvers<{ data: { items: unknown[]; nextCursor: string | null } }>()
+    sdk.experimentListCourses.mockReturnValueOnce(stale.promise)
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain('正在核实')
+    sdk.getMe.mockResolvedValue({ data: { ...account, subject: 'new-user', roles: [] } })
+    sdk.experimentListCourses.mockResolvedValue(page([{ ...taught, viewerRole: 'student' }]))
+    sdk.listTemplates.mockResolvedValue(page([]))
+    advanceSessionEpoch()
+    await flushPromises()
+    stale.resolve(page([taught]))
+    await flushPromises()
+    expect(view.text()).toContain('登录账号已变化')
+    expect(view.text()).not.toContain('模板-taught')
+    expect(view.find('[data-testid="tpl-new"]').exists()).toBe(false)
+    view.unmount()
+  })
+})
+
 describe('template input validation', () => {
   it('rejects broken definitions and accepts a minimal template', () => {
     expect(validateTemplateInput('{').ok).toBe(false)
@@ -956,8 +1194,8 @@ describe('template maintenance', () => {
 
   it('does not expose project publishing to a teacher with only read access and no active course', async () => {
     projectState.role = 'viewer'
-    authState.roles = ['teacher']
-    sdk.experimentListCourses.mockResolvedValue({ data: { items: [{ id: OP, name: '往期课程', archivedAt: '2026-12-01' }], nextCursor: null } })
+    sdk.getMe.mockResolvedValue({ data: account })
+    sdk.experimentListCourses.mockResolvedValue({ data: { items: [{ id: OP, name: '往期课程', viewerRole: 'teacher', archivedAt: '2026-12-01' }], nextCursor: null } })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
     await flushPromises()
     expect(wrapper.find('[data-testid="tpl-new"]').exists()).toBe(false)
@@ -966,7 +1204,7 @@ describe('template maintenance', () => {
   })
 
   it('retains a private image selection when changing scope but refuses to publish it as a platform default', async () => {
-    authState.roles = ['platform_admin']
+    sdk.getMe.mockResolvedValue({ data: { ...account, roles: ['platform_admin'] } })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
     await flushPromises()
     await wrapper.get('[data-testid="tpl-new"]').trigger('click')
@@ -1018,7 +1256,7 @@ describe('template maintenance', () => {
   })
 
   it('publishes a new template after client-side validation', async () => {
-    authState.roles = ['platform_admin']
+    sdk.getMe.mockResolvedValue({ data: { ...account, roles: ['platform_admin'] } })
     sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
     sdk.createTemplate.mockResolvedValue({ data: templates[0], error: undefined })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
@@ -1045,7 +1283,7 @@ describe('template maintenance', () => {
   })
 
   it('prefills a new version from the family latest and posts it to the family', async () => {
-    authState.roles = ['platform_admin']
+    sdk.getMe.mockResolvedValue({ data: { ...account, roles: ['platform_admin'] } })
     sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
     sdk.createTemplateVersion.mockResolvedValue({ data: templates[1], error: undefined })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
@@ -1073,7 +1311,7 @@ describe('template maintenance', () => {
   })
 
   it('surfaces a server rejection in the editor', async () => {
-    authState.roles = ['platform_admin']
+    sdk.getMe.mockResolvedValue({ data: { ...account, roles: ['platform_admin'] } })
     sdk.listTemplates.mockResolvedValue({ data: { items: templates, nextCursor: null }, error: undefined })
     sdk.createTemplate.mockResolvedValue({ data: undefined, error: problem(422, 'invalid_argument', 'template name is empty') })
     const wrapper = mount(TemplateListView, { attachTo: document.body })
