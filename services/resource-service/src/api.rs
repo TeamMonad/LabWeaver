@@ -50,6 +50,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/api/v1/resources/{id}", get(get_resource).patch(update).delete(delete))
         .route("/api/v1/resources/{id}/start", post(start))
         .route("/api/v1/resources/{id}/stop", post(stop))
+        .route("/api/v1/resources/{id}/export", post(crate::tasks::export::accept))
         .route("/api/v1/resources/{id}/manifest", get(manifest).put(put_manifest))
         .route("/api/v1/resources/operations/{id}", get(operation))
         .route("/api/v1/resources/operations/{id}/cancel", post(cancel_operation))

@@ -47,6 +47,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("deleteResource", "delete", "/api/v1/resources/{id}", None, "AcceptedOperation", 202, false, false, false),
     route!("startResource", "post", "/api/v1/resources/{id}/start", None, "AcceptedOperation", 202, false, false, false),
     route!("stopResource", "post", "/api/v1/resources/{id}/stop", None, "AcceptedOperation", 202, false, false, false),
+    route!("exportResource", "post", "/api/v1/resources/{id}/export", None, "AcceptedOperation", 202, false, false, false),
     route!("getResourceManifest", "get", "/api/v1/resources/{id}/manifest", None, "ResourceManifest", 200, false, false, false),
     route!("putResourceManifest", "put", "/api/v1/resources/{id}/manifest", Some("ResourceManifest"),
         "AcceptedOperation",

@@ -5671,6 +5671,7 @@ version = "0.1.0"
 dependencies = [
  "axum 0.8.9",
  "cap-std",
+ "flate2",
  "futures-util",
  "nix",
  "reqwest",

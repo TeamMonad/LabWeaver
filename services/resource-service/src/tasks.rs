@@ -47,6 +47,7 @@ const TRANSFER_REFRESH_SECONDS: i64 = 30 * 60;
 pub(crate) const MAX_RESULT_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(test)]
 mod evaluation_tests;
+pub(crate) mod export;
 pub const PROJECTED_KINDS: [&str; 3] = ["Job", "Workload", "Pod"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +197,7 @@ async fn input_rows(
          JOIN resource.resource_locations l ON l.resource_id=a.source_resource_id AND l.project_id=a.project_id \
          LEFT JOIN resource.operations o ON o.operation_id=a.operation_id \
          WHERE a.project_id=$2 AND a.state='ready' AND a.expires_at>now() AND a.object_version IS NOT NULL \
+         AND o.action IS DISTINCT FROM 'export' \
          AND NOT (l.kind='task' AND l.owner_service='experiment') ORDER BY i.n",
     )
     .bind(ids)
@@ -402,11 +404,20 @@ pub async fn authorize_create(
     body: &CreateResource,
 ) -> Result<(Value, Value), Error> {
     let experiment = body.owner.owner_service == OwnerService::Experiment;
-    let AuthorizedTask { spec, class, image_name, node_group, egress_policy, materials } = if experiment {
+    let task = if experiment {
         evaluation_spec(s, actor, body).await?
     } else {
         ordinary_spec(s, actor, body).await?
     };
+    plan_task(s, id, body, task, None).await
+}
+
+async fn plan_task(
+    s: &ApiState, id: Uuid, body: &CreateResource, task: AuthorizedTask,
+    export: Option<&export::Source>,
+) -> Result<(Value, Value), Error> {
+    let experiment = body.owner.owner_service == OwnerService::Experiment;
+    let AuthorizedTask { spec, class, image_name, node_group, egress_policy, materials } = task;
     let pool = &s.store.pool;
     let (egress, egress_revision) = profile::egress_mode(pool, &egress_policy)
         .await?
@@ -485,7 +496,10 @@ pub async fn authorize_create(
         publish_failure: None,
         transfer_signed_at: None,
     };
-    let job = job(&record)?;
+    let job = match export {
+        Some(input) => export::render(&record, input)?,
+        None => job(&record)?,
+    };
     crate::queues::check_admissible(&s.worker, node_group.as_deref(), &job).await?;
     crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
     Ok((
@@ -909,7 +923,9 @@ pub async fn delete(
         ("v1", "ConfigMap", format!("{name}-ca")),
         ("cilium.io/v2", "CiliumNetworkPolicy", name),
     ];
-    if vm::capture_named(worker, &context, refs, &expected).await? {
+    let (plan, _) = vm::load(worker, resource.resource_id).await?;
+    // Never adopt or clean up an unrecorded name collision on an export.
+    if plan.get("export").is_none() && vm::capture_named(worker, &context, refs, &expected).await? {
         return Ok(false);
     }
     if let Some(job) = refs.iter().find(|r| r.kind == "Job") {
@@ -927,7 +943,6 @@ pub async fn delete(
             return Ok(false);
         }
     }
-    let (plan, _) = vm::load(worker, resource.resource_id).await?;
     let record: TaskRecord = serde_json::from_value(plan)?;
     if !record.settled || record.class == TaskClass::Build {
         for index in 0..record.plan.spec.output_paths.len() {
