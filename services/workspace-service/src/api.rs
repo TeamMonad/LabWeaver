@@ -997,7 +997,27 @@ async fn batch(
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-    if matches!(status.as_str(), "creating" | "upgrading" | "deleting" | "updating" | "deleted") {
+    if only.is_none() && matches!(action, "stop" | "delete") && matches!(status.as_str(), "creating" | "updating") {
+        // Only supersede a bound, still waiting classroom operation. Serialize
+        // with Resource admission, not with arbitrary in-flight provisioning.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,25))")
+            .bind(id).execute(&mut *tx).await?;
+        let cancelled = sqlx::query(
+            "UPDATE workspace.operations o SET status='cancelled',lease_token=NULL,lease_until=NULL,
+                sync_pending=true,updated_at=now()
+             WHERE o.object_id=$1 AND o.project_id=$2 AND o.action IN ('create','start','resource_action')
+               AND o.status='running' AND EXISTS(
+                 SELECT FROM workspace.operation_steps s JOIN resource.classroom_machines m
+                 ON m.waiting_operation_id=s.resource_operation_id AND m.resource_id=s.resource_id
+                 WHERE s.operation_id=o.operation_id AND m.workspace_id=o.object_id AND m.project_id=o.project_id
+                   AND s.status='running' AND s.action IN ('create','start') AND s.resource_id=ANY($3))",
+        ).bind(id).bind(current.project_id)
+            .bind(steps.iter().filter_map(|s|s.resource_id).collect::<Vec<_>>())
+            .execute(&mut *tx).await?;
+        if cancelled.rows_affected()!=1 {
+            return Err(Error::conflict("Workspace is not waiting for classroom capacity"));
+        }
+    } else if matches!(status.as_str(), "creating" | "upgrading" | "deleting" | "updating" | "deleted") {
         return Err(Error::conflict("Another Workspace operation is active or Workspace deleted"));
     }
     let mut private_volume: Option<Uuid> = None;
@@ -1077,6 +1097,22 @@ async fn batch(
         &steps,
     )
     .await?;
+    if only.is_none() && action == "start" {
+        // Continue untouched template members after a stopped initial create.
+        // The first (already bound) member is resumed by the normal start step.
+        sqlx::query(
+            "WITH moved AS (
+               UPDATE workspace.creation_progress p SET operation_id=$2
+               FROM workspace.operation_steps s JOIN workspace.operations o USING(operation_id)
+               WHERE o.object_id=$1 AND o.status='cancelled' AND p.workspace_id=$1
+               AND p.operation_id=o.operation_id AND p.logical_name=s.logical_name
+               AND s.action='create' AND s.status='pending'
+               RETURNING s.logical_name,s.action,s.request,s.ordinal)
+             INSERT INTO workspace.operation_steps(operation_id,ordinal,logical_name,action,request,status)
+             SELECT $2,$3::int+ordinal,logical_name,action,request,'pending' FROM moved",
+        ).bind(id).bind(operation).bind(i32::try_from(steps.len()).map_err(|_|Error::invalid("Too many machines"))?)
+            .execute(&mut *tx).await?;
+    }
     if only.is_none() {
         sqlx::query("UPDATE workspace.workspaces SET status=$2 WHERE id=$1")
             .bind(id)

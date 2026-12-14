@@ -303,6 +303,7 @@ impl Worker {
             Ok::<(), Error>(())
         };
         let operations = async {
+            self.bind_existing_classrooms().await?;
             let mut wake = persistence::wake::PgWake::new(
                 self.store.pool.clone(),
                 "lw_resource",
@@ -349,7 +350,7 @@ impl Worker {
                     }
                 }
                 if tokio::time::Instant::now() >= next_idle {
-                    next_idle = tokio::time::Instant::now() + Duration::from_secs(300);
+                    next_idle = tokio::time::Instant::now() + Duration::from_secs(60);
                     if let Err(e) = self.idle_stop_tick().await {
                         tracing::error!(
                             event = "resource.idle_stop.failed",
@@ -358,7 +359,7 @@ impl Worker {
                     }
                 }
                 if tokio::time::Instant::now() >= next_course_queue {
-                    next_course_queue = tokio::time::Instant::now() + Duration::from_secs(15);
+                    next_course_queue = tokio::time::Instant::now() + Duration::from_secs(2);
                     if let Err(e) = self.course_queue_tick().await {
                         tracing::error!(
                             event = "resource.course_queue.failed",
@@ -505,21 +506,22 @@ impl Worker {
         let id: Uuid = row.try_get("object_id")?;
         let action: String = row.try_get("action")?;
         let request: Value = row.try_get("request")?;
-        if let Err(error) = self.advance(operation, id, &action, &request, namespaces).await {
+        let action = if action == "start" && request["resumeCreate"] == true { "create" } else { &action };
+        if let Err(error) = self.advance(operation, id, action, &request, namespaces).await {
             let created: time::OffsetDateTime = row.try_get("created_at")?;
             let age = time::OffsetDateTime::now_utc() - created;
-            let error = crate::for_operation(error, &action, age);
+            let error = crate::for_operation(error, action, age);
             tracing::warn!(
                 event = "resource.operation.attempt_failed",
                 operation = %operation,
                 action = %action,
                 diagnostic_code = %error.code
             );
-            let expired = DATA_ACTIONS.contains(&action.as_str()) && age > DATA_OPERATION_DEADLINE;
+            let expired = DATA_ACTIONS.contains(&action) && age > DATA_OPERATION_DEADLINE;
             if error.status.is_server_error() && !expired {
                 sqlx::query("UPDATE resource.operations SET diagnostic_code=$2,detail=$3,claim_until=NULL WHERE operation_id=$1 AND claim_owner=$4 AND status='running'").bind(operation).bind(error.code).bind(&error.detail).bind(&self.holder).execute(&self.store.pool).await?;
             } else {
-                self.fail(operation, id, &action, &error).await?;
+                self.fail(operation, id, action, &error).await?;
             }
         }
         Ok(())
@@ -624,12 +626,12 @@ impl Worker {
                     else {
                         return Ok(());
                     };
-                    if annotations != plan.network_annotations || !plan.access_machine() {
+                    let current = client.observe(target).await?
+                        .ok_or_else(|| Error::conflict("Compute disappeared"))?;
+                    let priority = container::priority_class(plan.stage, plan.in_course_window);
+                    if annotations != plan.network_annotations || !plan.access_machine()
+                        || current.data["spec"]["template"]["spec"]["priorityClassName"] != priority {
                         plan.network_annotations = annotations;
-                        let current = client
-                            .observe(target)
-                            .await?
-                            .ok_or_else(|| Error::conflict("Compute disappeared"))?;
                         let mut rendered = container::render_container(&plan)?;
                         rendered.data["spec"]["replicas"] =
                             current.data["spec"]["replicas"].clone();
@@ -1168,7 +1170,7 @@ fn quota_rejection(event: &Event, uid: &str) -> bool {
         && event.reason.as_deref() == Some("FailedCreate")
         && event.message.as_deref().is_some_and(|message| message.contains("exceeded quota"))
 }
-fn check_quota(quota: &ResourceQuota, pod: &Value, disk_gib: u32) -> Result<(), Error> {
+pub(crate) fn check_quota(quota: &ResourceQuota, pod: &Value, disk_gib: u32) -> Result<(), Error> {
     use crate::nodes::milli;
     let Some(status) = &quota.status else { return Ok(()) };
     let (Some(hard), Some(used)) = (&status.hard, &status.used) else { return Ok(()) };
@@ -1191,14 +1193,14 @@ fn check_quota(quota: &ResourceQuota, pod: &Value, disk_gib: u32) -> Result<(), 
         if requested == 0 {
             continue;
         }
-        let Some(current) = used.get(key) else { continue };
-        if let (Some(cap), Some(in_use)) = (milli(&limit.0), milli(&current.0))
+        let current = used.get(key).map_or("0", |value| value.0.as_str());
+        if let (Some(cap), Some(in_use)) = (milli(&limit.0), milli(current))
             && in_use.saturating_add(requested) > cap
         {
             return Err(Error::new(
                 http::StatusCode::CONFLICT,
                 "quota_exceeded",
-                format!("Project quota {key} would be exceeded ({} used, {} allowed)", current.0, limit.0),
+                format!("Project quota {key} would be exceeded ({current} used, {} allowed)", limit.0),
             ));
         }
     }
@@ -1294,6 +1296,9 @@ impl Worker {
                     "Supervisor operation projection unavailable",
                 ));
             }
+            if status == "succeeded" && row.try_get::<Value,_>("request")?["idleStop"] == true {
+                self.notify_idle(id, row.try_get("object_id")?).await?;
+            }
             sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.store.pool).await?;
         }
         Ok(())
@@ -1356,6 +1361,9 @@ impl Worker {
             rendered.data["spec"]["replicas"] = actual.data["spec"]["replicas"].clone();
             rendered
         };
+        if manifest.data["spec"]["replicas"] != actual.data["spec"]["replicas"] {
+            return Err(Error::invalid("Use start or stop to change replicas"));
+        }
         let updated = container::validate_manifest(plan, &manifest)?;
         let before = request
             .get("beforeFingerprint")
@@ -1544,90 +1552,6 @@ impl Worker {
         crate::secret::merge(&plan.spec.env, secret)
     }
 
-    /// Start queued course environments FIFO once their course has capacity. Each
-    /// start becomes a real operation, exactly like a user start; an environment
-    /// that is already running is dropped from the queue.
-    async fn course_queue_tick(&self) -> Result<(), Error> {
-        let rows = sqlx::query(
-            "SELECT q.resource_id,l.owner_id AS course_id \
-             FROM resource.start_queue q \
-             JOIN resource.resource_locations l ON l.resource_id=q.resource_id \
-             WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) \
-               AND l.owner_service='experiment' AND l.kind IN ('container','vm') \
-               AND l.lifecycle<>'deleted' \
-             ORDER BY q.enqueued_at,q.resource_id LIMIT 32",
-        )
-        .bind(self.cluster_id)
-        .bind(self.project_scope)
-        .fetch_all(&self.store.pool)
-        .await?;
-        for row in &rows {
-            let resource_id: Uuid = row.try_get("resource_id")?;
-            let course_id: Uuid = row.try_get("course_id")?;
-            if crate::pools::admit_course_start(&self.store.pool, course_id, resource_id).await?
-                != crate::pools::Admit::Started
-            {
-                continue;
-            }
-            let status: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM resource.resource_projection WHERE resource_id=$1",
-            )
-            .bind(resource_id)
-            .fetch_optional(&self.store.pool)
-            .await?;
-            if status.as_deref() == Some("running") {
-                continue;
-            }
-            let row = sqlx::query(
-                "SELECT kind,billing_project_id,spec FROM resource.resource_locations WHERE resource_id=$1",
-            )
-            .bind(resource_id)
-            .fetch_one(&self.store.pool)
-            .await?;
-            let kind: String = row.try_get("kind")?;
-            let billing: Uuid = row.try_get("billing_project_id")?;
-            let spec: Value = row.try_get("spec")?;
-            if let Err(error) =
-                crate::api::admit_credits(
-                    self, billing, &kind, &spec, crate::billing::gpu::Placement::Existing(resource_id),
-                ).await
-            {
-                tracing::warn!(
-                    event = "resource.course_queue.admission_refused",
-                    resource_id = %resource_id,
-                    diagnostic_code = error.code
-                );
-                // Keep the start queued: a Credits grant or a rate publication can
-                // make it runnable without the student asking again.
-                sqlx::query(
-                    "INSERT INTO resource.start_queue(resource_id,reason,actor) \
-                     VALUES($1,$2,'{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
-                )
-                .bind(resource_id)
-                .bind(&error.code)
-                .execute(&self.store.pool)
-                .await?;
-                continue;
-            }
-            let operation = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,request,actor_issuer) \
-                 VALUES($1,'resource-worker','labweaver-resource',$2,'start','accepted','{}'::jsonb,'labweaver') \
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(operation)
-            .bind(resource_id)
-            .execute(&self.store.pool)
-            .await?;
-            tracing::info!(
-                event = "resource.course_queue.started",
-                resource_id = %resource_id,
-                operation_id = %operation
-            );
-        }
-        Ok(())
-    }
-
     fn reservations_namespace(&self) -> String {
         format!("lw-{}-reservations", self.stage.as_str())
     }
@@ -1636,7 +1560,7 @@ impl Worker {
     /// ten minutes before the window until it ends. Holds only take capacity that
     /// is already free because every LabWeaver PriorityClass has
     /// `preemptionPolicy: Never`; nothing here evicts a running workload.
-    async fn reservations_tick(&self) -> Result<(), Error> {
+    pub(crate) async fn reservations_tick(&self) -> Result<(), Error> {
         if self.project_scope.is_some() {
             return Ok(());
         }
@@ -1714,7 +1638,17 @@ impl Worker {
                     continue;
                 }
             };
-            let replicas: i32 = row.try_get("count")?;
+            // A desired replica count, not a decrement per attempt: retries,
+            // multiple machines and worker failover cannot double-spend a hold.
+            let occupied: i32 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.owner_id)::int FROM resource.resource_locations l
+                 JOIN workspace.classroom_origins w ON w.workspace_id=l.owner_id
+                 LEFT JOIN resource.start_queue q USING(resource_id)
+                 WHERE l.course_id=$1 AND w.template_version_id=$2
+                 AND (l.lifecycle='ready' OR q.admitted_at IS NOT NULL)",
+            ).bind(row.try_get::<Uuid,_>("course_id")?).bind(row.try_get::<Uuid,_>("template_version_id")?)
+                .fetch_one(&self.store.pool).await?;
+            let replicas = (row.try_get::<i32,_>("count")? - occupied).max(0);
             let object = self.hold_deployment(
                 id,
                 replicas,
@@ -1738,17 +1672,13 @@ impl Worker {
                         .and_then(|spec| spec.containers.first())
                         .and_then(|container| container.resources.as_ref())
                         .and_then(|resources| resources.requests.as_ref());
-                    // A student start lowers the replica count; never raise an
-                    // existing hold back to the reservation count or the handback
-                    // would be undone a minute later. Only a lowered ceiling
-                    // scales a live Deployment down.
-                    let scale_down = current.is_some_and(|current| current > replicas);
-                    if scale_down || applied != wanted {
+                    let rescale = current != Some(replicas);
+                    if rescale || applied != wanted {
                         let mut patch = json!({
-                            "metadata":{"labels":object.metadata.labels},
+                            "metadata":{"labels":object.metadata.labels,"resourceVersion":existing.metadata.resource_version},
                             "spec":{"template":object.spec.as_ref().map(|spec| &spec.template)},
                         });
-                        if scale_down {
+                        if rescale {
                             patch["spec"]["replicas"] = json!(replicas);
                         }
                         api.patch(&name, &PatchParams::default(), &Patch::Merge(patch))
@@ -1827,6 +1757,10 @@ impl Worker {
                     ..Default::default()
                 }),
                 resources: Some(k8s_openapi::api::core::v1::ResourceRequirements {
+                    limits: Some(requests.iter().filter(|(name, _)| name.contains('/'))
+                        .map(|(name, value)| (name.clone(),
+                            k8s_openapi::apimachinery::pkg::api::resource::Quantity(value.clone())))
+                        .collect()),
                     requests: Some(
                         requests
                             .iter()
@@ -1911,6 +1845,9 @@ impl Worker {
                 continue;
             };
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
+            if !matches!(kind, "container" | "vm") {
+                continue;
+            }
             let profile = spec.get("profile");
             if let Some(cpu) = profile
                 .and_then(|profile| profile.get("cpu"))
@@ -1982,86 +1919,6 @@ impl Worker {
         Ok(Some(requests))
     }
 
-    /// Give one held slot back when a student starts an environment inside a
-    /// reservation window. A missing hold never blocks the start.
-    pub async fn release_reservation_hold(&self, course_id: Uuid) -> Result<(), Error> {
-        let rows = sqlx::query(
-            "SELECT id,weekday_mask,start_time,end_time,timezone FROM resource.reservations \
-             WHERE course_id=$1 AND status='approved' ORDER BY start_time",
-        )
-        .bind(course_id)
-        .fetch_all(&self.store.pool)
-        .await?;
-        let now = time::OffsetDateTime::now_utc();
-        let api: Api<k8s_openapi::api::apps::v1::Deployment> =
-            Api::namespaced(self.kube.clone(), &self.reservations_namespace());
-        for row in &rows {
-            let local = now.to_offset(crate::pools::reservation_offset(
-                row.try_get::<String, _>("timezone")?.as_str(),
-            ));
-            if !crate::pools::window_active(
-                row.try_get("weekday_mask")?,
-                row.try_get("start_time")?,
-                row.try_get("end_time")?,
-                local,
-                RESERVATION_HOLD_LEAD_SECONDS,
-            ) {
-                continue;
-            }
-            let id: Uuid = row.try_get("id")?;
-            let name = format!("hold-{}", id.simple());
-            // Several students may start at once: bind each decrement to the
-            // Deployment resourceVersion and retry a lost race, so every started
-            // environment gives back exactly one held slot.
-            for _ in 0..4 {
-                let Some(existing) = api
-                    .get_opt(&name)
-                    .await
-                    .map_err(container::CoreError::from)?
-                else {
-                    return Ok(());
-                };
-                let current = existing
-                    .spec
-                    .as_ref()
-                    .and_then(|spec| spec.replicas)
-                    .unwrap_or(0);
-                if current <= 0 {
-                    return Ok(());
-                }
-                let replicas = current - 1;
-                match api
-                    .patch(
-                        &name,
-                        &PatchParams::default(),
-                        &Patch::Merge(json!({
-                            "metadata":{"resourceVersion":existing.metadata.resource_version},
-                            "spec":{"replicas":replicas},
-                        })),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        tracing::info!(
-                            event = "resource.reservation.hold_released",
-                            reservation_id = %id,
-                            replicas
-                        );
-                        return Ok(());
-                    }
-                    Err(kube::Error::Api(error)) if error.code == 409 => continue,
-                    Err(error) => return Err(container::CoreError::from(error).into()),
-                }
-            }
-            tracing::warn!(
-                event = "resource.reservation.hold_release_contended",
-                reservation_id = %id
-            );
-            return Ok(());
-        }
-        Ok(())
-    }
-
     /// Stop a course student environment that has had no interactive use and no
     /// experiment-network flow for the configured window, and whose average CPU over
     /// that window stayed under 5%. Missing monitoring data never stops anything.
@@ -2072,52 +1929,45 @@ impl Worker {
             "SELECT COALESCE((SELECT value::text::bigint FROM platform.site_settings WHERE key='course_idle_seconds'),3600)",
         )
         .fetch_one(&self.store.pool)
-        .await
-        .unwrap_or(3600);
-        let rows = sqlx::query(
-            "SELECT l.resource_id,l.kind,l.project_id,l.plan \
-             FROM resource.resource_locations l \
-             JOIN resource.resource_projection p ON p.resource_id=l.resource_id \
-             JOIN resource.activity a ON a.resource_id=l.resource_id \
-             WHERE l.cluster_id=$1 AND l.owner_service='experiment' AND l.kind IN ('container','vm') \
-               AND p.status='running' \
-               AND COALESCE(a.last_interactive_at,a.last_flow_at,a.last_activity_at) \
-                   < now() - make_interval(secs=>$2) \
-             LIMIT 50",
-        )
-        .bind(self.cluster_id)
-        .bind(idle_seconds)
-        .fetch_all(&self.store.pool)
         .await?;
-        for row in &rows {
-            let id: Uuid = row.try_get("resource_id")?;
-            let kind: String = row.try_get("kind")?;
-            let namespace = network::namespace_name(self.stage, row.try_get("project_id")?);
-            let name = format!("r-{}", id.simple());
-            let Ok(usage) = self.average_cpu(&kind, &namespace, &name, idle_seconds).await else {
-                continue;
-            };
-            // No sample means no decision: a monitoring gap must never stop a machine.
-            let Some(cpu) = usage else { continue };
-            if cpu >= 0.05 {
-                continue;
+        if idle_seconds <= 0 { return Ok(()); }
+        let candidates: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT l.owner_id FROM resource.resource_locations l
+             LEFT JOIN resource.activity a USING(resource_id)
+             WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2)
+               AND l.course_id IS NOT NULL AND l.lifecycle='ready'
+             GROUP BY l.owner_id HAVING max(greatest(a.last_interactive_at,a.last_flow_at,l.created_at))
+               < now()-make_interval(secs=>$3::bigint) ORDER BY l.owner_id",
+        ).bind(self.cluster_id).bind(self.project_scope).bind(idle_seconds).fetch_all(&self.store.pool).await?;
+        for owner in candidates {
+            let machines = sqlx::query(
+                "SELECT resource_id,kind,project_id FROM resource.resource_locations
+                 WHERE owner_id=$1 AND course_id IS NOT NULL AND lifecycle='ready' ORDER BY resource_id",
+            ).bind(owner).fetch_all(&self.store.pool).await?;
+            let mut ids = Vec::new();
+            for row in &machines {
+                let id: Uuid = row.try_get("resource_id")?;
+                let namespace = network::namespace_name(self.stage, row.try_get("project_id")?);
+                let name = format!("r-{}", id.simple());
+                let cpu = self.average_cpu(row.try_get("kind")?, &namespace, &name, idle_seconds).await?;
+                if !cpu.is_some_and(|value| (0.0..0.05).contains(&value)) { break; }
+                ids.push(id);
             }
-            let operation = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,request,actor_issuer) \
-                 VALUES($1,'resource-worker','labweaver-resource',$2,'stop','accepted','{}'::jsonb,'labweaver') \
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(operation)
-            .bind(id)
-            .execute(&self.store.pool)
-            .await?;
-            tracing::info!(
-                event = "resource.idle_stop.enqueued",
-                resource_id = %id,
-                operation_id = %operation,
-                average_cpu = cpu
-            );
+            if ids.len()!=machines.len() || ids.is_empty() { continue; }
+            let mut tx = self.store.pool.begin().await?;
+            sqlx::query("SELECT resource_id FROM resource.resource_locations WHERE resource_id=ANY($1)
+                         ORDER BY resource_id FOR UPDATE").bind(&ids).execute(&mut *tx).await?;
+            let stopped = sqlx::query(
+                "INSERT INTO resource.operations(operation_id,project_id,actor,client_id,object_id,action,status,request,actor_issuer)
+                 SELECT gen_random_uuid(),l.project_id,'resource-worker','labweaver-resource',l.resource_id,'stop','accepted',
+                        '{\"idleStop\":true}'::jsonb,'labweaver'
+                 FROM resource.resource_locations l LEFT JOIN resource.activity a USING(resource_id)
+                 WHERE l.resource_id=ANY($1) AND l.lifecycle='ready'
+                   AND greatest(a.last_interactive_at,a.last_flow_at,l.created_at)<now()-make_interval(secs=>$2::bigint)
+                   AND NOT EXISTS(SELECT FROM resource.operations o JOIN resource.resource_locations m ON m.resource_id=o.object_id
+                      WHERE m.owner_id=l.owner_id AND m.course_id=l.course_id AND o.status IN ('accepted','running'))",
+            ).bind(&ids).bind(idle_seconds).execute(&mut *tx).await?;
+            if stopped.rows_affected()==ids.len() as u64 { tx.commit().await?; }
         }
         Ok(())
     }
@@ -2135,7 +1985,7 @@ impl Worker {
         let promql = if kind == "vm" {
             // A VM's launcher Pod carries the guest's CPU under the compute container.
             format!(
-                "avg_over_time(sum(rate(container_cpu_usage_seconds_total{{namespace=\"{namespace}\",pod=~\"{name}-.*\",container=\"compute\"}}[2m]))[{window}:1m])"
+                "avg_over_time(sum(rate(container_cpu_usage_seconds_total{{namespace=\"{namespace}\",pod=~\"virt-launcher-{name}-.*\",container=\"compute\"}}[2m]))[{window}:1m])"
             )
         } else {
             format!(

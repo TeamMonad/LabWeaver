@@ -180,7 +180,7 @@ impl Store {
             ),
             "assignments" => (
                 "experiment.assignments a JOIN experiment.releases r ON r.id=a.release_id JOIN experiment.labs l ON l.id=r.lab_id",
-                "to_jsonb(a)-'request'-'subject_id'-'subject_issuer'",
+                "(to_jsonb(a)-'request'-'subject_id'-'subject_issuer') || COALESCE((SELECT jsonb_build_object('diagnostic_code',p.diagnostic_code) FROM workspace.classroom_progress p WHERE p.workspace_id=a.workspace_id AND p.project_id=a.project_id),'{}'::jsonb)",
                 "a.id",
                 "a.created_at",
                 "l.id",

@@ -155,9 +155,10 @@ pub(crate) async fn delete_ssh_key(
     Ok(object_result(id, json!({"id":id,"deleted":true}), 200))
 }
 async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
-    let rows: Vec<(String, Value, i64)> = sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('site_name','footer_contact','teacher_claim_values','logo')")
+    let rows: Vec<(String, Value, i64)> = sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('site_name','footer_contact','teacher_claim_values','logo','course_idle_seconds')")
         .fetch_all(pool).await?;
     let mut site = SiteSettings {
+        course_idle_seconds: 3600,
         site_name: "LabWeaver".into(),
         footer_contact: String::new(),
         teacher_claim_values: Vec::new(),
@@ -174,6 +175,7 @@ async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
                 .unwrap_or_default()
                 .clone_into(&mut site.footer_contact),
             "teacher_claim_values" => site.teacher_claim_values = serde_json::from_value(value)?,
+            "course_idle_seconds" => site.course_idle_seconds = serde_json::from_value(value)?,
             "logo" if !value.is_null() => {
                 site.logo_url = Some(format!("/api/v1/site/logo?v={revision}"));
             }
@@ -288,22 +290,31 @@ pub(crate) async fn update_site(
     if let Some(logo) = logo {
         values.push(("logo", logo));
     }
+    if let Some(seconds) = body.course_idle_seconds {
+        if !matches!(seconds, 0 | 600..=604_800) {
+            return Err(Error::invalid("courseIdleSeconds must be 0 (disabled) or 600–604800 seconds"));
+        }
+        values.push(("course_idle_seconds", json!(seconds)));
+    }
     for (key, value) in values {
         sqlx::query("INSERT INTO platform.site_settings(key,value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,revision=platform.site_settings.revision+1,updated_at=now() WHERE platform.site_settings.value IS DISTINCT FROM EXCLUDED.value")
             .bind(key).bind(value).execute(&mut **tx).await?;
     }
     let rows: Vec<(String, Value, i64)> =
-        sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key='logo'")
+        sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('logo','course_idle_seconds')")
             .fetch_all(&mut **tx)
             .await?;
+    let course_idle_seconds = rows.iter().find(|(key, _, _)| key == "course_idle_seconds")
+        .map(|(_, value, _)| <u32 as serde::Deserialize>::deserialize(value)).transpose()?.unwrap_or(3600);
     let logo_url = rows
-        .first()
-        .filter(|(_, v, _)| !v.is_null())
+        .iter()
+        .find(|(key, v, _)| key == "logo" && !v.is_null())
         .map(|(_, _, revision)| format!("/api/v1/site/logo?v={revision}"));
     Ok(object_result(
         operation.as_uuid(),
         json!(SiteSettings {
             site_name: name,
+            course_idle_seconds,
             footer_contact: footer,
             teacher_claim_values: teacher,
             logo_url,

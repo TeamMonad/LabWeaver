@@ -165,6 +165,48 @@ async fn sessions_bypass_full_machine_subnet_and_machine_retries_keep_the_addres
 }
 
 #[tokio::test]
+async fn only_verified_assignment_machines_wait_and_cancel_the_original_operation() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let course = Uuid::now_v7();
+        let assignment = Uuid::now_v7();
+        let workspace = Uuid::now_v7();
+        sqlx::query("INSERT INTO experiment.courses(id,name,billing_project_id,concurrency_cap) VALUES($1,'classroom',$2,0)")
+            .bind(course).bind(f.project).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.labs(id,project_id,course_id,title) VALUES($1,$2,$1,'lab')")
+            .bind(course).bind(f.project).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.releases(id,lab_id,version,snapshot) VALUES($1,$2,1,'{}')")
+            .bind(assignment).bind(course).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,cluster_id,billing_project_id) VALUES($1,$1,$2,$3,$2)")
+            .bind(assignment).bind(f.project).bind(f.cluster).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.operations(operation_id,project_id,actor,client_id,object_id,action,status)
+                     VALUES($1,$2,$3,$4,$1,'experimentCreateAssignment','running')")
+            .bind(assignment).bind(f.project).bind(&f.actor.subject).bind(&f.actor.client_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload) VALUES($1,'workspace',$1,'{}')")
+            .bind(assignment).execute(&pool).await?;
+        sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,parameters,status,origin_operation_id)
+                     VALUES($1,$2,$3,'assignment','{}','creating',$4),($5,$2,$3,'personal',jsonb_build_object('courseId',$5::uuid),'creating',NULL)")
+            .bind(workspace).bind(f.project).bind(f.cluster).bind(assignment).bind(course).execute(&pool).await?;
+        let accepted = f.accept(workspace, OwnerService::Workspace, ResourceKind::Container).await?;
+        let replay = f.accept(workspace, OwnerService::Workspace, ResourceKind::Container).await?;
+        assert_eq!(accepted.operation_id, replay.operation_id);
+        let waiting = f.store.operation(accepted.operation_id).await?;
+        assert_eq!(waiting.diagnostic_code.as_deref(), Some("course_pool_full"));
+        let personal = f.accept(course, OwnerService::Workspace, ResourceKind::Vm).await?;
+        let claimed = f.store.claim_operations(f.cluster, Some(f.project), "leader").await?;
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].try_get::<Uuid,_>("operation_id")?, personal.operation_id);
+        f.delete(workspace, "cancel-waiting").await?;
+        assert_eq!(f.store.operation(accepted.operation_id).await?.status,
+            contracts::resource::OperationStatus::Cancelled);
+        let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM resource.start_queue WHERE resource_id=$1)")
+            .bind(workspace).fetch_one(&pool).await?;
+        assert!(!queued);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn pending_batch_cannot_starve_a_later_delete_or_fork_it_under_contention() -> TestResult {
     postgres::run(|pool| async move {
         let f = Fixture::new(&pool).await?;

@@ -414,7 +414,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("CreditEntryPage", Page<crate::resource::BillingRow>);
     schema!("UsageIntervalPage", Page<crate::resource::BillingRow>);
     schema!("ChargePage", Page<crate::resource::BillingRow>);
-    schema!("ActivityReceipt", crate::resource::ActivityReceipt);
     schema!("PutQueueQuota", crate::resource::PutQueueQuota);
     schema!("QueueOverview", crate::resource::QueueOverview);
     schema!("ContainerProfile", crate::resource::ContainerProfile);

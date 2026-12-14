@@ -726,9 +726,15 @@ async fn bridge(s: Arc<ApiState>, socket: WebSocket, mut upstream: Upstream, wat
     let (mut client_sink, mut client_source) = socket.split();
     let mut checks = tokio::time::interval(REAUTHORIZE_EVERY);
     let mut forwarded_valid = true;
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(30));
     checks.tick().await;
     let code = loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                if crate::classroom::heartbeat(&s.store.pool, watch.resource_id).await.is_err() {
+                    break CLOSE_UPSTREAM;
+                }
+            }
             _ = checks.tick() => {
                 if let Err(code) = recheck(&s, &watch, &mut forwarded_valid).await {
                     break code;

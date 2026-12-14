@@ -32,7 +32,13 @@ pub struct Step {
 }
 impl Store {
     pub async fn workspace(&self, id: Uuid) -> Result<Workspace, Error> {
-        let row = sqlx::query("SELECT * FROM workspace.workspaces WHERE id=$1")
+        let row = sqlx::query(
+            "SELECT w.*, CASE WHEN w.status='ready' AND w.origin_operation_id IS NOT NULL AND
+                (SELECT bool_and(m.lifecycle='stopped') FROM resource.classroom_machines m
+                 WHERE m.workspace_id=w.id AND m.project_id=w.project_id)
+              THEN 'stopped' ELSE w.status END AS observed_status
+             FROM workspace.workspaces w WHERE w.id=$1",
+        )
             .bind(id)
             .fetch_one(&self.pool)
             .await?;
@@ -70,7 +76,7 @@ impl Store {
                 .map(|value| serde_json::from_value(json!(value)))
                 .transpose()?,
             parameters: serde_json::from_value(row.try_get("parameters")?)?,
-            status: row.try_get("status")?,
+            status: row.try_get("observed_status")?,
             revision: u64::try_from(row.try_get::<i64, _>("revision")?)
                 .map_err(|_| Error::invalid("Stored revision is invalid"))?,
             created_at: timestamp(row.try_get("created_at")?)?,

@@ -483,14 +483,11 @@ pub struct PoolAllocation {
     pub running: Option<RequestedResources>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency_cap: Option<i32>,
+    /// Distinct active Workspace environments, not the number of machines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_environments: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<i64>,
-}
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActivityReceipt {
-    pub resource_id: uuid::Uuid,
-    pub recorded_at: crate::UtcTimestamp,
 }
 
 /// A billing row whose exact fields are owned by the billing store (entries, usage

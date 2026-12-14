@@ -203,6 +203,8 @@ pub struct Assignment {
     pub cluster_id: Uuid,
     pub workspace_id: Option<Uuid>,
     pub preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic_code: Option<String>,
     pub status: String,
     pub created_at: UtcTimestamp,
 }
