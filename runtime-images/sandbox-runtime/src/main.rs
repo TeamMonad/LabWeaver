@@ -1,3 +1,4 @@
+mod desktop;
 mod docker;
 mod execution;
 mod files;
@@ -41,7 +42,8 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("serve") => serve(),
+        Some("serve") => serve(args.get(2).is_some_and(|arg| arg == "--desktop")),
+        Some("desktop-session") => desktop::session(false),
         Some("grade") => grade::run(args),
         Some("request") => {
             let socket = UnixStream::connect(SOCKET)?;
@@ -111,7 +113,7 @@ enum Backend {
     Sandbox(Arc<Mutex<execution::Engine>>),
     Agent(Arc<pi::Manager>),
 }
-fn serve() -> Result<()> {
+fn serve(desktop: bool) -> Result<()> {
     if std::process::id() != 1 {
         return Err(
             "serve must be container PID1 (restart the container, not an in-container daemon)"
@@ -156,6 +158,9 @@ fn serve() -> Result<()> {
     } else {
         let user_env = user::load_user_env()?;
         ssh::start(gid, context.no_new_privs())?;
+        if desktop {
+            desktop::start()?;
+        }
         if context.docker != user::DockerMode::None {
             docker::start()?;
         }

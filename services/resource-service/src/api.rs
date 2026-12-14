@@ -473,7 +473,6 @@ async fn create(
     }
     let id = Uuid::now_v7();
     let kind_text = crate::store::enum_text(&body.kind)?;
-    let spec_value = body.spec.clone();
     let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
         let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
@@ -493,6 +492,17 @@ async fn create(
             return Err(Error::invalid("secretEnvNames is assigned by Resource"));
         }
         let agent = crate::pi::agent_create(a.continuation.as_ref(), &spec)?;
+        if spec.desktop_base_memory.is_some() {
+            return Err(Error::invalid("desktopBaseMemory is assigned by Resource"));
+        }
+        if spec.desktop {
+            if agent || !crate::networks::access_machine(body.kind, body.owner.owner_service) {
+                return Err(Error::forbidden());
+            }
+            let total = crate::profile::desktop_memory(&spec.profile.memory)?;
+            body.spec["desktopBaseMemory"] = json!(spec.profile.memory);
+            spec.profile.memory = total;
+        }
         crate::secret::validate(&spec.env, &spec.secret_env)?;
         let secret_values = std::mem::take(&mut spec.secret_env);
         if !secret_values.is_empty() {
@@ -517,6 +527,9 @@ async fn create(
             Some(body.project_id),
         )
         .await?;
+        if spec.desktop {
+            crate::catalog::require_desktop(&s.worker, profile.image_id, &profile.image).await?;
+        }
         let expiry = match spec.max_expires_at {
             Some(expires) => expires,
             None if body.owner.owner_service == OwnerService::Sandbox => {
@@ -621,6 +634,7 @@ async fn create(
             owner,
             profile,
             spec: ContainerSpec {
+                desktop: spec.desktop,
                 env: spec.env,
                 ports: spec.ports,
             },
@@ -660,7 +674,7 @@ async fn create(
         )
     };
     admit_credits(
-        &s.worker, billing, &kind_text, &spec_value, crate::billing::gpu::Placement::New(&plan),
+        &s.worker, billing, &kind_text, &body.spec, crate::billing::gpu::Placement::New(&plan),
     ).await?;
     let mut request =
         json!({"create":body,"plan":plan,"maxExpiresAt":expiry,"billingProjectId":billing});
@@ -1008,6 +1022,8 @@ async fn update(
         || serde_json::to_value(&spec.volumes)? != serde_json::to_value(&old.volumes)?
         || serde_json::to_value(&spec.interfaces)? != serde_json::to_value(&old.interfaces)?
         || spec.max_expires_at != old.max_expires_at
+        || spec.desktop != old.desktop
+        || spec.desktop_base_memory != old.desktop_base_memory
     {
         return Err(Error::forbidden());
     }

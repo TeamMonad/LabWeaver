@@ -1,0 +1,10 @@
+# UBUNTU_BASE is the digest-pinned LabWeaver ubuntu-24.04 development image.
+ARG UBUNTU_BASE
+FROM ${UBUNTU_BASE}
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+        tigervnc-standalone-server dbus-x11 xfce4 xfce4-terminal x11-utils xfonts-base \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o root -g root -m 1777 /tmp/.X11-unix /tmp/.ICE-unix \
+    && test -x /usr/bin/Xtigervnc && test -x /usr/bin/xfce4-session \
+    && test -x /usr/bin/dbus-run-session && test -x /usr/bin/xprop

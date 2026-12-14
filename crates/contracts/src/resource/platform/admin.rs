@@ -211,6 +211,8 @@ pub enum ShellSource {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageCapabilities {
+    #[serde(default)]
+    pub desktop: bool,
     pub user: String,
     pub uid: u32,
     pub home: String,
