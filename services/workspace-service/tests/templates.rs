@@ -149,6 +149,60 @@ fn network_backing_requires_vm_only_members() {
     assert!(template::validate(&input).is_ok());
 }
 #[test]
+fn named_interfaces_require_a_distinct_direct_subnet_dependency() -> Result<(), Box<dyn std::error::Error>> {
+    let mut input = template();
+    input.resources[1].kind = ResourceKind::Network;
+    input.resources[1].spec = json!({"subnet":{"cidr":"192.168.40.0/24"}});
+    input.resources[0].spec = json!({"interfaces":[{"name":"lan-a","networkName":"disk"}]});
+    let planned = template::instantiate(&input, &BTreeMap::new()).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(planned[0].kind, ResourceKind::Network);
+    assert_eq!(planned[1].spec["interfaces"][0]["networkName"], "disk");
+    let bad = |input: &TemplateInput, path: &str| {
+        let errors = template::validate(input).expect_err("invalid network graph was accepted");
+        assert!(errors.iter().any(|e| e.path == path), "{errors:?}");
+    };
+    for (interfaces, path) in [
+        (json!([{"name":"lan-a","networkName":"other"}]), "0/networkName"),
+        (json!([{"name":"lan-a","networkName":"disk","networkId":null}]), "0/networkId"),
+        (json!([{"name":"lan-a","networkId":uuid::Uuid::now_v7()}]), "0/networkId"),
+        (json!([{"name":"lan-a","networkName":"disk"},{"name":"lan-a","networkName":"disk"}]), "1/name"),
+        (json!([{"name":"lan-a","networkName":"disk"},{"name":"lan-b","networkName":"disk"}]), "1/networkName"),
+    ] {
+        let mut invalid = input.clone();
+        invalid.resources[0].spec["interfaces"] = interfaces;
+        bad(&invalid, &format!("/resources/0/spec/interfaces/{path}"));
+    }
+    let path = "/resources/0/spec/interfaces/0/networkName";
+    let mut invalid = input.clone();
+    invalid.resources[0].depends_on.clear();
+    bad(&invalid, path);
+    invalid = input.clone();
+    invalid.resources[1].kind = ResourceKind::Volume;
+    bad(&invalid, path);
+    invalid = input.clone();
+    invalid.resources[1].spec = json!({"link":{"endpoints":[
+        {"resourceId":uuid::Uuid::now_v7(),"interfaceName":"p1"},
+        {"resourceId":uuid::Uuid::now_v7(),"interfaceName":"p2"}]}});
+    bad(&invalid, path);
+    invalid = input.clone();
+    invalid.resources[1].depends_on.push("worker".into());
+    bad(&invalid, "/resources/0/dependsOn");
+    let id = uuid::Uuid::now_v7().to_string();
+    invalid = input.clone();
+    invalid.resources[1].name = id.clone();
+    invalid.resources[0].depends_on = vec![id.clone()];
+    invalid.resources[0].spec["interfaces"][0]["networkName"] = json!(id);
+    bad(&invalid, path);
+    for pointer in ["/interfaces", "/interfaces/0", "/interfaces/0/networkName"] {
+        input.parameters.insert("nic".into(), Parameter {
+            default: Some(json!({"networkId":uuid::Uuid::now_v7()})),
+            fields: vec![ParameterField { resource: "worker".into(), pointer: pointer.into() }],
+        });
+        bad(&input, "/parameters/nic/fields/0");
+    }
+    Ok(())
+}
+#[test]
 fn yaml_uses_identical_dto_and_rejects_unknown_fields() -> Result<(), Box<dyn std::error::Error>> {
     let input = template();
     let yaml = serde_yaml::to_string(&input)?;

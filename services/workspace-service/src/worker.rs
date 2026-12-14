@@ -356,13 +356,18 @@ impl Worker {
                         ));
                     }
                 }
+                crate::managed_network::resolve_creation(
+                    &self.state, &job.workspace, job.operation, &job.request, &mut resource.spec,
+                ).await?;
                 let shared = job
                     .workspace
                     .resources
                     .iter()
                     .find(|binding| binding.shared)
                     .map(|binding| binding.resource_id);
-                if let Some(shared) = shared {
+                // Only the verified teaching grant (not the nested user spec)
+                // isolates its restricted VMs from the report directory.
+                if let Some(shared) = shared && job.request.get("routingSample").is_none() {
                     Self::mount(
                         resource.kind,
                         &mut resource.spec,
@@ -887,7 +892,7 @@ impl Worker {
     /// The first ready member establishes the local directory's node; every later
     /// member must land on it or the workspace reports the conflicting members.
     async fn verify_shared_placement(&self, job: &Job, resource: Uuid) -> Result<(), Error> {
-        if job.action != "create"
+        if job.action != "create" || job.request.get("routingSample").is_some()
             || job.workspace.shared_directory_backing.unwrap_or_default()
                 != VolumeBacking::Local
             || !job
@@ -934,7 +939,10 @@ impl Worker {
                     Authorization::Continuation(job.operation),
                 )
                 .await?;
-            if !matches!(other.kind, ResourceKind::Container | ResourceKind::Vm) {
+            if !matches!(other.kind, ResourceKind::Container | ResourceKind::Vm)
+                || (other.kind == ResourceKind::Vm && !other.spec["sharedDirectories"]
+                    .as_array().is_some_and(|mounts| mounts.iter().any(|m| m["mountPath"] == "/workspace")))
+            {
                 continue;
             }
             if other

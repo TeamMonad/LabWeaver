@@ -219,6 +219,24 @@ pub struct AcceptedWorkspaceOperation {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoutingTemplate {
+    pub template_version_id: Uuid,
+    pub image_id: Uuid,
+    pub report_image_id: Uuid,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoutingWorkspace {
+    pub workspace_id: Uuid,
+    pub assignment_id: Uuid,
+    pub project_id: Uuid,
+    pub cluster_id: Uuid,
+    #[serde(flatten)]
+    pub template: RoutingTemplate,
+    pub resources: BTreeMap<String, Uuid>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationAuthorization {
     pub operation_id: Uuid,
     pub workspace_id: Uuid,

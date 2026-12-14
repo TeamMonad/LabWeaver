@@ -10,6 +10,10 @@ Templates are immutable: create/list `/api/v1/templates`, create family versions
 
 Upgrade preview stores native `metadata.generation` and JCS SHA256 of `spec`, never `status` or `resourceVersion`. A new execution must start within fifteen minutes and match Workspace revision and every native fingerprint. Running upgrades outlive preview expiry. Only a fully successful operation changes the template-version pointer; partial failure is `upgrade_failed`. Retrying the same operation does not recreate successful resources. Resource owns optimistic locking and partially-applied native operation recovery.
 
+For a portable container or VM interface, declare a `network` member named `lan-a` with `spec: {"subnet":{"cidr":"192.168.40.0/24"}}`. Add `"dependsOn":["lan-a"]` to the machine and `"interfaces":[{"name":"net1","networkName":"lan-a"}]` to its spec. Do not put a deployment's `networkId` in a template. Each machine must use distinct names and subnets, and parameters cannot change its interfaces. Upgrades can attach new machines to the same authorized subnet; replacing an existing interface requires a new member.
+
+The offline three-VM routing exercise is an exception to the shared-directory requirement. Only an approved Experiment assignment may start its restricted guests. The `report` container alone mounts `/workspace`; the student's `report.txt` is not proof of the guest configuration. A general Ubuntu disk cannot substitute for the approved teaching image.
+
 ## Data and security
 
 Each Workspace has one fixed cluster. Project shared directories use retained Resource volumes mounted at `/workspace`. Workspace deletion does not reclaim that project shared volume. Compute and explicitly delete-policy disks are reclaimed only through Resource deletion completion. VM directories use `spec.sharedDirectories=[{resourceId,mountPath:"/workspace"}]` with a virtiofs-capable guest, not direct guest NFS access. Unsupported VM/Task/network capabilities fail explicitly until their Resource packages are deployed.

@@ -165,6 +165,14 @@ fn rest_router(state: Arc<ApiState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     public
         .route(
+            "/internal/v1/templates/{id}/routing-sample",
+            get(crate::routing_sample::template_proof),
+        )
+        .route(
+            "/internal/v1/workspaces/{id}/routing-sample",
+            get(crate::routing_sample::workspace_proof),
+        )
+        .route(
             "/internal/v1/workspaces/operations/{id}",
             get(internal_operation),
         )
@@ -552,20 +560,22 @@ async fn create_workspace(
     };
     validate_name(&body.name)?;
     verify_ssh(&body.ssh_endpoints).await?;
-    let (resources, directory) = if let Some(id) = body.template_version_id {
+    let (resources, directory, routing) = if let Some(id) = body.template_version_id {
         let version = state
             .store
             .template(id, policy.template_project_id, policy.course_id)
             .await?;
+        let grant = crate::routing_sample::creation_grant(&version, &context.continuation, &body)?;
         (
             template::instantiate(&version.template, &body.parameters)?,
             version.template.shared_directory,
+            grant,
         )
     } else {
         if !body.parameters.is_empty() {
             return Err(Error::invalid("Parameters require a template version"));
         }
-        (Vec::new(), None)
+        (Vec::new(), None, None)
     };
     let size = directory.as_ref().map_or(5, |directory| directory.size_gi_b);
     let backing = directory.as_ref().map_or(VolumeBacking::Local, |directory| directory.backing);
@@ -639,12 +649,13 @@ async fn create_workspace(
         request: json!({"sizeGiB":size,"backing":backing}),
     });
     for resource in resources {
-        steps.push(create_step(
-            id,
-            body.project_id,
-            body.cluster_id,
-            &resource,
-        )?);
+        let mut step = create_step(id, body.project_id, body.cluster_id, &resource)?;
+        if resource.kind == ResourceKind::Vm && let Some(grant) = &routing {
+            step.request["routingSample"] = grant.clone();
+            step.request["routingSample"]["role"] = json!(resource.name);
+            step.request["routingPreview"] = json!(context.continuation["action"] == "experimentPreview");
+        }
+        steps.push(step);
     }
     let operation = Store::accept(
         &mut tx,
@@ -839,6 +850,27 @@ async fn update_workspace(
     tx.commit().await?;
     response(result)
 }
+pub(crate) fn binding_order(workspace: &Workspace) -> Result<Vec<&ResourceBinding>, Error> {
+    let bindings = workspace.resources.iter().filter(|binding| !binding.shared).collect::<Vec<_>>();
+    let graph = TemplateInput {
+        name: "bindings".into(),
+        version: "1".into(),
+        visibility: TemplateVisibility::Platform,
+        owner_id: None,
+        parameters: BTreeMap::new(),
+        shared_directory: None,
+        resources: bindings.iter().map(|binding| TemplateResource {
+            name: binding.logical_name.clone(),
+            kind: ResourceKind::Container,
+            spec: json!({}),
+            depends_on: binding.depends_on.clone(),
+            delete_policy: binding.delete_policy,
+            guest_supports_virtiofs: true,
+        }).collect(),
+    };
+    let order = template::validate(&graph)?;
+    Ok(order.into_iter().map(|index| bindings[index]).collect())
+}
 async fn batch(
     state: &ApiState,
     context: &Context,
@@ -914,28 +946,7 @@ async fn batch(
             ));
         }
     }
-    let graph = TemplateInput {
-        name: "bindings".into(),
-        version: "1".into(),
-        visibility: TemplateVisibility::Platform,
-        owner_id: None,
-        parameters: BTreeMap::new(),
-        shared_directory: None,
-        resources: current
-            .resources
-            .iter()
-            .filter(|binding| !binding.shared)
-            .map(|binding| TemplateResource {
-                name: binding.logical_name.clone(),
-                kind: ResourceKind::Container,
-                spec: json!({}),
-                depends_on: binding.depends_on.clone(),
-                delete_policy: binding.delete_policy,
-                guest_supports_virtiofs: true,
-            })
-            .collect(),
-    };
-    let mut order = template::validate(&graph)?;
+    let mut order = binding_order(&current)?;
     if matches!(action, "delete" | "stop") {
         order.reverse();
     }
@@ -951,13 +962,7 @@ async fn batch(
     {
         step_request["ifMatch"] = json!(version);
     }
-    for index in order {
-        let name = &graph.resources[index].name;
-        let binding = current
-            .resources
-            .iter()
-            .find(|binding| &binding.logical_name == name)
-            .ok_or_else(Error::not_found)?;
+    for binding in order {
         if only.is_some_and(|resource| resource != binding.resource_id) {
             continue;
         }
@@ -1358,7 +1363,7 @@ async fn add_resource(
         })
         .chain(std::iter::once(body.clone()))
         .collect();
-    template::validate(&TemplateInput {
+    template::validate_graph(&TemplateInput {
         name: "binding-validation".into(),
         version: "1".into(),
         visibility: TemplateVisibility::Platform,
@@ -1366,7 +1371,7 @@ async fn add_resource(
         parameters: BTreeMap::new(),
         shared_directory: None,
         resources: all,
-    })?;
+    }, true)?;
     if let Some(backing) = workspace.shared_directory_backing {
         if backing == VolumeBacking::Network && body.kind == ResourceKind::Container {
             return Err(Error::placement_conflict(
@@ -1540,6 +1545,23 @@ async fn internal_operation(
         ).bind(id).fetch_optional(&state.store.pool).await?.ok_or_else(Error::forbidden)?;
         return Ok(Json(result));
     }
+    if result["action"] == "create" && result["status"] == "running" {
+        let routing: Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('routingSample',s.request->'routingSample',
+                   'resourceRequests',jsonb_build_array(s.request->'resourceRequest'))
+             FROM workspace.operation_steps s JOIN workspace.operations o USING(operation_id)
+             JOIN workspace.workspaces w ON w.id=o.object_id
+             WHERE s.operation_id=$1 AND s.action='create' AND s.status='running'
+               AND s.request ? 'routingSample' AND w.origin_service_client='labweaver-experiment'
+               AND w.template_version_id::text=s.request->'routingSample'->>'templateVersionId'
+               AND w.status NOT IN ('deleted','deleting')
+             ORDER BY s.ordinal LIMIT 1",
+        ).bind(id).fetch_optional(&state.store.pool).await?;
+        if let Some(intent) = routing {
+            result["intent"] = intent;
+            return Ok(Json(result));
+        }
+    }
     let rows = sqlx::query("SELECT request FROM workspace.operation_steps WHERE operation_id=$1")
         .bind(id)
         .fetch_all(&state.store.pool)
@@ -1547,6 +1569,7 @@ async fn internal_operation(
     let requests = rows
         .iter()
         .filter_map(|row| row.try_get::<Value, _>("request").ok())
+        .filter(|request| request.get("routingSample").is_none())
         .filter_map(|request| request.get("resourceRequest").cloned())
         .collect::<Vec<_>>();
     result["intent"] = json!({"resourceRequests":requests});

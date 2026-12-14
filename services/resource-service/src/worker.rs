@@ -100,6 +100,7 @@ impl Worker {
     pub async fn native(&self, id: Uuid) -> Result<kube::core::DynamicObject, Error> {
         let resource = self.scoped_resource(id).await?;
         let kind = match resource.kind {
+            ResourceKind::Network => return crate::networks::workspace_subnet(self, &resource).await,
             ResourceKind::Volume => "PersistentVolumeClaim",
             ResourceKind::Vm => "VirtualMachine",
             ResourceKind::Task => "Job",

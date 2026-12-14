@@ -341,6 +341,28 @@ pub const WORKSPACE_ROUTES: &[PlatformRoute] = &[
         false
     ),
     route!(
+        "getRoutingTemplateProof",
+        "get",
+        "/internal/v1/templates/{id}/routing-sample",
+        None,
+        "WorkspaceRoutingTemplate",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
+        "getRoutingWorkspaceProof",
+        "get",
+        "/internal/v1/workspaces/{id}/routing-sample",
+        None,
+        "WorkspaceRoutingProof",
+        200,
+        false,
+        false,
+        true
+    ),
+    route!(
         "authorizeWorkspaceOperation",
         "get",
         "/internal/v1/workspaces/operations/{id}",
@@ -367,6 +389,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register::<WorkspaceOperation>(document, "WorkspaceOperation")?;
     register::<AcceptedWorkspaceOperation>(document, "AcceptedWorkspaceOperation")?;
     register::<OperationAuthorization>(document, "WorkspaceOperationAuthorization")?;
+    if internal {
+        register::<RoutingTemplate>(document, "WorkspaceRoutingTemplate")?;
+        register::<RoutingWorkspace>(document, "WorkspaceRoutingProof")?;
+    }
     register::<CreatePiSession>(document, "CreatePiSession")?;
     register::<PiSession>(document, "WorkspacePiSession")?;
     register::<Page<PiSession>>(document, "WorkspacePiSessionPage")?;

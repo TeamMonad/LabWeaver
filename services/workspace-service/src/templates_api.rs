@@ -81,21 +81,27 @@ fn upgrade_resources(
     workspace: &Workspace,
     target: &TemplateVersion,
 ) -> Result<Vec<TemplateResource>, Error> {
+    if crate::routing_sample::images(&target.template).is_some() {
+        return Err(Error::conflict("Restricted routing assignments must be provisioned by Experiment"));
+    }
     let mut resources = template::instantiate(&target.template, &workspace.parameters)?;
     check_upgrade_placement(workspace, target, &resources)?;
-    // New members get the binding in the worker. Existing members receive a
-    // full spec patch, so compare and apply the actual mounted spec here.
-    if let Some(shared) = workspace.resources.iter().find(|binding| binding.shared) {
-        for resource in &mut resources {
-            if workspace.resources.iter().any(|b| b.logical_name == resource.name) {
-                crate::worker::Worker::mount(
-                    resource.kind,
-                    &mut resource.spec,
-                    shared.resource_id,
-                    "/workspace",
-                    resource.guest_supports_virtiofs,
-                )?;
-            }
+    // Resolve existing members for spec comparison. New members keep their
+    // logical references until their network creation steps have succeeded.
+    let shared = workspace.resources.iter().find(|binding| binding.shared);
+    for resource in &mut resources {
+        if !workspace.resources.iter().any(|b| b.logical_name == resource.name) {
+            continue;
+        }
+        crate::managed_network::resolve(&mut resource.spec, workspace)?;
+        if let Some(shared) = shared {
+            crate::worker::Worker::mount(
+                resource.kind,
+                &mut resource.spec,
+                shared.resource_id,
+                "/workspace",
+                resource.guest_supports_virtiofs,
+            )?;
         }
     }
     Ok(resources)
@@ -328,7 +334,9 @@ pub async fn preview_upgrade(
     let resources = upgrade_resources(&workspace, &target)?;
     let mut fingerprints = BTreeMap::new();
     let mut changes = Vec::new();
-    for binding in workspace.resources.iter().filter(|binding| !binding.shared) {
+    // Removals are executed in reverse preview order. Dependencies must
+    // precede their users here even when names sort the other way round.
+    for binding in binding_order(&workspace)? {
         let native = state
             .resource
             .manifest(
@@ -351,6 +359,23 @@ pub async fn preview_upgrade(
                     Authorization::Caller(caller(&context)?),
                 )
                 .await?;
+            if current.kind != target.kind || current.owner.owner_id != workspace.id
+                || current.owner.owner_service != contracts::resource::OwnerService::Workspace
+                || current.project_id != workspace.project_id || current.cluster_id != workspace.cluster_id
+            {
+                return Err(Error::conflict("Upgrade cannot replace a resource's kind or owner"));
+            }
+            if target.kind == ResourceKind::Network {
+                crate::managed_network::check_subnet(&workspace, binding.resource_id, &current)?;
+                if current.spec != target.spec {
+                    return Err(Error::conflict("Create a new subnet instead of modifying a bound network"));
+                }
+            }
+            if matches!(target.kind, ResourceKind::Container | ResourceKind::Vm)
+                && current.spec["interfaces"] != target.spec["interfaces"]
+            {
+                return Err(Error::conflict("Existing interfaces cannot be rewired by an upgrade"));
+            }
             if current.spec != target.spec {
                 changes.push(UpgradeChange {
                     logical_name: binding.logical_name.clone(),
@@ -527,7 +552,18 @@ pub async fn upgrade(
             .find(|change| change.logical_name == resource.name)
         {
             let mut step = if change.action == "create" {
-                create_step(id, workspace.project_id, workspace.cluster_id, resource)?
+                let mut step = create_step(id, workspace.project_id, workspace.cluster_id, resource)?;
+                for name in crate::managed_network::names(&resource.spec) {
+                    if let Some(binding) = workspace.resources.iter()
+                        .find(|b| !b.shared && b.logical_name == name)
+                    {
+                        if !preview.resource_fingerprints.contains_key(name) {
+                            return Err(Error::conflict("The previous subnet was not previewed"));
+                        }
+                        step.request["networkBindings"][name] = json!(binding.resource_id);
+                    }
+                }
+                step
             } else {
                 Step {
                     name: resource.name.clone(),
