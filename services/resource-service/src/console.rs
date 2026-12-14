@@ -540,6 +540,28 @@ async fn connect_machine(
         _ => connect_vmi(s, resource, &format!("portforward/{port}/tcp")).await,
     }
 }
+// The API server may wrap the KubeVirt dial error in a JSON Status. Record a
+// bounded class, never its raw body (which can include upstream addresses).
+fn vmi_rejection(body: &[u8]) -> &'static str {
+    let message = std::str::from_utf8(body).unwrap_or_default();
+    if message.contains("no route to host") {
+        "no_route_to_host"
+    } else if message.contains("connection refused") {
+        "connection_refused"
+    } else if message.contains("i/o timeout") || message.contains("connection timed out") {
+        "dial_timeout"
+    } else {
+        "upstream_rejected"
+    }
+}
+
+#[test]
+fn vmi_dial_errors_are_classified_without_relaying_the_response() {
+    assert_eq!(vmi_rejection(br#"{"message":"dialing VM: connect: no route to host"}"#), "no_route_to_host");
+    assert_eq!(vmi_rejection(b"dialing VM: connect: connection refused"), "connection_refused");
+    assert_eq!(vmi_rejection(b"unexpected response"), "upstream_rejected");
+}
+
 async fn connect_vmi(
     s: &ApiState,
     resource: &Resource,
@@ -569,8 +591,17 @@ async fn connect_vmi(
             return Err(Error::conflict("VM is not running"));
         }
         status => {
+            let body = axum::body::Body::new(response.into_body());
+            let reason = match tokio::time::timeout(
+                Duration::from_secs(1),
+                axum::body::to_bytes(body, 8192),
+            ).await {
+                Ok(Ok(bytes)) => vmi_rejection(&bytes),
+                _ => "upstream_rejected",
+            };
             tracing::warn!(
                 event = "resource.console.upstream_rejected",
+                resource_id = %resource.resource_id, subresource, reason,
                 status = status.as_u16()
             );
             return Err(Error::unavailable("KubeVirt refused the connection"));

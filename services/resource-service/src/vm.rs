@@ -790,8 +790,9 @@ pub async fn complete_create(
         .bind(&primary.api_version)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE resource.resource_projection SET status='ready',last_observed_at=now() WHERE resource_id=$1")
+    sqlx::query("UPDATE resource.resource_projection SET status=$2,last_observed_at=now() WHERE resource_id=$1")
         .bind(primary.resource_id)
+        .bind(lifecycle)
         .execute(&mut *tx)
         .await?;
     finish(
@@ -820,8 +821,26 @@ pub async fn record_egress_revision(
     }
     Ok(())
 }
-fn vmi_running(vmi: Option<&DynamicObject>) -> bool {
-    vmi.is_some_and(|v| v.data["status"]["phase"] == "Running")
+fn condition<'a>(object: &'a Value, kind: &str, status: &str) -> Option<&'a Value> {
+    object["status"]["conditions"].as_array()?.iter()
+        .find(|c| c["type"] == kind && c["status"] == status)
+}
+
+// KubeVirt's printable Running is the hypervisor power state. The VM
+// controller can still be reporting the previous VMI while its replacement
+// is scheduling. Never infer readiness from that stale summary or from IPs.
+fn ready(vm: &DynamicObject, vmi: Option<&DynamicObject>) -> bool {
+    let Some(vmi) = vmi else { return false };
+    vm.metadata.deletion_timestamp.is_none()
+        && vm.data["spec"]["runStrategy"] != "Halted"
+        && vm.data["status"]["printableStatus"] == "Running"
+        && vm.data["status"]["ready"] == true
+        && condition(&vm.data, "Failure", "True").is_none()
+        && vmi.metadata.deletion_timestamp.is_none()
+        && vmi.data["status"]["phase"] == "Running"
+        && condition(&vmi.data, "Ready", "True").is_some()
+        && condition(&vmi.data, "Synchronized", "False").is_none()
+        && condition(&vmi.data, "Paused", "True").is_none()
 }
 async fn ensure_credentials(worker: &Worker, plan: &VmPlan) -> Result<(), Error> {
     if plan.agent_user().is_some() {
@@ -903,7 +922,7 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
             client.set_running(vm, true).await?;
             return Ok(());
         }
-        if !vmi_running(client.vmi(vm).await?.as_ref()) {
+        if !ready(&actual, client.vmi(vm).await?.as_ref()) {
             return Ok(());
         }
         "ready"
@@ -962,7 +981,7 @@ pub async fn run_state(
     }
     let vmi = client.vmi(vm).await?;
     let done = if running {
-        vmi_running(vmi.as_ref())
+        ready(&actual, vmi.as_ref())
     } else {
         vmi.is_none()
     };
@@ -1096,23 +1115,35 @@ pub fn vmi_observation(vmi: &DynamicObject) -> ResourceObservation {
                 .chain(std::iter::once(&i["ipAddress"]))
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
-                .collect::<Vec<_>>()
         })
         .collect();
-    let unschedulable = status["conditions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|c| c["type"] == "PodScheduled" && c["status"] == "False");
-    let guest = guest_access_problem(&vmi.data);
+    let blocked = condition(&vmi.data, "PodScheduled", "False")
+        .or_else(|| condition(&vmi.data, "Synchronized", "False"))
+        .or_else(|| condition(&vmi.data, "Paused", "True"))
+        .or_else(|| condition(&vmi.data, "Ready", "False"));
+    let (reason, message) = if status["phase"] == "Failed" {
+        // The Failed phase alone cannot distinguish a guest panic from a
+        // launcher or hypervisor failure.
+        (
+            text(&status["reason"]).or_else(|| Some("InstanceFailed".into())),
+            condition_message(status)
+                .or_else(|| blocked.and_then(condition_message))
+                .or_else(|| Some("The virtual machine instance failed".into())),
+        )
+    } else if let Some(c) = blocked {
+        (
+            text(&c["reason"]).or_else(|| text(&c["type"])),
+            condition_message(c),
+        )
+    } else if let Some((reason, message)) = guest_access_problem(&vmi.data) {
+        (Some(reason.into()), Some(message.into()))
+    } else {
+        (text(&status["reason"]), condition_message(status))
+    };
     ResourceObservation {
         phase: text(&status["phase"]),
-        reason: unschedulable
-            .and_then(|c| text(&c["reason"]))
-            .or_else(|| text(&status["reason"]))
-            .or_else(|| guest.map(|(code, _)| code.into())),
-        message: unschedulable.and_then(|c| text(&c["message"]))
-            .or_else(|| guest.map(|(_, message)| message.into())),
+        reason,
+        message,
         node_name: text(&status["nodeName"]),
         ip_addresses: ips.into_iter().collect(),
     }
@@ -1175,12 +1206,29 @@ pub fn quota_observation(object: &Value) -> Option<ResourceObservation> {
         ip_addresses: Vec::new(),
     })
 }
+fn condition_message(condition: &Value) -> Option<String> {
+    let text = condition["message"].as_str().filter(|s| !s.is_empty())?;
+    Some(crate::catalog::truncate(
+        &crate::diagnostics::redact_urls(text),
+        crate::diagnostics::MAX_DETAIL,
+    ))
+}
+
 #[must_use]
 pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
-    let failure = vm["status"]["conditions"]
-        .as_array()?
-        .iter()
-        .find(|c| c["type"] == "Failure" && c["status"] == "True")?;
+    let failure = condition(vm, "Failure", "True");
+    if vm["status"]["printableStatus"] == "CrashLoopBackOff" {
+        let count = vm["status"]["startFailure"]["consecutiveFailCount"].as_u64();
+        return Some(ResourceObservation {
+            phase: Some("Failed".into()),
+            reason: Some("CrashLoopBackOff".into()),
+            message: failure.and_then(condition_message).or_else(|| count.map(|n| {
+                format!("KubeVirt is backing off after {n} consecutive instance startup failures")
+            })),
+            ..ResourceObservation::default()
+        });
+    }
+    let failure = failure?;
     let message = failure["message"].as_str();
     let reason = if message.is_some_and(|m| m.contains("exceeded quota")) {
         Some("quota_exceeded".to_owned())
@@ -1190,49 +1238,60 @@ pub fn failure_observation(vm: &Value) -> Option<ResourceObservation> {
     Some(ResourceObservation {
         phase: Some("Pending".into()),
         reason,
-        message: message.map(str::to_owned),
+        message: condition_message(failure),
         node_name: None,
         ip_addresses: Vec::new(),
     })
 }
 pub const PROJECTED_KINDS: [&str; 3] = ["VirtualMachine", "VirtualMachineInstance", "DataVolume"];
 #[must_use]
-pub fn vm_status(vm: &Value) -> &'static str {
-    match vm["status"]["printableStatus"].as_str() {
-        Some("Running") => "ready",
-        Some("Stopped") => "stopped",
-        Some(
-            "CrashLoopBackOff"
-            | "DataVolumeError"
-            | "ErrorPvcNotFound"
-            | "ErrorDataVolumeNotFound"
-            | "ErrorImagePull"
-            | "ImagePullBackOff",
-        ) => "failed",
+pub fn vm_status(vm: &DynamicObject, vmi: Option<&DynamicObject>) -> &'static str {
+    if ready(vm, vmi) {
+        return "ready";
+    }
+    let phase = vmi.and_then(|v| v.data["status"]["phase"].as_str());
+    match vm.data["status"]["printableStatus"].as_str() {
+        Some("DataVolumeError" | "ErrorPvcNotFound" | "ErrorDataVolumeNotFound" | "ErrImagePull" | "ImagePullBackOff") => "failed",
+        _ if vm.data["spec"]["runStrategy"] == "Halted" => {
+            if vmi.is_none() { "stopped" } else { "creating" }
+        }
+        Some("Stopped") if matches!(phase, None | Some("Succeeded")) => "stopped",
+        Some("CrashLoopBackOff") if matches!(phase, None | Some("Failed")) => "failed",
+        Some("Unknown") => "unknown",
+        // RerunOnFailure can replace a failed VMI without another user
+        // operation. Surface the failure in observation, not a terminal write.
         _ => "creating",
     }
 }
 fn conditions(vm: &Value, vmi: Option<&DynamicObject>) -> Value {
-    // VM Running describes power state, not guest access. These two conditions
-    // belong to the live instance and must not survive a stop or disconnect.
+    // Instance conditions must not survive a stop, disconnect or replacement.
     let guest = |c: &Value| matches!(
         c["type"].as_str(),
         Some("AgentConnected" | "AccessCredentialsSynchronized")
+    );
+    let instance = |c: &Value| guest(c) || matches!(
+        c["type"].as_str(),
+        Some("Ready" | "Paused" | "Synchronized" | "PodScheduled")
     );
     let mut conditions: Vec<_> = vm["status"]["conditions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|c| !guest(c))
-        .map(|c| json!({"type":c["type"],"status":c["status"],"reason":c["reason"],"message":c["message"]}))
+        .filter(|c| !instance(c))
+        .map(|c| json!({"type":c["type"],"status":c["status"],"reason":c["reason"],"message":condition_message(c)}))
         .collect();
     if let Some(vmi) = vmi {
         conditions.extend(vmi.data["status"]["conditions"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| guest(c))
-            .map(|c| json!({"type":c["type"],"status":c["status"]})));
+            .filter(|c| instance(c) && !(c["type"] == "Ready" && c["status"] == "True"
+                && (vmi.data["status"]["phase"] != "Running" || vmi.metadata.deletion_timestamp.is_some())))
+            .map(|c| if guest(c) {
+                json!({"type":c["type"],"status":c["status"]})
+            } else {
+                json!({"type":c["type"],"status":c["status"],"reason":c["reason"],"message":condition_message(c)})
+            }));
     }
     Value::Array(conditions)
 }
@@ -1284,10 +1343,31 @@ pub async fn project(
         .as_ref()
         .and_then(|vmi| quota_observation(&vmi.data))
         .or_else(|| quota_observation(&vm_value));
+    let status = vm_status(&vm, vmi.as_ref());
     let observation = if quota.is_some() {
         quota
     } else if let Some(vmi) = &vmi {
-        Some(vmi_observation(vmi))
+        let mut observed = vmi_observation(vmi);
+        if observed.phase.as_deref() == Some("Failed")
+            && update.resource.kind == "VirtualMachineInstance"
+            && vmi.metadata.uid.as_deref() == Some(&update.resource.uid)
+        {
+            tracing::warn!(
+                event = "resource.vm.instance_failed",
+                resource_id = %id, vm_uid = %vm_ref.uid, vmi_uid = %update.resource.uid,
+                node = observed.node_name.as_deref().unwrap_or_default()
+            );
+        }
+        if status != "ready" && observed.reason.is_none()
+            && vm_value["status"]["printableStatus"] != "CrashLoopBackOff"
+            && let Some(failure) = failure_observation(&vm_value)
+        {
+            observed.reason = failure.reason;
+            observed.message = failure.message;
+        }
+        Some(observed)
+    } else if status == "stopped" {
+        None
     } else if let Some(failure) = failure_observation(&vm_value) {
         Some(failure)
     } else if let Some(disk) = refs.iter().find(|r| r.kind == "DataVolume") {
@@ -1301,7 +1381,7 @@ pub async fn project(
     };
     sqlx::query("UPDATE resource.resource_projection p SET status=$2,conditions=$3,last_observed_at=now(),resource_version=$4,native_config=$5,observation=$6 FROM resource.resource_locations l WHERE p.resource_id=$1 AND l.resource_id=p.resource_id AND l.kind='vm' AND l.cluster_id=$7 AND (l.uid IS NULL OR l.uid=$8)")
         .bind(id)
-        .bind(vm_status(&vm_value))
+        .bind(status)
         .bind(conditions(&vm_value, vmi.as_ref()))
         .bind(vm.resource_version())
         .bind(&vm_value)
@@ -1508,6 +1588,62 @@ mod guest_access {
         assert_eq!(guest_access_problem(&vmi).unwrap().0, "GuestKeysPending");
         vmi["status"]["conditions"][1]["status"] = json!("True");
         assert!(guest_access_problem(&vmi).is_none());
+    }
+
+    #[test]
+    fn power_state_does_not_mask_an_unready_or_replaced_guest() -> Result<(), CoreError> {
+        let mut vm = network::dynamic("kubevirt.io/v1", "VirtualMachine", json!({
+            "spec":{"runStrategy":"RerunOnFailure"},
+            "status":{"printableStatus":"Running","ready":true,
+                "conditions":[{"type":"Ready","status":"True"}]}
+        }))?;
+        let mut vmi = network::dynamic("kubevirt.io/v1", "VirtualMachineInstance", json!({
+            "status":{"phase":"Running","conditions":[
+                {"type":"Ready","status":"False","reason":"GuestNotRunning"}
+            ]}
+        }))?;
+        assert_eq!(vm_status(&vm, None), "creating");
+        assert_eq!(vm_status(&vm, Some(&vmi)), "creating");
+        assert_eq!(vmi_observation(&vmi).reason.as_deref(), Some("GuestNotRunning"));
+        assert_eq!(conditions(&vm.data, Some(&vmi))[0]["status"], "False");
+        vmi.data["status"]["conditions"] = json!([{"type":"Ready","status":"True"}]);
+        assert_eq!(vm_status(&vm, Some(&vmi)), "ready");
+        vmi.data["status"]["phase"] = json!("Failed");
+        assert_eq!(vm_status(&vm, Some(&vmi)), "creating");
+        assert_eq!(vmi_observation(&vmi).reason.as_deref(), Some("InstanceFailed"));
+        assert_eq!(conditions(&vm.data, Some(&vmi)), json!([]));
+        vm.data["status"]["printableStatus"] = json!("CrashLoopBackOff");
+        assert_eq!(vm_status(&vm, None), "failed");
+        assert_eq!(failure_observation(&vm.data).unwrap().reason.as_deref(), Some("CrashLoopBackOff"));
+        vmi.data["status"]["phase"] = json!("Scheduling");
+        assert_eq!(vm_status(&vm, Some(&vmi)), "creating");
+        vm.data["spec"]["runStrategy"] = json!("Halted");
+        vm.data["status"]["printableStatus"] = json!("Running");
+        assert_eq!(vm_status(&vm, Some(&vmi)), "creating");
+        assert_eq!(vm_status(&vm, None), "stopped");
+        vm.data["status"]["printableStatus"] = json!("DataVolumeError");
+        assert_eq!(vm_status(&vm, None), "failed");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_failure_is_diagnostic_and_never_exposes_url_parameters() -> Result<(), CoreError> {
+        let vm = network::dynamic("kubevirt.io/v1", "VirtualMachine", json!({
+            "status":{"printableStatus":"Running","ready":true}
+        }))?;
+        let vmi = network::dynamic("kubevirt.io/v1", "VirtualMachineInstance", json!({
+            "status":{"phase":"Running","conditions":[
+                {"type":"Ready","status":"True"},
+                {"type":"Synchronized","status":"False","reason":"SyncFailed",
+                 "message":"cannot import https://example.org/disk?query=hidden"}
+            ]}
+        }))?;
+        let observation = vmi_observation(&vmi);
+        assert_eq!(vm_status(&vm, Some(&vmi)), "creating");
+        assert_eq!(observation.reason.as_deref(), Some("SyncFailed"));
+        assert_eq!(observation.message.as_deref(), Some("cannot import https://example.org/disk"));
+        assert!(!conditions(&vm.data, Some(&vmi)).to_string().contains("hidden"));
+        Ok(())
     }
 
     #[test]
