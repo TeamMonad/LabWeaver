@@ -120,6 +120,63 @@ describe('作业工作区', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['workspace_deleted', '工作区已删除'],
+    ['workspace_deleting', '工作区正在删除'],
+    ['workspace_updating', '工作区准备中'],
+    ['workspace_failed', '工作区操作失败'],
+    ['workspace_unavailable', '工作区暂不可用'],
+  ])('does not follow an old workspace id from an assignment marked %s', async (status, label) => {
+    sdk.experimentGetAssignment.mockResolvedValue({ data: { ...assignment, status } })
+    const { wrapper } = await open()
+    expect(wrapper.get('[data-testid="assignment-workspace-state"]').text()).toContain(label)
+    expect(wrapper.find('[data-testid="assignment-stopped"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="submit-confirm"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('请在工作区详情启动')
+    expect(sdk.getWorkspace).not.toHaveBeenCalled()
+    expect(sdk.getResource).not.toHaveBeenCalled()
+    if (status === 'workspace_deleted') {
+      expect(wrapper.text()).toContain('已发布的成绩仍保留')
+      expect(wrapper.find('a[href$="?tab=gradebook"]').exists()).toBe(true)
+    }
+    wrapper.unmount()
+  })
+
+  it.each(['deleted', 'deleting', 'updating', 'failed'])('does not load still-listed resources when the workspace changed to %s between reads', async status => {
+    sdk.getWorkspace.mockResolvedValue({ data: { ...workspace, status } })
+    const { wrapper } = await open()
+    expect(wrapper.find('[data-testid="file-text"]').exists()).toBe(false)
+    expect(wrapper.find('a[href^="/workspaces/"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('请在工作区详情启动')
+    expect(sdk.getResource).not.toHaveBeenCalled()
+    expect(sdk.getResourceFiles).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('uses only the authorized assignment identity for an explicitly stopped workspace', async () => {
+    sdk.experimentGetAssignment.mockResolvedValue({ data: { ...assignment, status: 'workspace_stopped' } })
+    const { wrapper } = await open()
+    expect(wrapper.get('[data-testid="assignment-stopped"]').attributes('href')).toBe('/workspaces/student-workspace?projectId=student-project')
+    expect(sdk.getResource).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('distinguishes automatically stopped containers from a ready workspace without a container', async () => {
+    sdk.getResource.mockImplementation(async ({ path: { id } }) => ({ data: {
+      resourceId: id, kind: 'container', status: 'stopped', projectId: assignment.projectId,
+      owner: { ownerId: workspace.id, ownerService: 'workspace' },
+    } }))
+    const { wrapper } = await open()
+    expect(wrapper.text()).toContain('作业容器已停止')
+    expect(wrapper.find('[data-testid="file-text"]').exists()).toBe(false)
+    sdk.getWorkspace.mockResolvedValue({ data: { ...workspace, resources: [] } })
+    await wrapper.findAll('button').find(button => button.text() === '刷新资源')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('联系教师核对模板和资源状态')
+    expect(wrapper.text()).not.toContain('启动对应容器')
+    wrapper.unmount()
+  })
+
   it('rejects traversal and duplicate paths and preserves the draft on a write conflict', async () => {
     const { wrapper } = await open()
     for (const paths of ['main.cpp\n/etc/file', 'main.cpp\n../file', 'main.cpp\nmain.cpp', 'file.c']) {
