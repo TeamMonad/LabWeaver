@@ -113,7 +113,9 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/internal/v1/images/builtin/{builtinName}", get(crate::catalog::builtin))
         .route("/api/v1/admin/nodes", get(crate::nodes::admin_list))
         .route("/api/v1/admin/nodes/{nodeName}", axum::routing::patch(crate::nodes::admin_update))
+        .route("/internal/v1/nodes/{nodeName}/diagnostics", get(crate::nodes::diagnostics))
         .route("/internal/v1/nodes/{nodeName}/impact", get(crate::nodes::node_impact))
+        .route("/internal/v1/nodes/{nodeName}/operations", post(crate::nodes::apply_step))
         .route("/api/v1/node-groups", get(crate::nodes::groups))
         .route("/api/v1/admin/queues", get(crate::queues::admin_list))
         .route("/api/v1/admin/queues/{nodeGroup}", axum::routing::put(crate::queues::admin_put))
@@ -176,7 +178,6 @@ const SERVICE_ONLY: &[&str] = &[
     "/internal/v1/projects/",
     "/internal/v1/pools",
     "/internal/v1/usage",
-    "/internal/v1/nodes",
 ];
 async fn authenticate(
     State(s): State<Arc<ApiState>>,

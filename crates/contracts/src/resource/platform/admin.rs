@@ -398,6 +398,7 @@ pub struct NodeGpu {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminNode {
+    pub maintenance_allowed: bool,
     pub name: String,
     pub node_group: Option<String>,
     pub ready: bool,

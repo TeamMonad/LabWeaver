@@ -119,7 +119,6 @@ pub const PLATFORM_DIAGNOSTICS: &[&str] = &[
     "late_submission",
     "invalid_evidence",
     "node_admin_stage_required",
-    "node_admin_execution_unavailable",
 ];
 macro_rules! diagnostic_codes {
     ($($name:ident => $value:literal),+ $(,)?) => {
@@ -204,7 +203,6 @@ diagnostic_codes! {
     ACCESS_DIRECTORY_USER_NOT_FOUND => "LW_ACCESS_DIRECTORY_USER_NOT_FOUND",
     ACCESS_DIRECTORY_USER_DISABLED => "LW_ACCESS_DIRECTORY_USER_DISABLED",
     NODE_ADMIN_STAGE_REQUIRED => "node_admin_stage_required",
-    NODE_ADMIN_EXECUTION_UNAVAILABLE => "node_admin_execution_unavailable",
     AGENT_RUN_HISTORY_PAGE_INVALID => "LW_AGENT_RUN_HISTORY_PAGE_INVALID",
 }
 #[cfg(test)]

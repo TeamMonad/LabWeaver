@@ -222,7 +222,9 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("getProjectPurge", "get", "/internal/v1/projects/{id}/purge", None, "ProjectPurge", 200, false, false, true),
     // M12 node administration preview: Supervisor reads the running workloads
     // and GPU holders of one node without holding cluster RBAC itself.
+    route!("getNodeDiagnosticsInternal", "get", "/internal/v1/nodes/{nodeName}/diagnostics", None, "NodeDiagnostics", 200, false, false, true),
     route!("getNodeImpactInternal", "get", "/internal/v1/nodes/{nodeName}/impact", None, "NodeImpact", 200, false, false, true),
+    route!("applyNodeStep", "post", "/internal/v1/nodes/{nodeName}/operations", Some("OpNodeResult"), "OpNodeResult", 200, false, false, true),
     // M9 resource governance.
     route!("listPools", "get", "/api/v1/pools", None, "PoolPage", 200, false, true, false),
     route!("getPool", "get", "/api/v1/pools/{id}", None, "Pool", 200, false, false, false),
@@ -525,6 +527,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             response = json!({"description": description});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
+        if matches!(route.id, "getNodeImpactInternal" | "getNodeDiagnosticsInternal" | "applyNodeStep") {
+            op["security"] = json!([{"serviceJwt":[],"forwardedCaller":[]}]);
+        }
         if route.id == "downloadArtifact" {
             op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
         }
