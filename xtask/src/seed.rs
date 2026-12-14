@@ -28,9 +28,16 @@ pub(crate) enum SeedCommand {
         #[arg(long, conflicts_with = "vm_image")]
         routing_image_sha256: Option<String>,
     },
-    /// Publish a sample project and course with C/C++ and available xv6 exercises. Does not enroll students.
+    /// Publish C/C++ and available xv6 samples, or only the approved routing exercise.
     #[command(after_help = AUTH)]
-    Samples(Options),
+    Samples {
+        #[command(flatten)]
+        options: Options,
+        /// Existing organization course with its own approved hidden payer and funded course pool.
+        /// Requires the protected routingSample grant. Never changes quotas or enrollment.
+        #[arg(long)]
+        routing_course: Option<Uuid>,
+    },
 }
 
 pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
@@ -49,8 +56,11 @@ pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
             }
             options
         }
-        SeedCommand::Samples(options) => {
+        SeedCommand::Samples { options, routing_course } => {
             process.arg("samples");
+            if let Some(course) = routing_course {
+                process.arg("--routing-course").arg(course.to_string());
+            }
             options
         }
     };
