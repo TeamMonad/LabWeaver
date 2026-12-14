@@ -555,7 +555,7 @@ describe('ExperimentDetailView', () => {
     ['workspace_updating', 'individual', true, '工作区准备中'],
     ['workspace_failed', 'individual', true, '工作区操作失败'],
     ['workspace_unavailable', 'individual', true, '工作区暂不可用'],
-    ['failed', 'individual', true, '工作区创建失败'],
+    ['failed', 'individual', false, '工作区创建失败'],
   ])('keeps %s / %s out of the editor and never offers unauthorized restoration (%s)', async (status, assignmentMode, canRestore, label) => {
     meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
     sdk.experimentListReleases.mockResolvedValueOnce(page([{ ...release, snapshot: { ...release.snapshot, assignmentMode } }]))
@@ -580,9 +580,9 @@ describe('ExperimentDetailView', () => {
     wrapper.unmount()
   })
 
-  it('allows a failed first creation with no workspace to be retried only while the server grants access', async () => {
+  it.each([null, 'old-workspace'])('uses server recovery permission, not a failed workspace identifier (%s)', async workspaceId => {
     meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
-    const failed = { ...assignment, status: 'failed', workspaceId: null, canRestore: true }
+    const failed = { ...assignment, status: 'failed', workspaceId, canRestore: true }
     sdk.experimentListAssignments.mockResolvedValueOnce(page([failed])).mockResolvedValueOnce(page([{ ...failed, canRestore: false }]))
     sdk.experimentResetAssignment.mockResolvedValue({ error: problem(409, 'conflict', '提交时段已结束') })
     const wrapper = await mountDetail(false)

@@ -111,7 +111,7 @@ const rebuild = computed(() => !!resetTarget.value && assignmentNeedsRebuild(res
 const resetDescription = computed(() => {
   const target = resetTarget.value
   if (!target) return ''
-  const impact = rebuild.value
+  const impact = rebuild.value && !(props.staff && target.status === 'failed' && target.workspaceId)
     ? '平台会按原版本为同一份作业重建工作区，不能找回已删除卷里的文件。'
     : '重置会删除原工作区并重建学生环境，可能中断其他组员。请先导出需要保留的文件。'
   return `${releaseName(target.releaseId)}。${impact}历史提交、评测与成绩保留。不会自动重新提交，也不延长截止时间。`

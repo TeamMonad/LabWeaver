@@ -18,10 +18,10 @@ export function assignmentWaiting(status: string) {
 }
 
 export function assignmentNeedsRebuild(item: Assignment) {
-  return item.status === 'workspace_deleted' || (item.status === 'failed' && !item.workspaceId)
+  return item.status === 'workspace_deleted' || item.status === 'failed'
 }
 
-/** The server checks ownership, extensions, outstanding submissions and other operations. */
+/** Only the server can tell whether a failed operation left a live workspace. */
 export function canRestoreAssignment(item: Assignment, staff: boolean, individual: boolean) {
   if (item.canRestore !== true || item.preview) return false
   return staff
