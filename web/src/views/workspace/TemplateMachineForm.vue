@@ -42,12 +42,63 @@
         </p>
         <label :for="`${id}-image-${key}`">
           容器镜像
-          <select v-bind="field(`image-${key}`)" v-model="resource.spec.profile.imageId" class="text-input" required :disabled="loading || !images.length" :data-testid="`tpl-image-${index}`">
+          <select
+            v-bind="field(`image-${key}`)"
+            :value="resource.spec.profile.imageId"
+            class="text-input"
+            required
+            :disabled="loading || !images.length"
+            :data-testid="`tpl-image-${index}`"
+            @change="chooseImage(resource, $event)"
+          >
             <option disabled value="">请选择可用镜像</option>
             <option v-if="resource.spec.profile.imageId && !imageById.has(resource.spec.profile.imageId)" disabled :value="resource.spec.profile.imageId">原镜像在当前范围不可用，请重新选择</option>
-            <option v-for="image in images" :key="image.imageId" :value="image.imageId">{{ image.name }} · {{ image.projectId ? '本项目' : '平台' }}</option>
+            <option
+              v-for="image in images"
+              :key="image.imageId"
+              :value="image.imageId"
+            >
+              {{ image.name }} · {{ image.projectId ? '本项目' : '平台' }}{{ image.capabilities?.desktop === true ? ' · 支持桌面' : '' }}
+            </option>
           </select>
         </label>
+        <div v-if="imageById.get(resource.spec.profile.imageId)?.capabilities?.desktop === true">
+          <label
+            class="choice desktop"
+            :for="`${id}-desktop-${key}`"
+          >
+            <input
+              :id="`${id}-desktop-${key}`"
+              v-model="resource.spec.desktop"
+              :name="`desktop-${key}`"
+              type="checkbox"
+              :aria-describedby="`${id}-memory-${key}`"
+              :data-testid="`tpl-desktop-${index}`"
+            >
+            启用图形桌面（另加 1 GiB 内存）
+          </label>
+          <p
+            :id="`${id}-memory-${key}`"
+            class="hint"
+            role="status"
+          >
+            基础内存 {{ resource.spec.profile.memory }} · 总内存 {{ resource.spec.desktop ? desktopMemory(resource.spec.profile.memory) ?? '请核对规格' : resource.spec.profile.memory }}。
+            创建时按总内存校验节点容量和项目配额，并计费。
+          </p>
+        </div>
+        <div
+          v-else-if="resource.spec.desktop && !loading"
+          class="hint"
+        >
+          已保留原模板的桌面设置，但当前镜像未确认支持桌面。请更换镜像或
+          <button
+            type="button"
+            class="text-button small"
+            @click="resource.spec.desktop = false"
+          >
+            关闭桌面
+          </button>
+        </div>
       </template>
       <fieldset v-if="draft.resources.length > 1" class="dependencies">
         <legend>先创建这些成员（可选）</legend>
@@ -76,7 +127,7 @@ import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { parseQuantity } from '@/utils/quantity'
 import { DOCKER_MODE_LABEL } from '@/utils/sandboxProfile'
-import { containerProfile, imageMismatch, newMember, profileSummary, type TemplateDraft, type TemplateMember } from '@/utils/workspace'
+import { containerProfile, DESKTOP_MEMORY_ERROR, desktopMemory, imageMismatch, newMember, profileSummary, type TemplateDraft, type TemplateMember } from '@/utils/workspace'
 
 const draft = defineModel<TemplateDraft>({ required: true })
 const props = defineProps<{ projectId: string | null; family: boolean; errorId: string; invalid: string }>()
@@ -109,6 +160,12 @@ function profileChoice(profile?: ContainerProfile) {
 function chooseProfile(resource: TemplateMember['resource'], event: Event) {
   const selected = profileByName.value.get((event.target as HTMLSelectElement).value)
   if (selected) resource.spec.profile = containerProfile(selected, resource.spec.profile?.imageId || selected.imageId)
+}
+function chooseImage(resource: TemplateMember['resource'], event: Event) {
+  const imageId = (event.target as HTMLSelectElement).value
+  if (!resource.spec.profile) return
+  resource.spec.profile.imageId = imageId
+  if (resource.spec.desktop && imageById.value.get(imageId)?.capabilities?.desktop !== true) resource.spec.desktop = false
 }
 let generation = 0
 async function loadCatalog() {
@@ -183,8 +240,13 @@ function validate() {
     if (!profile || !matchesCatalog(profile)) return { field: `profile-${key}`, message: `${member}：请选择当前启用的运行规格。如需沿用旧快照，请核对高级 JSON。` }
     if (profile.nodeGroup && nodeGroup && profile.nodeGroup !== nodeGroup) return { field: `profile-${key}`, message: `${member}：本地共享目录要求节点分组一致，请换用自动调度或「${nodeGroup}」分组的规格。` }
     nodeGroup ??= profile.nodeGroup ?? undefined
-    const mismatch = imageMismatch(profile, imageById.value.get(profile.imageId))
+    const image = imageById.value.get(profile.imageId)
+    const mismatch = imageMismatch(profile, image)
     if (mismatch) return { field: `image-${key}`, message: `${member}：${mismatch}` }
+    if (resource.spec.desktop) {
+      if (image?.capabilities?.desktop !== true) return { field: `image-${key}`, message: `${member}：请换用确认支持桌面的镜像，或关闭桌面。` }
+      if (!desktopMemory(profile.memory)) return { field: `profile-${key}`, message: `${member}：${DESKTOP_MEMORY_ERROR}` }
+    }
   }
   return null
 }
@@ -206,6 +268,7 @@ label, legend { gap: var(--space-1); font: var(--md-sys-label-large); }
 .dependencies { border: none; min-inline-size: 0; }
 .choice { min-block-size: 2rem; overflow-wrap: anywhere; cursor: pointer; }
 .choice input { accent-color: var(--md-sys-color-primary); }
+.choice.desktop { min-block-size: 3rem; }
 .text-input { min-inline-size: 0; }
 .text-input[aria-invalid=true] { border-color: var(--md-sys-color-error); }
 @media (pointer: coarse) { .choice, button, .text-input { min-block-size: 3rem; font-size: 1rem; } }

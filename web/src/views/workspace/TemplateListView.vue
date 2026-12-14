@@ -79,7 +79,10 @@
           <ul v-if="detailVersion.resources.length > 0">
             <li v-for="resource in detailVersion.resources" :key="resource.name" :data-testid="`tpl-resource-${resource.name}`">
               <code>{{ resource.name }}</code> · {{ resourceKindLabel(resource.kind) }}
-              <span v-if="memberProfile(resource)" class="hint">{{ profileSummary(memberProfile(resource)!) }}</span>
+              <span
+                v-if="memberProfile(resource)"
+                class="hint"
+              >{{ templateMemberSummary(resource) }}</span>
               <span v-if="resource.dependsOn && resource.dependsOn.length > 0" class="hint">依赖 {{ resource.dependsOn.join('、') }}</span>
               <span class="hint">{{ resource.deletePolicy === 'delete' ? '随工作区删除' : '保留' }}</span>
               <details>
@@ -139,7 +142,7 @@ import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
 import { isPlatformAdmin, rolesFromProfile } from '@/utils/navigation'
 import { canMutate } from '@/utils/projectAccess'
-import { groupTemplates, memberProfile, profileSummary, resourceKindLabel, sharedDirectoryLabel, templateVersionLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
+import { groupTemplates, memberProfile, resourceKindLabel, sharedDirectoryLabel, templateMemberSummary, templateVersionLabel, templateVisibilityLabel, type TemplateGroup } from '@/utils/workspace'
 import TemplateEditorDialog from './TemplateEditorDialog.vue'
 const templates = ref<AsyncState<TemplateGroup[]>>({ kind: 'idle' })
 const visibility = ref('')

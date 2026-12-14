@@ -115,7 +115,7 @@ import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 import { canMutate } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { availableToProject, groupTemplates, memberProfile, profileSummary, resourceKindLabel, sharedDirectoryLabel, templateVersionLabel, templateVisibilityLabel, workspaceStateLabel, workspaceStatusTone, workspaceTemplateLabel, workspaceTransitional } from '@/utils/workspace'
+import { availableToProject, groupTemplates, sharedDirectoryLabel, templateMemberSummary, templateVersionLabel, templateVisibilityLabel, workspaceStateLabel, workspaceStatusTone, workspaceTemplateLabel, workspaceTransitional } from '@/utils/workspace'
 const route = useRoute()
 const router = useRouter()
 const projects = useProjects()
@@ -147,10 +147,9 @@ const parameterInputs = computed(() => parameterDrafts.get(form.templateVersionI
 watch(() => form.templateVersionId, (version) => {
   if (version && !parameterDrafts.has(version)) parameterDrafts.set(version, Object.create(null))
 }, { flush: 'sync' })
-const preview = computed(() => selected.value?.resources.map((resource) => {
-  const profile = memberProfile(resource)
-  return { name: resource.name, description: profile ? profileSummary(profile) : resourceKindLabel(resource.kind) }
-}))
+const preview = computed(() => selected.value?.resources.map((resource) => ({
+  name: resource.name, description: templateMemberSummary(resource),
+})))
 const failures = computed(() => {
   const result = completion.value?.result as WorkspaceOperation | undefined
   return result?.results.filter((item) => item.status === 'failed').map((item) => {

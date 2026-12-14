@@ -108,6 +108,10 @@
                   <span class="member-name">
                     <code>{{ row.binding.logicalName }}</code>
                     <span class="hint">{{ resourceKindLabel(row.resource?.kind ?? '') }}</span>
+                    <span
+                      v-if="row.desktop"
+                      class="hint"
+                    >{{ row.desktop }}</span>
                   </span>
                   <RouterLink v-if="row.resource?.kind === 'vm'" class="hint" :to="vmLink(row.resource)" @click.stop>打开 VM 详情</RouterLink>
                 </template>
@@ -127,7 +131,16 @@
                       </template>
                       <button v-if="row.resource?.kind === 'container' && row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-terminal-${row.binding.logicalName}`" @click="terminalMember = row">打开终端</button>
                       <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
-                      <button v-if="row.resource?.kind === 'container' && row.resource?.status === 'ready'" type="button" class="text-button small" :data-testid="`ws-member-desktop-${row.binding.logicalName}`" @click="desktopMember = row">桌面</button>
+                      <button
+                        v-if="row.desktop && row.resource.status === 'ready'"
+                        type="button"
+                        class="text-button small"
+                        :disabled="busy || !!operation"
+                        :data-testid="`ws-member-desktop-${row.binding.logicalName}`"
+                        @click="desktopId = row.resource.resourceId"
+                      >
+                        桌面
+                      </button>
                     </template>
                     <span
                       v-else
@@ -295,9 +308,32 @@
         <button type="button" class="text-button" @click="terminalMember = null">断开并关闭</button>
       </template>
     </FormDialog>
-    <FormDialog :open="!!desktopMember" :title="desktopMember ? `桌面 · ${desktopMember.binding.logicalName}` : ''" data-testid="ws-desktop-dialog" @close="desktopMember = null">
-      <p class="hint">图形桌面控制台连接容器的 VNC 显示器；只有内置桌面服务的镜像才能连接，连接失败说明镜像没有提供桌面。</p>
-      <VmConsolePanel v-if="desktopMember?.resource" :key="desktopMember.resource.resourceId" :resource-id="desktopMember.resource.resourceId" kind="vnc" :can-open="true" :disabled-reason="''" />
+    <FormDialog
+      v-if="desktopMember?.resource"
+      open
+      :title="`桌面 · ${desktopMember.binding.logicalName}`"
+      data-testid="ws-desktop-dialog"
+      @close="desktopId = null"
+    >
+      <p class="hint">
+        点「打开 VNC」连接此容器的图形桌面。断开连接不会停止容器或释放桌面内存。
+      </p>
+      <VmConsolePanel
+        :key="desktopMember.resource.resourceId"
+        :resource-id="desktopMember.resource.resourceId"
+        kind="vnc"
+        :can-open="true"
+        disabled-reason=""
+      />
+      <template #actions>
+        <button
+          type="button"
+          class="text-button"
+          @click="desktopId = null"
+        >
+          断开并关闭
+        </button>
+      </template>
     </FormDialog>
   </div>
 </template>
@@ -357,6 +393,7 @@ import {
 interface MemberRow {
   binding: Workspace['resources'][number]
   resource: Resource | null
+  desktop?: string
   readError?: string
 }
 interface FailedResult {
@@ -420,7 +457,14 @@ watch(releasableId, (id) => {
   if (id !== releaseTarget.value) releaseTarget.value = null
 })
 const terminalMember = ref<MemberRow | null>(null)
-const desktopMember = ref<MemberRow | null>(null)
+const desktopId = ref<string | null>(null)
+const desktopMember = computed(() => {
+  if (!desktopId.value || !canWrite.value || workspace.value.kind !== 'success' || workspace.value.data.status === 'deleted' || members.value.kind !== 'success') return null
+  return members.value.data.find((row) => row.desktop && row.resource?.status === 'ready' && row.resource.resourceId === desktopId.value)
+})
+watch(desktopMember, (row) => {
+  if (!row) desktopId.value = null
+})
 const workspaceName = computed(() => (workspace.value.kind === 'success' ? workspace.value.data.name : null))
 const deleteMismatch = computed(() => (workspaceName.value ? workspaceNameMismatch(workspaceName.value, deleteConfirmName.value) : null))
 const memberColumns: DataTableColumn[] = [
@@ -486,7 +530,16 @@ async function loadMembers(quiet = false) {
         const code = extractProblemDetails(result.error)?.diagnosticCode
         return { binding, resource: null, readError: code ? `读取失败（${code}）` : '读取失败' }
       }
-      return { binding, resource: result.data }
+      const resource = result.data
+      const spec = resource.spec
+      if (resource.kind === 'container' && spec && typeof spec === 'object' && !Array.isArray(spec) && spec.desktop === true) {
+        const profile = spec.profile
+        const desktop = typeof spec.desktopBaseMemory === 'string' && profile && typeof profile === 'object' && 'memory' in profile && typeof profile.memory === 'string'
+          ? `基础内存 ${spec.desktopBaseMemory} + 桌面 1 GiB · 总内存 ${profile.memory}`
+          : '已启用图形桌面'
+        return { binding, resource, desktop }
+      }
+      return { binding, resource }
     } catch {
       return { binding, resource: null, readError: '读取失败' }
     }
@@ -717,7 +770,7 @@ watch([workspaceId, activeProject, sessionEpoch], () => {
   actionDiagnostic.value = null
   members.value = { kind: 'idle' }
   terminalMember.value = null
-  desktopMember.value = null
+  desktopId.value = null
   operation.value = null
   failedResults.value = []
   void load()

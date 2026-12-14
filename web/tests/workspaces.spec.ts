@@ -140,11 +140,18 @@ const baseProfile = {
   name: 'research', imageId: RES_CONTAINER, cpu: '500m', memory: '1Gi', diskGiB: 8, maxTimeoutSeconds: 600,
   egressPolicy: 'limited', sudo: false, dockerMode: 'none', gpu: null, nodeGroup: null,
 }
+const DESKTOP_ID = '0198f3a4-0000-7000-8000-0000000000e9'
+const desktopProfile = { ...baseProfile, imageId: DESKTOP_ID }
+const desktopTemplate: TemplateVersion = {
+  ...templates[1],
+  resources: [{ name: 'dev', kind: 'container', spec: { profile: desktopProfile, desktop: true }, deletePolicy: 'delete' }],
+}
 function mockCatalog() {
   mockList()
   sdk.experimentListCourses.mockResolvedValue({ data: { items: [], nextCursor: null } })
   sdk.listImages.mockResolvedValue({ data: { items: [
     { name: '内置镜像', imageId: RES_CONTAINER, status: 'ready', kind: 'container' },
+    { name: 'ubuntu-24.04-desktop', imageId: DESKTOP_ID, status: 'ready', kind: 'container', capabilities: { desktop: true } },
     { name: '项目工具', projectId: PROJECT, imageId: RES_VM, status: 'ready', kind: 'container' },
     { name: '其他项目镜像', projectId: OTHER_PROJECT, imageId: OTHER_PROJECT, status: 'ready', kind: 'container' },
     { name: '停用镜像', imageId: TPL_A_V1, status: 'disabled', kind: 'container' },
@@ -360,6 +367,19 @@ describe('WorkspaceListView', () => {
     wrapper.unmount()
   })
 
+  it('shows the additional desktop memory before requesting a workspace', async () => {
+    mockList()
+    mockClusters()
+    sdk.listTemplates.mockResolvedValue({ data: { items: [desktopTemplate], nextCursor: null } })
+    const view = mount(WorkspaceListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="ws-create-open"]').trigger('click')
+    await flushPromises()
+    await setSelect('ws-create-template', TPL_A_V2)
+    expect(document.querySelector('.machines')?.textContent).toContain('桌面另加 1 GiB · 总内存 2048Mi')
+    view.unmount()
+  })
+
   it('is read-only for viewers', async () => {
     projectState.role = 'viewer'
     mockList()
@@ -431,13 +451,33 @@ describe('WorkspaceDetailView', () => {
     wrapper.unmount()
   })
 
-  it('opens the desktop console for a ready container member', async () => {
+  it.each([
+    { status: 'ready', spec: {} },
+    { status: 'ready', spec: { desktop: false } },
+    { status: 'ready', spec: { desktop: 'true' } },
+    { status: 'stopped', spec: { desktop: true } },
+  ])('hides VNC for a container without an enabled, running desktop: %o', async ({ status, spec }) => {
     routeState.params = { workspaceId: WS_ID }
     mockMembers()
+    sdk.getResource.mockResolvedValueOnce({ data: { ...containerResource, status, spec } })
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.find('[data-testid="ws-member-desktop-dev"]').exists()).toBe(false)
+    expect(view.find('[data-testid="ws-terminal-dev"]').exists()).toBe(status === 'ready')
+    view.unmount()
+  })
+
+  it('opens VNC only for a ready desktop and uses the runtime total without adding the budget twice', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    mockMembers()
+    sdk.getResource.mockResolvedValueOnce({ data: {
+      ...containerResource, spec: { desktop: true, desktopBaseMemory: '1Gi', profile: { ...desktopProfile, memory: '2048Mi' } },
+    } })
     sdk.createResourceConsole.mockResolvedValue({ data: { consoleId: 'c-1', connectUrl: '/connect/consoles/c-1' }, error: undefined })
     sdk.connectConsole.mockResolvedValue({ data: { connectUrl: '/connect/consoles/c-1' }, error: undefined })
     const wrapper = mount(WorkspaceDetailView, { attachTo: document.body, global: { stubs: { NoVncConsole: true, XtermConsole: true } } })
     await flushPromises()
+    expect(wrapper.text()).toContain('基础内存 1Gi + 桌面 1 GiB · 总内存 2048Mi')
     await wrapper.get('[data-testid="ws-member-desktop-dev"]').trigger('click')
     await flushPromises()
     clickBody('console-open-vnc')
@@ -689,6 +729,23 @@ describe('template input validation', () => {
     expect(check({ ...resource, kind: 'vm', guestSupportsVirtiofs: true }, 'network').ok).toBe(true)
   })
 
+  it('checks desktop base and total memory exactly, including the last byte below the signed limit', () => {
+    const validate = (memory: string, extra = {}) => validateTemplateInput(JSON.stringify({
+      name: '桌面', version: 'v1', resources: [{
+        ...desktopTemplate.resources[0], spec: { profile: { ...desktopProfile, memory }, desktop: true, ...extra },
+      }],
+    }))
+    expect(validate('256Mi').ok).toBe(true)
+    expect(validate('262144Ki').ok).toBe(true)
+    expect(validate('9223372035781033983').ok).toBe(true)
+    for (const invalid of ['255Mi', '1.5Gi', '9223372035781033984', '8388608Ti']) {
+      expect(validate(invalid)).toMatchObject({ ok: false, error: expect.stringContaining('profile/memory') })
+    }
+    expect(validate('1Gi', { desktop: 'true' })).toMatchObject({ ok: false, error: expect.stringContaining('/desktop') })
+    expect(validate('2048Mi', { desktopBaseMemory: '1Gi' })).toMatchObject({ ok: false, error: expect.stringContaining('运行时') })
+    expect(validate('1Gi', { desktop: false }).ok).toBe(true)
+  })
+
   it('prefills family JSON without row metadata', () => {
     const parsed = JSON.parse(templateInputJson(templates[1]))
     expect(parsed).toEqual({ name: templates[1].name, version: 'v2', resources: templates[1].resources, sharedDirectory: templates[1].sharedDirectory, parameters: {} })
@@ -709,6 +766,93 @@ describe('template maintenance', () => {
     expect(wrapper.get('[data-testid="tpl-readonly"]').text()).toContain('平台管理员')
     expect(wrapper.find('[data-testid="tpl-new-version"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('offers opt-in desktop on confirmed images only, never carries it into a plain image or another member', async () => {
+    sdk.createTemplate.mockImplementation(async ({ body }) => ({ data: { ...body, id: TPL_A_V2 } }))
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-name', '图形开发')
+    const desktop = (i: number) => document.querySelector<HTMLInputElement>(`[data-testid="tpl-desktop-${i}"]`)
+    expect(desktop(0)).toBeNull()
+    await setSelect('tpl-image-0', DESKTOP_ID)
+    expect(desktop(0)?.checked).toBe(false)
+    clickBody('tpl-desktop-0')
+    await flushPromises()
+    expect(document.body.textContent).toContain('基础内存 1Gi · 总内存 2048Mi')
+    clickBody('tpl-add')
+    await flushPromises()
+    expect(desktop(1)?.checked).toBe(false)
+    clickBody('tpl-desktop-1')
+    await setSelect('tpl-image-1', RES_CONTAINER)
+    expect(desktop(1)).toBeNull()
+    clickBody('tpl-advanced')
+    await flushPromises()
+    const serialized = document.querySelector<HTMLTextAreaElement>('[data-testid="tpl-editor-json"]')!.value
+    const draft = JSON.parse(serialized)
+    expect(draft.resources[0].spec).toEqual({ profile: desktopProfile, desktop: true })
+    expect(draft.resources[1].spec).toEqual({ profile: baseProfile, desktop: false })
+    await setInput('tpl-editor-json', JSON.stringify({ ...draft, version: 'v2' }))
+    clickBody('tpl-basic')
+    await flushPromises()
+    expect(desktop(0)?.checked).toBe(true)
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate.mock.calls[0][0].body.resources).toEqual(draft.resources)
+    view.unmount()
+  })
+
+  it('preserves desktop settings for a new version but requires explicit removal if image support was lost', async () => {
+    sdk.listTemplates.mockResolvedValue({ data: { items: [desktopTemplate], nextCursor: null } })
+    sdk.listImages.mockResolvedValue({ data: { items: [
+      { imageId: DESKTOP_ID, name: 'ubuntu-24.04-desktop', kind: 'container', status: 'ready', capabilities: { desktop: false } },
+    ] } })
+    sdk.createTemplateVersion.mockResolvedValue({ data: { ...desktopTemplate, version: 'v3' } })
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new-version"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-version-input', 'v3')
+    expect(document.querySelector('[data-testid="tpl-desktop-0"]')).toBeNull()
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('tpl-image-0')
+    expect(sdk.createTemplateVersion).not.toHaveBeenCalled()
+    clickBody('tpl-advanced')
+    await flushPromises()
+    const text = document.querySelector<HTMLTextAreaElement>('[data-testid="tpl-editor-json"]')!.value
+    expect(JSON.parse(text).resources).toEqual(desktopTemplate.resources)
+    clickBody('tpl-basic')
+    await flushPromises()
+    lastDialogButton('关闭桌面')?.click()
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplateVersion.mock.calls[0][0].body.resources[0].spec).toEqual({ desktop: false, profile: desktopProfile })
+    view.unmount()
+  })
+
+  it('blocks an over-limit desktop in the form and allows the same base profile when desktop is off', async () => {
+    sdk.listSandboxProfiles.mockResolvedValue({ data: { items: [{ ...baseProfile, memory: '8589934591Gi', enabled: true }], nextCursor: null } })
+    sdk.createTemplate.mockImplementation(async ({ body }) => ({ data: { ...body, id: TPL_A_V2 } }))
+    const view = mount(TemplateListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="tpl-new"]').trigger('click')
+    await flushPromises()
+    await setInput('tpl-name', '大内存容器')
+    await setSelect('tpl-image-0', DESKTOP_ID)
+    clickBody('tpl-desktop-0')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('tpl-profile-0')
+    expect(document.body.textContent).toContain('总量不得超过')
+    expect(sdk.createTemplate).not.toHaveBeenCalled()
+    clickBody('tpl-desktop-0')
+    clickBody('tpl-editor-submit')
+    await flushPromises()
+    expect(sdk.createTemplate.mock.calls[0][0].body.resources[0].spec).toMatchObject({ desktop: false, profile: { memory: '8589934591Gi' } })
+    view.unmount()
   })
 
   it('publishes multiple containers from catalog fields, retaining dependency links when renamed', async () => {
