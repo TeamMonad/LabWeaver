@@ -47,6 +47,14 @@ impl SecretKeys {
         persistence::decode_cursor("resource", &self.hmac, None, &"adminDeviceFlows", cursor)
             .map_err(|_| Error::invalid("Invalid flow cursor"))
     }
+    pub(crate) fn artifact_cursor(&self, prefix: &str, next: Uuid) -> Result<String, Error> {
+        persistence::encode_cursor("resource", &self.hmac, &("artifactBackup", prefix), next)
+            .map_err(|_| Error::unavailable("Could not encode artifact inventory cursor"))
+    }
+    pub(crate) fn artifact_position(&self, prefix: &str, cursor: &str) -> Result<Uuid, Error> {
+        persistence::decode_cursor("resource", &self.hmac, None, &("artifactBackup", prefix), cursor)
+            .map_err(|_| Error::invalid("Invalid artifact inventory cursor"))
+    }
     fn mac(&self, value: &str) -> String {
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.hmac)
             .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
@@ -140,6 +148,26 @@ pub fn merge(
 mod tests {
     use super::*;
     use contracts::platform::PagePosition;
+
+    #[test]
+    fn artifact_backup_cursor_rejects_an_edited_id_and_other_scopes() {
+        let material = format!("test:{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let ring = KeyRing::parse("test".into(), &material).unwrap();
+        let keys = SecretKeys::new(ring, rand::random());
+        let id = Uuid::now_v7();
+        let cursor = keys.artifact_cursor("resources/", id).unwrap();
+        assert_eq!(keys.artifact_position("resources/", &cursor).unwrap(), id);
+        assert!(keys.artifact_position("another/", &cursor).is_err());
+        assert!(keys.flow_position(&cursor).is_err());
+        let bytes = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        let mut token: Value = serde_json::from_slice(&bytes).unwrap();
+        token["cursor"]["position"] = Value::String(Uuid::now_v7().to_string());
+        let tampered = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&token).unwrap());
+        assert_eq!(
+            keys.artifact_position("resources/", &tampered).unwrap_err().status,
+            http::StatusCode::BAD_REQUEST
+        );
+    }
 
     #[test]
     fn tailnet_flow_cursor_preserves_database_uuid_and_rejects_another_signer() {

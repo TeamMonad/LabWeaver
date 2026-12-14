@@ -1,18 +1,19 @@
-//! The VPN pods have one narrowly bound OAuth client each, never the Resource
-//! application configuration. Their service tokens are not general Resource callers.
-use crate::{Error, api::ApiState};
+//! The VPN pods and artifact backup job use separate, narrowly bound clients.
+//! None can act as a general Resource caller or delegate an identity.
+use crate::{Error, api::ApiState, artifact_backup};
 use auth::{
     ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
     TransportSecurityMode,
 };
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
 };
-use http::{HeaderMap, Method, header};
+use contracts::resource_catalog::{ARTIFACT_BACKUP_ITEM, ARTIFACT_BACKUP_LIST};
+use http::{HeaderMap, HeaderValue, Method, header};
 use serde::Deserialize;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 use url::Url;
@@ -20,6 +21,7 @@ use url::Url;
 const AUDIENCE: &str = "labweaver-resource";
 const DNS: &str = "labweaver-tailnet-dns";
 const AUDIT: &str = "labweaver-access-audit";
+const BACKUP: &str = "labweaver-artifact-backup";
 const DNS_PATH: &str = "/internal/v1/tailnet/dns-records";
 const FLOWS_PATH: &str = "/internal/v1/tailnet/flows";
 
@@ -38,8 +40,8 @@ impl Role {
     }
 }
 
-pub fn is_sidecar(id: &str) -> bool {
-    matches!(id, DNS | AUDIT)
+pub fn is_restricted_client(id: &str) -> bool {
+    matches!(id, DNS | AUDIT | BACKUP)
 }
 
 #[derive(Deserialize)]
@@ -148,11 +150,21 @@ pub async fn routes(
     issuer: &str,
     algorithms: BTreeSet<String>,
 ) -> Result<Router, Box<dyn std::error::Error>> {
+    let mut clients = BTreeSet::from([BACKUP.to_owned()]);
+    let mut restricted = Router::new()
+        .route(ARTIFACT_BACKUP_LIST, get(artifact_backup::list))
+        .route(ARTIFACT_BACKUP_ITEM, get(artifact_backup::get));
+    if state.platform.access.is_some() {
+        clients.extend([DNS.to_owned(), AUDIT.to_owned()]);
+        restricted = restricted
+            .route(DNS_PATH, get(super::internal_dns_records))
+            .route(FLOWS_PATH, post(super::internal_flows));
+    }
     let verifier = ServiceTokenVerifier::discover(
         ServiceAuthConfig::new(
             issuer,
             AUDIENCE.into(),
-            BTreeSet::from([DNS.into(), AUDIT.into()]),
+            clients,
             BTreeSet::from(["invoke".into()]),
             algorithms,
             600,
@@ -162,30 +174,35 @@ pub async fn routes(
         state.identity.http.clone(),
     )
     .await?;
-    Ok(Router::new()
-        .route(DNS_PATH, get(super::internal_dns_records))
-        .route(FLOWS_PATH, post(super::internal_flows))
+    Ok(restricted
         .route_layer(middleware::from_fn_with_state(verifier, authenticate))
         .with_state(state))
 }
 
 fn allowed(client_id: &str, method: &Method, path: &str) -> bool {
+    if client_id == BACKUP {
+        return method == Method::GET && matches!(path, ARTIFACT_BACKUP_LIST | ARTIFACT_BACKUP_ITEM);
+    }
     [Role::Dns, Role::Audit].into_iter().any(|role| {
         let (client, verb, route) = role.binding();
         client_id == client && method == verb && path == route
     })
 }
 
+fn service_only(headers: &HeaderMap) -> bool {
+    headers.get_all(header::AUTHORIZATION).iter().count() == 1
+        && !headers.contains_key(header::COOKIE)
+        && !headers.keys().any(|name| name.as_str().starts_with("x-labweaver-"))
+}
+
 async fn authenticate(
     State(verifier): State<ServiceTokenVerifier>,
+    route: MatchedPath,
     request: Request,
     next: Next,
 ) -> Result<Response, Error> {
     let headers = request.headers();
-    if headers.get_all(header::AUTHORIZATION).iter().count() != 1
-        || headers.contains_key(header::COOKIE)
-        || headers.keys().any(|name| name.as_str().starts_with("x-labweaver-"))
-    {
+    if !service_only(headers) {
         return Err(Error::unauthenticated());
     }
     let service = verifier
@@ -193,17 +210,58 @@ async fn authenticate(
         .await
         .map_err(|_| Error::unauthenticated())?;
     if service.permissions.len() != 1
-        || !allowed(&service.client_id, request.method(), request.uri().path())
+        || !allowed(&service.client_id, request.method(), route.as_str())
     {
         return Err(Error::forbidden());
     }
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn backup_inventory_is_read_only_and_isolated_from_vpn_and_general_callers() {
+        for path in [ARTIFACT_BACKUP_LIST, ARTIFACT_BACKUP_ITEM] {
+            assert!(allowed(BACKUP, &Method::GET, path));
+            for verb in [Method::HEAD, Method::PUT, Method::POST, Method::DELETE] {
+                assert!(!allowed(BACKUP, &verb, path));
+            }
+            for client in [DNS, AUDIT, "labweaver-access-gateway", "labweaver-resource"] {
+                assert!(!allowed(client, &Method::GET, path));
+            }
+        }
+        assert!(is_restricted_client(BACKUP));
+        assert!(!allowed(BACKUP, &Method::GET, DNS_PATH));
+        assert!(!allowed(BACKUP, &Method::POST, FLOWS_PATH));
+        assert!(!allowed(BACKUP, &Method::GET, "/internal/v1/usage"));
+        assert!(!allowed(BACKUP, &Method::GET, "/api/v1/artifacts/{artifactId}/download"));
+    }
+
+    #[test]
+    fn restricted_routes_reject_mixed_credentials_before_verification() {
+        let mut headers = HeaderMap::new();
+        assert!(!service_only(&headers));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer invalid"));
+        assert!(service_only(&headers));
+        for name in [
+            "cookie",
+            auth::caller::CALLER_TOKEN,
+            auth::caller::TENANT,
+            auth::caller::SUBJECT,
+            "x-labweaver-on-behalf-of-operation",
+        ] {
+            headers.insert(name, HeaderValue::from_static("unexpected"));
+            assert!(!service_only(&headers));
+            headers.remove(name);
+        }
+        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer invalid"));
+        assert!(!service_only(&headers));
+    }
 
     #[test]
     fn vpn_client_cannot_cross_roles_or_use_other_resource_routes() {

@@ -198,9 +198,10 @@ async fn load_authentication(
     if config
         .allowed_service_client_ids
         .iter()
-        .any(|id| sidecar::is_sidecar(id))
+        .chain(&config.allowed_client_ids)
+        .any(|id| sidecar::is_restricted_client(id))
     {
-        return Err("VPN sidecar clients cannot be general Resource callers".into());
+        return Err("Restricted clients cannot be general Resource callers".into());
     }
     let service_config = ServiceAuthConfig::new(
         &config.issuer,

@@ -8,8 +8,12 @@ use crate::resource::{
     UpdateEgressPolicy, UpdateImage, UpdateResource,
 };
 use serde_json::{Value, json};
+pub const ARTIFACT_BACKUP_LIST: &str = "/internal/v1/artifact-backup/artifacts";
+pub const ARTIFACT_BACKUP_ITEM: &str =
+    "/internal/v1/artifact-backup/projects/{projectId}/artifacts/{artifactId}";
+
 macro_rules! route {
-    ($id:literal,$method:literal,$path:literal,$body:expr,$response:literal,$status:literal,$revision:literal,$list:literal,$internal:literal) => {
+    ($id:literal,$method:literal,$path:expr,$body:expr,$response:literal,$status:literal,$revision:literal,$list:literal,$internal:literal) => {
         PlatformRoute {
             id: $id,
             method: $method,
@@ -293,6 +297,8 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
+    route!("listBackupArtifacts", "get", ARTIFACT_BACKUP_LIST, None, "BackupArtifactPage", 200, false, true, true),
+    route!("getBackupArtifact", "get", ARTIFACT_BACKUP_ITEM, None, "BackupArtifact", 200, false, false, true),
     // Gateway activity push for idle auto-stop (at most once per minute per resource).
     route!("recordResourceActivity", "post", "/internal/v1/resources/{id}/activity", None, "ActivityReceipt", 204, false, false, true),
     // Internal pool creation for Supervisor (organization pools) and Experiment (course pools).
@@ -333,6 +339,10 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("PublishedArtifacts", PublishedArtifacts);
     schema!("Artifact", Artifact);
     schema!("ArtifactPage", Page<Artifact>);
+    if internal {
+        schema!("BackupArtifact", crate::resource::BackupArtifact);
+        schema!("BackupArtifactPage", Page<crate::resource::BackupArtifact>);
+    }
     schema!("CreateTerminal", CreateTerminal);
     schema!("Terminal", Terminal);
     schema!("TerminalHandoff", TerminalHandoff);
