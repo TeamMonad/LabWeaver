@@ -126,6 +126,9 @@ domains:
       - id: 24
         file: resource/0024_course_quota.sql
         sha256: 7242f9fde97a72a67648607452317ae4919038643961d0f8eefc3921a94f1482
+      - id: 25
+        file: resource/0025_reservation_lifecycle.sql
+        sha256: 5b25f32a257969531134dc2880d0d79c818354b74d6ce4227a01f52057f1ed06
   - name: sandbox
     migrations:
       - id: 1
