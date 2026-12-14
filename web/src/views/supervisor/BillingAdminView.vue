@@ -2,10 +2,19 @@
   <div class="lw-page">
     <header class="lw-page-header">
       <h1>计费</h1>
-      <p>费率按“计量项 + 资源类别”发布，只对生效时刻之后的使用量生效，历史用量不会被重新计价。Credits 记在项目账户上：发放增加余额，转移把余额从一个项目挪到另一个，冲正撤销一条已经入账的流水。计费关闭时新建和重启都不扣 Credits。</p>
+      <p>计费按资源分配量和实际计量时长结算，不是按启动次数收费。关闭期间不计费，但此前的用量可能稍后入账。页面时间使用浏览器时区（{{ timeZone }}）。</p>
     </header>
 
-    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" />
+    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" :retryable="false" />
+    <ConfirmDialog
+      :open="!!pending"
+      :title="pending?.title ?? ''"
+      :description="pending?.description ?? ''"
+      :confirm-text="pending?.action ?? '确认'"
+      severity="warning"
+      @cancel="pending = null"
+      @confirm="confirmChange"
+    />
 
     <div class="lw-tabs" role="tablist" aria-label="计费设置">
       <button
@@ -28,18 +37,23 @@
           <p class="lw-hint" data-testid="billing-state">
             当前状态：{{ data.billingEnabled ? '已开启' : '未开启' }} · 版本 {{ data.version }} · 生效于 {{ formatTimestamp(data.effectiveFrom) }}
           </p>
+          <p class="lw-hint">下列是开启前的预检，不代表已通过全部审核。平台还会检查启用中的课程付款绑定、活动 GPU 费率以及相关服务是否可用。关闭计费不受预检限制。</p>
+          <DiagnosticBanner v-if="readinessError" :diagnostic="readinessError" :retryable="true" @retry="loadReadiness" />
+          <DiagnosticBanner v-if="rates.kind === 'error'" :diagnostic="rates.diagnostic" :retryable="true" @retry="loadRates" />
           <ul class="billing-checklist">
             <li v-for="check in checklist" :key="check.key" :data-testid="`billing-check-${check.key}`">
-              <GcpStatusPill :state="check.ok ? 'ready' : 'failed'" :label="check.ok ? '已满足' : '未满足'" size="sm" />
+              <GcpStatusPill :state="check.ok == null ? 'unknown' : check.ok ? 'ready' : 'failed'" :label="check.ok == null ? '未确认' : check.ok ? '已满足' : '未满足'" size="sm" />
               <span>{{ check.label }}</span>
               <span class="lw-hint">{{ check.detail }}</span>
             </li>
           </ul>
-          <form class="lw-form" novalidate @submit.prevent="saveSettings(data)">
+          <p class="lw-hint">计费开启时，新建或重启要核对实际付款账户和费率。余额不大于零时拒绝新增或重启；已运行资源继续结算，可能产生欠费。</p>
+          <form class="lw-form" aria-labelledby="billing-settings-title" novalidate @submit.prevent="saveSettings(data)">
             <label class="lw-field">
               <span class="lw-field-label">生效时间</span>
-              <AppDateTimePicker v-model="effectiveFrom" aria-label="生效时间" data-testid="billing-effective-from" />
-              <span v-if="settingsError" class="lw-form-error" data-testid="billing-settings-error">{{ settingsError }}</span>
+              <span id="billing-effective-hint" class="lw-hint">开关最早在服务端受理时生效，不追溯到所选分钟的起点。未来时间表示预约；当前状态只显示已生效版本。</span>
+              <AppDateTimePicker v-model="effectiveFrom" required :disabled="savingSettings" aria-label="生效时间" :aria-describedby="settingsError ? 'billing-effective-hint billing-error' : 'billing-effective-hint'" data-testid="billing-effective-from" @update:model-value="settingsError = ''" />
+              <span v-if="settingsError" id="billing-error" class="lw-form-error" role="alert" data-testid="billing-settings-error">{{ settingsError }}</span>
             </label>
             <div class="lw-actions">
               <button type="submit" class="filled-button" :disabled="savingSettings" data-testid="billing-save">
@@ -54,7 +68,9 @@
 
     <section v-else-if="activeTab === 'rates'" class="md-card lw-card" aria-labelledby="billing-rates-title">
       <h2 id="billing-rates-title">费率</h2>
-      <form class="lw-form" novalidate @submit.prevent="submitRate">
+      <p class="lw-hint">费率版本不可修改或删除。同一计量项和类别只能追加更晚生效的价格；不能改写已计量且已有价格的用量，即使尚未结算。</p>
+      <p class="lw-hint">从生效时刻起计价，不含失效时刻。新版本生效即替代旧版，即使新版到期也不会恢复旧价。缺价时请核对缺口起点后补发。</p>
+      <form class="lw-form" aria-labelledby="billing-rates-title" :inert="savingRate" novalidate @submit.prevent="submitRate">
         <div class="lw-form-row">
           <label class="lw-field">
             <span class="lw-field-label">计量项</span>
@@ -64,10 +80,10 @@
           </label>
           <label class="lw-field">
             <span class="lw-field-label">资源类别</span>
-            <input v-model.trim="rateForm.resourceClass" class="text-input lw-mono" :list="'billing-rate-classes'" data-testid="rate-class" />
-            <datalist id="billing-rate-classes">
-              <option v-for="value in RESOURCE_CLASSES" :key="value" :value="value" />
-            </datalist>
+            <input v-if="rateForm.meter === 'gpu_hour'" v-model.trim="rateForm.gpuClass" class="text-input lw-mono" placeholder="gpu:模式:型号" data-testid="rate-class" />
+            <AppSelect v-else v-model="rateForm.resourceClass" aria-label="资源类别" data-testid="rate-class">
+              <option v-for="value in RESOURCE_CLASSES" :key="value" :value="value">{{ value }}</option>
+            </AppSelect>
             <span v-if="rateErrors.resourceClass" class="lw-form-error">{{ rateErrors.resourceClass }}</span>
           </label>
           <label class="lw-field">
@@ -86,7 +102,8 @@
             <span v-if="rateErrors.effectiveUntil" class="lw-form-error">{{ rateErrors.effectiveUntil }}</span>
           </label>
         </div>
-        <p class="lw-hint">单位与计量项相同。GPU 费的资源类别写成 <code class="lw-mono">gpu:模式:型号</code>，例如 <code class="lw-mono">gpu:exclusive:V100</code>。同一计量项和类别不能发布两个从同一时刻起生效的费率。</p>
+        <p class="lw-hint">每单位价格按小时计。GPU 类别格式为 <code class="lw-mono">gpu:模式:型号</code>，须与实际计量的模式和型号完全一致。</p>
+        <p class="lw-hint">通常每 30 秒及状态变化时采样，约每 2 秒轮询结算。状态未知或间隔超过 45 秒的窗口不扣费。按开关和费率边界分段，以分配量 × 毫秒数 × 单价 ÷ 3,600,000 计算，截断至 6 位小数，余数结转。</p>
         <div class="lw-actions">
           <button type="submit" class="filled-button" :disabled="savingRate" data-testid="rate-publish">发布费率</button>
         </div>
@@ -99,7 +116,7 @@
             <template #creditsPerUnit="{ row }">{{ row.creditsPerUnit }}</template>
             <template #unit="{ row }">{{ row.unit }}</template>
             <template #effectiveFrom="{ row }">{{ formatTimestamp(row.effectiveFrom) }}</template>
-            <template #effectiveUntil="{ row }">{{ row.effectiveUntil ? formatTimestamp(row.effectiveUntil) : '长期有效' }}</template>
+            <template #effectiveUntil="{ row }">{{ row.effectiveUntil ? formatTimestamp(row.effectiveUntil) : '未设置（仍可被新版替代）' }}</template>
           </DataTable>
         </template>
       </AsyncStateView>
@@ -190,7 +207,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import {
   batchCredits,
   createCreditOperation,
@@ -202,7 +219,8 @@ import {
   publishRate,
   putBillingSettings,
 } from '@labweaver/client-sdk'
-import type { BillingSettings, CreditsBatchRow, CreditsBatchRowResult, CreditOperationKind, RateVersion } from '@labweaver/client-sdk'
+import type { BillingSettings, CreditsBatchRow, CreditsBatchRowResult, CreditOperationKind, PublishRateVersion, RateVersion } from '@labweaver/client-sdk'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
@@ -212,6 +230,7 @@ import AppSelect from '@/components/form/AppSelect.vue'
 import CsvTextInput from '@/components/supervisor/CsvTextInput.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
+import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 
 const TABS = { settings: '计费开关', rates: '费率', operations: 'Credits 操作', batch: '批量发放' } as const
@@ -234,6 +253,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DECIMAL = /^-?\d+(\.\d{1,6})?$/
 
 const activeTab = ref<Tab>('settings')
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const pending = shallowRef<{ title: string; description: string; action: string; submit: () => Promise<void> } | null>(null)
+function confirmChange() {
+  const request = pending.value
+  pending.value = null
+  if (request) void request.submit()
+}
 const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
 
 const settings = ref<AsyncState<BillingSettings>>({ kind: 'idle' })
@@ -243,7 +269,7 @@ const effectiveFrom = ref('')
 const settingsError = ref('')
 const savingSettings = ref(false)
 
-const rateForm = reactive({ meter: 'vcpu_hour', resourceClass: 'container', creditsPerUnit: '', effectiveFrom: localInput(new Date()), effectiveUntil: '' })
+const rateForm = reactive({ meter: 'vcpu_hour', resourceClass: 'container', gpuClass: '', creditsPerUnit: '', effectiveFrom: localInput(new Date()), effectiveUntil: '' })
 const rateErrors = ref<Partial<Record<'resourceClass' | 'creditsPerUnit' | 'effectiveFrom' | 'effectiveUntil', string>>>({})
 const savingRate = ref(false)
 
@@ -270,7 +296,7 @@ const rateColumns: DataTableColumn[] = [
   { key: 'creditsPerUnit', title: '每单位 Credits', align: 'end' },
   { key: 'unit', title: '单位' },
   { key: 'effectiveFrom', title: '生效时间' },
-  { key: 'effectiveUntil', title: '失效时间' },
+  { key: 'effectiveUntil', title: '设定失效时间' },
 ]
 const operationColumns: DataTableColumn[] = [
   { key: 'createdAt', title: '时间' },
@@ -298,58 +324,52 @@ function localInput(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/** Rates that are already effective at `at`, keyed by meter and class. */
-function effectiveRates(at: string): Set<string> {
-  const found = new Set<string>()
-  if (rates.value.kind !== 'success') return found
-  const moment = new Date(at).getTime()
-  if (Number.isNaN(moment)) return found
-  for (const rate of rates.value.data) {
-    const from = new Date(rate.effectiveFrom).getTime()
-    const until = rate.effectiveUntil ? new Date(rate.effectiveUntil).getTime() : Number.POSITIVE_INFINITY
-    if (from <= moment && moment < until) found.add(`${rate.meter}:${rate.resourceClass}`)
-  }
-  return found
-}
+const readiness = ref<{ configured: boolean; bound: number; funded: number | null } | null>(null)
+const readinessError = ref<DiagnosticViewModel | null>(null)
+const checkedAt = ref(Date.now())
 
+// Select the latest version first, then check expiration. No fallback to an older price.
+function missingRates(moment: number) {
+  if (rates.value.kind === 'empty') return REQUIRED_RATES
+  if (rates.value.kind !== 'success') return null
+  const latest = new Map<string, RateVersion>()
+  for (const rate of rates.value.data) {
+    const from = Date.parse(rate.effectiveFrom)
+    if (from > moment) continue
+    const key = `${rate.meter}:${rate.resourceClass}`
+    const previous = latest.get(key)
+    if (!previous || Date.parse(previous.effectiveFrom) < from) latest.set(key, rate)
+  }
+  return REQUIRED_RATES.filter(({ meter, resourceClass }) => {
+    const rate = latest.get(`${meter}:${resourceClass}`)
+    return !rate || (!!rate.effectiveUntil && Date.parse(rate.effectiveUntil) <= moment)
+  })
+}
 const checklist = computed(() => {
-  const at = instant(effectiveFrom.value) ?? new Date().toISOString()
-  const covered = effectiveRates(at)
-  const missing = REQUIRED_RATES.filter((pair) => !covered.has(`${pair.meter}:${pair.resourceClass}`))
-  const rootPoolConfigured = poolsConfigured.value
+  const at = instant(effectiveFrom.value)
+  const missing = at ? missingRates(Math.max(checkedAt.value, Date.parse(at))) : null
+  const state = readiness.value
   return [
     {
-      key: 'root_pool',
-      ok: rootPoolConfigured,
-      label: '平台根池已配置',
-      detail: rootPoolConfigured ? '平台根池已有非零上限。' : '请先在“资源池”页给平台根池设置上限。',
+      key: 'root_pool', ok: state?.configured, label: '平台根池已配置',
+      detail: !state ? '请确认资源池读取结果。' : state.configured ? '平台根池已有非零上限。' : '请在“资源池”设置平台根池上限。',
     },
     {
-      key: 'rates',
-      ok: missing.length === 0,
-      label: '费率已确认',
-      detail: missing.length === 0
-        ? '生效时刻起每个计量项和资源类别都有费率。'
-        : `缺少 ${missing.map((pair) => `${pair.meter} / ${pair.resourceClass}`).join('、')}。`,
+      key: 'rates', ok: missing ? missing.length === 0 : null, label: '七项基础费率',
+      detail: !missing ? '请确认生效时间和费率读取结果。' : missing.length
+        ? `生效时缺少 ${missing.map((pair) => `${pair.meter} / ${pair.resourceClass}`).join('、')}。`
+        : '预检时均有有效版本，不含 GPU。',
     },
     {
-      key: 'funded',
-      ok: fundedAccounts.value > 0,
-      label: '至少一个账户有 Credits',
-      detail: fundedAccounts.value > 0 ? `已有 ${fundedAccounts.value} 个组织账户有余额。` : '请先在“Credits 操作”或“批量发放”中给账户发放 Credits。',
+      key: 'bindings', ok: state && state.bound > 0, label: '资源池已绑定账户',
+      detail: !state ? '请确认资源池读取结果。' : state.bound ? `${state.bound} 个池已有绑定；课程付款一致性由服务端核对。` : '请先在“资源池”绑定账户项目。',
     },
     {
-      key: 'bindings',
-      ok: boundPools.value > 0,
-      label: '课程付款绑定',
-      detail: boundPools.value > 0 ? `已有 ${boundPools.value} 个资源池绑定 Credits 账户项目。` : '请先在“资源池”页确认组织池绑定的 Credits 账户。',
+      key: 'funded', ok: state?.funded == null ? null : state.funded > 0, label: '至少一个池已绑定正余额账户',
+      detail: state?.funded == null ? '未能确认账户余额。' : state.funded ? '已有绑定账户余额为正。' : '请在“Credits 操作”中给已绑定的项目发放 Credits。',
     },
   ]
 })
-
-const poolsConfigured = ref(false)
-const fundedAccounts = ref(0)
-const boundPools = ref(0)
 
 async function loadSettings() {
   settings.value = { kind: 'loading', message: '加载计费设置…' }
@@ -360,16 +380,19 @@ async function loadSettings() {
   }
   settings.value = { kind: 'success', data: result.data }
   effectiveFrom.value = localInput(new Date())
+  checkedAt.value = Date.now()
+  settingsError.value = ''
 }
 
 async function loadRates() {
   rates.value = { kind: 'loading', message: '加载费率…' }
-  const result = await listRates({ query: { limit: 200 } })
-  if (result.error) {
-    rates.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'BILLING_RATES_LOAD_FAILED', '加载费率失败。') }
-    return
+  try {
+    const page = await collectCursorPages((cursor) => listRates({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
+    rates.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
+    checkedAt.value = Date.now()
+  } catch (error) {
+    rates.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'BILLING_RATES_LOAD_FAILED', '加载费率失败。') }
   }
-  rates.value = result.data.items.length ? { kind: 'success', data: result.data.items } : { kind: 'empty' }
 }
 
 async function loadOperations() {
@@ -383,23 +406,28 @@ async function loadOperations() {
 }
 
 async function loadReadiness() {
-  const result = await listPools({ query: { limit: 200 } })
-  if (result.error) {
-    poolsConfigured.value = false
-    boundPools.value = 0
-    fundedAccounts.value = 0
-    return
+  readiness.value = null
+  readinessError.value = null
+  try {
+    const page = await collectCursorPages((cursor) => listPools({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
+    const root = page.items.find((pool) => pool.kind === 'platform')
+    const configured = Boolean(root && (root.cpu !== '0' || root.memory !== '0' || root.storageGib > 0 || root.gpu !== '0' || root.vmCount > 0))
+    const ids = new Set<string>()
+    let bound = 0
+    for (const pool of page.items) {
+      if (pool.creditsAccountProjectId) {
+        bound++
+        ids.add(pool.creditsAccountProjectId)
+      }
+    }
+    const accounts = await Promise.all(Array.from(ids, (projectId) => getProjectCreditAccount({ path: { projectId } })))
+    const funded = accounts.filter((account) => account.data && Number(account.data.balance) > 0).length
+    const failure = accounts.find((account) => account.error)?.error
+    if (failure) readinessError.value = diagnosticFromError(failure, 'BILLING_BALANCE_FAILED', '未能读取部分绑定账户的余额。')
+    readiness.value = { configured, bound, funded: failure && !funded ? null : funded }
+  } catch (error) {
+    readinessError.value = diagnosticFromError(error, 'BILLING_READINESS_FAILED', '无法核对资源池和账户，重试后再开启计费。')
   }
-  const pools = result.data.items
-  const root = pools.find((pool) => pool.kind === 'platform')
-  poolsConfigured.value = Boolean(root && (root.cpu !== '0' || root.memory !== '0' || root.storageGib > 0 || root.gpu !== '0' || root.vmCount > 0))
-  const bound = pools.filter((pool) => pool.creditsAccountProjectId)
-  boundPools.value = bound.length
-  const balances = await Promise.all(bound.map(async (pool) => {
-    const account = await getProjectCreditAccount({ path: { projectId: pool.creditsAccountProjectId as string } })
-    return !account.error && Number(account.data.balance) > 0
-  }))
-  fundedAccounts.value = balances.filter(Boolean).length
 }
 
 async function loadAll() {
@@ -407,66 +435,98 @@ async function loadAll() {
   await Promise.all([loadSettings(), loadRates(), loadOperations(), loadReadiness()])
 }
 
-async function saveSettings(current: BillingSettings) {
+function saveSettings(current: BillingSettings) {
+  if (savingSettings.value || pending.value) return
   const at = instant(effectiveFrom.value)
   if (!at) {
     settingsError.value = '请选择生效时间。'
     return
   }
+  checkedAt.value = Date.now()
+  const enabling = !current.billingEnabled
+  if (enabling && checklist.value.some((item) => !item.ok)) {
+    settingsError.value = '请先完成上方预检，修改后刷新确认。'
+    return
+  }
   settingsError.value = ''
+  const action = enabling ? '开启计费' : '关闭计费'
+  pending.value = {
+    title: `确认${action}？`,
+    action: `确认${action}`,
+    description: `计划于 ${formatTimestamp(at)}（${timeZone}）${action}，最早在提交时生效。${enabling ? '将按实际计量扣除付款项目的 Credits，运行中可能欠费。' : '生效后新产生的用量不扣费，既往用量仍可能入账。'}已入账费用不会因再次切换开关而撤销。`,
+    submit: () => publishSettings({ version: current.version + 1, billingEnabled: enabling, effectiveFrom: at }),
+  }
+}
+
+async function publishSettings(body: BillingSettings) {
   savingSettings.value = true
   outcome.value = null
   try {
-    const result = await putBillingSettings({
-      headers: { 'Idempotency-Key': idempotencyKey() },
-      body: { version: current.version + 1, billingEnabled: !current.billingEnabled, effectiveFrom: at },
-    })
-    if (result.error) {
-      outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'BILLING_SETTINGS_SAVE_FAILED', '保存计费设置失败。').diagnostic }
-      return
-    }
-    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('BILLING_SETTINGS_SAVED', result.data.billingEnabled ? '计费已开启。' : '计费已关闭。') }
-    await loadAll()
+    const result = await putBillingSettings({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
+    if (result.error) throw result.error
+    const setting = result.data
+    const action = setting.billingEnabled ? '开启' : '关闭'
+    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('BILLING_SETTINGS_SAVED', `计费设置版本 ${setting.version} 已保存：${formatTimestamp(setting.effectiveFrom)} 生效（${action}）。`) }
+    await loadSettings()
+  } catch (error) {
+    const diagnostic = diagnosticFromError(error, 'BILLING_SETTINGS_SAVE_FAILED', '无法确认计费设置是否已保存，请刷新核对。')
+    if (diagnostic.status === 409) diagnostic.nextStep = '请核对上方预检、课程付款绑定和活动 GPU 费率。若版本冲突，请刷新并检查是否已有尚未生效的预约，不要重复提交。'
+    outcome.value = { kind: 'error', diagnostic }
   } finally {
     savingSettings.value = false
   }
 }
 
-async function submitRate() {
+function submitRate() {
+  if (savingRate.value || pending.value) return
   const next: typeof rateErrors.value = {}
-  if (!rateForm.resourceClass.trim()) next.resourceClass = '请填写资源类别。'
-  if (!DECIMAL.test(rateForm.creditsPerUnit.trim()) || rateForm.creditsPerUnit.trim().startsWith('-')) next.creditsPerUnit = '每单位 Credits 为非负数，最多 6 位小数。'
+  const resourceClass = rateForm.meter === 'gpu_hour' ? rateForm.gpuClass : rateForm.resourceClass
+  if (rateForm.meter === 'gpu_hour' && !/^gpu:(exclusive|mig|time_slice|vm_passthrough|vm_vgpu):[^:]+$/.test(resourceClass)) {
+    next.resourceClass = '请使用 gpu:模式:型号。模式可选 exclusive、mig、time_slice、vm_passthrough、vm_vgpu。'
+  }
+  if (!/^\d{1,32}(\.\d{1,6})?$/.test(rateForm.creditsPerUnit)) next.creditsPerUnit = '每单位 Credits 为非负数，整数最多 32 位，小数最多 6 位。'
   const from = instant(rateForm.effectiveFrom)
   if (!from) next.effectiveFrom = '请选择生效时间。'
   const until = instant(rateForm.effectiveUntil)
   if (rateForm.effectiveUntil && !until) next.effectiveUntil = '失效时间无效。'
   if (from && until && new Date(until).getTime() <= new Date(from).getTime()) next.effectiveUntil = '失效时间必须晚于生效时间。'
+  if (from && rates.value.kind === 'success' && rates.value.data.some((rate) =>
+    rate.meter === rateForm.meter && rate.resourceClass === resourceClass && Date.parse(rate.effectiveFrom) >= Date.parse(from),
+  )) next.effectiveFrom = '生效时间必须晚于此计量项和类别的所有已发布版本，包括尚未生效的版本。'
   if (Object.keys(next).length > 0 || !from) {
     rateErrors.value = next
     return
   }
   rateErrors.value = {}
+  const body: PublishRateVersion = {
+    meter: rateForm.meter,
+    resourceClass,
+    creditsPerUnit: rateForm.creditsPerUnit,
+    unit: rateForm.meter,
+    effectiveFrom: from,
+    ...(until ? { effectiveUntil: until } : {}),
+  }
+  pending.value = {
+    title: '发布不可修改的费率版本？',
+    action: '确认发布费率',
+    description: `${resourceClass}：每 ${body.unit} 收取 ${body.creditsPerUnit} Credits。${formatTimestamp(from)} 起生效${until ? `，${formatTimestamp(until)} 失效` : '，未设置失效时间'}（${timeZone}）。发布后只能追加更晚的版本，不能撤销或改写已计量价格。`,
+    submit: () => saveRate(body),
+  }
+}
+
+async function saveRate(body: PublishRateVersion) {
   savingRate.value = true
   outcome.value = null
   try {
-    const result = await publishRate({
-      headers: { 'Idempotency-Key': idempotencyKey() } as Record<string, string>,
-      body: {
-        meter: rateForm.meter,
-        resourceClass: rateForm.resourceClass.trim(),
-        creditsPerUnit: rateForm.creditsPerUnit.trim(),
-        unit: rateForm.meter,
-        effectiveFrom: from,
-        ...(until ? { effectiveUntil: until } : {}),
-      },
-    })
-    if (result.error) {
-      outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'BILLING_RATE_PUBLISH_FAILED', '发布费率失败。').diagnostic }
-      return
-    }
+    const result = await publishRate({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
+    if (result.error) throw result.error
     outcome.value = { kind: 'success', diagnostic: makeDiagnostic('BILLING_RATE_PUBLISHED', `费率 ${result.data.meter} / ${result.data.resourceClass} 已发布。`) }
     rateForm.creditsPerUnit = ''
     await loadRates()
+  } catch (error) {
+    const diagnostic = diagnosticFromError(error, 'BILLING_RATE_PUBLISH_FAILED', '无法确认费率是否已发布，请先核对版本。')
+    if (diagnostic.status === 409) diagnostic.nextStep = '请核对最新费率，选择更晚的生效时间。已计量并有价格的区间不能改价。'
+    outcome.value = { kind: 'error', diagnostic }
   } finally {
     savingRate.value = false
   }
