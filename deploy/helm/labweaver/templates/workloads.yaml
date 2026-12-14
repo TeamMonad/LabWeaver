@@ -63,6 +63,9 @@ spec:
             - {name: LABWEAVER_STAGE, value: {{ $.Values.stage | quote }}}
             {{- if or (eq $name "resource-service") (eq $name "resource-worker") }}
             - {name: LABWEAVER_RESOURCE_CONFIG, value: /etc/labweaver/config.yaml}
+            - name: LABWEAVER_MANAGED_WORKERS
+              valueFrom:
+                configMapKeyRef: {name: resource-managed-workers, key: names}
             {{- else if eq $name "access-gateway" }}
             - {name: LABWEAVER_GATEWAY_CONFIG, value: /etc/labweaver/config.yaml}
             {{- else if ne $name "web" }}

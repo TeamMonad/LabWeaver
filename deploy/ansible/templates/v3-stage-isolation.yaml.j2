@@ -298,30 +298,7 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-
 # test-runner exercises Resource's real create path, which lists Nodes like resource-worker.
 subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}, {kind: ServiceAccount, namespace: lw-{{ stage }}, name: test-runner}]
 ---
-# Node group / GPU mode switching. Only the single node-admin stage
-# (bootstrap var labweaver_node_admin_stage) is bound; other stages delete
-# their own binding during bootstrap.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: lw-node-admin}
-rules:
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [get, list, watch, patch]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [list, watch]
-{% if node_admin %}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: lw-{{ stage }}-node-admin}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-admin}
-subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
-{% endif %}
----
-# Shared across stages: whichever stage worker holds lw-node-admin may only
-# change the two bootstrap-declared labels; spec, taints and annotations are fixed.
+# Shared fence precedes the role and its binding, including on initial bootstrap.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: lw-node-admin-labels}
@@ -335,7 +312,14 @@ spec:
         resources: [nodes]
   matchConditions:
     - name: stage-worker
+{% if node_operations %}
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:lw-(dev|test|prod):(resource-worker|test-runner)$') ||
+        (request.dryRun == true && request.operation == 'UPDATE' &&
+          has(object.metadata.annotations) && 'labweaver.io/node-fence-probe' in object.metadata.annotations)
+{% else %}
       expression: request.userInfo.username.matches('^system:serviceaccount:lw-(dev|test|prod):(resource-worker|test-runner)$')
+{% endif %}
   variables:
     - name: managed
       expression: "['labweaver.io/node-group', 'nvidia.com/device-plugin.config']"
@@ -346,8 +330,41 @@ spec:
   validations:
     - expression: request.operation == 'UPDATE'
       message: Stage workers may not create or delete Nodes.
+{% if not node_operations %}
     - expression: object.spec == oldObject.spec
       message: Stage workers may not change Node spec (including taints).
+{% else %}
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:lw-{{ node_admin_stage }}:resource-worker' &&
+        request.name in {{ managed_workers | tojson }} &&
+        !['node-role.kubernetes.io/control-plane', 'node-role.kubernetes.io/master'].exists(k, k in variables.oldLabels) &&
+        (!has(oldObject.spec.taints) || !oldObject.spec.taints.exists(t,
+          t.key in ['node-role.kubernetes.io/control-plane', 'node-role.kubernetes.io/master']))
+      message: Only the designated stage worker may administer inventory workers outside the control plane.
+    # A legacy binding already has patch. Do not let the new policy alone
+    # activate cordon before the full-bootstrap denial probes have passed.
+    - expression: >-
+        object.spec == oldObject.spec ||
+        authorizer.group('').resource('nodes').name(request.name).check('labweaver-schedule').allowed()
+      message: Node scheduling changes require the verified node-admin role.
+    # All NodeSpec fields in the pinned Kubernetes 1.35 API except unschedulable.
+    # Optional equality distinguishes absent fields from empty values.
+    - expression: >-
+        object.spec == oldObject.spec ||
+        (variables.oldLabels == variables.newLabels &&
+         object.spec.?unschedulable != oldObject.spec.?unschedulable &&
+         object.spec.?podCIDR == oldObject.spec.?podCIDR &&
+         object.spec.?podCIDRs == oldObject.spec.?podCIDRs &&
+         object.spec.?providerID == oldObject.spec.?providerID &&
+         object.spec.?taints == oldObject.spec.?taints &&
+         object.spec.?configSource == oldObject.spec.?configSource &&
+         object.spec.?externalID == oldObject.spec.?externalID)
+      message: Scheduling changes must be isolated from labels and all other Node spec fields.
+    - expression: >-
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences
+      message: Stage workers may not change Node lifecycle metadata.
+{% endif %}
     - expression: >-
         (has(object.metadata.annotations) ? object.metadata.annotations : {'': ''}) ==
         (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {'': ''})
@@ -371,6 +388,97 @@ metadata: {name: lw-node-admin-labels}
 spec:
   policyName: lw-node-admin-labels
   validationActions: [Deny]
+---
+{% if node_operations %}
+# An eviction admission carries an Eviction, not the Pod. Resource must
+# revalidate the actual owner, placement and preview before each request.
+# Never grant access to a Pod the same identity cannot already delete.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lw-node-admin-evictions}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods/eviction]
+  matchConditions:
+    - name: stage-worker
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:lw-(dev|test|prod):(resource-worker|test-runner)$') ||
+        (request.dryRun == true && request.name.startsWith('bootstrap-eviction-'))
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:lw-{{ node_admin_stage }}:resource-worker' &&
+        request.userInfo.username == 'system:serviceaccount:lw-prod:resource-worker' &&
+        request.namespace.matches('^lw-prod-p-[0-9a-f]{32}$') &&
+        namespaceObject != null && namespaceObject.metadata.name == request.namespace &&
+        namespaceObject.metadata.labels['labweaver.io/stage'] == 'prod' &&
+        request.namespace == 'lw-prod-p-' + namespaceObject.metadata.labels['labweaver.io/project-id'].replace('-', '')
+      message: Eviction is restricted to the designated production worker and its project namespaces.
+    - expression: >-
+        request.name != '' && request.name == object.metadata.name &&
+        authorizer.group('').resource('pods').namespace(request.namespace).name(request.name).check('delete').allowed()
+      message: Existing delete permission on the named Pod is required for eviction.
+    - expression: >-
+        object.apiVersion == 'policy/v1' && object.kind == 'Eviction' &&
+        has(object.deleteOptions) && has(object.deleteOptions.preconditions) &&
+        object.deleteOptions.preconditions.uid != '' &&
+        object.deleteOptions.preconditions.resourceVersion != '' &&
+        !has(object.deleteOptions.gracePeriodSeconds) &&
+        !has(object.deleteOptions.propagationPolicy) && !has(object.deleteOptions.orphanDependents)
+      message: Use a PDB eviction with the observed Pod UID and resourceVersion and normal termination.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lw-node-admin-evictions}
+spec:
+  policyName: lw-node-admin-evictions
+  validationActions: [Deny]
+---
+{% endif %}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lw-node-admin}
+rules:
+{% if not node_operations %}
+  # Read-only drift baseline for installations awaiting the owner's full bootstrap.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+{% else %}
+  - apiGroups: [""]
+    resources: [nodes]
+    resourceNames: {{ managed_workers | tojson }}
+    verbs: [patch, labweaver-schedule]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+{% if node_admin_stage == 'prod' %}
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+{% endif %}
+{% endif %}
+{% if stage == node_admin_stage %}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: lw-{{ stage }}-node-admin}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lw-node-admin}
+subjects: [{kind: ServiceAccount, namespace: lw-{{ stage }}, name: resource-worker}]
+{% endif %}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: resource-managed-workers, namespace: lw-{{ stage }}}
+data:
+  names: "{{ managed_workers | join(',') if node_operations and stage == node_admin_stage else '' }}"
 ---
 # Every non-KubeVirt/CDI Pod in this stage's project namespaces: user namespace
 # (or gVisor task), no host namespaces/paths/ports, privileged only through

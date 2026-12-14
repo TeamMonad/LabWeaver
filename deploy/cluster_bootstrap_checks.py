@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Acceptance checks for the real bootstrap; no application images or credentials printed."""
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -195,6 +197,65 @@ def platform_probes(kubectl, get, apply, ns, image, workers):
     return result
 
 
+def verify_node_authority(desired, live):
+    """Compare the effective authorization, not just its bootstrap annotation."""
+    name = desired['metadata']['name']
+    kind = desired['kind']
+    if not live or live.get('kind') != kind or live['metadata']['name'] != name or live['metadata'].get('deletionTimestamp'):
+        raise ValueError('missing or deleting node authority: ' + name)
+    if kind == 'ClusterRoleBinding':
+        if any(live.get(key) != desired[key] for key in ('roleRef', 'subjects')):
+            raise ValueError('unexpected node authority binding: ' + name)
+    elif kind == 'ClusterRole':
+        if live.get('rules') != desired['rules'] or 'aggregationRule' in live:
+            raise ValueError('unexpected node permissions: ' + name)
+    else:
+        digest = hashlib.sha256(json.dumps(desired, sort_keys=True).encode()).hexdigest()
+        if live['metadata'].get('annotations', {}).get('labweaver.io/desired-sha256') != digest:
+            raise ValueError('unexpected node admission policy digest: ' + name)
+        spec = copy.deepcopy(desired['spec'])
+        if kind == 'ValidatingAdmissionPolicy':
+            # Kubernetes 1.35 defaults MatchResources only if present.
+            match = spec['matchConstraints']
+            match.setdefault('matchPolicy', 'Equivalent')
+            match.setdefault('namespaceSelector', {})
+            match.setdefault('objectSelector', {})
+            for rule in match['resourceRules']:
+                rule.setdefault('scope', '*')
+        if live.get('spec') != spec:
+            raise ValueError('unexpected node admission policy spec: ' + name)
+
+
+def verify_node_fences(kubectl, get, worker, namespace):
+    """Prove both Deny bindings are active before granting node authority.
+
+    The bootstrap caller does not need to impersonate an already privileged
+    worker. Only these marked server dry-runs also match the worker policies.
+    """
+    name = 'bootstrap-eviction-' + uuid.uuid4().hex
+    eviction = {'apiVersion': 'policy/v1', 'kind': 'Eviction',
+                'metadata': {'name': name, 'namespace': namespace}, 'deleteOptions': {'dryRun': ['All']}}
+    probes = (
+        ('lw-node-admin-labels', ['patch', 'node', worker, '--dry-run=server', '--type=merge', '-p',
+                                  json.dumps({'metadata': {'annotations': {'labweaver.io/node-fence-probe': name}}})],
+         None, b'Only the designated stage worker'),
+        ('lw-node-admin-evictions', ['create', '--raw=/api/v1/namespaces/' + namespace + '/pods/' + name + '/eviction?dryRun=All', '-f', '-'],
+         json.dumps(eviction).encode(), b'Eviction is restricted'),
+    )
+    for policy, command, data, reason in probes:
+        live = get('validatingadmissionpolicy', policy)
+        if not live:
+            raise ValueError('node admission policy missing: ' + policy)
+        kubectl('wait', 'validatingadmissionpolicy/' + policy,
+                '--for=jsonpath={.status.observedGeneration}=' + str(live['metadata']['generation']), '--timeout=30s')
+        status = get('validatingadmissionpolicy', policy)['status']
+        if 'typeChecking' not in status or status['typeChecking'].get('expressionWarnings'):
+            raise ValueError('node policy failed type checking: ' + policy)
+        result = subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], *command], input=data, capture_output=True)
+        if not result.returncode or policy.encode() not in result.stderr or reason not in result.stderr:
+            raise ValueError('node admission denial not proven: ' + policy)
+
+
 def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=False, node_admin_stage='dev'):
     def delete_observed(kind, name, namespace, uid):
         uri = '/api/v1/namespaces/' + namespace + '/pods/' + name if kind == 'Pod' else '/api/v1/namespaces/' + name
@@ -318,8 +379,38 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
         if get('namespace', foreign_delete['metadata']['name'])['metadata']['uid'] != foreign_uid:
             raise ValueError('foreign namespace changed during denied deletion')
         binding = {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': ns + '-worker', 'namespace': own, 'labels': {'labweaver.io/stage': stage}}, 'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': 'lw-resource-project'}, 'subjects': [{'kind': 'ServiceAccount', 'namespace': ns, 'name': 'resource-worker'}]}
+        # Admission runs before the eviction handler looks up the Pod. A random
+        # nonexistent target must reach NotFound only after project authorization.
+        node_operations = get('validatingadmissionpolicy', 'lw-node-admin-evictions') is not None
+        probe_name = 'bootstrap-eviction-' + uuid.uuid4().hex
+        preconditions = {'uid': str(uuid.uuid4()), 'resourceVersion': '1'}
+        def eviction_probe(namespace, expected, identity=actor, conditions=preconditions):
+            body = {'apiVersion': 'policy/v1', 'kind': 'Eviction',
+                    'metadata': {'name': probe_name, 'namespace': namespace},
+                    'deleteOptions': {'dryRun': ['All'], 'preconditions': conditions}}
+            path = f'/api/v1/namespaces/{namespace}/pods/{probe_name}/eviction?dryRun=All'
+            result = subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + identity,
+                                     'create', '--raw=' + path, '-f', '-'], input=json.dumps(body).encode(), capture_output=True)
+            if result.returncode == 0 or expected not in result.stderr:
+                raise ValueError('unexpected eviction admission response: ' + result.stderr.decode())
+        runner = 'system:serviceaccount:' + ns + ':test-runner'
+        eviction_probe(own, b'Forbidden', identity=runner)
+        if node_operations and stage == node_admin_stage == 'prod':
+            eviction_probe(own, b'Existing delete permission')
+        else:
+            eviction_probe(own, b'Forbidden')
         created_binding = impersonate('create', binding)
         evidence['admission']['ownBindingUid'] = created_binding['metadata']['uid']
+        if node_operations and stage == node_admin_stage == 'prod':
+            eviction_probe(own, b'NotFound')
+            for key in preconditions:
+                eviction_probe(own, b'lw-node-admin-evictions', conditions={key: preconditions[key]})
+            for target in (ns, foreign_delete['metadata']['name'], 'kube-system'):
+                eviction_probe(target, b'lw-node-admin-evictions')
+            evidence['admission']['eviction'] = 'project-only, delete authorized, UID and RV required; dry-run'
+        else:
+            eviction_probe(own, b'Forbidden')
+            evidence['admission']['eviction'] = 'forbidden'
         created_binding['subjects'][0]['namespace'] = 'lw-' + other_stage
         evidence['admission']['crossStageBinding'] = impersonate('replace', created_binding, True)
         # project-pods VAP: real worker identity, server-side dry-run only.
@@ -338,20 +429,35 @@ def verify(kubectl, get, apply, wait, private, stage, image, site, stage_only=Fa
         evidence['admission']['projectPodCompliant'] = pod_dry_run(compliant, False)
         evidence['admission']['projectPodHostPath'] = pod_dry_run({**compliant, 'volumes': [{'name': 'host', 'hostPath': {'path': '/'}}], 'containers': [{**container, 'volumeMounts': [{'name': 'host', 'mountPath': '/host'}]}]}, True)
         evidence['admission']['projectPodHostUsers'] = pod_dry_run({**compliant, 'hostUsers': True}, True)
-        # Node label authority: only the node-admin stage may change the two declared labels.
-        def node_patch(labels):
-            patch = json.dumps({'metadata': {'labels': labels}})
-            return subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + actor, 'patch', 'node', site.workers[0]['name'], '--type=merge', '-p', patch, '--dry-run=server'], capture_output=True)
-        foreign_label = node_patch({'foo': 'bar'})
-        group_label = node_patch({'labweaver.io/node-group': get('node', site.workers[0]['name'])['metadata']['labels']['labweaver.io/node-group']})
+        worker = next(node['name'] for node in site.workers if not site.is_local(node))
+        current = get('node', worker)
+        scheduling = {'unschedulable': not current['spec'].get('unschedulable', False)}
+        def node_patch(body, denial=None, node=worker, identity=actor):
+            result = subprocess.run(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '--as=' + identity,
+                                     'patch', 'node', node, '--type=merge', '-p', json.dumps(body),
+                                     '--dry-run=server'], capture_output=True)
+            if (denial is None and result.returncode) or (denial and (not result.returncode or denial not in result.stderr)):
+                raise ValueError('unexpected node admission response: ' + result.stderr.decode())
+        node_patch({'spec': scheduling}, b'Forbidden', identity=runner)
+        if node_operations:
+            node_patch({'spec': scheduling}, b'Forbidden', node=site.role('control-plane')[0]['name'])
+        group = current['metadata']['labels']['labweaver.io/node-group']
+        label = {'metadata': {'labels': {'labweaver.io/node-group': 'probe' if group != 'probe' else 'probe-alt'}}}
         if stage == node_admin_stage:
-            if foreign_label.returncode == 0 or b'lw-node-admin-labels' not in foreign_label.stderr or group_label.returncode:
-                raise ValueError('node-admin label fence differs: ' + foreign_label.stderr.decode() + group_label.stderr.decode())
-            evidence['admission']['nodeAdmin'] = {'foreignLabel': foreign_label.stderr.decode().strip(), 'nodeGroupAdmitted': True}
+            node_patch(label)
+            node_patch({'spec': scheduling}, None if node_operations else b'lw-node-admin-labels')
+            for forbidden in (
+                {'metadata': {'labels': {'labweaver.io/foreign': uuid.uuid4().hex}}},
+                {**label, 'spec': scheduling},
+                {'spec': {**scheduling, 'taints': [{'key': 'bootstrap-probe', 'effect': 'NoSchedule'}]}},
+                {'metadata': {'annotations': {'labweaver.io/probe': 'true'}}, 'spec': scheduling},
+            ):
+                node_patch(forbidden, b'lw-node-admin-labels')
+            evidence['admission']['nodeAdmin'] = {'nodeGroupAdmitted': True, 'schedulingAdmitted': node_operations}
         else:
-            if foreign_label.returncode == 0 or group_label.returncode == 0 or b'forbidden' not in group_label.stderr.lower():
-                raise ValueError('non node-admin stage worker can patch Nodes')
-            evidence['admission']['nodeAdmin'] = {'forbidden': group_label.stderr.decode().strip()}
+            node_patch(label, b'Forbidden')
+            node_patch({'spec': scheduling}, b'Forbidden')
+            evidence['admission']['nodeAdmin'] = 'forbidden'
         if stage_only:
             opposite_ns = 'lw-' + other_stage
             opposite_sa = get('serviceaccount', 'resource-worker', opposite_ns)
