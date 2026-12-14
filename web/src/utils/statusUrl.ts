@@ -1,5 +1,5 @@
 import { getPlatformOperation, getResourceOperation, getSandbox, getSandboxOperation, getWorkspaceOperation } from '@labweaver/client-sdk'
-import type { OperationStatus, SandboxStatus } from '@labweaver/client-sdk'
+import type { OperationStatus, ResourceOperation, SandboxStatus } from '@labweaver/client-sdk'
 export type StatusTarget =
   | { kind: 'sandbox-operation'; id: string }
   | { kind: 'platform-operation'; id: string }
@@ -34,6 +34,7 @@ export interface StatusSnapshot {
   terminal: boolean
   succeeded: boolean
   result: unknown
+  resourceOperation?: ResourceOperation
 }
 const OPERATION_TERMINAL: Record<string, true> = { succeeded: true, failed: true, cancelled: true }
 const SANDBOX_TERMINAL: Record<string, true> = { ready: true, deleted: true, failed: true }
@@ -57,11 +58,21 @@ export async function readStatus(target: StatusTarget): Promise<StatusSnapshot> 
       result: result.data,
     }
   }
+  if (target.kind === 'resource-operation') {
+    const result = await getResourceOperation({ path: { id: target.id } })
+    if (result.error) throw result.error
+    const { data } = result
+    return {
+      status: data.status,
+      terminal: Boolean(OPERATION_TERMINAL[data.status]),
+      succeeded: data.status === 'succeeded',
+      result: data.result,
+      resourceOperation: data,
+    }
+  }
   const result = target.kind === 'sandbox-operation'
     ? await getSandboxOperation({ path: { id: target.id } })
-    : target.kind === 'resource-operation'
-      ? await getResourceOperation({ path: { id: target.id } })
-      : await getPlatformOperation({ path: { id: target.id } })
+    : await getPlatformOperation({ path: { id: target.id } })
   if (result.error) throw result.error
   const status = result.data.status
   return { status, terminal: Boolean(OPERATION_TERMINAL[status]), succeeded: status === 'succeeded', result: result.data.result }

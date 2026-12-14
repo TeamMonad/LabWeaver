@@ -11,6 +11,14 @@
           <div v-if="operable" class="actions">
             <button v-if="mutable" type="button" class="tonal-button small" :disabled="busy || data.status !== 'stopped'" data-testid="vm-start" @click="act('start')">启动</button>
             <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'ready'" data-testid="vm-stop" @click="act('stop')">停止</button>
+            <ResourceExport
+              v-if="mutable && projects.selectedProject?.id === projects.selectedProjectId && data.kind === 'vm' && data.resourceId === resourceId"
+              :key="data.resourceId"
+              :project-id="projects.selectedProject.id"
+              :resource="data"
+              :disabled="busy || !!operation"
+              @refresh="load"
+            />
             <button v-if="mutable" type="button" class="outlined-button small danger-button" :disabled="busy || data.status === 'deleting' || data.status === 'deleted'" data-testid="vm-delete" @click="confirmDelete = true">删除</button>
           </div>
         </header>
@@ -87,6 +95,7 @@ import CopyButton from '@/components/common/CopyButton.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import ResourceExport from '@/components/resources/ResourceExport.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
 import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
 import VmSshAccess from '@/components/resources/VmSshAccess.vue'

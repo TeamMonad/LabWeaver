@@ -9,6 +9,8 @@ import { groupTemplates, templateInputJson, templateVisibilityLabel, validateTem
 
 const sdk = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
+  listResources: vi.fn(),
+  exportResource: vi.fn(),
   listWorkspacePiSessions: vi.fn(),
   createWorkspace: vi.fn(),
   getWorkspace: vi.fn(),
@@ -235,6 +237,32 @@ describe('statusUrl', () => {
 })
 
 describe('WorkspaceListView', () => {
+  it.each(['viewer', 'editor'])('loads only standalone containers of this project on demand for %s', async (role) => {
+    projectState.role = role
+    mockList()
+    const standalone = { ...containerResource, owner: { ownerService: 'project', ownerId: PROJECT, projectId: PROJECT } }
+    sdk.listResources.mockResolvedValueOnce({ data: { items: [
+      { ...standalone, resourceId: 'other-project', projectId: OTHER_PROJECT },
+      { ...standalone, resourceId: 'other-owner', owner: { ...standalone.owner, ownerId: WS_ID } },
+      { ...containerResource, resourceId: 'workspace-member' },
+    ], nextCursor: 'second' } }).mockResolvedValue({ data: { items: [standalone], nextCursor: null } })
+    const wrapper = mount(WorkspaceListView, { attachTo: document.body })
+    await flushPromises()
+    expect(sdk.listResources).not.toHaveBeenCalled()
+    const details = wrapper.get('details.containers')
+    details.element.setAttribute('open', '')
+    await details.trigger('toggle')
+    await flushPromises()
+    expect(sdk.listResources).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: { projectId: PROJECT, ownerId: PROJECT, kind: 'container', limit: 200, cursor: 'second' },
+    }))
+    expect(details.findAll('tbody tr')).toHaveLength(1)
+    expect(details.get('tbody').text()).toContain(RES_CONTAINER)
+    expect(details.text()).not.toMatch(/other-project|other-owner|workspace-member/)
+    expect(details.find(`[data-testid="resource-export-${RES_CONTAINER}"]`).exists()).toBe(role === 'editor')
+    expect(details.find('tbody button').exists()).toBe(role === 'editor')
+    wrapper.unmount()
+  })
   it('lists only the selected project workspaces with member count and template', async () => {
     mockList()
     const wrapper = mount(WorkspaceListView, { attachTo: document.body })
@@ -385,6 +413,29 @@ describe('WorkspaceDetailView', () => {
     expect(wrapper.text()).toContain('10.0.1.5')
     expect(wrapper.text()).toContain('10.0.2.7')
     expect(wrapper.get('[data-testid="ws-state"]').text()).toContain('就绪')
+    wrapper.unmount()
+  })
+
+  it('opens the selected stopped member export without stopping the workspace or its machines', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    mockMembers()
+    sdk.getResource.mockImplementation(async ({ path }) => ({
+      data: path.id === RES_CONTAINER ? { ...containerResource, status: 'stopped', spec: { profile: baseProfile } } : vmResource,
+    }))
+    sdk.exportResource.mockResolvedValue({ error: problem(403, 'forbidden', '无导出权限') })
+    const wrapper = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get(`[data-testid="resource-export-${RES_VM}"]`).text()).toContain('导出')
+    await wrapper.get(`[data-testid="resource-export-${RES_CONTAINER}"]`).trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('workspace.tar.gz')
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('8 GiB')
+    clickBody('resource-export-confirm')
+    await flushPromises()
+    expect(sdk.exportResource).toHaveBeenCalledWith({ path: { id: RES_CONTAINER }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(document.body.textContent).toContain('无导出权限')
+    expect(sdk.stopWorkspace).not.toHaveBeenCalled()
+    expect(sdk.stopWorkspaceResource).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
