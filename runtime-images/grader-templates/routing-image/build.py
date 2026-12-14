@@ -14,8 +14,13 @@ HERE = Path(__file__).resolve().parent
 
 
 def sha256(file):
+    # Python 3.10 on the offline Ubuntu builder predates hashlib.file_digest.
+    digest = hashlib.sha256()
+    buffer = memoryview(bytearray(1024 * 1024))
     with file.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
+        while size := f.readinto(buffer):
+            digest.update(buffer[:size])
+    return digest.hexdigest()
 
 
 def main():
