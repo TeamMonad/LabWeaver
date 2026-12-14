@@ -2,9 +2,10 @@
   <section class="md-card lw-card" aria-labelledby="assignments-title">
     <div class="lw-actions">
       <h2 id="assignments-title">{{ staff ? '作业管理' : '我的作业' }}</h2>
-      <button type="button" class="text-button small" :disabled="state.kind === 'loading'" @click="diagnostic = null; load()">刷新作业</button>
+      <button type="button" class="text-button small" :disabled="state.kind === 'loading' || resetting" @click="diagnostic = null; refresh()">刷新作业</button>
     </div>
     <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" :retryable="false" />
+    <p v-if="operation" role="status">操作已受理，正在核对工作区进度。请勿重复提交。</p>
     <template v-if="!staff && current">
       <label v-if="releases.length > 1" class="lw-field">
         <span class="lw-field-label">选择实验版本</span>
@@ -27,27 +28,61 @@
           <template #releaseId="{ row }">{{ releaseName(row.releaseId) }}</template>
           <template #status="{ row }">{{ row.preview ? '预览 · ' : '' }}{{ assignmentProgress(row) }}</template>
           <template #actions="{ row }">
-            <RouterLink v-if="!experiment.courseId && !row.preview && row.workspaceId && row.status === 'ready'" :to="workspaceLink(row.id)">进入工作区编辑与提交</RouterLink>
-            <button v-if="!archived && !row.preview && ['ready', 'failed'].includes(row.status)" type="button" class="danger-button small" :disabled="!!operation || resetting" :data-testid="`assignment-reset-${row.id}`" @click="resetTarget = row">重置</button>
+            <RouterLink v-if="!archived && !experiment.courseId && !row.preview && row.workspaceId && row.status === 'ready'" :to="workspaceLink(row.id)">进入工作区编辑与提交</RouterLink>
+            <span v-if="row.status === 'workspace_stopped'" class="lw-hint">可让学生启动原工作区，不必重置。</span>
+            <span v-if="row.status === 'workspace_deleted'" class="lw-hint">历史提交与成绩仍保留，按需重建。</span>
+            <button
+              v-if="mayReset(row)"
+              type="button"
+              class="danger-button small"
+              :disabled="!!operation || resetting"
+              :data-testid="`assignment-reset-${row.id}`"
+              :aria-label="`${assignmentNeedsRebuild(row) ? '重建工作区' : '重置'}：${releaseName(row.releaseId)} · ${shortId(row.id)}`"
+              @click="resetTarget = row"
+            >{{ assignmentNeedsRebuild(row) ? '重建工作区' : '重置' }}</button>
           </template>
         </DataTable>
         <template v-else>
           <div v-for="assignment in mine" :key="assignment.id" class="lw-actions work-row">
             <span>{{ formatTimestamp(assignment.createdAt) }}</span>
             <span role="status">{{ assignmentProgress(assignment) }}</span>
-            <RouterLink v-if="!archived && assignment.workspaceId && assignment.status === 'ready'" class="filled-button" :to="workspaceLink(assignment.id)" data-testid="assignment-workspace">进入工作区编辑与提交</RouterLink>
-            <span v-else-if="assignment.status === 'failed'" class="lw-hint">请联系教师检查模板、资源额度和集群后重置作业。</span>
-            <span v-else-if="assignment.status === 'ready' && !assignment.workspaceId" class="lw-hint">尚未获得工作区信息，请刷新或联系教师。</span>
+            <template v-if="!archived && operation?.objectId !== assignment.id">
+              <RouterLink v-if="assignment.workspaceId && assignment.status === 'ready'" class="filled-button" :to="workspaceLink(assignment.id)" data-testid="assignment-workspace">进入工作区编辑与提交</RouterLink>
+              <RouterLink
+                v-else-if="assignment.workspaceId && assignment.status === 'workspace_stopped'"
+                class="outlined-button"
+                :to="{ path: `/workspaces/${assignment.workspaceId}`, query: { projectId: assignment.projectId } }"
+                data-testid="assignment-stopped"
+              >查看工作区详情</RouterLink>
+              <span v-if="assignment.status !== 'ready'" class="lw-hint">{{ assignmentWorkspaceHint(assignment.status, groupMode, mayReset(assignment)) }}</span>
+              <button
+                v-if="mayReset(assignment)"
+                class="outlined-button"
+                type="button"
+                :disabled="!!operation || resetting"
+                data-testid="assignment-restore"
+                @click="resetTarget = assignment"
+              >重建个人工作区</button>
+            </template>
           </div>
         </template>
       </template>
     </AsyncStateView>
     <CreateAssignmentDialog v-if="open && current" :experiment="experiment" :releases="releases" :initial="current" :staff="staff" :assistant="assistant" :students="students" @close="open = false" @created="created" />
-    <ConfirmDialog :open="!!resetTarget" title="重置作业" description="重置会重建学生环境。请先导出需要保留的文件。" confirm-text="重置" severity="error" @confirm="runReset" @cancel="resetTarget = null" />
+    <ConfirmDialog
+      :open="!!resetTarget"
+      :title="rebuild ? '按原版本重建工作区？' : '重置作业环境？'"
+      :description="resetDescription"
+      :confirm-text="rebuild ? '确认重建工作区' : '确认重置'"
+      cancel-text="返回，不操作"
+      severity="warning"
+      @confirm="runReset"
+      @cancel="resetTarget = null"
+    />
   </section>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { experimentGetOperation, experimentListAssignments, experimentResetAssignment, type Assignment, type CourseMember, type Experiment, type ExperimentAccepted, type Release } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
@@ -57,7 +92,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { ASSIGNMENT_MODE_LABEL, assignmentProgress, GRADE_VISIBILITY_LABEL } from '../labels'
+import { ASSIGNMENT_MODE_LABEL, assignmentNeedsRebuild, assignmentProgress, assignmentWaiting, assignmentWorkspaceHint, canRestoreAssignment, GRADE_VISIBILITY_LABEL } from '../labels'
 import { useCollection, watchCourseDenial } from '../teaching'
 import CreateAssignmentDialog from './CreateAssignmentDialog.vue'
 
@@ -70,14 +105,28 @@ const current = computed(() => props.releases.find(r => r.id === versionId.value
 const mine = computed(() => items.value.filter(a => a.releaseId === versionId.value && !a.preview))
 const existing = computed(() => mine.value.some(a => !['deleted', 'expired'].includes(a.status)))
 const open = ref(false)
-const resetTarget = ref<Assignment | null>(null)
+const groupMode = computed(() => current.value?.snapshot.assignmentMode === 'group')
+const resetTarget = shallowRef<Assignment | null>(null)
+const rebuild = computed(() => !!resetTarget.value && assignmentNeedsRebuild(resetTarget.value))
+const resetDescription = computed(() => {
+  const target = resetTarget.value
+  if (!target) return ''
+  const impact = rebuild.value
+    ? '平台会按原版本为同一份作业重建工作区，不能找回已删除卷里的文件。'
+    : '重置会删除原工作区并重建学生环境，可能中断其他组员。请先导出需要保留的文件。'
+  return `${releaseName(target.releaseId)}。${impact}历史提交、评测与成绩保留。不会自动重新提交，也不延长截止时间。`
+})
+function mayReset(row: Assignment) {
+  const individual = !!props.experiment.courseId && current.value?.id === row.releaseId && current.value.snapshot.assignmentMode === 'individual'
+  return !props.archived && canRestoreAssignment(row, props.staff, individual)
+}
 const resetting = ref(false)
 const operation = ref<ExperimentAccepted | null>(null)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 watchCourseDenial(() => diagnostic.value, () => state.value.kind === 'error' ? state.value.diagnostic : null)
 const disposed = ref(false)
 onScopeDispose(() => { disposed.value = true })
-const polling = computed(() => !disposed.value && !diagnostic.value && (!!operation.value || items.value.some(a => ['creating', 'resetting', 'deleting'].includes(a.status))))
+const polling = computed(() => !disposed.value && !diagnostic.value && (!!operation.value || items.value.some(a => assignmentWaiting(a.status))))
 useVisiblePolling(refresh, polling, 2000, 8000)
 function releaseName(id: string) {
   const release = props.releases.find(r => r.id === id)
@@ -97,11 +146,13 @@ function created(accepted: ExperimentAccepted) {
   void load()
 }
 async function refresh() {
+  if (disposed.value || resetTarget.value || resetting.value) return
   if (operation.value) {
-    const result = await experimentGetOperation({ path: { id: operation.value.operationId } })
+    const active = operation.value
+    const result = await experimentGetOperation({ path: { id: active.operationId } })
+    if (disposed.value || operation.value !== active) return
     if (result.error) {
       diagnostic.value = diagnosticFromError(result.error, 'ASSIGNMENT_STATUS_FAILED', '读取作业进度失败，请刷新作业。')
-      operation.value = null
       return
     }
     if (['failed', 'cancelled', 'succeeded'].includes(result.data.status)) {
@@ -113,19 +164,41 @@ async function refresh() {
 }
 async function runReset() {
   const target = resetTarget.value
-  if (!target) return
   resetTarget.value = null
+  if (!target || resetting.value || operation.value || disposed.value) return
+  const latest = items.value.find(row => row.id === target.id)
+  if (!latest || !mayReset(latest) || latest.releaseId !== target.releaseId || latest.workspaceId !== target.workspaceId || latest.status !== target.status) {
+    diagnostic.value = diagnosticFromError(null, 'ASSIGNMENT_CHANGED', '作业或权限已变化，请刷新后重新核对。', false)
+    return
+  }
   resetting.value = true
   diagnostic.value = null
   try {
     const result = await experimentResetAssignment({ path: { id: target.id }, headers: { 'Idempotency-Key': idempotencyKey() }, body: { confirm: true } })
-    if (result.error) diagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_RESET_FAILED', '重置作业失败。')
-    else created(result.data)
+    if (disposed.value) return
+    if (result.error) throw result.error
+    operation.value = result.data
+    await refreshList()
+  } catch (error) {
+    if (disposed.value) return
+    const reason = diagnosticFromError(error, 'EXPERIMENT_RESET_FAILED', '无法确认工作区重建结果。请刷新作业核对状态，勿重复提交。', false)
+    diagnostic.value = reason
+    if (reason.status === 409 || reason.status === 422) {
+      reason.nextStep = '请核对最新状态、有效提交时段和进行中的操作，再决定是否需要重建。'
+      await refreshList()
+    }
   } finally {
     resetting.value = false
   }
 }
-onMounted(load)
+function onVisible() {
+  if (document.visibilityState === 'visible' && !polling.value && !open.value && !diagnostic.value) void refresh()
+}
+onMounted(() => {
+  void load()
+  document.addEventListener('visibilitychange', onVisible)
+})
+onScopeDispose(() => document.removeEventListener('visibilitychange', onVisible))
 </script>
 <style scoped>
 h2 { margin-inline-end: auto; }

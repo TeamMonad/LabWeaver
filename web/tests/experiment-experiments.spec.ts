@@ -25,6 +25,7 @@ const sdk = vi.hoisted(() => ({
   experimentListAssignments: vi.fn(),
   experimentCreateAssignment: vi.fn(),
   experimentResetAssignment: vi.fn(),
+  experimentGetOperation: vi.fn(),
   experimentListExtensions: vi.fn(),
   experimentListSubmissions: vi.fn(),
   experimentGrantExtension: vi.fn(),
@@ -501,6 +502,115 @@ describe('ExperimentDetailView', () => {
     wrapper.unmount()
   })
 
+  it('rebuilds an authorized deleted personal workspace in place, keeping released grades accessible without redoing work', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    const deleted = { ...assignment, status: 'workspace_deleted', workspaceId: 'old', canRestore: true }
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([deleted]))
+      .mockResolvedValueOnce(page([{ ...deleted, status: 'creating', workspaceId: null, canRestore: false }]))
+      .mockResolvedValueOnce(page([{ ...deleted, status: 'ready', workspaceId: 'new', canRestore: false }]))
+    sdk.experimentResetAssignment.mockResolvedValue({ data: { operationId: 'restore-op', objectId: ASSIGNMENT } })
+    sdk.experimentGetOperation.mockResolvedValue({ data: { status: 'succeeded' } })
+    sdk.experimentGradebook.mockResolvedValueOnce(page([{ ...grade, released: true }]))
+    const wrapper = await mountDetail(false)
+    try {
+      expect(wrapper.text()).toContain('工作区已删除')
+      expect(wrapper.text()).toContain('无需为了查看结果重做作业')
+      expect(wrapper.find('[data-testid="assignment-workspace"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="assignment-create-open"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="assignment-restore"]').trigger('click')
+      await flushPromises()
+      expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('历史提交、评测与成绩保留')
+      expect(document.activeElement?.textContent).toBe('返回，不操作')
+      document.querySelector<HTMLButtonElement>('.confirm-dialog .text-button')!.click()
+      await flushPromises()
+      expect(sdk.experimentResetAssignment).not.toHaveBeenCalled()
+      await wrapper.get('[data-testid="assignment-restore"]').trigger('click')
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('.confirm-dialog .filled-button')!.click()
+      await flushPromises()
+      expect(sdk.experimentResetAssignment).toHaveBeenCalledWith({
+        path: { id: ASSIGNMENT }, headers: { 'Idempotency-Key': expect.any(String) }, body: { confirm: true },
+      })
+      expect(sdk.experimentCreateAssignment).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="assignment-workspace"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('操作已受理')
+      await vi.advanceTimersByTimeAsync(2100)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="assignment-workspace"]').attributes('data-to')).toContain(ASSIGNMENT)
+      await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('8')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['workspace_deleted', 'group', true, '小组联系任课教师'],
+    ['workspace_deleted', 'individual', false, '工作区已删除'],
+    ['workspace_deleted', 'individual', undefined, '工作区已删除'],
+    ['workspace_deleting', 'individual', true, '正在释放原工作区'],
+    ['workspace_updating', 'individual', true, '工作区准备中'],
+    ['workspace_failed', 'individual', true, '工作区操作失败'],
+    ['workspace_unavailable', 'individual', true, '工作区暂不可用'],
+    ['failed', 'individual', true, '工作区创建失败'],
+  ])('keeps %s / %s out of the editor and never offers unauthorized restoration (%s)', async (status, assignmentMode, canRestore, label) => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentListReleases.mockResolvedValueOnce(page([{ ...release, snapshot: { ...release.snapshot, assignmentMode } }]))
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([{ ...assignment, status, workspaceId: 'old', canRestore }]))
+    const wrapper = await mountDetail(false)
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.find('[data-testid="assignment-workspace"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assignment-create-open"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assignment-restore"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assignment-stopped"]').exists()).toBe(false)
+    expect(sdk.experimentResetAssignment).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('offers the original workspace for startup, not editing or rebuilding, after an explicit stop', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([{ ...assignment, status: 'workspace_stopped', workspaceId: 'old', canRestore: true }]))
+    const wrapper = await mountDetail(false)
+    expect(JSON.parse(wrapper.get('[data-testid="assignment-stopped"]').attributes('data-to'))).toEqual({ path: '/workspaces/old', query: { projectId: PROJECT } })
+    expect(wrapper.find('[data-testid="assignment-restore"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assignment-workspace"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('allows a failed first creation with no workspace to be retried only while the server grants access', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    const failed = { ...assignment, status: 'failed', workspaceId: null, canRestore: true }
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([failed])).mockResolvedValueOnce(page([{ ...failed, canRestore: false }]))
+    sdk.experimentResetAssignment.mockResolvedValue({ error: problem(409, 'conflict', '提交时段已结束') })
+    const wrapper = await mountDetail(false)
+    await wrapper.get('[data-testid="assignment-restore"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog .filled-button')!.click()
+    await flushPromises()
+    expect(wrapper.text()).toContain('提交时段已结束')
+    expect(wrapper.find('[data-testid="assignment-restore"]').exists()).toBe(false)
+    expect(sdk.experimentResetAssignment).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('hides resets for previews, unauthorized staff rows and workspaces that are still deleting', async () => {
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([
+      { ...assignment, id: 'ready', workspaceId: 'w', canRestore: false },
+      { ...assignment, id: 'preview', status: 'workspace_deleted', preview: true, canRestore: true },
+      { ...assignment, id: 'removing', status: 'workspace_deleting', canRestore: true },
+      { ...assignment, id: 'recover', status: 'workspace_deleted', workspaceId: 'gone', canRestore: true },
+    ]))
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="experiment-tab-assignments"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="assignment-reset-"]').map(button => button.attributes('data-testid'))).toEqual(['assignment-reset-recover'])
+    expect(wrapper.get('[data-testid="assignment-reset-recover"]').text()).toBe('重建工作区')
+    wrapper.unmount()
+  })
+
   it('does not allow an empty course experiment to publish grades', async () => {
     sdk.experimentListReleases.mockResolvedValueOnce(page([]))
     sdk.experimentGradebook.mockResolvedValueOnce(page([]))
@@ -540,6 +650,7 @@ describe('ExperimentDetailView', () => {
   })
 
   it('resets an assignment only after confirmation, sending confirm=true', async () => {
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([{ ...assignment, workspaceId: 'workspace', canRestore: true }]))
     const wrapper = await mountDetail(true)
     sdk.experimentResetAssignment.mockResolvedValue({ data: { operationId: 'op-1', status: 'running', statusUrl: '/api/v1/experiments/operations/op-1', objectId: ASSIGNMENT }, error: undefined })
     await wrapper.get('[data-testid="experiment-tab-assignments"]').trigger('click')

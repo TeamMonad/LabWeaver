@@ -9,9 +9,15 @@
     <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="load" />
     <section v-else-if="!workspace" class="md-card lw-card">
       <h2>工作区进度</h2>
-      <p role="status">{{ progress }}</p>
+      <p role="status" data-testid="assignment-workspace-state">{{ progress }}</p>
+      <p v-if="hint" class="lw-hint">{{ hint }}</p>
       <progress v-if="waiting" aria-label="等待工作区" />
-      <div class="lw-actions"><button type="button" class="text-button" :disabled="loading" @click="load">刷新状态</button></div>
+      <div class="lw-actions">
+        <RouterLink v-if="stopped && assignment?.workspaceId" class="outlined-button" :to="{ path: `/workspaces/${assignment.workspaceId}`, query: { projectId: assignment.projectId } }" data-testid="assignment-stopped">查看工作区详情</RouterLink>
+        <RouterLink v-if="history && release && courseId" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看我的成绩</RouterLink>
+        <button type="button" class="text-button" :disabled="loading" @click="load">刷新状态</button>
+      </div>
+      <p v-if="history && release" class="lw-hint">返回实验，在「提交与评测」查看历史记录。如需继续操作，请在「我的作业」核对 v{{ release.version }} 的最新状态。</p>
     </section>
     <section v-else-if="assignment && release" class="md-card lw-card">
       <div class="lw-actions">
@@ -38,8 +44,8 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
-import { resourceStateLabel, workspaceStateLabel } from '@/utils/workspace'
-import { assignmentProgress } from './labels'
+import { resourceStateLabel } from '@/utils/workspace'
+import { ASSIGNMENT_STATUS_LABEL, assignmentProgress, assignmentWaiting, assignmentWorkspaceHint, canRestoreAssignment } from './labels'
 import { useCourseRole } from './useCourseRole'
 import AssignmentEditor from './components/AssignmentEditor.vue'
 
@@ -55,11 +61,29 @@ const courseId = ref<string | null>(null)
 const { role, roleState, load: loadRole, onScopeChanged, reset: resetRole } = useCourseRole(() => courseId.value)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const progress = ref('')
+const hint = ref('')
+const stopped = ref(false)
+const history = ref(false)
 const loading = ref(false)
 const waiting = ref(false)
 let generation = 0
 onScopeDispose(() => { generation++; waiting.value = false })
 useVisiblePolling(load, waiting, 2000, 8000)
+
+function showProgress(item: Assignment, status: string) {
+  workspace.value = undefined
+  ready.value = []
+  unavailable.value = []
+  waiting.value = assignmentWaiting(status)
+  stopped.value = status === 'workspace_stopped'
+  history.value = ['workspace_deleted', 'workspace_deleting', 'deleted', 'expired', 'failed', 'workspace_failed'].includes(status)
+  progress.value = status === item.status ? assignmentProgress(item) : ASSIGNMENT_STATUS_LABEL[status]
+  const mode = release.value?.snapshot.assignmentMode
+  const selfRestore = !!courseId.value && canRestoreAssignment(item, false, mode === 'individual')
+  hint.value = assignmentWorkspaceHint(status, mode === 'group', selfRestore)
+  if (status === 'workspace_stopped' && !item.workspaceId) hint.value = '未获得原工作区信息，请刷新作业或联系教师。'
+  if (status === 'workspace_deleted' && item.status === 'ready') hint.value = '原工作区已删除，不能再启动。历史提交和已发布的成绩仍保留。请返回原实验并刷新作业。'
+}
 
 // No project, workspace or resource ID is taken from the URL. Only follow an
 // authorized assignment and a release in the requested experiment.
@@ -73,6 +97,10 @@ async function load() {
     if (current !== generation) return
     if (result.error) throw result.error
     const item = result.data
+    if (item.id !== assignmentId.value) {
+      diagnostic.value = makeDiagnostic('ASSIGNMENT_MISMATCH', '作业信息不匹配。请从原实验重新打开。')
+      return
+    }
     assignment.value = item
     if (item.preview) {
       diagnostic.value = makeDiagnostic('ASSIGNMENT_PREVIEW', '预览环境不能提交作业，请从实验进入正式作业。')
@@ -107,10 +135,8 @@ async function load() {
       }
       release.value = version
     }
-    waiting.value = ['creating', 'resetting'].includes(item.status)
     if (item.status !== 'ready' || !item.workspaceId) {
-      workspace.value = undefined
-      progress.value = waiting.value ? assignmentProgress(item) : `${assignmentProgress(item)}，无法打开工作区。请联系教师核对模板和资源配额，必要时重置作业。`
+      showProgress(item, item.status)
       return
     }
     const ws = await getWorkspace({ path: { id: item.workspaceId } })
@@ -120,11 +146,22 @@ async function load() {
       diagnostic.value = makeDiagnostic('WORKSPACE_MISMATCH', '工作区与作业不匹配，请返回实验并刷新作业。')
       return
     }
-    const rows = await Promise.all(ws.data.resources.map(async binding => ({ binding, result: await getResource({ path: { id: binding.resourceId } }) })))
+    // The workspace can change between the two authorized reads. Never treat old
+    // member bindings as usable once the workspace has stopped or been deleted.
+    if (ws.data.status !== 'ready') {
+      const status = ws.data.status
+      if (status === 'deleted' || status === 'deleting' || status === 'stopped') showProgress(item, `workspace_${status}`)
+      else if (['creating', 'updating', 'upgrading', 'starting', 'stopping'].includes(status)) showProgress(item, 'workspace_updating')
+      else if (['failed', 'upgrade_failed'].includes(status)) showProgress(item, 'workspace_failed')
+      else showProgress(item, 'workspace_unavailable')
+      return
+    }
+    const rows = await Promise.all(ws.data.resources.filter(binding => !binding.shared).map(async binding => ({ binding, result: await getResource({ path: { id: binding.resourceId } }) })))
     if (current !== generation) return
     const available: ResourceBinding[] = []
     const messages: string[] = []
-    let starting = ws.data.status === 'creating'
+    let starting = false
+    let stoppedContainer = false
     for (const { binding, result } of rows) {
       if (result.error) {
         messages.push(`${binding.logicalName}：${diagnosticFromError(result.error, 'RESOURCE_READ_FAILED', '无法读取，请刷新资源。').message}`)
@@ -137,6 +174,7 @@ async function load() {
       } else if (resource.status === 'ready') available.push(binding)
       else {
         starting ||= resource.status === 'creating'
+        stoppedContainer ||= resource.status === 'stopped'
         messages.push(`${binding.logicalName}：${resourceStateLabel(resource)} ${resource.diagnosticCode ?? ''}`)
       }
     }
@@ -144,13 +182,15 @@ async function load() {
     ready.value = available
     unavailable.value = messages
     waiting.value = starting && !available.length
-    progress.value = waiting.value ? '正在准备容器，页面会自动更新。' : `工作区${workspaceStateLabel(ws.data.status)}，没有可用的运行中容器。请在工作区详情启动容器后刷新；如模板没有容器，请联系教师。`
+    progress.value = waiting.value ? '正在准备容器，页面会自动更新。'
+      : stoppedContainer ? '作业容器已停止。请在工作区详情启动对应容器，就绪后返回并刷新资源。'
+        : '没有可用于提交的运行中容器。请刷新资源；若仍不可用，请联系教师核对模板和资源状态。'
   } catch (error) {
     if (current !== generation) return
     diagnostic.value = diagnosticFromError(error, 'ASSIGNMENT_LOAD_FAILED', '读取作业工作区失败，请从原实验重新打开。')
     if (diagnostic.value.status === 403 || diagnostic.value.status === 404) {
       clearWorkspace()
-      diagnostic.value.nextStep = '作业可能已被重置，或你的课程权限已变化。请从「我的作业」重新进入或联系教师。'
+      diagnostic.value.nextStep = '无法确认作业或工作区访问权限。请从原实验刷新作业，或联系教师核对课程及小组成员身份。'
     }
   } finally {
     if (current === generation) {
@@ -162,6 +202,8 @@ async function load() {
 function clearWorkspace() {
   generation++
   loading.value = waiting.value = false
+  stopped.value = history.value = false
+  hint.value = ''
   release.value = workspace.value = assignment.value = undefined
   courseId.value = null
   resetRole()
