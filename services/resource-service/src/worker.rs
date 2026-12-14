@@ -10,6 +10,7 @@ use contracts::resource::{CreateExecution, OwnerService, ResourceKind};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use k8s_openapi::{
     api::{
+        apps::v1::Deployment,
         coordination::v1::{Lease, LeaseSpec},
         core::v1::{Event, Namespace, Pod, ResourceQuota},
     },
@@ -36,6 +37,47 @@ pub(crate) const LEASE_SECONDS: i32 = 15;
 const RESERVATION_HOLD_PRIORITY_CLASS: &str = "lw-reservation-hold";
 /// How long before a reservation window its holds must already be scheduled.
 const RESERVATION_HOLD_LEAD_SECONDS: i64 = 600;
+
+/// A label selector alone cannot establish ownership. Only reconcile the
+/// deterministic Deployment and its corresponding hold template; a student
+/// workload, wrong-stage object or replacement must never be adopted.
+fn owned_hold(stage: container::Stage, deployment: &Deployment) -> Option<Uuid> {
+    let meta = &deployment.metadata;
+    if meta.deletion_timestamp.is_some()
+        || meta.uid.as_deref().is_none_or(str::is_empty)
+        || meta.resource_version.as_deref().is_none_or(str::is_empty)
+        || meta.namespace.as_deref()? != format!("lw-{}-reservations", stage.as_str())
+        || meta.owner_references.as_ref().is_some_and(|owners| !owners.is_empty())
+    {
+        return None;
+    }
+    let labels = meta.labels.as_ref()?;
+    let id = labels.get("labweaver.io/reservation-id")?;
+    let reservation: Uuid = id.parse().ok()?;
+    let name = format!("hold-{}", reservation.simple());
+    let spec = deployment.spec.as_ref()?;
+    let template = spec.template.metadata.as_ref()?.labels.as_ref()?;
+    let pod = spec.template.spec.as_ref()?;
+    if meta.name.as_deref()? != name
+        || id != &reservation.to_string()
+        || spec.selector.match_labels.as_ref()?.get("labweaver.io/reservation-id")? != id
+        || pod.priority_class_name.as_deref()? != RESERVATION_HOLD_PRIORITY_CLASS
+        || !matches!(pod.containers.as_slice(), [container] if container.name == "hold")
+    {
+        return None;
+    }
+    for labels in [labels, template] {
+        if labels.get("labweaver.io/stage")? != stage.as_str()
+            || labels.get("labweaver.io/reservation-id")? != id
+            || labels.get("app.kubernetes.io/name")? != RESERVATION_HOLD_PRIORITY_CLASS
+            || labels.get("app.kubernetes.io/instance")? != &name
+        {
+            return None;
+        }
+    }
+    Some(reservation)
+}
+
 pub struct ClusterClients {
     pub request: Client,
     pub watch: Client,
@@ -316,7 +358,6 @@ impl Worker {
             let mut next_grants = tokio::time::Instant::now();
             let mut next_idle = tokio::time::Instant::now();
             let mut next_course_queue = tokio::time::Instant::now();
-            let mut next_reservations = tokio::time::Instant::now();
             let mut next_backup = tokio::time::Instant::now();
             let mut vm_policies_converged = false;
             loop {
@@ -364,15 +405,6 @@ impl Worker {
                     if let Err(e) = self.course_queue_tick().await {
                         tracing::error!(
                             event = "resource.course_queue.failed",
-                            diagnostic_code = e.code
-                        );
-                    }
-                }
-                if tokio::time::Instant::now() >= next_reservations {
-                    next_reservations = tokio::time::Instant::now() + Duration::from_secs(60);
-                    if let Err(e) = self.reservations_tick().await {
-                        tracing::error!(
-                            event = "resource.reservation.failed",
                             diagnostic_code = e.code
                         );
                     }
@@ -425,6 +457,23 @@ impl Worker {
             namespace_tracking,
             heartbeat,
             crate::billing::run(self),
+            async {
+                if self.project_scope.is_some() {
+                    return Ok::<(), Error>(());
+                }
+                // The first interval tick runs on acquisition. A missed
+                // NOTIFY, course archive or failover converges on the next
+                // sweep, independently of long-running user operations.
+                let mut wake = persistence::wake::PgWake::new(
+                    self.store.pool.clone(), "lw_reservations", Duration::from_secs(10),
+                );
+                loop {
+                    wake.wait().await;
+                    if let Err(error) = self.reservations_tick().await {
+                        tracing::error!(event = "resource.reservation.failed", diagnostic_code = error.code);
+                    }
+                }
+            },
             async {
                 if self.project_scope.is_none() {
                     crate::catalog::run(self, stop).await;
@@ -1216,6 +1265,46 @@ pub(crate) fn check_quota(quota: &ResourceQuota, pod: &Value, disk_gib: u32) -> 
     Ok(())
 }
 #[cfg(test)]
+#[test]
+fn reservation_cleanup_excludes_replacements_and_other_deployments() {
+    let id = Uuid::from_u128(12);
+    let name = format!("hold-{}", id.simple());
+    let labels = json!({
+        "labweaver.io/stage":"test",
+        "labweaver.io/reservation-id":id,
+        "app.kubernetes.io/name":"lw-reservation-hold",
+        "app.kubernetes.io/instance":name
+    });
+    let manifest = json!({
+        "apiVersion":"apps/v1","kind":"Deployment",
+        "metadata":{"uid":"hold-uid","resourceVersion":"5","name":name,
+                    "namespace":"lw-test-reservations","labels":labels},
+        "spec":{"selector":{"matchLabels":{"labweaver.io/reservation-id":id}},
+                "template":{"metadata":{"labels":labels},
+                    "spec":{"priorityClassName":"lw-reservation-hold","containers":[{"name":"hold"}]}}}
+    });
+    let native: Deployment = serde_json::from_value(manifest.clone()).unwrap();
+    assert_eq!(owned_hold(container::Stage::Test, &native), Some(id));
+    assert_eq!(owned_hold(container::Stage::Prod, &native), None);
+    for (path, value) in [
+        ("/metadata/namespace", json!("lw-test-students")),
+        ("/metadata/name", json!("another-deployment")),
+        ("/metadata/uid", Value::Null),
+        ("/metadata/resourceVersion", Value::Null),
+        ("/metadata/labels/labweaver.io~1stage", json!("prod")),
+        ("/metadata/labels/labweaver.io~1reservation-id", json!(Uuid::from_u128(13))),
+        ("/spec/selector/matchLabels/labweaver.io~1reservation-id", json!(Uuid::from_u128(13))),
+        ("/spec/template/spec/containers/0/name", json!("runtime")),
+        ("/spec/template/spec/priorityClassName", json!("lw-course-window")),
+    ] {
+        let mut other = manifest.clone();
+        *other.pointer_mut(path).unwrap() = value;
+        let other = serde_json::from_value(other).unwrap();
+        assert_eq!(owned_hold(container::Stage::Test, &other), None, "{path}");
+    }
+}
+
+#[cfg(test)]
 mod admission_tests {
     use super::*;
 
@@ -1569,63 +1658,73 @@ impl Worker {
     /// ten minutes before the window until it ends. Holds only take capacity that
     /// is already free because every LabWeaver PriorityClass has
     /// `preemptionPolicy: Never`; nothing here evicts a running workload.
-    pub(crate) async fn reservations_tick(&self) -> Result<(), Error> {
-        if self.project_scope.is_some() {
-            return Ok(());
+    async fn reservations_tick(&self) -> Result<(), Error> {
+        let api: Api<Deployment> = Api::namespaced(self.kube.clone(), &self.reservations_namespace());
+        let selector = format!(
+            "labweaver.io/stage={},app.kubernetes.io/name={},labweaver.io/reservation-id",
+            self.stage.as_str(), RESERVATION_HOLD_PRIORITY_CLASS,
+        );
+        let mut holds = std::collections::BTreeMap::new();
+        for deployment in api.list(&ListParams::default().labels(&selector))
+            .await.map_err(container::CoreError::from)?.items
+        {
+            if let Some(id) = owned_hold(self.stage, &deployment) {
+                holds.insert(id, deployment);
+            }
         }
-        if self.platform.reservation_hold_pause.is_empty() {
-            tracing::warn!(event = "resource.reservation.image_unconfigured");
-            return Ok(());
-        }
+        let present: Vec<_> = holds.keys().copied().collect();
+        // Never enumerate cancellation history or delete by exclusion: the
+        // reservation row must exist and match a verified native hold.
         let rows = sqlx::query(
-            "SELECT id,course_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group \
-             FROM resource.reservations WHERE status='approved' ORDER BY id",
+            "SELECT r.id,r.course_id,r.weekday_mask,r.start_time,r.end_time,r.timezone,
+                    r.template_version_id,r.count,r.node_group,
+                    (r.status IN ('approved','active') AND c.archived_at IS NULL) AS enabled
+             FROM resource.reservations r JOIN experiment.courses c ON c.id=r.course_id
+             WHERE (r.status IN ('approved','active') AND c.archived_at IS NULL) OR r.id=ANY($1)
+             ORDER BY r.id",
         )
+        .bind(&present)
         .fetch_all(&self.store.pool)
         .await?;
         let now = time::OffsetDateTime::now_utc();
-        let api: Api<k8s_openapi::api::apps::v1::Deployment> = Api::namespaced(
-            self.kube.clone(),
-            &self.reservations_namespace(),
-        );
+        let mut desired = Vec::new();
         for row in &rows {
             let id: Uuid = row.try_get("id")?;
-            let name = format!("hold-{}", id.simple());
-            let local = now.to_offset(crate::pools::reservation_offset(
-                row.try_get::<String, _>("timezone")?.as_str(),
-            ));
-            let active = crate::pools::window_active(
+            if row.try_get::<bool, _>("enabled")? && crate::pools::window_active(
                 row.try_get("weekday_mask")?,
                 row.try_get("start_time")?,
                 row.try_get("end_time")?,
-                local,
+                now.to_offset(crate::pools::reservation_offset(row.try_get("timezone")?)),
                 RESERVATION_HOLD_LEAD_SECONDS,
-            );
-            if !active {
-                match api.get_opt(&name).await {
-                    Ok(Some(_)) => {
-                        if let Err(error) = api.delete(&name, &DeleteParams::default()).await {
-                            tracing::warn!(
-                                event = "resource.reservation.hold_delete_failed",
-                                reservation_id = %id,
-                                detail = %error
-                            );
-                        } else {
-                            tracing::info!(
-                                event = "resource.reservation.hold_deleted",
-                                reservation_id = %id
-                            );
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(
-                        event = "resource.reservation.hold_observe_failed",
-                        reservation_id = %id,
-                        detail = %error
-                    ),
-                }
+            ) {
+                desired.push((id, row));
                 continue;
             }
+            if let Some(existing) = holds.remove(&id) {
+                let params = DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: existing.metadata.uid,
+                        resource_version: existing.metadata.resource_version,
+                    }),
+                    propagation_policy: Some(PropagationPolicy::Foreground),
+                    ..DeleteParams::default()
+                };
+                let name = format!("hold-{}", id.simple());
+                match api.delete(&name, &params).await {
+                    Ok(_) => tracing::info!(event = "resource.reservation.hold_deleted", reservation_id = %id),
+                    Err(kube::Error::Api(e)) if e.code == 404 => {}
+                    Err(_) => tracing::warn!(event = "resource.reservation.hold_delete_failed", reservation_id = %id),
+                }
+            }
+        }
+        if self.platform.reservation_hold_pause.is_empty() {
+            if !desired.is_empty() {
+                tracing::warn!(event = "resource.reservation.image_unconfigured");
+            }
+            return Ok(());
+        }
+        for (id, row) in desired {
+            let name = format!("hold-{}", id.simple());
             let requests = match self
                 .template_requests(row.try_get("template_version_id")?, row.try_get("course_id")?)
                 .await
@@ -1664,8 +1763,8 @@ impl Worker {
                 row.try_get::<String, _>("node_group")?.as_str(),
                 &requests,
             )?;
-            match api.get_opt(&name).await {
-                Ok(Some(existing)) => {
+            match holds.get(&id) {
+                Some(existing) => {
                     let current = existing.spec.as_ref().and_then(|spec| spec.replicas);
                     let applied = existing
                         .spec
@@ -1684,15 +1783,16 @@ impl Worker {
                     let rescale = current != Some(replicas);
                     if rescale || applied != wanted {
                         let mut patch = json!({
-                            "metadata":{"labels":object.metadata.labels,"resourceVersion":existing.metadata.resource_version},
+                            "metadata":{"uid":existing.metadata.uid,"resourceVersion":existing.metadata.resource_version},
                             "spec":{"template":object.spec.as_ref().map(|spec| &spec.template)},
                         });
                         if rescale {
                             patch["spec"]["replicas"] = json!(replicas);
                         }
-                        api.patch(&name, &PatchParams::default(), &Patch::Merge(patch))
-                            .await
-                            .map_err(container::CoreError::from)?;
+                        if api.patch(&name, &PatchParams::default(), &Patch::Merge(patch)).await.is_err() {
+                            tracing::warn!(event = "resource.reservation.hold_patch_failed", reservation_id = %id);
+                            continue;
+                        }
                         tracing::info!(
                             event = "resource.reservation.hold_patched",
                             reservation_id = %id,
@@ -1700,17 +1800,19 @@ impl Worker {
                         );
                     }
                 }
-                Ok(None) => {
-                    api.create(&PostParams::default(), &object)
-                        .await
-                        .map_err(container::CoreError::from)?;
+                None => {
+                    // A name collision is not permission to adopt or replace
+                    // an unrelated Deployment. Observe it again on the next tick.
+                    if api.create(&PostParams::default(), &object).await.is_err() {
+                        tracing::warn!(event = "resource.reservation.hold_create_failed", reservation_id = %id);
+                        continue;
+                    }
                     tracing::info!(
                         event = "resource.reservation.hold_created",
                         reservation_id = %id,
                         replicas
                     );
                 }
-                Err(error) => return Err(container::CoreError::from(error).into()),
             }
         }
         Ok(())
@@ -1723,7 +1825,6 @@ impl Worker {
         node_group: &str,
         requests: &std::collections::BTreeMap<String, String>,
     ) -> Result<k8s_openapi::api::apps::v1::Deployment, Error> {
-        use k8s_openapi::api::apps::v1::Deployment;
         let id = reservation.to_string();
         let name = format!("hold-{}", reservation.simple());
         let mut labels = std::collections::BTreeMap::from([

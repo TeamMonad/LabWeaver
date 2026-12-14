@@ -9,8 +9,14 @@
 use crate::{Error, api::ApiState, identity::Actor, pools};
 use axum::{
     Extension, Json,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+};
+use contracts::experiment::TemplateCourses;
+use contracts::platform::{ListQuery, Page, PagePosition};
+use persistence::{
+    Domain, MutationJson,
+    mutation::{self, MutationDecision, MutationRequest, MutationResponse},
 };
 use contracts::resource::{
     CreateReservation, CreateResourceRequest, DecideResourceRequest, RequestKind, RequestStatus,
@@ -648,6 +654,9 @@ async fn reservation_courses(
     .await
     .map_err(|_| Error::unavailable("Experiment authentication unavailable"))?;
     let response = state.identity.http.get(target).headers(headers).send().await?;
+    if matches!(response.status(), StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
+        return Err(Error::forbidden());
+    }
     if !response.status().is_success() {
         return Err(Error::unavailable("Experiment course authorization unavailable"));
     }
@@ -660,23 +669,33 @@ async fn reservation_courses(
 pub async fn list_reservations(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
-) -> Result<Json<Value>, Error> {
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Page<Reservation>>, Error> {
     let access = reservation_courses(&s, &a).await?;
+    let limit = query.limit().map_err(Error::invalid)?;
+    let cursor = query.cursor.as_deref().map(mutation::decode_position).transpose()?;
     let rows = sqlx::query(
         "SELECT r.* FROM resource.reservations r
          JOIN workspace.template_versions t ON t.id=r.template_version_id
          WHERE r.course_id=ANY($1) AND
          (t.visibility='platform' OR (t.visibility='course' AND t.owner_id=r.course_id))
-         ORDER BY r.created_at DESC LIMIT 200",
+         AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3))
+         ORDER BY r.created_at DESC,r.id DESC LIMIT $4",
     )
     .bind(&access.readable)
+    .bind(cursor.as_ref().map(|p| p.created_at.get()))
+    .bind(cursor.map(|p| p.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(&s.store.pool)
     .await?;
-    let mut items = Vec::new();
-    for row in &rows {
-        items.push(reservation_from(row)?);
-    }
-    Ok(Json(json!({"items": items, "nextCursor": Value::Null})))
+    let items = rows.iter().take(usize::from(limit))
+        .map(reservation_from).collect::<Result<Vec<_>, _>>()?;
+    let next_cursor = items.last().filter(|_| rows.len() > items.len())
+        .map(|last| mutation::encode_position(&PagePosition {
+            created_at: last.created_at,
+            id: last.id,
+        })).transpose()?;
+    Ok(Json(Page { items, next_cursor }))
 }
 
 /// A reservation window is a wall-clock time of day, so it is serialized as
@@ -722,56 +741,167 @@ fn reservation_from(row: &sqlx::postgres::PgRow) -> Result<Reservation, Error> {
     })
 }
 
-/// Whether the course exists. The experiment schema is deployed after resource;
-/// when its table is absent, the course does not exist for reservation purposes.
-async fn course_exists(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    course: Uuid,
-) -> Result<bool, Error> {
-    let present: bool =
-        sqlx::query_scalar("SELECT to_regclass('experiment.courses') IS NOT NULL")
-            .fetch_one(&mut **tx)
-            .await?;
-    if !present {
-        return Ok(false);
-    }
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.courses WHERE id=$1)")
-            .bind(course)
-            .fetch_one(&mut **tx)
-            .await?,
-    )
-}
-
-/// Whether the template version exists; the workspace schema may be absent for the
-/// same reason as the experiment schema.
-async fn template_version_exists(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    template: Uuid,
-    course: Uuid,
-) -> Result<bool, Error> {
-    let present: bool =
-        sqlx::query_scalar("SELECT to_regclass('workspace.template_versions') IS NOT NULL")
-            .fetch_one(&mut **tx)
-            .await?;
-    if !present {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM workspace.template_versions WHERE id=$1 AND
-         (visibility='platform' OR (visibility='course' AND owner_id=$2)))",
-    )
-    .bind(template)
-    .bind(course)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
 pub async fn create_reservation(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
-    Json(body): Json<CreateReservation>,
+    headers: HeaderMap,
+    MutationJson { typed: body, .. }: MutationJson<CreateReservation>,
 ) -> Result<(StatusCode, Json<Reservation>), Error> {
+    let key = crate::api::key(&headers)?;
+    let access = reservation_courses(&s, &a).await?;
+    let reservation = change_reservation(
+        &s.store.pool, &a, &access, key, ReservationChange::Create(&body),
+    ).await?;
+    Ok((StatusCode::CREATED, Json(reservation)))
+}
+
+pub async fn approve_reservation(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Reservation>, Error> {
+    let revision = reservation_revision(&headers)?;
+    let key = crate::api::key(&headers)?;
+    let access = reservation_courses(&s, &a).await?;
+    change_reservation(&s.store.pool, &a, &access, key, ReservationChange::Approve { id, revision })
+        .await.map(Json)
+}
+
+pub async fn cancel_reservation(
+    State(s): State<Arc<ApiState>>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Reservation>, Error> {
+    let revision = reservation_revision(&headers)?;
+    let key = crate::api::key(&headers)?;
+    let access = reservation_courses(&s, &a).await?;
+    change_reservation(&s.store.pool, &a, &access, key, ReservationChange::Cancel { id, revision })
+        .await.map(Json)
+}
+
+fn reservation_revision(headers: &HeaderMap) -> Result<i64, Error> {
+    if headers.get_all("If-Match").iter().count() != 1 {
+        return Err(Error::invalid("Exactly one If-Match revision is required"));
+    }
+    i64::try_from(crate::api::revision(headers)?)
+        .map_err(|_| Error::invalid("Invalid reservation revision"))
+}
+
+#[derive(Clone, Copy)]
+pub enum ReservationChange<'a> {
+    Create(&'a CreateReservation),
+    Approve { id: Uuid, revision: i64 },
+    Cancel { id: Uuid, revision: i64 },
+}
+
+fn transition(status: &str, approve: bool, admin: bool) -> Result<&'static str, Error> {
+    match (status, approve, admin) {
+        ("pending", true, true) => Ok("approved"),
+        ("pending", false, _) | ("approved" | "active", false, true) => Ok("cancelled"),
+        (_, true, false) | ("approved" | "active", false, false) => Err(Error::forbidden()),
+        _ => Err(Error::conflict("Reservation no longer allows this action; refresh its status")),
+    }
+}
+
+/// The access snapshot is obtained from Experiment on every HTTP request,
+/// including replays. Never infer membership from a caller-supplied course ID.
+pub async fn change_reservation(
+    pool: &PgPool,
+    actor: &Actor,
+    access: &TemplateCourses,
+    key: &str,
+    change: ReservationChange<'_>,
+) -> Result<Reservation, Error> {
+    use ReservationChange::{Approve, Cancel, Create};
+    let mut tx = pool.begin().await?;
+    let (action, route, params, body, target) = match change {
+        Create(body) => {
+            if !access.readable.contains(&body.course_id) {
+                return Err(Error::not_found());
+            }
+            if !access.writable.contains(&body.course_id) {
+                return Err(Error::forbidden());
+            }
+            ("reservation.create", "/api/v1/reservations", json!({}), serde_json::to_value(body)?, None)
+        }
+        Approve { id, revision } | Cancel { id, revision } => {
+            let row = sqlx::query(
+                "SELECT r.*, c.archived_at IS NOT NULL AS archived FROM resource.reservations r
+                 JOIN experiment.courses c ON c.id=r.course_id
+                 JOIN workspace.template_versions t ON t.id=r.template_version_id
+                 WHERE r.id=$1 AND r.course_id=ANY($2)
+                   AND (t.visibility='platform' OR (t.visibility='course' AND t.owner_id=r.course_id))
+                 FOR UPDATE OF r",
+            ).bind(id).bind(&access.readable).fetch_optional(&mut *tx).await?
+                .ok_or_else(Error::not_found)?;
+            let reservation = reservation_from(&row)?;
+            let approve = matches!(change, Approve { .. });
+            if !access.writable.contains(&reservation.course_id) || row.try_get::<bool,_>("archived")?
+                || (approve && !actor.admin)
+            {
+                return Err(Error::forbidden());
+            }
+            let (action, route) = if approve {
+                ("reservation.approve", "/api/v1/reservations/{reservationId}/approve")
+            } else {
+                ("reservation.cancel", "/api/v1/reservations/{reservationId}/cancel")
+            };
+            (action, route, json!({"reservationId":id,"revision":revision}), Value::Null, Some(reservation))
+        }
+    };
+    let digest = MutationRequest {
+        method: "POST", route_template: route, path_parameters: &params, body: &body, byte_sha256: None,
+    }.digest()?;
+    match mutation::reserve_mutation(&mut tx, Domain::Resource, &actor.scope, action, key, digest).await? {
+        MutationDecision::Replay(response) => {
+            tx.commit().await?;
+            return Ok(serde_json::from_value(response.body)?);
+        }
+        MutationDecision::Conflict => {
+            return Err(Error::new(StatusCode::CONFLICT, "idempotency_conflict",
+                "Key was already used for a different reservation request"));
+        }
+        MutationDecision::Reserved => {}
+    }
+    let (reservation, status) = match change {
+        Create(body) => (insert_reservation(&mut tx, actor.admin, body).await?, 201),
+        Approve { id, revision } | Cancel { id, revision } => {
+            let current = target.ok_or_else(Error::not_found)?;
+            if current.revision != revision {
+                return Err(Error::conflict("Reservation revision changed; refresh before retrying"));
+            }
+            let status = transition(&current.status, matches!(change, Approve { .. }), actor.admin)?;
+            let row = sqlx::query(
+                "UPDATE resource.reservations r SET status=$3,revision=revision+1
+                 WHERE id=$1 AND revision=$2 AND EXISTS(SELECT FROM experiment.courses c
+                    WHERE c.id=r.course_id AND c.archived_at IS NULL) RETURNING r.*",
+            ).bind(id).bind(revision).bind(status).fetch_optional(&mut *tx).await?
+                .ok_or_else(|| Error::conflict("Reservation or course changed; refresh before retrying"))?;
+            (reservation_from(&row)?, 200)
+        }
+    };
+    let operation = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO resource.operations(operation_id,actor,actor_issuer,client_id,object_id,action,status)
+         VALUES($1,$2,$3,$4,$5,$6,'succeeded')",
+    ).bind(operation).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id)
+        .bind(reservation.id).bind(action).execute(&mut *tx).await?;
+    mutation::complete_mutation(
+        &mut tx, Domain::Resource, &actor.scope, action, key, reservation.id, operation,
+        &MutationResponse { status, body: serde_json::to_value(&reservation)? },
+    ).await?;
+    persistence::wake::notify_tx(&mut tx, "lw_reservations").await;
+    tx.commit().await?;
+    Ok(reservation)
+}
+
+async fn insert_reservation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    admin: bool,
+    body: &CreateReservation,
+) -> Result<Reservation, Error> {
     if !(1..=127).contains(&body.weekday_mask) {
         return Err(Error::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -789,62 +919,31 @@ pub async fn create_reservation(
             "count must be between 1 and 1000",
         ));
     }
-    let access = reservation_courses(&s, &a).await?;
-    if !access.readable.contains(&body.course_id) {
-        return Err(Error::not_found());
-    }
-    if !access.writable.contains(&body.course_id) {
-        return Err(Error::forbidden());
-    }
-    // A reservation claims real classroom capacity, so it must name an existing
-    // course and template version. A missing relation (a partial installation or a
-    // unit-test database) fails closed: a reservation without a real template would
-    // be accepted now and fail when the classroom window starts.
-    let mut tx = s.store.pool.begin().await?;
-    if !course_exists(&mut tx, body.course_id).await? {
-        return Err(Error::unprocessable(
-            "invalid_argument",
-            format!(
-                "courseId {} does not name an existing course",
-                body.course_id
-            ),
-        ));
-    }
-    if !template_version_exists(&mut tx, body.template_version_id, body.course_id).await? {
-        return Err(Error::unprocessable(
-            "invalid_argument",
-            format!(
-                "templateVersionId {} does not name an existing template version",
-                body.template_version_id
-            ),
-        ));
-    }
-    // Only a platform administrator approves a classroom reservation.
     let start = reservation_time(&body.start_time)?;
     let end = reservation_time(&body.end_time)?;
     if start >= end || !matches!(body.timezone.as_str(),"UTC"|"Asia/Shanghai") {
         return Err(Error::unprocessable("reservation_window_invalid", "Expected an increasing UTC or Asia/Shanghai time range"));
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,24))")
-        .bind(body.course_id).execute(&mut *tx).await?;
-    let existing = sqlx::query(
-        "SELECT * FROM resource.reservations WHERE course_id=$1 AND weekday_mask=$2 AND start_time=$3
-         AND end_time=$4 AND timezone=$5 AND template_version_id=$6 AND count=$7 AND node_group=$8
-         AND status IN ('pending','approved') ORDER BY created_at LIMIT 1 FOR UPDATE",
-    ).bind(body.course_id).bind(body.weekday_mask).bind(start).bind(end).bind(&body.timezone)
-        .bind(body.template_version_id).bind(body.count).bind(&body.node_group).fetch_optional(&mut *tx).await?;
-    if let Some(row) = existing {
-        let mut reservation = reservation_from(&row)?;
-        if a.admin && reservation.status == "pending" {
-            sqlx::query("UPDATE resource.reservations SET status='approved',revision=revision+1 WHERE id=$1")
-                .bind(reservation.id).execute(&mut *tx).await?;
-            reservation.status = "approved".into();
-            reservation.revision += 1;
-        }
-        tx.commit().await?;
-        return Ok((StatusCode::CREATED,Json(reservation)));
+        .bind(body.course_id).execute(&mut **tx).await?;
+    let eligible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM experiment.courses c JOIN workspace.template_versions t ON t.id=$2
+         WHERE c.id=$1 AND c.archived_at IS NULL
+           AND (t.visibility='platform' OR (t.visibility='course' AND t.owner_id=c.id)))",
+    ).bind(body.course_id).bind(body.template_version_id).fetch_one(&mut **tx).await?;
+    if !eligible {
+        return Err(Error::not_found());
     }
-    let status = if a.admin { "approved" } else { "pending" };
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM resource.reservations WHERE course_id=$1 AND weekday_mask=$2 AND start_time=$3
+         AND end_time=$4 AND timezone=$5 AND template_version_id=$6 AND count=$7 AND node_group=$8
+         AND status IN ('pending','approved','active'))",
+    ).bind(body.course_id).bind(body.weekday_mask).bind(start).bind(end).bind(&body.timezone)
+        .bind(body.template_version_id).bind(body.count).bind(&body.node_group).fetch_one(&mut **tx).await?;
+    if exists {
+        return Err(Error::conflict("A matching reservation exists. Use the existing reservation to approve or cancel it."));
+    }
+    let status = if admin { "approved" } else { "pending" };
     let id = Uuid::now_v7();
     let row = sqlx::query(
         "INSERT INTO resource.reservations(id,course_id,weekday_mask,start_time,end_time,timezone,template_version_id,count,node_group,status) \
@@ -861,9 +960,8 @@ pub async fn create_reservation(
     .bind(body.count)
     .bind(&body.node_group)
     .bind(status)
-    .fetch_one(&mut *tx).await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(reservation_from(&row)?)))
+    .fetch_one(&mut **tx).await?;
+    reservation_from(&row)
 }
 
 fn reservation_time(value: &str) -> Result<time::Time,Error> {
@@ -871,6 +969,38 @@ fn reservation_time(value: &str) -> Result<time::Time,Error> {
     let format = time::format_description::parse_borrowed::<2>(format)
         .map_err(|_| Error::invalid("Invalid clock format"))?;
     time::Time::parse(value,&format).map_err(|_| Error::unprocessable("reservation_window_invalid","Expected HH:mm or HH:mm:ss"))
+}
+
+#[cfg(test)]
+#[test]
+fn reservation_actions_require_one_positive_revision() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(reservation_revision(&headers).unwrap_err().status, StatusCode::BAD_REQUEST);
+    for invalid in ["*", "-1", "0", "9223372036854775808"] {
+        headers.insert("If-Match", invalid.parse().unwrap());
+        assert!(reservation_revision(&headers).is_err());
+    }
+    headers.insert("If-Match", "\"7\"".parse().unwrap());
+    assert_eq!(reservation_revision(&headers).unwrap(), 7);
+    headers.append("If-Match", "9".parse().unwrap());
+    assert!(reservation_revision(&headers).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn reservation_withdrawal_never_promotes_or_reopens_a_window() {
+    assert_eq!(transition("pending", false, false).unwrap(), "cancelled");
+    assert_eq!(transition("pending", true, false).unwrap_err().status, StatusCode::FORBIDDEN);
+    assert_eq!(transition("pending", true, true).unwrap(), "approved");
+    for status in ["approved", "active"] {
+        assert_eq!(transition(status, false, false).unwrap_err().status, StatusCode::FORBIDDEN);
+        assert_eq!(transition(status, false, true).unwrap(), "cancelled");
+    }
+    for status in ["cancelled", "completed", "rejected"] {
+        for approve in [false, true] {
+            assert_eq!(transition(status, approve, true).unwrap_err().status, StatusCode::CONFLICT);
+        }
+    }
 }
 
 #[cfg(test)]

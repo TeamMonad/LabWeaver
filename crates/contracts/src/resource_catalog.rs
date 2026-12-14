@@ -261,6 +261,8 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("cancelResourceRequest", "post", "/api/v1/resource-requests/{id}/cancel", None, "ResourceRequest", 200, false, false, false),
     route!("listReservations", "get", "/api/v1/reservations", None, "ReservationPage", 200, false, true, false),
     route!("createReservation", "post", "/api/v1/reservations", Some("CreateReservation"), "Reservation", 201, false, false, false),
+    route!("approveReservation", "post", "/api/v1/reservations/{reservationId}/approve", None, "Reservation", 200, true, false, false),
+    route!("cancelReservation", "post", "/api/v1/reservations/{reservationId}/cancel", None, "Reservation", 200, true, false, false),
     route!("getAdminUsage", "get", "/api/v1/admin/usage", None, "UsageExportPage", 200, false, true, false),
     route!("listCreditOperations", "get", "/api/v1/admin/credits/operations", None, "CreditOperationPage", 200, false, true, false),
     route!("createCreditOperation", "post", "/api/v1/admin/credits/operations", Some("CreditOperationRequest"),
@@ -546,6 +548,15 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         }
         if route.id == "downloadArtifact" {
             op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
+        }
+        if route.id == "createReservation" {
+            op["description"] = json!("Register a new recurring classroom reservation. Platform administrators register approved windows; teachers submit pending requests. An existing matching request must be approved by ID, not registered again.");
+        }
+        if route.id == "approveReservation" {
+            op["description"] = json!("Platform administrators may approve a pending reservation in an unarchived course. If-Match is the current reservation revision.");
+        }
+        if route.id == "cancelReservation" {
+            op["description"] = json!("In an unarchived course, teachers or platform administrators may withdraw pending requests. Only platform administrators may cancel approved or active reservations. If-Match is the current revision. Cancellation preserves history and never stops student machines.");
         }
         if route.id == "createEgressPolicy" {
             op["responses"]["200"] = json!({"description":"Identical policy already existed","content":{"application/json":{"schema":{"$ref":"#/components/schemas/EgressPolicy"}}}});
