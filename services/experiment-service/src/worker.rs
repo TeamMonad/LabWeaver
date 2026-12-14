@@ -240,13 +240,25 @@ impl Store {
                 )
                 .await?;
             let id = uuid(&response["workspaceId"])?;
+            // A caller can also create a Workspace in this project. A replay
+            // on that caller's idempotency scope is not proof of origin.
+            let attached = sqlx::query(
+                "WITH bound AS (
+                    UPDATE experiment.commands c SET payload=jsonb_set(c.payload,'{workspaceId}',to_jsonb($4::uuid))
+                    FROM workspace.classroom_lifecycle origin
+                    WHERE c.operation_id=$1 AND c.lease_token=$2 AND c.completed_at IS NULL
+                      AND c.lease_until>now() AND c.object_id=$3 AND origin.origin_operation_id=c.operation_id
+                      AND origin.workspace_id=$4 AND origin.project_id=$5
+                    RETURNING c.object_id
+                 )
+                 UPDATE experiment.assignments a SET workspace_id=$4 FROM bound
+                 WHERE a.id=bound.object_id AND a.project_id=$5 AND a.status='creating'",
+            ).bind(w.op).bind(w.lease).bind(w.id).bind(id).bind(request.project_id)
+                .execute(&self.pool).await?;
+            if attached.rows_affected() != 1 {
+                return Err(Error::conflict("Workspace did not match the active assignment operation"));
+            }
             w.payload["workspaceId"] = json!(id);
-            sqlx::query("UPDATE experiment.assignments SET workspace_id=$2 WHERE id=$1")
-                .bind(w.id)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-            self.save_payload(w).await?;
         }
         let id = uuid(&w.payload["workspaceId"])?;
         let response = c
@@ -260,13 +272,19 @@ impl Store {
             .await?;
         match response["status"].as_str() {
             Some("ready" | "running" | "stopped") => {
-                sqlx::query("UPDATE experiment.assignments SET status='ready' WHERE id=$1 AND status='creating'")
-                    .bind(w.id)
-                    .execute(&self.pool)
-                    .await?;
-                Ok(Some(json!({"assignmentId":w.id,"workspaceId":id})))
+                let changed = sqlx::query("UPDATE experiment.assignments SET status='ready'
+                    WHERE id=$1 AND workspace_id=$2 AND status IN ('creating','ready')")
+                    .bind(w.id).bind(id).execute(&self.pool).await?;
+                if changed.rows_affected() != 1 {
+                    return Err(Error::conflict("Assignment no longer owns this Workspace"));
+                }
+                let mut result = json!({"assignmentId":w.id,"workspaceId":id});
+                if w.kind == "reset" {
+                    result["reset"] = Value::Bool(true);
+                }
+                Ok(Some(result))
             }
-            Some("failed" | "creation_failed") => Err(Error::new(
+            Some("failed" | "creation_failed" | "deleted" | "upgrade_failed") => Err(Error::new(
                 http::StatusCode::CONFLICT,
                 "resource_creation_failed",
                 "Assignment Workspace failed to create",
@@ -655,103 +673,60 @@ impl Store {
     /// Delete the old Workspace, then create and wait for the replacement. Used by
     /// the teacher's reset and by a scheduled forced upgrade.
     async fn reset_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
-        if w.payload["notified"] != json!(true) {
-            if let Some(list) = w.payload["notify"].as_array().cloned() {
+        if w.payload["notified"] != true {
+            let project = uuid(&w.payload["workspaceRequest"]["projectId"])?;
+            self.ensure_enrollment(c, w, project).await?;
+            // Scheduled upgrades may start long after admission. Serialize
+            // with submission admission and wait for an in-flight freeze.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT id FROM experiment.assignments WHERE id=$1 AND project_id=$2 AND NOT preview FOR UPDATE")
+                .bind(w.id).bind(project).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
+            let freezing: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM experiment.submissions WHERE assignment_id=$1 AND status='freezing')",
+            ).bind(w.id).fetch_one(&mut *tx).await?;
+            if freezing {
+                return Ok(None);
+            }
+            sqlx::query("UPDATE experiment.assignments SET status='creating' WHERE id=$1 AND status<>'creating'")
+                .bind(w.id).execute(&mut *tx).await?;
+            tx.commit().await?;
+            if let Some(list) = w.payload["notify"].as_array() {
                 for notification in list {
-                    c.notify(&notification).await?;
+                    c.notify(notification).await?;
                 }
             }
-            w.payload["notified"] = json!(true);
+            w.payload["notified"] = Value::Bool(true);
             self.save_payload(w).await?;
         }
         if !w.payload["oldWorkspaceId"].is_null() {
-            if w.payload["deleteOperationId"].is_null() {
-                let id = uuid(&w.payload["oldWorkspaceId"])?;
-                let deleted = c.delete_workspace(id, w.op).await;
-                match deleted {
-                    Ok(result) => {
-                        w.payload["deleteOperationId"] = result["operationId"].clone();
-                        self.save_payload(w).await?;
-                        return Ok(None);
-                    }
-                    Err(error) if error.status == http::StatusCode::NOT_FOUND => {
-                        w.payload["oldWorkspaceId"] = Value::Null;
-                        self.save_payload(w).await?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if !w.payload["oldWorkspaceId"].is_null() {
-            let op = uuid(&w.payload["deleteOperationId"])?;
-            let result = c
-                .workspace::<()>(
-                    Method::GET,
-                    &format!("/api/v1/workspaces/operations/{op}"),
-                    None,
-                    w.op,
-                    None,
-                )
-                .await?;
-            match result["status"].as_str() {
-                Some("succeeded") => {
+            let id = uuid(&w.payload["oldWorkspaceId"])?;
+            let sql = format!(
+                "SELECT w.status FROM {} WHERE a.id=$1 AND a.workspace_id=$2 AND a.project_id=$3
+                 AND NOT a.preview AND course.archived_at IS NULL", crate::lifecycle::FROM
+            );
+            let observed: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(&*sql))
+                .bind(w.id).bind(id).bind(uuid(&w.payload["workspaceRequest"]["projectId"])?)
+                .fetch_optional(&self.pool).await?.flatten();
+            match observed.as_deref() {
+                Some("deleted") => {
                     w.payload["oldWorkspaceId"] = Value::Null;
                     w.payload["deleteOperationId"] = Value::Null;
                     self.save_payload(w).await?;
                 }
-                Some("failed") => {
-                    return Err(Error::conflict("Old Workspace deletion failed"))
+                Some("deleting") => return Ok(None),
+                Some("ready" | "stopped" | "failed" | "upgrade_failed") => {
+                    if !w.payload["deleteOperationId"].is_null() {
+                        return Err(Error::conflict("Old Workspace deletion did not complete"));
+                    }
+                    let deleted = c.delete_workspace(id, w.op).await?;
+                    w.payload["deleteOperationId"] = json!(uuid(&deleted["operationId"])?);
+                    self.save_payload(w).await?;
+                    return Ok(None);
                 }
-                _ => return Ok(None),
-            }
+                _ => return Err(Error::conflict("Old Workspace identity or state changed")),
             }
         }
-        if w.payload["workspaceId"].is_null() {
-            let request: contracts::workspace::CreateWorkspace =
-                serde_json::from_value(w.payload["workspaceRequest"].clone())?;
-            self.ensure_enrollment(c, w, request.project_id).await?;
-            let response = c
-                .workspace(
-                    Method::POST,
-                    "/api/v1/workspaces",
-                    Some(&request),
-                    w.op,
-                    Some(&w.op.to_string()),
-                )
-                .await?;
-            let id = uuid(&response["workspaceId"])?;
-            w.payload["workspaceId"] = json!(id);
-            sqlx::query("UPDATE experiment.assignments SET workspace_id=$2 WHERE id=$1")
-                .bind(w.id)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-            self.save_payload(w).await?;
-        }
-        let id = uuid(&w.payload["workspaceId"])?;
-        let response = c
-            .workspace::<()>(
-                Method::GET,
-                &format!("/api/v1/workspaces/{id}"),
-                None,
-                w.op,
-                None,
-            )
-            .await?;
-        match response["status"].as_str() {
-            Some("ready" | "running" | "stopped") => {
-                sqlx::query("UPDATE experiment.assignments SET status='ready' WHERE id=$1")
-                    .bind(w.id)
-                    .execute(&self.pool)
-                    .await?;
-                Ok(Some(
-                    json!({"assignmentId":w.id,"workspaceId":id,"reset":true}),
-                ))
-            }
-            Some("failed" | "creation_failed") => {
-                Err(Error::conflict("Assignment Workspace reset failed"))
-            }
-            _ => Ok(None),
-        }
+        self.workspace_tick(c, w).await
     }
     /// Purge the hidden student projects of an archived course, twenty per tick so
     /// the command stays inside its lease.

@@ -1,4 +1,4 @@
-use crate::{Error, enrollment, validation};
+use crate::{Error, enrollment, lifecycle, validation};
 use contracts::{
     experiment::{
         AdjustGrade, AssignmentMode, CopyCourse, CourseRole, CreateAppeal, CreateAssignment,
@@ -98,7 +98,6 @@ pub(crate) fn wire(value: Value) -> Value {
         v => v,
     }
 }
-const COURSE_VISIBLE: &str = "($1 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3))";
 const LAB_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND l.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3))";
 const ASSIGNMENT_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND a.project_id=ANY($4))
     OR experiment.teaches(l.course_id,$2,$3,a.subject_issuer,a.subject_id,a.group_id,a.preview)
@@ -142,12 +141,13 @@ impl Store {
             .map_err(|_| Error::invalid("Invalid cursor"))?;
         let (from, select, pk, created, scope, visibility) = match kind {
             "courses" => (
-                "experiment.courses c",
-                "to_jsonb(c)-'invite_code_sha256'",
+                "experiment.courses c LEFT JOIN experiment.course_memberships viewer
+                    ON viewer.course_id=c.id AND viewer.issuer=$2 AND viewer.subject_id=$3",
+                "(to_jsonb(c)-'invite_code_sha256')||jsonb_build_object('viewerRole',viewer.role)",
                 "c.id",
                 "c.created_at",
                 "NULL::uuid",
-                COURSE_VISIBLE,
+                "($1 OR viewer.id IS NOT NULL)",
             ),
             "members" => (
                 "experiment.course_memberships t LEFT JOIN experiment.roster ro USING(course_id,issuer,subject_id)
@@ -184,8 +184,8 @@ impl Store {
                 LAB_VISIBLE,
             ),
             "assignments" => (
-                "experiment.assignments a JOIN experiment.releases r ON r.id=a.release_id JOIN experiment.labs l ON l.id=r.lab_id",
-                "(to_jsonb(a)-'request'-'subject_id'-'subject_issuer') || COALESCE((SELECT jsonb_build_object('diagnostic_code',p.diagnostic_code) FROM workspace.classroom_progress p WHERE p.workspace_id=a.workspace_id AND p.project_id=a.project_id),'{}'::jsonb)",
+                lifecycle::FROM,
+                "(to_jsonb(a)-'request'-'subject_id'-'subject_issuer') || COALESCE((SELECT jsonb_build_object('diagnostic_code',p.diagnostic_code) FROM workspace.classroom_progress p WHERE p.workspace_id=w.workspace_id AND p.project_id=w.project_id),'{}'::jsonb)",
                 "a.id",
                 "a.created_at",
                 "l.id",
@@ -265,6 +265,7 @@ impl Store {
             ""
         };
         let policy = match kind {
+            "assignments" => lifecycle::FIELDS,
             "grades" => ", r.grade_visibility, e.published_at IS NOT NULL AS released",
             "evaluations" => ", r.grade_visibility, t.published_at IS NOT NULL AS released",
             _ => "",
@@ -286,6 +287,11 @@ impl Store {
             .await?;
         let project = |row: &sqlx::postgres::PgRow| -> Result<Value, Error> {
             let mut item = wire(row.try_get("body")?);
+            if kind == "assignments" {
+                let state = lifecycle::Lifecycle::from_row(row, &actor.owned_projects, &actor.writable_projects)?;
+                item["status"] = Value::String(state.status);
+                item["canRestore"] = Value::Bool(state.can_restore);
+            }
             if kind == "releases" && !row.try_get::<bool, _>("staff")? {
                 item["snapshot"]["materials"] = json!([]);
                 item["snapshot"]["grader"]["argv"] = json!([]);
@@ -404,6 +410,13 @@ impl Store {
         let enrollment_change = matches!(route.id, "experimentSetMember" | "experimentRemoveMember" | "experimentImportRoster");
         if enrollment_change {
             sqlx::query("SELECT id FROM experiment.courses WHERE id=$1 AND archived_at IS NULL FOR UPDATE")
+                .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
+        }
+        if route.id == "experimentResetAssignment" {
+            // Take the exclusive lock before assignment() takes its shared
+            // lock. Concurrent resets then see either a replay or an active
+            // operation, never two replacements or a lock-upgrade deadlock.
+            sqlx::query("SELECT id FROM experiment.assignments WHERE id=$1 FOR UPDATE")
                 .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
         }
         authorize_route(&mut tx, actor, route.id, id, attempt, body).await?;
@@ -1085,7 +1098,7 @@ async fn apply(
                     "Preview environments do not accept student submissions",
                 ));
             }
-            if assignment.try_get::<String, _>("status")? != "ready" {
+            if lifecycle::current(tx, a, b.assignment_id).await?.status != "ready" {
                 return Err(Error::conflict("Assignment Workspace is not ready"));
             }
             let mut r: PublishRelease = parse(&assignment.try_get::<Value, _>("snapshot")?)?;
@@ -1707,28 +1720,30 @@ async fn apply(
             if row.try_get::<bool, _>("preview")? {
                 return Err(Error::conflict("Preview environments cannot be reset"));
             }
-            let target = b.release_id.unwrap_or(row.try_get("release_id")?);
-            let lab_id: Uuid = sqlx::query_scalar("SELECT lab_id FROM experiment.releases WHERE id=$1")
-                .bind(target)
-                .fetch_optional(&mut **tx)
-                .await?
-                .ok_or_else(Error::not_found)?;
-            if lab_id != row.try_get::<Uuid, _>("lab_id")? {
-                return Err(Error::not_found());
+            let target: Uuid = row.try_get("release_id")?;
+            if b.release_id.is_some_and(|requested| requested != target) {
+                return Err(Error::conflict("A reset cannot change the assignment release"));
             }
+            let state = lifecycle::current(tx, a, parent).await?;
+            if !state.may_manage {
+                return Err(Error::forbidden());
+            }
+            if !state.open {
+                return Err(Error::conflict("The assignment window is not open"));
+            }
+            if !state.can_restore {
+                return Err(Error::conflict("Assignment cannot be rebuilt in its current state"));
+            }
+            let lab_id: Uuid = row.try_get("lab_id")?;
             let (snapshot, routing): (Value, bool) =
                 sqlx::query_as("SELECT snapshot,routing_approved FROM experiment.releases WHERE id=$1")
                     .bind(target)
                     .fetch_one(&mut **tx)
                     .await?;
             let release: PublishRelease = parse(&snapshot)?;
-            let parameters = row
-                .try_get::<Value, _>("request")?
-                .get("workspaceRequest")
-                .and_then(|request| request.get("parameters"))
-                .cloned()
-                .map(|value| serde_json::from_value(value).unwrap_or_default())
-                .unwrap_or_default();
+            let request: Value = row.try_get("request")?;
+            let parameters = request["workspaceRequest"].get("parameters")
+                .map(serde::Deserialize::deserialize).transpose()?.unwrap_or_default();
             let project: Uuid = row.try_get("project_id")?;
             let billing: Uuid = row
                 .try_get::<Option<Uuid>, _>("billing_project_id")?
@@ -1749,12 +1764,16 @@ async fn apply(
                 "routingSample": routing,
                 "piEnabled": release.pi_enabled,
                 "workspaceId": null,
-                "oldWorkspaceId": row.try_get::<Option<Uuid>, _>("workspace_id")?,
+                "oldWorkspaceId": if state.status == "workspace_deleted" { None } else {
+                    row.try_get::<Option<Uuid>, _>("workspace_id")?
+                },
                 "deleteOperationId": null,
                 "billingProjectId": billing,
                 "preview": false,
             });
-            sqlx::query("UPDATE experiment.assignments SET status='creating',workspace_id=NULL WHERE id=$1")
+            // Retain the original binding until the replacement is verified.
+            // A failed deletion must not orphan a still-live environment.
+            sqlx::query("UPDATE experiment.assignments SET status='creating' WHERE id=$1")
                 .bind(parent)
                 .execute(&mut **tx)
                 .await?;
@@ -1783,7 +1802,7 @@ async fn apply(
             let release: PublishRelease = parse(&target.try_get::<Value, _>("snapshot")?)?;
             let title: String = target.try_get("title")?;
             let assignments = sqlx::query(
-                "SELECT a.id,a.project_id,a.workspace_id,a.cluster_id,a.request,a.billing_project_id,a.subject_issuer,a.subject_id,a.group_id FROM experiment.assignments a JOIN experiment.releases r ON r.id=a.release_id WHERE r.lab_id=$1 AND NOT a.preview AND a.release_id<>$2",
+                "SELECT a.id,a.project_id,a.workspace_id,a.cluster_id,a.request,a.billing_project_id,a.subject_issuer,a.subject_id,a.group_id FROM experiment.assignments a JOIN experiment.releases r ON r.id=a.release_id WHERE r.lab_id=$1 AND NOT a.preview AND a.release_id<>$2 ORDER BY a.id FOR UPDATE OF a",
             )
             .bind(target.try_get::<Uuid,_>("id")?)
             .bind(b.release_id)
@@ -1792,6 +1811,13 @@ async fn apply(
             let mut scheduled = 0_u32;
             for assignment in assignments {
                 let assignment_id: Uuid = assignment.try_get("id")?;
+                let busy: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM experiment.commands WHERE object_id=$1
+                     AND kind IN ('workspace','reset') AND completed_at IS NULL)",
+                ).bind(assignment_id).fetch_one(&mut **tx).await?;
+                if busy {
+                    return Err(Error::conflict("Assignment already has a pending environment operation"));
+                }
                 let project: Uuid = assignment.try_get("project_id")?;
                 let billing: Uuid = assignment
                     .try_get::<Option<Uuid>, _>("billing_project_id")?

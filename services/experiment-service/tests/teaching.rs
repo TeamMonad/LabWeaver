@@ -582,6 +582,116 @@ async fn section_transfer_revokes_assistant_history_and_privileged_replays() -> 
 }
 
 #[tokio::test]
+async fn viewer_role_is_bound_to_each_verified_caller_and_course() -> TestResult {
+    postgres::run(|pool| async move {
+        let first = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let second = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let f = fixture(pool, &first, &second).await?;
+        let another = Uuid::now_v7();
+        sqlx::query("INSERT INTO experiment.courses(id,name,billing_project_id) VALUES($1,'other',$2)")
+            .bind(another).bind(f.project).execute(&f.store.pool).await?;
+        sqlx::query("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role)
+                     VALUES($1,$2,$3,$4,'teacher'),($5,$2,$6,$7,'assistant')")
+            .bind(Uuid::now_v7()).bind(another).bind(&first.issuer).bind(&first.subject)
+            .bind(Uuid::now_v7()).bind(&second.issuer).bind(&second.subject).execute(&f.store.pool).await?;
+        let q = ListQuery::default();
+        for (actor, role) in [(&first,"teacher"),(&second,"assistant")] {
+            let page = f.store.read(actor,"courses",None,None,&q).await?;
+            let courses = page["items"].as_array().ok_or("missing courses")?;
+            for (id,expected) in [(f.course,"student"),(another,role)] {
+                let item = courses.iter().find(|entry| entry["id"] == json!(id)).ok_or("course missing")?;
+                let detail = f.store.read(actor,"courses",Some(id),None,&q).await?;
+                for view in [item,&detail] {
+                    assert_eq!(view["viewerRole"], expected);
+                    assert!(view.get("inviteCodeSha256").is_none());
+                }
+            }
+        }
+        f.store.change(&first, route("experimentRemoveMember"), Some(another), None, "revoke",
+            &json!({"issuer":second.issuer,"subjectId":second.subject})).await?;
+        assert!(f.store.read(&second,"courses",Some(another),None,&q).await.is_err());
+        let page = f.store.read(&second,"courses",None,None,&q).await?;
+        assert_eq!(page["items"].as_array().ok_or("missing courses")?.len(), 1);
+        assert_eq!(page["items"][0]["id"], json!(f.course));
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn restoring_a_deleted_assignment_is_serialized_and_keeps_evidence() -> TestResult {
+    postgres::run(|pool| async move {
+        let mut student = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let mut other = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let f = fixture(pool, &student, &other).await?;
+        for actor in [&mut student, &mut other] {
+            actor.visible_projects.push(f.project);
+            actor.writable_projects.push(f.project);
+        }
+        let ws = Uuid::now_v7();
+        let origin = Uuid::now_v7();
+        sqlx::query("UPDATE experiment.releases SET snapshot=snapshot||jsonb_build_object(
+                    'opensAt','2000-01-01T00:00:00.000Z','dueAt','2099-01-01T00:00:00.000Z','lateUntil',NULL,
+                    'evalLimit',1),eval_limit=1 WHERE id=$1")
+            .bind(f.release).execute(&f.store.pool).await?;
+        sqlx::query("UPDATE experiment.assignments SET workspace_id=$1 WHERE id=$2")
+            .bind(ws).bind(f.assignment).execute(&f.store.pool).await?;
+        sqlx::query("INSERT INTO workspace.workspaces(id,project_id,cluster_id,name,parameters,status,origin_service_client,origin_operation_id)
+                     SELECT workspace_id,project_id,cluster_id,'exercise','{}','deleted','labweaver-experiment',$2
+                     FROM experiment.assignments WHERE id=$1")
+            .bind(f.assignment).bind(origin).execute(&f.store.pool).await?;
+        sqlx::query("INSERT INTO experiment.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status)
+                     VALUES($1,$2,$3,$4,$5,$6,'experimentCreateAssignment','succeeded')")
+            .bind(origin).bind(f.project).bind(&student.subject).bind(&student.issuer)
+            .bind(&student.client_id).bind(f.assignment).execute(&f.store.pool).await?;
+        sqlx::query("INSERT INTO experiment.commands(operation_id,kind,object_id,payload,completed_at)
+                     VALUES($1,'workspace',$2,jsonb_build_object('workspaceId',$3::uuid),now())")
+            .bind(origin).bind(f.assignment).bind(ws).execute(&f.store.pool).await?;
+        let sub = submission(&f,1000,false).await?;
+        let evaluation = attempt(&f,sub,Some("73"),1001).await?;
+        sqlx::query("UPDATE experiment.evaluation_attempts SET published_at=now() WHERE id=$1")
+            .bind(evaluation).execute(&f.store.pool).await?;
+        let q = ListQuery::default();
+        let detail = f.store.read(&student,"assignments",Some(f.assignment),None,&q).await?;
+        let page = f.store.read(&student,"assignments",None,Some(f.experiment),&q).await?;
+        assert_eq!(page["items"][0], detail);
+        assert_eq!(detail["status"], "workspace_deleted");
+        assert_eq!(detail["canRestore"], true);
+        let reset = route("experimentResetAssignment");
+        let args = json!({"confirm":true});
+        let restore = |key| f.store.change(&student, reset, Some(f.assignment), None, key, &args);
+        assert!(f.store.change(&other, reset, Some(f.assignment), None, "foreign", &args).await.is_err());
+        assert!(f.store.change(&student, reset, Some(f.assignment), None, "switch",
+            &json!({"confirm":true,"releaseId":Uuid::now_v7()})).await.is_err());
+        let (a,b) = tokio::join!(restore("one"),restore("two"));
+        let (accepted, rejected, key) = match (a,b) {
+            (Ok(a),Err(b)) => (a,b,"one"),
+            (Err(a),Ok(b)) => (b,a,"two"),
+            _ => return Err("concurrent restore did not reserve exactly one operation".into()),
+        };
+        assert_eq!(rejected.status, http::StatusCode::CONFLICT);
+        assert_eq!(restore(key).await?.body, accepted.body);
+        assert_eq!(accepted.body["objectId"], json!(f.assignment));
+        let op = Uuid::parse_str(accepted.body["operationId"].as_str().ok_or("missing operation")?)?;
+        let facts = f.store.operation(None,op).await?;
+        assert!(facts["intent"]["oldWorkspaceId"].is_null());
+        let pending = f.store.read(&student,"assignments",Some(f.assignment),None,&q).await?;
+        assert_eq!(pending["status"],"creating");
+        assert_eq!(pending["canRestore"],false);
+        assert_eq!(pending["releaseId"],json!(f.release));
+        let grades = f.store.read(&student,"grades",None,Some(f.experiment),&q).await?;
+        assert_eq!(grades["items"][0]["score"]["earned"],"73");
+        assert_eq!(grades["items"][0]["released"],true);
+        let frozen = f.store.read(&student,"submissions",Some(sub),None,&q).await?;
+        assert_eq!(frozen["status"],"frozen");
+        assert!(frozen["manifest"][0]["size"].as_u64().is_some_and(|n| n>0));
+        let limit = f.store.change(&student,route("experimentEvaluate"),None,None,"retry",
+            &json!({"submissionId":sub})).await.unwrap_err();
+        assert_eq!(limit.code,"eval_limit_reached");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestResult {
     postgres::run(|pool| async move {
         let mut a = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
