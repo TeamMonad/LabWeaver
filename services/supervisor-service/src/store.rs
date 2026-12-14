@@ -287,8 +287,9 @@ impl Store {
         Ok(response)
     }
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
-        let mut tx = self.pool.begin().await?;
-        authorize(&mut tx, actor, id, false).await?;
+        // Lock-free read: `project_access!()` + `project_with_access()` enforce the exact
+        // same visibility verdict as `authorize(..., owner = false)` without acquiring an
+        // exclusive `FOR UPDATE` lock on `platform.projects`.
         let row = sqlx::query(concat!(
             "SELECT p.*,",
             project_access!(),
@@ -299,9 +300,9 @@ impl Store {
         .bind(&actor.issuer)
         .bind(&actor.subject)
         .bind(actor.mapped_project)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(Error::not_found)?;
         project_with_access(&row)
     }
     pub async fn list_projects(

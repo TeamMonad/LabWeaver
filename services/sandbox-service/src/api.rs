@@ -149,21 +149,10 @@ async fn authenticate(
         }
     };
     request.extensions_mut().insert(context);
-    let response = next.run(request).await;
-    if matches!(
-        response.status(),
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-    ) && response
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        != Some("application/problem+json")
-    {
-        return Ok(
-            Error::invalid("Request path, query or JSON violates the contract").into_response(),
-        );
-    }
-    Ok(response)
+    Ok(persistence::problem_details_fallback(
+        next.run(request).await,
+        "Request path, query or JSON violates the contract",
+    ))
 }
 impl ApiState {
     pub async fn context(&self, headers: &HeaderMap) -> Result<Context, Error> {
@@ -624,10 +613,13 @@ async fn list_executions(
         .map(persistence::mutation::decode_position)
         .transpose()?;
     let rows=sqlx::query("SELECT execution_id,created_at,result FROM sandbox.execution_bindings WHERE sandbox_id=$1 AND ($2::timestamptz IS NULL OR (created_at,execution_id)<($2,$3)) ORDER BY created_at DESC,execution_id DESC LIMIT $4").bind(id).bind(cursor.as_ref().map(|p|p.created_at.get())).bind(cursor.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(usize::from(limit).min(rows.len()));
     for row in rows.iter().take(usize::from(limit)) {
         let execution: Uuid = row.try_get("execution_id")?;
-        items.push(execution_value(&s, id, execution).await?);
+        let value = row.try_get::<Option<Value>, _>("result")?.unwrap_or_else(
+            || json!({"executionId":execution,"state":"queued","outputAvailable":true}),
+        );
+        items.push(value);
     }
     let next = if rows.len() > usize::from(limit) {
         let row = &rows[usize::from(limit) - 1];

@@ -91,11 +91,76 @@ impl Store {
         query: &ListQuery,
     ) -> Result<Page<Workspace>, Error> {
         let (limit, position) = position(query)?;
-        let rows=sqlx::query("SELECT id,created_at FROM workspace.workspaces WHERE project_id=ANY($1) AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) AND ($5::uuid IS NULL OR id=$5) ORDER BY created_at DESC,id DESC LIMIT $4").bind(projects).bind(position.as_ref().map(|p|p.created_at.get())).bind(position.as_ref().map(|p|p.id)).bind(i64::from(limit)+1).bind(workspace_id).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(
+            "SELECT w.*, CASE WHEN w.status='ready' AND w.origin_operation_id IS NOT NULL AND
+                (SELECT bool_and(m.lifecycle='stopped') FROM resource.classroom_machines m
+                 WHERE m.workspace_id=w.id AND m.project_id=w.project_id)
+              THEN 'stopped' ELSE w.status END AS observed_status
+             FROM workspace.workspaces w
+             WHERE w.project_id=ANY($1)
+               AND ($2::timestamptz IS NULL OR (w.created_at,w.id)<($2,$3))
+               AND ($5::uuid IS NULL OR w.id=$5)
+             ORDER BY w.created_at DESC,w.id DESC LIMIT $4",
+        )
+        .bind(projects)
+        .bind(position.as_ref().map(|p| p.created_at.get()))
+        .bind(position.as_ref().map(|p| p.id))
+        .bind(i64::from(limit) + 1)
+        .bind(workspace_id)
+        .fetch_all(&self.pool)
+        .await?;
         let next = next_cursor(&rows, limit)?;
-        let mut items = Vec::new();
-        for row in rows.iter().take(usize::from(limit)) {
-            items.push(self.workspace(row.try_get("id")?).await?);
+        let page_rows = &rows[..rows.len().min(usize::from(limit))];
+        let ids: Vec<Uuid> = page_rows
+            .iter()
+            .map(|row| row.try_get("id"))
+            .collect::<Result<_, _>>()?;
+        let mut by_workspace: std::collections::HashMap<Uuid, Vec<ResourceBinding>> =
+            std::collections::HashMap::with_capacity(ids.len());
+        if !ids.is_empty() {
+            let bindings = sqlx::query(
+                "SELECT * FROM workspace.resource_bindings WHERE workspace_id=ANY($1) ORDER BY workspace_id,logical_name",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await?;
+            for row in &bindings {
+                let ws_id: Uuid = row.try_get("workspace_id")?;
+                by_workspace.entry(ws_id).or_default().push(ResourceBinding {
+                    logical_name: row.try_get("logical_name")?,
+                    resource_id: row.try_get("resource_id")?,
+                    depends_on: row.try_get("depends_on")?,
+                    shared: row.try_get("shared")?,
+                    delete_policy: if row.try_get::<String, _>("delete_policy")? == "retain" {
+                        DeletePolicy::Retain
+                    } else {
+                        DeletePolicy::Delete
+                    },
+                });
+            }
+        }
+        let mut items = Vec::with_capacity(page_rows.len());
+        for row in page_rows {
+            let id: Uuid = row.try_get("id")?;
+            items.push(Workspace {
+                id,
+                project_id: row.try_get("project_id")?,
+                cluster_id: row.try_get("cluster_id")?,
+                name: row.try_get("name")?,
+                template_version_id: row.try_get("template_version_id")?,
+                pi_enabled: row.try_get("pi_enabled")?,
+                shared_directory_backing: row
+                    .try_get::<Option<String>, _>("shared_directory_backing")?
+                    .map(|value| serde_json::from_value(json!(value)))
+                    .transpose()?,
+                parameters: serde_json::from_value(row.try_get("parameters")?)?,
+                status: row.try_get("observed_status")?,
+                revision: u64::try_from(row.try_get::<i64, _>("revision")?)
+                    .map_err(|_| Error::invalid("Stored revision is invalid"))?,
+                created_at: timestamp(row.try_get("created_at")?)?,
+                ssh_endpoints: serde_json::from_value(row.try_get("ssh_endpoints")?)?,
+                resources: by_workspace.remove(&id).unwrap_or_default(),
+            });
         }
         Ok(Page {
             items,
@@ -320,6 +385,7 @@ impl Store {
     ) -> Result<Uuid, Error> {
         let operation = Uuid::now_v7();
         sqlx::query("INSERT INTO workspace.operations(operation_id,project_id,billing_project_id,scope,actor,actor_issuer,client_id,object_id,action,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'accepted')").bind(operation).bind(project).bind(billing).bind(json!(actor.scope)).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(id).bind(action).execute(&mut **tx).await?;
+        persistence::wake::notify_tx(tx, "lw_workspace").await;
         for (index, step) in steps.iter().enumerate() {
             if matches!(step.action.as_str(), "create" | "sharedVolume") {
                 if sqlx::query("SELECT resource_id FROM workspace.resource_bindings WHERE workspace_id=$1 AND logical_name=$2").bind(id).bind(&step.name).fetch_optional(&mut **tx).await?.is_some(){return Err(Error::conflict("Logical resource name is already bound"));}

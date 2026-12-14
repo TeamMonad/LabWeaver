@@ -1,12 +1,15 @@
+#[cfg(feature = "axum-layer")]
 use axum::{
     body::Body,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+#[cfg(feature = "axum-layer")]
 use http::header;
 use jsonwebtoken::Algorithm;
 use thiserror::Error;
 
+#[cfg(any(feature = "axum-layer", feature = "tonic"))]
 use tracing::debug;
 
 #[derive(Debug, Error)]
@@ -64,6 +67,7 @@ pub enum AuthError {
     NoAuthorizerLayer(),
 }
 
+#[cfg(feature = "axum-layer")]
 fn response_wwwauth(status: StatusCode, bearer: &str) -> Response<Body> {
     let mut res = Response::new(Body::empty());
     *res.status_mut() = status;
@@ -77,6 +81,7 @@ fn response_wwwauth(status: StatusCode, bearer: &str) -> Response<Body> {
     res
 }
 
+#[cfg(feature = "axum-layer")]
 fn response_500() -> Response<Body> {
     let mut res = Response::new(Body::empty());
     *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
@@ -133,6 +138,7 @@ impl From<AuthError> for Response<tonic::body::BoxBody> {
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl From<AuthError> for Response {
     fn from(e: AuthError) -> Self {
         e.into_response()
@@ -140,6 +146,7 @@ impl From<AuthError> for Response {
 }
 
 /// (<https://datatracker.ietf.org/doc/html/rfc6750#section-3.1>)
+#[cfg(feature = "axum-layer")]
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         match self {

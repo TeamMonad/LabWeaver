@@ -1,11 +1,16 @@
 //! Vendored jwt-authorizer with shared trust-store HTTP client on JWKS refresh.
 
+#[cfg(feature = "axum-layer")]
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
+#[cfg(feature = "axum-layer")]
 use jsonwebtoken::TokenData;
+#[cfg(feature = "axum-layer")]
 use serde::de::DeserializeOwned;
 
 pub use self::error::AuthError;
-pub use authorizer::{Authorizer, IntoLayer};
+pub use authorizer::{Authorizer, JwtSource};
+#[cfg(feature = "axum-layer")]
+pub use authorizer::IntoLayer;
 pub use builder::{AuthorizerBuilder, JwtAuthorizer};
 pub use claims::{NumericDate, OneOrArray, RegisteredClaims};
 pub use jwks::key_store_manager::{Refresh, RefreshStrategy};
@@ -16,6 +21,7 @@ pub mod builder;
 pub mod claims;
 pub mod error;
 pub mod jwks;
+#[cfg(feature = "axum-layer")]
 pub mod layer;
 mod oidc;
 pub mod validation;
@@ -24,6 +30,7 @@ pub mod validation;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JwtClaims<T>(pub T);
 
+#[cfg(feature = "axum-layer")]
 #[async_trait]
 impl<T, S> FromRequestParts<S> for JwtClaims<T>
 where

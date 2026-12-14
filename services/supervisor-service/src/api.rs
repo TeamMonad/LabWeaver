@@ -164,22 +164,10 @@ async fn authenticate(
         }
     }
     request.extensions_mut().insert(actor);
-    let response = next.run(request).await;
-    if matches!(
-        response.status(),
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-    ) && response
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        != Some("application/problem+json")
-    {
-        return Ok(
-            Error::invalid("Request path, query or JSON body violates the contract")
-                .into_response(),
-        );
-    }
-    Ok(response)
+    Ok(persistence::problem_details_fallback(
+        next.run(request).await,
+        "Request path, query or JSON body violates the contract",
+    ))
 }
 pub(crate) use persistence::{MutationJson, idempotency_key as key, revision};
 pub(crate) fn id(id: Uuid) -> Result<Uuid, Error> {

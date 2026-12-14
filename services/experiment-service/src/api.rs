@@ -109,17 +109,10 @@ async fn authenticate(
         actor: Some(actor),
         caller: Some(caller),
     });
-    let response = next.run(req).await;
-    if [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY].contains(&response.status())
-        && response
-            .headers()
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            != Some("application/problem+json")
-    {
-        return Ok(Error::invalid("Path, query or body violates the contract").into_response());
-    }
-    Ok(response)
+    Ok(persistence::problem_details_fallback(
+        next.run(req).await,
+        "Path, query or body violates the contract",
+    ))
 }
 async fn dispatch(
     State(s): State<Arc<ApiState>>,

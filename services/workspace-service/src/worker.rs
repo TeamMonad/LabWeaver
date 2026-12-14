@@ -108,6 +108,7 @@ impl Worker {
         };
         let mut tx = self.state.store.pool.begin().await?;
         if sqlx::query("SELECT operation_id FROM workspace.operations WHERE operation_id=$1 AND lease_token=$2 FOR UPDATE").bind(operation).bind(lease).fetch_optional(&mut *tx).await?.is_none(){return Ok(true);}
+        let changed = !matches!(result, Ok(Outcome::Pending));
         match result {
             Ok(Outcome::Pending) => {}
             Ok(Outcome::Done(resource)) => {
@@ -128,7 +129,7 @@ impl Worker {
                 }
             }
         }
-        sqlx::query("UPDATE workspace.operations SET lease_until=NULL,lease_token=NULL,updated_at=now(),sync_pending=true WHERE operation_id=$1 AND lease_token=$2").bind(operation).bind(lease).execute(&mut *tx).await?;
+        sqlx::query("UPDATE workspace.operations SET lease_until=NULL,lease_token=NULL,updated_at=now(),sync_pending=sync_pending OR $3 WHERE operation_id=$1 AND lease_token=$2").bind(operation).bind(lease).bind(changed).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(true)
     }

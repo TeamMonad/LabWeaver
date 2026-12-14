@@ -247,6 +247,15 @@ pub async fn pull_login_events(
     for page in 0..40u32 {
         let events = admin.events(cursor, page * 500).await?;
         let count = events.len();
+        let mut ids = Vec::with_capacity(count);
+        let mut ats = Vec::with_capacity(count);
+        let mut subjects = Vec::with_capacity(count);
+        let mut client_ids: Vec<Option<String>> = Vec::with_capacity(count);
+        let mut ips: Vec<Option<String>> = Vec::with_capacity(count);
+        let mut kinds = Vec::with_capacity(count);
+        let mut details = Vec::with_capacity(count);
+        let mut logins: std::collections::BTreeMap<String, time::OffsetDateTime> =
+            std::collections::BTreeMap::new();
         for e in &events {
             let Some(time_ms) = e["time"].as_i64() else {
                 continue;
@@ -262,7 +271,7 @@ pub async fn pull_login_events(
                 Some("UPDATE_PASSWORD") => "auth.update_password",
                 _ => continue,
             };
-            let subject = e["userId"].as_str().unwrap_or("");
+            let subject = e["userId"].as_str().unwrap_or("").to_owned();
             let ip = e["ipAddress"]
                 .as_str()
                 .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
@@ -271,11 +280,46 @@ pub async fn pull_login_events(
             if let Some(error) = e["error"].as_str() {
                 detail["error"] = json!(error);
             }
-            let inserted = sqlx::query("INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,detail) VALUES($1,$2,$3,$4,'user',$5,$6::inet,$7,$8) ON CONFLICT DO NOTHING")
-                .bind(provider_event_id(e)).bind(at).bind(issuer).bind(subject).bind(e["clientId"].as_str())
-                .bind(ip).bind(kind).bind(&detail).execute(pool).await;
-            match inserted {
-                Ok(result) => stored += usize::try_from(result.rows_affected()).unwrap_or(0),
+            if kind == "auth.login" && !subject.is_empty() {
+                logins
+                    .entry(subject.clone())
+                    .and_modify(|latest| {
+                        if at > *latest {
+                            *latest = at;
+                        }
+                    })
+                    .or_insert(at);
+            }
+            ids.push(provider_event_id(e));
+            ats.push(at);
+            subjects.push(subject);
+            client_ids.push(e["clientId"].as_str().map(str::to_owned));
+            ips.push(ip);
+            kinds.push(kind);
+            details.push(detail);
+        }
+        if !ids.is_empty() {
+            let bulk = sqlx::query(
+                "INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,detail) \
+                 SELECT e.id,e.at,$1,e.subject,'user',e.client_id,e.client_ip::inet,e.kind,e.detail \
+                 FROM unnest($2::uuid[],$3::timestamptz[],$4::text[],$5::text[],$6::text[],$7::text[],$8::jsonb[]) \
+                 AS e(id,at,subject,client_id,client_ip,kind,detail) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(issuer)
+            .bind(&ids)
+            .bind(&ats)
+            .bind(&subjects)
+            .bind(&client_ids)
+            .bind(&ips)
+            .bind(&kinds)
+            .bind(&details)
+            .execute(pool)
+            .await;
+            match bulk {
+                Ok(result) => {
+                    stored += usize::try_from(result.rows_affected()).unwrap_or(0);
+                }
                 Err(error)
                     if error
                         .as_database_error()
@@ -283,14 +327,66 @@ pub async fn pull_login_events(
                         .as_deref()
                         == Some("23514") =>
                 {
-                    continue;
+                    // Fallback row-by-row when a page contains an out-of-partition timestamp.
+                    logins.clear();
+                    for i in 0..ids.len() {
+                        let inserted = sqlx::query(
+                            "INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,detail) \
+                             VALUES($1,$2,$3,$4,'user',$5,$6::inet,$7,$8) ON CONFLICT DO NOTHING",
+                        )
+                        .bind(ids[i])
+                        .bind(ats[i])
+                        .bind(issuer)
+                        .bind(&subjects[i])
+                        .bind(client_ids[i].as_deref())
+                        .bind(ips[i].as_deref())
+                        .bind(kinds[i])
+                        .bind(&details[i])
+                        .execute(pool)
+                        .await;
+                        match inserted {
+                            Ok(result) => {
+                                stored += usize::try_from(result.rows_affected()).unwrap_or(0);
+                                if kinds[i] == "auth.login" && !subjects[i].is_empty() {
+                                    logins
+                                        .entry(subjects[i].clone())
+                                        .and_modify(|latest| {
+                                            if ats[i] > *latest {
+                                                *latest = ats[i];
+                                            }
+                                        })
+                                        .or_insert(ats[i]);
+                                }
+                            }
+                            Err(err)
+                                if err
+                                    .as_database_error()
+                                    .and_then(sqlx::error::DatabaseError::code)
+                                    .as_deref()
+                                    == Some("23514") =>
+                            {
+                                continue;
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
                 }
                 Err(error) => return Err(error.into()),
             }
-            if kind == "auth.login" && !subject.is_empty() {
-                sqlx::query("UPDATE platform.accounts SET last_login_at=GREATEST(last_login_at,$3) WHERE issuer=$1 AND subject=$2")
-                    .bind(issuer).bind(subject).bind(at).execute(pool).await?;
-            }
+        }
+        if !logins.is_empty() {
+            let (login_subjects, login_ats): (Vec<String>, Vec<time::OffsetDateTime>) =
+                logins.into_iter().unzip();
+            sqlx::query(
+                "UPDATE platform.accounts a SET last_login_at=GREATEST(a.last_login_at,u.at) \
+                 FROM unnest($2::text[],$3::timestamptz[]) AS u(subject,at) \
+                 WHERE a.issuer=$1 AND a.subject=u.subject",
+            )
+            .bind(issuer)
+            .bind(&login_subjects)
+            .bind(&login_ats)
+            .execute(pool)
+            .await?;
         }
         if count < 500 {
             break;

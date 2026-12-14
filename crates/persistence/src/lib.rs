@@ -4,7 +4,10 @@ mod coordinator;
 mod cursor;
 pub use cursor::{CursorError, decode_cursor, encode_cursor};
 pub mod http;
-pub use http::{HttpError, MutationJson, idempotency_key, if_match, revision};
+pub use http::{
+    EmptyMutation, HttpError, MutationJson, idempotency_key, if_match, problem_details_fallback,
+    revision,
+};
 pub mod mutation;
 mod schema;
 mod sha256;

@@ -102,6 +102,9 @@ struct Claimed {
 }
 impl Store {
     pub async fn tick(&self, c: &Clients) -> Result<(), Error> {
+        self.tick_batch(c, 1).await
+    }
+    pub async fn tick_batch(&self, c: &Clients, max_commands: usize) -> Result<(), Error> {
         if let Err(e) = self.sync_operations(c).await {
             tracing::error!(
                 event = "experiment.operation_projection.pending",
@@ -115,11 +118,49 @@ impl Store {
             tracing::error!(event = "experiment.review_notification.pending", diagnostic_code = error.code);
         }
         self.expire_previews().await?;
+        let batch_limit = i64::try_from(max_commands.max(1)).unwrap_or(1);
         let lease = Uuid::now_v7();
-        let row=sqlx::query("UPDATE experiment.commands SET lease_token=$1,lease_until=now()+interval '90 seconds' WHERE operation_id=(SELECT operation_id FROM experiment.commands WHERE completed_at IS NULL AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_attempt_at,operation_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *").bind(lease).fetch_optional(&self.pool).await?;
-        let Some(row) = row else {
+        let rows = sqlx::query(
+            "UPDATE experiment.commands SET lease_token=$1,lease_until=now()+interval '90 seconds'
+             WHERE operation_id IN (
+               SELECT operation_id FROM experiment.commands
+               WHERE completed_at IS NULL AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now())
+               ORDER BY next_attempt_at,operation_id FOR UPDATE SKIP LOCKED LIMIT $2
+             ) RETURNING *",
+        )
+        .bind(lease)
+        .bind(batch_limit)
+        .fetch_all(&self.pool)
+        .await?;
+        if rows.is_empty() {
             return Ok(());
-        };
+        }
+        if rows.len() == 1 {
+            return self.run_claimed(c, &rows[0], lease).await;
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for row in rows {
+            let store = self.clone();
+            let clients = c.clone();
+            tasks.spawn(async move { store.run_claimed(&clients, &row, lease).await });
+        }
+        let mut first_error = None;
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(Err(error)) = joined && first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+    async fn run_claimed(
+        &self,
+        c: &Clients,
+        row: &sqlx::postgres::PgRow,
+        lease: Uuid,
+    ) -> Result<(), Error> {
         let mut work = Claimed {
             op: row.try_get("operation_id")?,
             id: row.try_get("object_id")?,

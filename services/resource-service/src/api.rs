@@ -247,43 +247,14 @@ async fn authenticate(
         }
     }
     request.extensions_mut().insert(actor);
-    let response = next.run(request).await;
-    if matches!(
-        response.status(),
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-    ) && response
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        != Some("application/problem+json")
-    {
-        return Ok(
-            Error::invalid("Request path, query or JSON violates the contract").into_response(),
-        );
-    }
-    Ok(response)
+    Ok(persistence::problem_details_fallback(
+        next.run(request).await,
+        "Request path, query or JSON violates the contract",
+    ))
 }
-pub use persistence::{MutationJson, idempotency_key as key, if_match, revision};
-/// Accepts an omitted body, `null` or `{}` for mutations that take no arguments.
-pub struct EmptyMutation;
-impl<S: Send + Sync> axum::extract::FromRequest<S> for EmptyMutation {
-    type Rejection = Error;
-    async fn from_request(request: Request, state: &S) -> Result<Self, Error> {
-        let bytes = axum::body::Bytes::from_request(request, state)
-            .await
-            .map_err(|_| Error::invalid("Unexpected request body"))?;
-        if !bytes.is_empty() {
-            let value: Value = contracts::parse_strict_json(&bytes)
-                .map_err(|_| Error::invalid("Unexpected request body"))?;
-            if !value.is_null() && value != json!({}) {
-                return Err(Error::invalid(
-                    "This operation does not accept arguments",
-                ));
-            }
-        }
-        Ok(Self)
-    }
-}
+pub use persistence::{
+    EmptyMutation, MutationJson, idempotency_key as key, if_match, revision,
+};
 pub fn response(a: Accepted) -> Result<Response, Error> {
     Ok((
         StatusCode::from_u16(a.response.status)

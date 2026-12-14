@@ -94,11 +94,27 @@ fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 fn write_contract_artifacts(root: &Path) -> Result<(), AppError> {
-    for artifact in contracts::schema::generate_all().map_err(|error| AppError::Io {
+    for mut artifact in contracts::schema::generate_all().map_err(|error| AppError::Io {
         role: "generate contracts",
         detail: error.to_string(),
     })? {
+        if artifact.relative_path.starts_with("schemas/openapi/") {
+            let typed: utoipa::openapi::OpenApi =
+                serde_json::from_slice(&artifact.bytes).map_err(|error| AppError::Io {
+                    role: "validate openapi",
+                    detail: error.to_string(),
+                })?;
+            let mut normalized = serde_json::to_vec_pretty(&typed).map_err(|error| AppError::Io {
+                role: "serialize validated openapi",
+                detail: error.to_string(),
+            })?;
+            normalized.push(b'\n');
+            artifact.bytes = normalized;
+        }
         let destination = root.join(&artifact.relative_path);
+        if fs::read(&destination).ok().as_deref() == Some(artifact.bytes.as_slice()) {
+            continue;
+        }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| AppError::Io {
                 role: "create contract output directory",

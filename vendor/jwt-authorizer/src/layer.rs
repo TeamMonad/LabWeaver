@@ -100,20 +100,7 @@ where
 
 // ----------  AuthorizationService  --------
 
-/// Source of the bearer token
-#[derive(Clone)]
-pub enum JwtSource {
-    /// Storing the bearer token in Authorization header
-    ///
-    /// (default)
-    AuthorizationHeader,
-    /// Cookies
-    ///
-    /// (be careful when using cookies, some precautions must be taken, cf. RFC6750)
-    Cookie(String),
-    // TODO: "Form-Encoded Content Parameter" may be added in the future (OAuth 2.1 / 5.2.1.2)
-    // FormParam,
-}
+pub use crate::authorizer::JwtSource;
 
 #[derive(Clone)]
 pub struct AuthorizationService<S, C>

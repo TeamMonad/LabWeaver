@@ -44,6 +44,10 @@ pub struct ProjectionUpdate {
     // termination message or environment, even for a last DELETE event.
     #[serde(skip)]
     pub meter: Option<Arc<crate::billing::Sample>>,
+    // Fresh non-Pod manifest from the watch stream to avoid an extra K8s GET
+    // during projection; stripped before caching in WatchState.
+    #[serde(skip)]
+    pub object: Option<Arc<DynamicObject>>,
 }
 #[derive(Clone)]
 pub struct NamespaceSet {
@@ -141,6 +145,7 @@ impl WatchState {
             .map(|update| {
                 update.status = ObservedStatus::Unknown;
                 update.disconnect_reason = Some(reason.into());
+                update.object = None;
                 update.clone()
             })
             .collect()
@@ -164,6 +169,7 @@ impl WatchState {
                 deleted.status = ObservedStatus::Deleted;
                 // Absence on relist is not a fresh observation of the old object.
                 deleted.meter = None;
+                deleted.object = None;
                 deleted.disconnect_reason = None;
                 deleted.resource_version.clone_from(&resource_version);
                 deleted.last_observed_at = OffsetDateTime::now_utc();
@@ -172,19 +178,21 @@ impl WatchState {
             }
         });
         for update in updates {
-            self.objects
-                .insert(update.resource.uid.clone(), update.clone());
+            let mut cached = update.clone();
+            cached.object = None;
+            self.objects.insert(cached.resource.uid.clone(), cached);
             output.push(update);
         }
         self.resource_version = Some(resource_version);
         self.needs_relist = false;
         output
     }
-    pub fn applied(&mut self, update: ProjectionUpdate) {
+    pub fn applied(&mut self, mut update: ProjectionUpdate) {
         self.resource_version = Some(update.resource_version.clone());
         if update.status == ObservedStatus::Deleted {
             self.objects.remove(&update.resource.uid);
         } else {
+            update.object = None;
             self.objects.insert(update.resource.uid.clone(), update);
         }
     }
@@ -247,6 +255,12 @@ fn projection(
             .ok_or(CoreError::Invalid("resourceVersion missing"))?,
         disconnect_reason: None,
         meter: crate::billing::Sample::capture(kind, object, deleted).map(Arc::new),
+        object: (!deleted
+            && matches!(
+                kind,
+                "StatefulSet" | "PersistentVolumeClaim" | "VirtualMachine" | "Job"
+            ))
+        .then(|| Arc::new(object.clone())),
     })
 }
 fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
@@ -334,6 +348,26 @@ pub async fn run_cluster(
             run_kind(client, cluster_id, target, sender, stop).await;
         });
     }
+    // ClusterRole/lw-<stage>-worker-bootstrap grants cluster-wide Pod list/watch,
+    // so watch stage-labeled Pods once globally instead of once per project namespace.
+    let watch_pods_per_namespace = project_scope.is_some();
+    if !watch_pods_per_namespace {
+        let (client, sender, stop, selector) = (
+            client.clone(),
+            sender.clone(),
+            stop.clone(),
+            Arc::clone(&selector),
+        );
+        cluster_wide.spawn(async move {
+            let target = WatchTarget {
+                namespace: None,
+                selector: &selector,
+                version: "v1",
+                kind: "Pod",
+            };
+            run_kind(client, cluster_id, target, sender, stop).await;
+        });
+    }
     let mut active: BTreeMap<String, AbortHandle> = BTreeMap::new();
     loop {
         if *stop.borrow() || sender.is_closed() {
@@ -359,7 +393,16 @@ pub async fn run_cluster(
                 let sender = sender.clone();
                 let stop = stop.clone();
                 let handle = tasks.spawn(async move {
-                    run_namespace(client, cluster_id, &name, &selector, sender, stop).await;
+                    run_namespace(
+                        client,
+                        cluster_id,
+                        &name,
+                        &selector,
+                        watch_pods_per_namespace,
+                        sender,
+                        stop,
+                    )
+                    .await;
                     name
                 });
                 active.insert(namespace.clone(), handle);
@@ -396,42 +439,40 @@ async fn run_namespace(
     cluster_id: Uuid,
     namespace: &str,
     selector: &str,
+    include_pods: bool,
     sender: mpsc::Sender<ProjectionUpdate>,
     stop: watch::Receiver<bool>,
 ) {
-    futures_util::future::join_all(
-        [
-            ("apps/v1", "StatefulSet"),
-            ("v1", "Pod"),
-            ("v1", "Service"),
-            ("v1", "PersistentVolumeClaim"),
-            ("cilium.io/v2", "CiliumNetworkPolicy"),
-            ("kubevirt.io/v1", "VirtualMachine"),
-            ("kubevirt.io/v1", "VirtualMachineInstance"),
-            ("cdi.kubevirt.io/v1beta1", "DataVolume"),
-            ("batch/v1", "Job"),
-            ("kueue.x-k8s.io/v1beta2", "Workload"),
-        ]
-        .into_iter()
-        .map(|(version, kind)| {
-            run_kind(
-                client.clone(),
-                cluster_id,
-                WatchTarget {
-                    namespace: Some(namespace),
-                    selector: if kind == "Workload" {
-                        "kueue.x-k8s.io/job-uid"
-                    } else {
-                        selector
-                    },
-                    version,
-                    kind,
+    let mut kinds: Vec<(&'static str, &'static str)> = vec![
+        ("apps/v1", "StatefulSet"),
+        ("v1", "PersistentVolumeClaim"),
+        ("kubevirt.io/v1", "VirtualMachine"),
+        ("kubevirt.io/v1", "VirtualMachineInstance"),
+        ("cdi.kubevirt.io/v1beta1", "DataVolume"),
+        ("batch/v1", "Job"),
+        ("kueue.x-k8s.io/v1beta2", "Workload"),
+    ];
+    if include_pods {
+        kinds.push(("v1", "Pod"));
+    }
+    futures_util::future::join_all(kinds.into_iter().map(|(version, kind)| {
+        run_kind(
+            client.clone(),
+            cluster_id,
+            WatchTarget {
+                namespace: Some(namespace),
+                selector: if kind == "Workload" {
+                    "kueue.x-k8s.io/job-uid"
+                } else {
+                    selector
                 },
-                sender.clone(),
-                stop.clone(),
-            )
-        }),
-    )
+                version,
+                kind,
+            },
+            sender.clone(),
+            stop.clone(),
+        )
+    }))
     .await;
 }
 async fn publish(
@@ -478,29 +519,42 @@ async fn watch_session(
         }
     };
     publish(sender, state.listed(updates, rv.clone())).await?;
-    let stream = api
-        .watch(&WatchParams::default().labels(selector).timeout(290), &rv)
-        .await?;
-    futures_util::pin_mut!(stream);
-    while let Some(event) = stream.try_next().await? {
-        match event {
-            WatchEvent::Added(object) | WatchEvent::Modified(object) => {
-                let update = projection(cluster_id, version, kind, &object, false)?;
-                state.applied(update.clone());
-                publish(sender, vec![update]).await?;
+    let mut current_rv = rv;
+    loop {
+        let params = WatchParams::default()
+            .labels(selector)
+            .timeout(290);
+        let stream = api.watch(&params, &current_rv).await?;
+        futures_util::pin_mut!(stream);
+        while let Some(event) = stream.try_next().await? {
+            match event {
+                WatchEvent::Added(object) | WatchEvent::Modified(object) => {
+                    if let Some(next_rv) = object.metadata.resource_version.clone() {
+                        current_rv = next_rv;
+                    }
+                    let update = projection(cluster_id, version, kind, &object, false)?;
+                    state.applied(update.clone());
+                    publish(sender, vec![update]).await?;
+                }
+                WatchEvent::Deleted(object) => {
+                    if let Some(next_rv) = object.metadata.resource_version.clone() {
+                        current_rv = next_rv;
+                    }
+                    let update = projection(cluster_id, version, kind, &object, true)?;
+                    state.applied(update.clone());
+                    publish(sender, vec![update]).await?;
+                }
+                WatchEvent::Bookmark(bookmark) => {
+                    current_rv = bookmark.metadata.resource_version.clone();
+                    state.resource_version = Some(bookmark.metadata.resource_version);
+                }
+                WatchEvent::Error(error) => return Err(kube::Error::Api(error).into()),
             }
-            WatchEvent::Deleted(object) => {
-                let update = projection(cluster_id, version, kind, &object, true)?;
-                state.applied(update.clone());
-                publish(sender, vec![update]).await?;
-            }
-            WatchEvent::Bookmark(bookmark) => {
-                state.resource_version = Some(bookmark.metadata.resource_version);
-            }
-            WatchEvent::Error(error) => return Err(kube::Error::Api(error).into()),
         }
+        // Normal watch timeout EOF: keep the watch state connected and resume from the
+        // latest observed resourceVersion instead of marking all resources unknown and relisting.
+        state.resource_version = Some(current_rv.clone());
     }
-    Err(CoreError::Invalid("watch EOF"))
 }
 async fn run_kind(
     client: Client,

@@ -72,7 +72,7 @@ async fn authorize(
     };
     match caller {
         Ok(caller) => {
-            state.supervisor.projects(&caller).await?;
+            state.supervisor.verify_account(&caller).await?;
             Ok(next.run(request).await)
         }
         Err(_) => {

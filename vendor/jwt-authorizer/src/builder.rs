@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
+#[cfg(feature = "axum-layer")]
+use crate::layer::AuthorizationLayer;
 use crate::{
-    authorizer::{ClaimsCheckerFn, KeySourceType},
+    authorizer::{ClaimsCheckerFn, JwtSource, KeySourceType},
     error::InitError,
-    layer::{AuthorizationLayer, JwtSource},
     Authorizer, Refresh, RefreshStrategy, RegisteredClaims, Validation,
 };
 
@@ -223,6 +224,7 @@ where
     }
 
     /// Build layer
+    #[cfg(feature = "axum-layer")]
     #[deprecated(since = "0.10.0", note = "please use `IntoLayer::into_layer()` instead")]
     pub async fn layer(self) -> Result<AuthorizationLayer<C>, InitError> {
         let val = self.validation.unwrap_or_default();

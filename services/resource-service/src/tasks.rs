@@ -724,7 +724,14 @@ pub async fn project(worker: &Worker, update: &ProjectionUpdate) -> Result<(), E
         return Ok(());
     };
     let client = TaskClient::new(worker.kube.clone());
-    let Some(job) = client.observe(job_ref).await? else {
+    let Some(job) = (if update.resource.kind == "Job" && update.resource.uid == job_ref.uid {
+        match update.object.as_deref() {
+            Some(object) => Some(object.clone()),
+            None => client.observe(job_ref).await?,
+        }
+    } else {
+        client.observe(job_ref).await?
+    }) else {
         if record.cancel_requested {
             write_projection(
                 worker,

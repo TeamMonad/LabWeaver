@@ -119,6 +119,13 @@ impl Supervisor {
             Err(Error::forbidden())
         }
     }
+    /// Verifies caller account status and consent with Supervisor using a single-item page.
+    pub async fn verify_account(&self, caller: &VerifiedCaller) -> Result<(), Error> {
+        let _: contracts::platform::Page<contracts::platform::Project> = self
+            .call::<(), _>(Method::GET, "/api/v1/projects?limit=1", None, Some(caller))
+            .await?;
+        Ok(())
+    }
     pub async fn projects(&self, caller: &VerifiedCaller) -> Result<Vec<Uuid>, Error> {
         let mut projects = Vec::new();
         let mut cursor: Option<String> = None;

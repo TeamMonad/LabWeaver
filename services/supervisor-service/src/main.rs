@@ -1,8 +1,5 @@
-use auth::{
-    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
-    TransportSecurityMode, caller::CallerTokenVerifier,
-};
-use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use auth::TransportSecurityMode;
+use persistence::Domain;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -16,11 +13,7 @@ use supervisor_service::{
     store::Store,
     workspace_clients::{self, ClientState},
 };
-#[path = "../../http_transport.rs"]
-mod http_transport;
-#[path = "../../service_runtime.rs"]
-mod service_runtime;
-use service_runtime::read_secret;
+use service_runtime::{http_transport, read_secret};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -80,56 +73,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (credential_keys, directory, admin) = keycloak_dependencies(&config, http.clone()).await?;
     let workers = workers(&config, http.clone(), &ca, admin.clone(), credential_keys.clone()).await?;
-    let caller_config = ServiceAuthConfig::new(
+    let resource_tokens = service_runtime::discover_service_tokens(
         &config.issuer,
-        "labweaver-api".into(),
-        config.allowed_client_ids.clone(),
-        BTreeSet::new(),
-        config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
-    let internal_config = ServiceAuthConfig::new(
-        &config.issuer,
-        "labweaver-supervisor".into(),
-        config.allowed_service_client_ids.clone(),
+        config.service_client_id.clone(),
+        &config.service_client_secret_ref,
+        "labweaver-resource",
         BTreeSet::from(["invoke".into()]),
-        config.jwt_algorithms,
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
-    let resource_tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.service_client_id.clone(),
-            read_secret(&config.service_client_secret_ref)?,
-            "labweaver-resource".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
         http.clone(),
     )
     .await?;
     let resource_base = reqwest::Url::parse(&config.resource_base)?;
-    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
-    let services = ServiceTokenVerifier::discover(internal_config, http.clone()).await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(32)
-        .min_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(5))
-        .idle_timeout(std::time::Duration::from_secs(300))
-        .connect(&read_secret(&config.database_url_secret_ref)?)
-        .await?;
-    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
-    let expected = catalog
-        .domains
-        .into_iter()
-        .find(|d| d.name == Domain::Platform)
-        .ok_or("platform domain absent")?;
-    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let callers = service_runtime::discover_caller_verifier(
+        &config.issuer,
+        config.allowed_client_ids.clone(),
+        config.jwt_algorithms.clone(),
+        http.clone(),
+    )
+    .await?;
+    let services = service_runtime::discover_service_verifier(
+        &config.issuer,
+        "labweaver-supervisor",
+        config.allowed_service_client_ids.clone(),
+        config.jwt_algorithms,
+        http.clone(),
+    )
+    .await?;
+    let (pool, expected) = service_runtime::connect_verified_pool(
+        &config.database_url_secret_ref,
+        &config.migrations_root,
+        Domain::Platform,
+        32,
+    )
+    .await?;
     let state = Arc::new(ApiState {
         store: Store {
             pool: pool.clone(),
@@ -162,22 +137,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin: admin.clone(),
     }));
     let ready_pool = pool.clone();
-    let application = router(state).merge(workspace_client_router).route(
-        "/readyz",
-        axum::routing::get(move || {
-            let pool = ready_pool.clone();
-            let expected = expected.clone();
-            async move {
-                if SchemaVerifier::classify(&pool, &expected).await
-                    == persistence::SchemaStatus::Ready
-                {
-                    http::StatusCode::OK
-                } else {
-                    http::StatusCode::SERVICE_UNAVAILABLE
-                }
-            }
-        }),
-    );
+    let application = router(state)
+        .merge(workspace_client_router)
+        .route("/readyz", service_runtime::readiness_handler(ready_pool, expected));
     let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
@@ -203,16 +165,12 @@ async fn workers(
     admin: KeycloakAdmin,
     credential_keys: auth::KeyRing,
 ) -> Result<Workers, Box<dyn std::error::Error>> {
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.service_client_id.clone(),
-            read_secret(&config.service_client_secret_ref)?,
-            "labweaver-resource".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.service_client_id.clone(),
+        &config.service_client_secret_ref,
+        "labweaver-resource",
+        BTreeSet::from(["invoke".into()]),
         http.clone(),
     )
     .await?;
@@ -268,16 +226,12 @@ async fn keycloak_dependencies(
     ),
     Box<dyn std::error::Error>,
 > {
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.keycloak_admin_client_id.clone(),
-            read_secret(&config.keycloak_admin_secret_ref)?,
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.keycloak_admin_client_id.clone(),
+        &config.keycloak_admin_secret_ref,
+        "realm-management",
+        BTreeSet::new(),
         http.clone(),
     )
     .await?;
@@ -285,16 +239,12 @@ async fn keycloak_dependencies(
         config.active_credential_key_id.clone(),
         &read_secret(&config.credential_keyring_secret_ref)?,
     )?;
-    let directory_tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.directory_client_id.clone(),
-            read_secret(&config.directory_secret_ref)?,
-            "realm-management".into(),
-            BTreeSet::new(),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let directory_tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.directory_client_id.clone(),
+        &config.directory_secret_ref,
+        "realm-management",
+        BTreeSet::new(),
         http.clone(),
     )
     .await?;
@@ -318,7 +268,7 @@ async fn keycloak_dependencies(
 async fn serve(
     listener: tokio::net::TcpListener,
     application: axum::Router,
-    tls: Arc<rustls::ServerConfig>,
+    tls: http_transport::TlsServerConfig,
     workers: Workers,
     pool: sqlx::PgPool,
 ) -> Result<(), http_transport::HttpTransportError> {

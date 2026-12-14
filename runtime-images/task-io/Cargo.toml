@@ -19,14 +19,13 @@ time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio.workspace = true
 url.workspace = true
 
 tokio-util.workspace = true
 tar = { version = "0.4.46", default-features = false }
 [dev-dependencies]
 tempfile.workspace = true
-axum.workspace = true
 
 [lints]
 workspace = true

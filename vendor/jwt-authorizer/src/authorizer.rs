@@ -1,17 +1,30 @@
 use std::{io::Read, sync::Arc};
 
-use headers::{authorization::Bearer, Authorization, HeaderMapExt};
 use http::HeaderMap;
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, TokenData};
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 
+#[cfg(feature = "axum-layer")]
+use crate::layer::AuthorizationLayer;
 use crate::{
     error::{AuthError, InitError},
     jwks::{key_store_manager::KeyStoreManager, KeyData, KeySource},
-    layer::{self, AuthorizationLayer, JwtSource},
     oidc, Refresh, RegisteredClaims,
 };
+
+/// Source of the bearer token
+#[derive(Clone)]
+pub enum JwtSource {
+    /// Storing the bearer token in Authorization header
+    ///
+    /// (default)
+    AuthorizationHeader,
+    /// Cookies
+    ///
+    /// (be careful when using cookies, some precautions must be taken, cf. RFC6750)
+    Cookie(String),
+}
 
 pub type ClaimsCheckerFn<C> = Arc<Box<dyn Fn(&C) -> bool + Send + Sync>>;
 
@@ -248,17 +261,25 @@ where
 
     pub fn extract_token(&self, h: &HeaderMap) -> Option<String> {
         match &self.jwt_source {
-            layer::JwtSource::AuthorizationHeader => {
-                let bearer_o: Option<Authorization<Bearer>> = h.typed_get();
-                bearer_o.map(|b| String::from(b.0.token()))
-            }
-            layer::JwtSource::Cookie(name) => h
-                .typed_get::<headers::Cookie>()
-                .and_then(|c| c.get(name.as_str()).map(String::from)),
+            JwtSource::AuthorizationHeader => h
+                .get(http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|raw| raw.strip_prefix("Bearer "))
+                .map(str::to_owned),
+            JwtSource::Cookie(name) => h
+                .get_all(http::header::COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|header| header.split(';'))
+                .find_map(|pair| {
+                    let (k, v) = pair.trim().split_once('=')?;
+                    (k.trim() == name).then(|| v.trim().to_owned())
+                }),
         }
     }
 }
 
+#[cfg(feature = "axum-layer")]
 pub trait IntoLayer<C>
 where
     C: Clone + DeserializeOwned + Send,
@@ -266,6 +287,7 @@ where
     fn into_layer(self) -> AuthorizationLayer<C>;
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C> IntoLayer<C> for Vec<Authorizer<C>>
 where
     C: Clone + DeserializeOwned + Send,
@@ -275,6 +297,7 @@ where
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C> IntoLayer<C> for Vec<Arc<Authorizer<C>>>
 where
     C: Clone + DeserializeOwned + Send,
@@ -284,6 +307,7 @@ where
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C, const N: usize> IntoLayer<C> for [Authorizer<C>; N]
 where
     C: Clone + DeserializeOwned + Send,
@@ -293,6 +317,7 @@ where
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C, const N: usize> IntoLayer<C> for [Arc<Authorizer<C>>; N]
 where
     C: Clone + DeserializeOwned + Send,
@@ -302,6 +327,7 @@ where
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C> IntoLayer<C> for Authorizer<C>
 where
     C: Clone + DeserializeOwned + Send,
@@ -311,6 +337,7 @@ where
     }
 }
 
+#[cfg(feature = "axum-layer")]
 impl<C> IntoLayer<C> for Arc<Authorizer<C>>
 where
     C: Clone + DeserializeOwned + Send,

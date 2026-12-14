@@ -1,8 +1,5 @@
-use auth::{
-    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
-    TransportSecurityMode, caller::CallerTokenVerifier,
-};
-use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use auth::{ServiceTokenVerifier, TransportSecurityMode, caller::CallerTokenVerifier};
+use persistence::{Domain, SchemaVerifier};
 use sandbox_service::{
     api::{ApiState, router},
     profiles::{BuiltinProfile, Profiles},
@@ -19,11 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-#[path = "../../http_transport.rs"]
-mod http_transport;
-#[path = "../../service_runtime.rs"]
-mod service_runtime;
-use service_runtime::read_secret as secret;
+use service_runtime::{http_transport, read_secret as secret};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -54,29 +47,22 @@ async fn verifiers(
     config: &Config,
     http: &reqwest::Client,
 ) -> Result<(CallerTokenVerifier, ServiceTokenVerifier), Box<dyn std::error::Error>> {
-    let caller_config = ServiceAuthConfig::new(
-        &config.issuer,
-        "labweaver-api".into(),
-        config.allowed_client_ids.clone(),
-        BTreeSet::new(),
-        config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
-    let internal_config = ServiceAuthConfig::new(
-        &config.issuer,
-        "labweaver-sandbox".into(),
-        config.allowed_service_client_ids.clone(),
-        BTreeSet::from(["invoke".into()]),
-        config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
     Ok((
-        CallerTokenVerifier::discover(&caller_config, http.clone()).await?,
-        ServiceTokenVerifier::discover(internal_config, http.clone()).await?,
+        service_runtime::discover_caller_verifier(
+            &config.issuer,
+            config.allowed_client_ids.clone(),
+            config.jwt_algorithms.clone(),
+            http.clone(),
+        )
+        .await?,
+        service_runtime::discover_service_verifier(
+            &config.issuer,
+            "labweaver-sandbox",
+            config.allowed_service_client_ids.clone(),
+            config.jwt_algorithms.clone(),
+            http.clone(),
+        )
+        .await?,
     ))
 }
 #[tokio::main]
@@ -88,33 +74,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (callers, services) = verifiers(&config, &http).await?;
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.service_client_id,
-            secret(&config.service_client_secret_ref)?,
-            "labweaver-supervisor".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.service_client_id,
+        &config.service_client_secret_ref,
+        "labweaver-supervisor",
+        BTreeSet::from(["invoke".into()]),
         http.clone(),
     )
     .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(32)
-        .min_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(5))
-        .idle_timeout(std::time::Duration::from_secs(300))
-        .connect(&secret(&config.database_url_secret_ref)?)
-        .await?;
-    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
-    let expected = catalog
-        .domains
-        .into_iter()
-        .find(|d| d.name == Domain::Sandbox)
-        .ok_or("sandbox migrations absent")?;
-    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let (pool, expected) = service_runtime::connect_verified_pool(
+        &config.database_url_secret_ref,
+        &config.migrations_root,
+        Domain::Sandbox,
+        32,
+    )
+    .await?;
     let secrets = SecretKeys::load(
         &secret(&config.secret_keyring_ref)?,
         config.active_secret_key_id,
@@ -222,7 +197,7 @@ async fn start(
 async fn serve(
     listener: tokio::net::TcpListener,
     application: axum::Router,
-    tls: Arc<rustls::ServerConfig>,
+    tls: http_transport::TlsServerConfig,
     worker: Worker,
     seeder: Readiness,
 ) -> Result<(), http_transport::HttpTransportError> {

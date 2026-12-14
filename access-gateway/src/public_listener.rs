@@ -18,7 +18,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_rustls::TlsAcceptor;
 
-/// Same handshake budget as the TLS listener in services/http_transport.rs.
+/// Same handshake budget as the TLS listener in crates/service-runtime.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serve the public listener until shutdown. An accept failure aborts the
@@ -35,7 +35,7 @@ pub async fn serve(
     loop {
         let accepted = tokio::select! {
             biased;
-            () = crate::service_runtime::wait_for_shutdown() => break,
+            () = service_runtime::wait_for_shutdown() => break,
             _ = connections.join_next(), if !connections.is_empty() => continue,
             accepted = listener.accept() => accepted,
         };
@@ -43,6 +43,7 @@ pub async fn serve(
             Ok(connection) => connection,
             Err(error) => return Err(error),
         };
+        let _ = stream.set_nodelay(true);
         // Only the kernel's peer address is authoritative until the proxy is trusted.
         if !proxy_protocol::trusted(peer, trusted_networks) {
             tracing::warn!(
@@ -108,7 +109,7 @@ pub async fn serve(
             // The PROXY v2 declared address replaces the haproxy peer in
             // ConnectInfo: audit and session records see the real client.
             let service = TowerToHyperService::new(
-                router.layer(axum::Extension(axum::extract::ConnectInfo(client))),
+                service_runtime::http_transport::ConnectInfoService::new(router, client),
             );
             let connection = Builder::new(TokioExecutor::new())
                 .serve_connection_with_upgrades(io, service)
@@ -116,7 +117,7 @@ pub async fn serve(
             tokio::pin!(connection);
             let result = tokio::select! {
                 result = &mut connection => result,
-                () = crate::service_runtime::wait_for_shutdown() => {
+                () = service_runtime::wait_for_shutdown() => {
                     connection.as_mut().graceful_shutdown();
                     connection.await
                 }

@@ -48,6 +48,7 @@ required-features = ["tonic"]
 
 [dependencies.axum]
 version = "0.7"
+optional = true
 
 [dependencies.chrono]
 version = "0.4"
@@ -55,18 +56,22 @@ optional = true
 
 [dependencies.futures-core]
 version = "0.3"
+optional = true
 
 [dependencies.futures-util]
 version = "0.3"
+optional = true
 
 [dependencies.headers]
 version = "0.4"
+optional = true
 
 [dependencies.http]
 version = "1.1"
 
 [dependencies.http-body-util]
 version = "0.1.1"
+optional = true
 
 [dependencies.jsonwebtoken]
 version = "9.3"
@@ -76,6 +81,7 @@ version = "0.24.6"
 
 [dependencies.pin-project]
 version = "1.1"
+optional = true
 
 [dependencies.reqwest]
 version = "0.12.4"
@@ -90,7 +96,7 @@ features = ["derive"]
 version = "1.0"
 
 [dependencies.thiserror]
-version = "1.0"
+version = "2.0"
 
 [dependencies.time]
 version = "0.3"
@@ -98,7 +104,8 @@ optional = true
 
 [dependencies.tokio]
 version = "1.37"
-features = ["full"]
+default-features = false
+features = ["sync"]
 
 [dependencies.tonic]
 version = "0.12"
@@ -106,6 +113,7 @@ optional = true
 
 [dependencies.tower-http]
 version = "0.5"
+optional = true
 features = [
     "trace",
     "auth",
@@ -113,15 +121,18 @@ features = [
 
 [dependencies.tower-layer]
 version = "0.3"
+optional = true
 
 [dependencies.tower-service]
 version = "0.3"
+optional = true
 
 [dependencies.tracing]
 version = "0.1"
 
 [dependencies.tracing-subscriber]
 version = "0.3"
+optional = true
 features = ["env-filter"]
 
 [dev-dependencies.hyper]
@@ -145,6 +156,18 @@ features = [
 version = "0.6.1"
 
 [features]
+axum-layer = [
+    "dep:axum",
+    "dep:futures-core",
+    "dep:futures-util",
+    "dep:headers",
+    "dep:http-body-util",
+    "dep:pin-project",
+    "dep:tower-http",
+    "dep:tower-layer",
+    "dep:tower-service",
+    "dep:tracing-subscriber",
+]
 chrono = ["dep:chrono"]
 default = [
     "default-tls",

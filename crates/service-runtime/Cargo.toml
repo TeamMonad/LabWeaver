@@ -1,0 +1,31 @@
+[package]
+name = "service-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+auth = { path = "../auth" }
+axum.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+persistence = { path = "../persistence" }
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+sqlx.workspace = true
+telemetry = { path = "../telemetry" }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tower.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+
+[lints]
+workspace = true

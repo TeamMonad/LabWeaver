@@ -154,10 +154,33 @@ pub async fn load_session(
     secret: &str,
     idle: u32,
 ) -> Result<Session, Error> {
-    let row = sqlx::query("UPDATE access.browser_sessions SET idle_expires_at=LEAST(expires_at,now()+make_interval(secs=>$2)) WHERE session_sha256=$1 AND revoked_at IS NULL AND expires_at>now() AND idle_expires_at>now() RETURNING *")
-        .bind(digest(secret)).bind(f64::from(idle)).fetch_optional(pool).await?.ok_or_else(Error::unauthenticated)?;
+    let secret_hash = digest(secret);
+    // Lock-free read on hot path; only extend `idle_expires_at` when decayed by >=60s
+    // (or always when `idle <= 60` for short-lived tests), avoiding per-request row locks.
+    let row = sqlx::query(
+        "SELECT *, (idle_expires_at < LEAST(expires_at, now() + make_interval(secs => GREATEST($2 - 60.0, 0.0)))) AS needs_touch \
+         FROM access.browser_sessions \
+         WHERE session_sha256=$1 AND revoked_at IS NULL AND expires_at>now() AND idle_expires_at>now()",
+    )
+    .bind(&secret_hash)
+    .bind(f64::from(idle))
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(Error::unauthenticated)?;
+    let id: Uuid = row.get("id");
+    if idle <= 60 || row.get::<bool, _>("needs_touch") {
+        let _ = sqlx::query(
+            "UPDATE access.browser_sessions \
+             SET idle_expires_at=LEAST(expires_at, now() + make_interval(secs => $2)) \
+             WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND idle_expires_at>now()",
+        )
+        .bind(id)
+        .bind(f64::from(idle))
+        .execute(pool)
+        .await;
+    }
     Ok(Session {
-        id: row.get("id"),
+        id,
         actor_id: row.get("actor_id"),
         issuer: row.get("issuer"),
         subject: row.get("subject_id"),
@@ -165,7 +188,7 @@ pub async fn load_session(
         expires_at: row.get("expires_at"),
         secrets: decrypt(
             keys,
-            row.get("id"),
+            id,
             row.get("encrypted_tokens"),
             row.get("encryption_key_id"),
         )?,

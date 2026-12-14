@@ -1,9 +1,17 @@
+//! Shared process lifecycle, secret loading, worker wakeups, readiness, and TLS HTTP transport.
+pub mod http_transport;
 
-#![allow(dead_code)]
-use std::path::Path;
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+use auth::{
+    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
+    TransportSecurityMode, caller::CallerTokenVerifier,
+};
+use persistence::{CatalogDomain, Domain, MigrationCatalog, SchemaVerifier};
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 static SHUTDOWN: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
 pub fn read_secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_file() {
@@ -20,26 +28,115 @@ pub fn read_secret(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
         .trim_end_matches(['\n', '\r'])
         .to_owned())
 }
+
+/// Connects a PostgreSQL pool with standard LabWeaver pool timeouts and verifies
+/// the domain's sequential migration state against `catalog.yaml`.
+pub async fn connect_verified_pool(
+    database_url_secret_ref: &Path,
+    migrations_root: &Path,
+    domain: Domain,
+    max_connections: u32,
+) -> Result<(sqlx::PgPool, CatalogDomain), Box<dyn std::error::Error>> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .min_connections(2)
+        .acquire_timeout(Duration::from_secs(5))
+        .idle_timeout(Duration::from_secs(300))
+        .connect(&read_secret(database_url_secret_ref)?)
+        .await?;
+    let expected = MigrationCatalog::load(&migrations_root.join("catalog.yaml"))?
+        .domains
+        .into_iter()
+        .find(|d| d.name == domain)
+        .ok_or_else(|| format!("{} migration catalog is absent", domain.schema()))?;
+    SchemaVerifier::require_ready(&pool, &expected).await?;
+    Ok((pool, expected))
+}
+
+pub async fn discover_caller_verifier(
+    issuer: &str,
+    allowed_client_ids: BTreeSet<String>,
+    jwt_algorithms: BTreeSet<String>,
+    http: reqwest::Client,
+) -> Result<CallerTokenVerifier, Box<dyn std::error::Error>> {
+    let config = ServiceAuthConfig::new(
+        issuer,
+        "labweaver-api".into(),
+        allowed_client_ids,
+        BTreeSet::new(),
+        jwt_algorithms,
+        600,
+        5,
+        TransportSecurityMode::Strict,
+    )?;
+    Ok(CallerTokenVerifier::discover(&config, http).await?)
+}
+
+pub async fn discover_service_verifier(
+    issuer: &str,
+    audience: &str,
+    allowed_service_client_ids: BTreeSet<String>,
+    jwt_algorithms: BTreeSet<String>,
+    http: reqwest::Client,
+) -> Result<ServiceTokenVerifier, Box<dyn std::error::Error>> {
+    let config = ServiceAuthConfig::new(
+        issuer,
+        audience.into(),
+        allowed_service_client_ids,
+        BTreeSet::from(["invoke".into()]),
+        jwt_algorithms,
+        600,
+        5,
+        TransportSecurityMode::Strict,
+    )?;
+    Ok(ServiceTokenVerifier::discover(config, http).await?)
+}
+
+pub async fn discover_service_tokens(
+    issuer: &str,
+    client_id: String,
+    secret_ref: &Path,
+    audience: &str,
+    scopes: BTreeSet<String>,
+    http: reqwest::Client,
+) -> Result<ServiceTokenClient, Box<dyn std::error::Error>> {
+    let config = ServiceTokenClientConfig::new(
+        issuer,
+        client_id,
+        read_secret(secret_ref)?,
+        audience.into(),
+        scopes,
+        30,
+        TransportSecurityMode::Strict,
+    )?;
+    Ok(ServiceTokenClient::discover(config, http).await?)
+}
+
 fn shutdown_sender() -> &'static tokio::sync::watch::Sender<bool> {
     &SHUTDOWN
 }
+
 #[must_use]
 pub fn subscribe_shutdown() -> tokio::sync::watch::Receiver<bool> {
     shutdown_sender().subscribe()
 }
+
 #[must_use]
 pub fn is_stopping() -> bool {
     *shutdown_sender().borrow()
 }
+
 pub fn request_shutdown() {
     shutdown_sender().send_replace(true);
 }
+
 pub async fn wait_for_shutdown() {
     let mut receiver = subscribe_shutdown();
     if !*receiver.borrow_and_update() {
         let _ = receiver.changed().await;
     }
 }
+
 pub async fn worker_tick(interval: &mut tokio::time::Interval) -> bool {
     tokio::select! {
         biased;
@@ -47,6 +144,7 @@ pub async fn worker_tick(interval: &mut tokio::time::Interval) -> bool {
         _ = interval.tick() => !is_stopping(),
     }
 }
+
 pub async fn worker_wake(wake: &mut persistence::wake::PgWake) -> bool {
     tokio::select! {
         biased;
@@ -54,6 +152,27 @@ pub async fn worker_wake(wake: &mut persistence::wake::PgWake) -> bool {
         () = wake.wait() => !is_stopping(),
     }
 }
+
+/// Shared `/readyz` handler verifying schema migration readiness against PostgreSQL.
+pub fn readiness_handler(
+    pool: sqlx::PgPool,
+    expected: persistence::CatalogDomain,
+) -> axum::routing::MethodRouter {
+    axum::routing::get(move || {
+        let pool = pool.clone();
+        let expected = expected.clone();
+        async move {
+            if persistence::SchemaVerifier::classify(&pool, &expected).await
+                == persistence::SchemaStatus::Ready
+            {
+                http::StatusCode::OK
+            } else {
+                http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        }
+    })
+}
+
 pub async fn supervise<E>(
     service: &'static str,
     work: impl Future<Output = Result<(), E>>,
@@ -82,6 +201,7 @@ pub async fn supervise<E>(
         Ok(())
     }
 }
+
 async fn shutdown_signal(service: &'static str) {
     #[cfg(unix)]
     {
@@ -104,6 +224,7 @@ async fn shutdown_signal(service: &'static str) {
         log_shutdown_signal_failure(service);
     }
 }
+
 fn log_shutdown_signal_failure(service: &'static str) {
     tracing::error!(
         schema = telemetry::LOG_SCHEMA,
@@ -120,6 +241,7 @@ fn log_shutdown_signal_failure(service: &'static str) {
         safe_detail = "redacted_unclassified",
     );
 }
+
 #[cfg(all(test, unix))]
 mod tests {
     #[test]

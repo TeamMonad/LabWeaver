@@ -417,6 +417,9 @@ pub async fn organization_usage(
 /// workspace-service and the Agent inside a Workspace present such a client;
 /// an ordinary interactive user presents none.
 async fn workspace_of(pool: &PgPool, client_id: &str) -> Result<Option<Uuid>, Error> {
+    if !client_id.starts_with("lw-workspace-") {
+        return Ok(None);
+    }
     Ok(sqlx::query_scalar(
         "SELECT workspace_id FROM platform.workspace_clients \
          WHERE client_id=$1 AND enabled AND state='ready'",

@@ -10,11 +10,11 @@ rust-version.workspace = true
 auth = { path = "../crates/auth" }
 contracts = { path = "../crates/contracts" }
 persistence = { path = "../crates/persistence" }
+service-runtime = { path = "../crates/service-runtime" }
 telemetry = { path = "../crates/telemetry" }
-axum = { workspace = true, features = ["ws"] }
+axum.workspace = true
 futures-util.workspace = true
 http.workspace = true
-hyper.workspace = true
 hyper-util.workspace = true
 moka.workspace = true
 reqwest.workspace = true
@@ -39,7 +39,6 @@ uuid.workspace = true
 tower.workspace = true
 scraper.workspace = true
 rcgen.workspace = true
-tracing-subscriber.workspace = true
 test-support = { path = "../crates/test-support" }
 
 [lints]

@@ -18,11 +18,16 @@ use kube::api::{Patch, PatchParams, PostParams};
 use kube::Api;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex, atomic::Ordering};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+const POLICY_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+static LAST_POLICY: LazyLock<Mutex<HashMap<String, ([u8; 32], Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const ROUTER_USER: &str = "lw-router@labweaver.internal";
 const ROUTER_TAG: &str = "tag:lw-router";
@@ -285,7 +290,20 @@ pub async fn tick(worker: &Worker) -> Result<(), Error> {
         &access.network,
     )?;
     // Revocation must not depend on successful node cleanup or router enrollment.
-    headscale.set_policy(&policy).await?;
+    // Skip redundant Headscale PUTs when the serialized policy is unchanged within 5 min.
+    let policy_digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&policy)?).into();
+    let api_key_scope = access.headscale_api.as_str().to_owned();
+    let unchanged = LAST_POLICY
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&api_key_scope).copied())
+        .is_some_and(|(digest, at)| digest == policy_digest && at.elapsed() < POLICY_REFRESH_INTERVAL);
+    if !unchanged {
+        headscale.set_policy(&policy).await?;
+        if let Ok(mut cache) = LAST_POLICY.lock() {
+            cache.insert(api_key_scope, (policy_digest, Instant::now()));
+        }
+    }
     let nodes = headscale.nodes().await?;
     sync_nodes(&worker.store.pool, &headscale, &nodes, &identities).await?;
     let router = headscale.router_user(&users).await?;
@@ -327,20 +345,29 @@ async fn apply_metadata(
     pool: &PgPool,
     snapshot: &contracts::platform::AccessSnapshot,
 ) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+    let mut ids = Vec::new();
+    let mut labels = Vec::new();
     for project in &snapshot.projects {
         if project.deleted {
             continue;
         }
         if let Some(label) = &project.dns_label {
-            sqlx::query("UPDATE resource.access_projects SET dns_label=$2 WHERE project_id=$1")
-                .bind(project.project_id.as_uuid())
-                .bind(label)
-                .execute(&mut *tx)
-                .await?;
+            ids.push(project.project_id.as_uuid());
+            labels.push(label.as_str());
         }
     }
-    tx.commit().await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE resource.access_projects p SET dns_label=d.label \
+         FROM unnest($1::uuid[],$2::text[]) AS d(project_id,label) \
+         WHERE p.project_id=d.project_id AND p.dns_label IS DISTINCT FROM d.label",
+    )
+    .bind(&ids)
+    .bind(&labels)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 async fn sync_nodes(
@@ -576,11 +603,19 @@ pub async fn record_flows(worker: &Worker, batch: &TailnetFlowBatch) -> Result<(
     if batch.flows.len() > 500 {
         return Err(Error::invalid("At most 500 flows per batch"));
     }
-    let mut tx = worker.store.pool.begin().await?;
+    if batch.flows.is_empty() {
+        return Ok(());
+    }
+    let mut parsed = Vec::with_capacity(batch.flows.len());
+    let mut src_ips = BTreeSet::new();
+    let mut dst_ips = BTreeSet::new();
     for flow in &batch.flows {
         if flow.proto.is_empty()
             || flow.proto.len() > 16
-            || !flow.proto.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !flow
+                .proto
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
             return Err(Error::invalid("Invalid flow protocol"));
         }
@@ -597,46 +632,117 @@ pub async fn record_flows(worker: &Worker, batch: &TailnetFlowBatch) -> Result<(
         {
             return Err(Error::invalid("Flow leaves the access network policy"));
         }
-        let node = sqlx::query("SELECT node_id,subject FROM resource.tailnet_nodes WHERE ip=$1::text::inet")
-            .bind(src.to_string())
-            .fetch_optional(&mut *tx)
-            .await?;
-        let address = sqlx::query("SELECT resource_id,project_id FROM resource.access_addresses WHERE ip=$1::text::inet")
-            .bind(dst.to_string())
-            .fetch_optional(&mut *tx)
-            .await?;
-        let (node_id, subject): (Option<String>, Option<String>) = match node {
-            Some(row) => (row.try_get("node_id").ok(), row.try_get("subject").ok()),
-            None => (None, None),
-        };
-        let (resource_id, project_id): (Option<Uuid>, Option<Uuid>) = match address {
-            Some(row) => (row.try_get("resource_id").ok(), row.try_get("project_id").ok()),
-            None => (None, None),
-        };
+        let src_s = src.to_string();
+        let dst_s = dst.to_string();
+        src_ips.insert(src_s.clone());
+        dst_ips.insert(dst_s.clone());
+        parsed.push((flow.at.get(), src_s, dst_s, i32::from(flow.dst_port), flow.proto.as_str()));
+    }
+    let unique_src: Vec<String> = src_ips.into_iter().collect();
+    let unique_dst: Vec<String> = dst_ips.into_iter().collect();
+    let mut tx = worker.store.pool.begin().await?;
+    let node_rows = sqlx::query(
+        "SELECT host(ip) AS ip,node_id,subject FROM resource.tailnet_nodes WHERE ip=ANY($1::text[]::inet[])",
+    )
+    .bind(&unique_src)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut nodes: HashMap<String, (Option<String>, Option<String>)> =
+        HashMap::with_capacity(node_rows.len());
+    for row in node_rows {
+        let ip: String = row.try_get("ip")?;
+        nodes.insert(
+            ip,
+            (row.try_get("node_id").ok(), row.try_get("subject").ok()),
+        );
+    }
+    let addr_rows = sqlx::query(
+        "SELECT host(ip) AS ip,resource_id,project_id FROM resource.access_addresses WHERE ip=ANY($1::text[]::inet[])",
+    )
+    .bind(&unique_dst)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut addrs: HashMap<String, (Option<Uuid>, Option<Uuid>)> =
+        HashMap::with_capacity(addr_rows.len());
+    for row in addr_rows {
+        let ip: String = row.try_get("ip")?;
+        addrs.insert(
+            ip,
+            (
+                row.try_get("resource_id").ok(),
+                row.try_get("project_id").ok(),
+            ),
+        );
+    }
+    let n = parsed.len();
+    let mut ats = Vec::with_capacity(n);
+    let mut srcs = Vec::with_capacity(n);
+    let mut node_ids = Vec::with_capacity(n);
+    let mut subjects = Vec::with_capacity(n);
+    let mut dsts = Vec::with_capacity(n);
+    let mut dst_ports = Vec::with_capacity(n);
+    let mut protos = Vec::with_capacity(n);
+    let mut resource_ids = Vec::with_capacity(n);
+    let mut project_ids = Vec::with_capacity(n);
+    let mut activity: HashMap<Uuid, time::OffsetDateTime> = HashMap::new();
+    for (at, src, dst, port, proto) in parsed {
+        let (node_id, subject) = nodes
+            .get(&src)
+            .cloned()
+            .unwrap_or((None, None));
+        let (resource_id, project_id) = addrs
+            .get(&dst)
+            .copied()
+            .unwrap_or((None, None));
+        if let Some(rid) = resource_id {
+            activity
+                .entry(rid)
+                .and_modify(|latest| {
+                    if at > *latest {
+                        *latest = at;
+                    }
+                })
+                .or_insert(at);
+        }
+        ats.push(at);
+        srcs.push(src);
+        node_ids.push(node_id);
+        subjects.push(subject);
+        dsts.push(dst);
+        dst_ports.push(port);
+        protos.push(proto);
+        resource_ids.push(resource_id);
+        project_ids.push(project_id);
+    }
+    sqlx::query(
+        "INSERT INTO resource.tailnet_flows(at,src_ip,node_id,subject,dst_ip,dst_port,proto,resource_id,project_id) \
+         SELECT f.at,f.src_ip::inet,f.node_id,f.subject,f.dst_ip::inet,f.dst_port,f.proto,f.resource_id,f.project_id \
+         FROM unnest($1::timestamptz[],$2::text[],$3::text[],$4::text[],$5::text[],$6::int4[],$7::text[],$8::uuid[],$9::uuid[]) \
+         AS f(at,src_ip,node_id,subject,dst_ip,dst_port,proto,resource_id,project_id)",
+    )
+    .bind(&ats)
+    .bind(&srcs)
+    .bind(&node_ids)
+    .bind(&subjects)
+    .bind(&dsts)
+    .bind(&dst_ports)
+    .bind(&protos)
+    .bind(&resource_ids)
+    .bind(&project_ids)
+    .execute(&mut *tx)
+    .await?;
+    if !activity.is_empty() {
+        let (act_ids, act_ats): (Vec<Uuid>, Vec<time::OffsetDateTime>) =
+            activity.into_iter().unzip();
         sqlx::query(
-            "INSERT INTO resource.tailnet_flows(at,src_ip,node_id,subject,dst_ip,dst_port,proto,resource_id,project_id) VALUES($1,$2::text::inet,$3,$4,$5::text::inet,$6,$7,$8,$9)",
+            "INSERT INTO resource.activity(resource_id,last_flow_at) \
+             SELECT a.resource_id,a.last_flow_at FROM unnest($1::uuid[],$2::timestamptz[]) AS a(resource_id,last_flow_at) \
+             ON CONFLICT(resource_id) DO UPDATE SET last_flow_at=GREATEST(resource.activity.last_flow_at,EXCLUDED.last_flow_at)",
         )
-        .bind(flow.at.get())
-        .bind(src.to_string())
-        .bind(&node_id)
-        .bind(&subject)
-        .bind(dst.to_string())
-        .bind(i32::from(flow.dst_port))
-        .bind(&flow.proto)
-        .bind(resource_id)
-        .bind(project_id)
+        .bind(&act_ids)
+        .bind(&act_ats)
         .execute(&mut *tx)
         .await?;
-        if let Some(resource_id) = resource_id {
-            sqlx::query(
-                "INSERT INTO resource.activity(resource_id,last_flow_at) VALUES($1,$2) \
-                 ON CONFLICT(resource_id) DO UPDATE SET last_flow_at=GREATEST(resource.activity.last_flow_at,$2)",
-            )
-            .bind(resource_id)
-            .bind(flow.at.get())
-            .execute(&mut *tx)
-            .await?;
-        }
     }
     tx.commit().await?;
     Ok(())

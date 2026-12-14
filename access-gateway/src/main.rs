@@ -1,16 +1,11 @@
 use access_gateway::{State, config::Config, router};
 use auth::{
-    KeyRing, OidcProvider, ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig,
-    TransportSecurityMode, caller::CallerTokenVerifier,
+    KeyRing, OidcProvider, ServiceTokenClient, TransportSecurityMode, caller::CallerTokenVerifier,
 };
-use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use persistence::Domain;
 use std::{collections::BTreeSet, sync::Arc};
-#[path = "../../services/http_transport.rs"]
-mod http_transport;
-#[path = "../../services/service_runtime.rs"]
-mod service_runtime;
 mod public_listener;
-use service_runtime::read_secret;
+use service_runtime::{http_transport, read_secret};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("access-gateway")?;
@@ -30,20 +25,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.active_session_key_id.clone(),
         &read_secret(&config.session_keyring_secret_ref)?,
     )?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(32)
-        .min_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(5))
-        .idle_timeout(std::time::Duration::from_secs(300))
-        .connect(&read_secret(&config.database_url_secret_ref)?)
-        .await?;
-    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
-    let expected = catalog
-        .domains
-        .into_iter()
-        .find(|d| d.name == Domain::Access)
-        .ok_or("access domain absent")?;
-    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let (pool, expected) = service_runtime::connect_verified_pool(
+        &config.database_url_secret_ref,
+        &config.migrations_root,
+        Domain::Access,
+        32,
+    )
+    .await?;
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_pemfile::certs(&mut std::io::Cursor::new(&ca)) {
         roots.add(certificate?)?;
@@ -80,19 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker = Arc::clone(&state);
     let application = router(state).route(
         "/readyz",
-        axum::routing::get(move || {
-            let pool = ready_pool.clone();
-            let expected = expected.clone();
-            async move {
-                if SchemaVerifier::classify(&pool, &expected).await
-                    == persistence::SchemaStatus::Ready
-                {
-                    http::StatusCode::OK
-                } else {
-                    http::StatusCode::SERVICE_UNAVAILABLE
-                }
-            }
-        }),
+        service_runtime::readiness_handler(ready_pool, expected),
     );
     // M12 4.3: the public PROXY v2 listener for the haproxy public entry. When
     // the configuration names no publicBindAddress it simply does not run.
@@ -140,17 +116,10 @@ async fn discover_identity(
     http: &reqwest::Client,
     ca: &[u8],
 ) -> Result<(CallerTokenVerifier, OidcProvider, ServiceTokenClient), Box<dyn std::error::Error>> {
-    let callers = CallerTokenVerifier::discover(
-        &ServiceAuthConfig::new(
-            &config.issuer,
-            "labweaver-api".into(),
-            config.allowed_client_ids.clone(),
-            BTreeSet::new(),
-            config.jwt_algorithms.clone(),
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?,
+    let callers = service_runtime::discover_caller_verifier(
+        &config.issuer,
+        config.allowed_client_ids.clone(),
+        config.jwt_algorithms.clone(),
         http.clone(),
     )
     .await?;
@@ -160,16 +129,12 @@ async fn discover_identity(
         Some(ca),
     )
     .await?;
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.service_client_id.clone(),
-            read_secret(&config.service_client_secret_ref)?,
-            "labweaver-resource".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.service_client_id.clone(),
+        &config.service_client_secret_ref,
+        "labweaver-resource",
+        BTreeSet::from(["invoke".into()]),
         http.clone(),
     )
     .await?;

@@ -1,12 +1,7 @@
-#[path = "../../http_transport.rs"]
-mod http_transport;
-#[path = "../../service_runtime.rs"]
-mod service_runtime;
 use auth::{
-    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
-    TransportSecurityMode, caller::CallerTokenVerifier,
+    ServiceTokenClient, ServiceTokenVerifier, TransportSecurityMode, caller::CallerTokenVerifier,
 };
-use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use persistence::Domain;
 use resource_service::{
     api::{ApiState, router},
     execution::ExecutionTransport,
@@ -16,7 +11,7 @@ use resource_service::{
     tailnet::sidecar,
     worker::{ClusterClients, Worker},
 };
-use service_runtime::read_secret as secret;
+use service_runtime::{http_transport, read_secret as secret};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use uuid::Uuid;
 #[tokio::main]
@@ -33,19 +28,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
     let (callers, services, tokens) = load_authentication(&mut config, http.clone()).await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(32)
-        .min_connections(2)
-        .acquire_timeout(Duration::from_secs(5))
-        .idle_timeout(Duration::from_secs(300))
-        .connect(&secret(&config.database_url_secret_ref)?)
-        .await?;
-    let expected = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?
-        .domains
-        .into_iter()
-        .find(|d| d.name == Domain::Resource)
-        .ok_or("Resource migrations absent")?;
-    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let (pool, expected) = service_runtime::connect_verified_pool(
+        &config.database_url_secret_ref,
+        &config.migrations_root,
+        Domain::Resource,
+        32,
+    )
+    .await?;
     let clients = selected_cluster(&config).await?;
     let artifact_prefix = config.s3.object_prefix.clone();
     let (platform, secrets) = (config.platform()?, config.secret_keys()?);
@@ -132,8 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         experiment_base: config.experiment_base,
     });
     let application = router(Arc::clone(&state), &public_base, &config.issuer)
-        .merge(sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?);
-    let application = with_readiness(application, pool, expected);
+        .merge(sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?)
+        .route("/readyz", service_runtime::readiness_handler(pool, expected));
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
@@ -178,16 +167,6 @@ async fn load_authentication(
     ),
     Box<dyn std::error::Error>,
 > {
-    let caller_config = ServiceAuthConfig::new(
-        &config.issuer,
-        "labweaver-api".into(),
-        config.allowed_client_ids.clone(),
-        BTreeSet::new(),
-        config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
     config
         .allowed_service_client_ids
         .insert(config.service_client_id.clone());
@@ -199,28 +178,27 @@ async fn load_authentication(
     {
         return Err("Restricted clients cannot be general Resource callers".into());
     }
-    let service_config = ServiceAuthConfig::new(
+    let callers = service_runtime::discover_caller_verifier(
         &config.issuer,
-        "labweaver-resource".into(),
-        std::mem::take(&mut config.allowed_service_client_ids),
-        BTreeSet::from(["invoke".into()]),
+        config.allowed_client_ids.clone(),
         config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
-    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
-    let services = ServiceTokenVerifier::discover(service_config, http.clone()).await?;
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            std::mem::take(&mut config.service_client_id),
-            secret(&config.service_client_secret_ref)?,
-            "labweaver-supervisor".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+        http.clone(),
+    )
+    .await?;
+    let services = service_runtime::discover_service_verifier(
+        &config.issuer,
+        "labweaver-resource",
+        std::mem::take(&mut config.allowed_service_client_ids),
+        config.jwt_algorithms.clone(),
+        http.clone(),
+    )
+    .await?;
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        std::mem::take(&mut config.service_client_id),
+        &config.service_client_secret_ref,
+        "labweaver-supervisor",
+        BTreeSet::from(["invoke".into()]),
         http,
     )
     .await?;
@@ -241,28 +219,6 @@ async fn selected_cluster(config: &Config) -> Result<ClusterClients, Box<dyn std
         return Err("Kubernetes TLS/API identity differs from selected cluster".into());
     }
     Ok(ClusterClients::new(connection)?)
-}
-fn with_readiness(
-    application: axum::Router,
-    pool: sqlx::PgPool,
-    expected: persistence::CatalogDomain,
-) -> axum::Router {
-    application.route(
-        "/readyz",
-        axum::routing::get(move || {
-            let pool = pool.clone();
-            let expected = expected.clone();
-            async move {
-                if SchemaVerifier::classify(&pool, &expected).await
-                    == persistence::SchemaStatus::Ready
-                {
-                    http::StatusCode::OK
-                } else {
-                    http::StatusCode::SERVICE_UNAVAILABLE
-                }
-            }
-        }),
-    )
 }
 fn load_options() -> Result<(Mode, Vec<u8>), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);

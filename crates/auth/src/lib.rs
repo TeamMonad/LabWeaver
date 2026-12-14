@@ -2,7 +2,6 @@ pub mod caller;
 pub mod config;
 pub mod crypto;
 pub mod csrf;
-pub mod device;
 pub mod jwt;
 pub mod oidc;
 pub mod provider;

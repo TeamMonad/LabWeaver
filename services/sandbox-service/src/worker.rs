@@ -584,11 +584,27 @@ impl Worker {
         Ok(())
     }
     async fn project_operations(&self) -> Result<(), Error> {
-        let rows=sqlx::query("SELECT operation_id FROM sandbox.operations WHERE sync_pending ORDER BY created_at LIMIT 20").fetch_all(&self.store.pool).await?;
+        let rows = sqlx::query(
+            "SELECT operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,created_at \
+             FROM sandbox.operations WHERE sync_pending ORDER BY created_at LIMIT 20",
+        )
+        .fetch_all(&self.store.pool)
+        .await?;
         for row in rows {
             let id: Uuid = row.try_get("operation_id")?;
-            let operation = self.store.operation(id).await?;
-            let event = json!({"sourceService":"sandbox","sourceOperationId":id,"projectId":operation["projectId"],"actor":operation["actor"],"actorIssuer":operation["actorIssuer"],"clientId":operation["clientId"],"objectId":operation["objectId"],"action":operation["action"],"status":operation["status"],"createdAt":operation["createdAt"]});
+            let status: String = row.try_get("status")?;
+            let event = json!({
+                "sourceService": "sandbox",
+                "sourceOperationId": id,
+                "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
+                "actor": row.try_get::<String, _>("actor")?,
+                "actorIssuer": row.try_get::<String, _>("actor_issuer")?,
+                "clientId": row.try_get::<String, _>("client_id")?,
+                "objectId": row.try_get::<Uuid, _>("object_id")?,
+                "action": row.try_get::<String, _>("action")?,
+                "status": &status,
+                "createdAt": crate::store::timestamp(row.try_get("created_at")?)?,
+            });
             let headers = self.supervisor.worker_headers(id).await?;
             self.supervisor
                 .json(
@@ -598,7 +614,13 @@ impl Worker {
                     Some(&event),
                 )
                 .await?;
-            sqlx::query("UPDATE sandbox.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(operation["status"].as_str().unwrap_or("")).execute(&self.store.pool).await?;
+            sqlx::query(
+                "UPDATE sandbox.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2",
+            )
+            .bind(id)
+            .bind(&status)
+            .execute(&self.store.pool)
+            .await?;
         }
         Ok(())
     }

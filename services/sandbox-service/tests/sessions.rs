@@ -660,10 +660,7 @@ async fn execution_request_restarts_the_idle_window() -> TestResult {
     })
     .await
 }
-#[path = "../../http_transport.rs"]
-mod http_transport;
-#[path = "../../service_runtime.rs"]
-mod service_runtime;
+use service_runtime::http_transport;
 struct ApiFixture {
     state: std::sync::Arc<sandbox_service::api::ApiState>,
     app: axum::Router,

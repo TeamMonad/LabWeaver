@@ -204,6 +204,41 @@ impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> FromRequest<S> for M
         Ok(Self { typed, raw })
     }
 }
+/// Accepts an omitted body, `null` or `{}` for mutations that take no arguments.
+pub struct EmptyMutation;
+impl<S: Send + Sync> FromRequest<S> for EmptyMutation {
+    type Rejection = HttpError;
+    async fn from_request(request: Request, state: &S) -> Result<Self, HttpError> {
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|_| HttpError::invalid("Unexpected request body"))?;
+        if !bytes.is_empty() {
+            let value: Value = contracts::parse_strict_json(&bytes)
+                .map_err(|_| HttpError::invalid("Unexpected request body"))?;
+            if !value.is_null() && value != serde_json::json!({}) {
+                return Err(HttpError::invalid(
+                    "This operation does not accept arguments",
+                ));
+            }
+        }
+        Ok(Self)
+    }
+}
+/// Rewrites framework-generated 400/422 non-problem responses into RFC 9457 ProblemDetails.
+pub fn problem_details_fallback(response: Response, detail: &'static str) -> Response {
+    if matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ) && response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        != Some("application/problem+json")
+    {
+        return HttpError::invalid(detail).into_response();
+    }
+    response
+}
 pub fn idempotency_key(headers: &HeaderMap) -> Result<&str, HttpError> {
     if headers.get_all("Idempotency-Key").iter().count() != 1 {
         return Err(HttpError::invalid("Idempotency-Key is required"));

@@ -1,5 +1,11 @@
-
-use std::{io::Cursor, path::Path, sync::Arc, time::Duration};
+use std::{
+    io::Cursor,
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use axum::Router;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
@@ -9,7 +15,12 @@ use hyper_util::{
 use rustls::{ServerConfig, pki_types::PrivateKeyDer};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
+use tower::Service;
+
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub type TlsServerConfig = Arc<ServerConfig>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum HttpTransportError {
     #[error("LW_HTTP_TLS_MATERIAL_READ_FAILED")]
@@ -21,6 +32,40 @@ pub enum HttpTransportError {
     #[error("LW_HTTP_TLS_ACCEPT_FAILED")]
     Accept(#[source] std::io::Error),
 }
+
+/// Lightweight per-connection wrapper that injects `ConnectInfo<SocketAddr>` into
+/// request extensions without calling `Router::layer(...)` (which clones and re-wraps
+/// every route in the router on every accepted TCP connection).
+#[derive(Clone)]
+pub struct ConnectInfoService {
+    inner: Router,
+    peer: SocketAddr,
+}
+
+impl ConnectInfoService {
+    #[must_use]
+    pub fn new(inner: Router, peer: SocketAddr) -> Self {
+        Self { inner, peer }
+    }
+}
+
+impl Service<http::Request<hyper::body::Incoming>> for ConnectInfoService {
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future = axum::routing::future::RouteFuture<std::convert::Infallible>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        <Router as Service<http::Request<axum::body::Body>>>::poll_ready(&mut self.inner, cx)
+    }
+
+    fn call(&mut self, mut req: http::Request<hyper::body::Incoming>) -> Self::Future {
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(self.peer));
+        let req = req.map(axum::body::Body::new);
+        <Router as Service<http::Request<axum::body::Body>>>::call(&mut self.inner, req)
+    }
+}
+
 pub fn load_server_config(
     certificate_path: impl AsRef<Path>,
     private_key_path: impl AsRef<Path>,
@@ -31,6 +76,7 @@ pub fn load_server_config(
         std::fs::read(private_key_path).map_err(HttpTransportError::MaterialRead)?;
     server_config(&certificate_pem, &private_key_pem)
 }
+
 pub fn server_config(
     certificate_pem: &[u8],
     private_key_pem: &[u8],
@@ -52,6 +98,7 @@ pub fn server_config(
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
+
 pub async fn serve_tls(
     listener: TcpListener,
     router: Router,
@@ -62,7 +109,7 @@ pub async fn serve_tls(
     loop {
         let accepted = tokio::select! {
             biased;
-            () = crate::service_runtime::wait_for_shutdown() => break,
+            () = crate::wait_for_shutdown() => break,
             _ = connections.join_next(), if !connections.is_empty() => continue,
             accepted = listener.accept() => accepted,
         };
@@ -82,6 +129,7 @@ pub async fn serve_tls(
                 return Err(HttpTransportError::Accept(error));
             }
         };
+        let _ = stream.set_nodelay(true);
         let acceptor = acceptor.clone();
         let router = router.clone();
         connections.spawn(async move {
@@ -114,16 +162,14 @@ pub async fn serve_tls(
                     }
                 };
             let io = TokioIo::new(stream);
-            let service = TowerToHyperService::new(
-                router.layer(axum::Extension(axum::extract::ConnectInfo(peer))),
-            );
+            let service = TowerToHyperService::new(ConnectInfoService::new(router, peer));
             let connection = Builder::new(TokioExecutor::new())
                 .serve_connection_with_upgrades(io, service)
                 .into_owned();
             tokio::pin!(connection);
             let result = tokio::select! {
                 result = &mut connection => result,
-                () = crate::service_runtime::wait_for_shutdown() => {
+                () = crate::wait_for_shutdown() => {
                     connection.as_mut().graceful_shutdown();
                     connection.await
                 }
@@ -144,6 +190,7 @@ pub async fn serve_tls(
     while connections.join_next().await.is_some() {}
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::server_config;

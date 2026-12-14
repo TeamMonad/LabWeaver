@@ -1,19 +1,12 @@
-use auth::{
-    ServiceAuthConfig, ServiceTokenClient, ServiceTokenClientConfig, ServiceTokenVerifier,
-    TransportSecurityMode, caller::CallerTokenVerifier,
-};
+use auth::TransportSecurityMode;
 use experiment_service::{
     api::{ApiState, router},
     client::Clients,
     store::Store,
 };
-use persistence::{Domain, MigrationCatalog, SchemaVerifier};
+use persistence::Domain;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
-#[path = "../../http_transport.rs"]
-mod http_transport;
-#[path = "../../service_runtime.rs"]
-mod service_runtime;
-use service_runtime::read_secret as secret;
+use service_runtime::http_transport;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
@@ -43,41 +36,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?)?)?;
     let ca = std::fs::read(&config.ca_secret_ref)?;
     let http = auth::no_redirect_http_client(Some(&ca), TransportSecurityMode::Strict)?;
-    let caller_config = ServiceAuthConfig::new(
+    let services = service_runtime::discover_service_verifier(
         &config.issuer,
-        "labweaver-api".into(),
-        config.allowed_client_ids,
-        BTreeSet::new(),
+        "labweaver-experiment",
+        config.allowed_service_client_ids,
         config.jwt_algorithms.clone(),
-        600,
-        5,
-        TransportSecurityMode::Strict,
-    )?;
-    let services = ServiceTokenVerifier::discover(
-        ServiceAuthConfig::new(
-            &config.issuer,
-            "labweaver-experiment".into(),
-            config.allowed_service_client_ids,
-            BTreeSet::from(["invoke".into()]),
-            config.jwt_algorithms,
-            600,
-            5,
-            TransportSecurityMode::Strict,
-        )?,
         http.clone(),
     )
     .await?;
-    let callers = CallerTokenVerifier::discover(&caller_config, http.clone()).await?;
-    let tokens = ServiceTokenClient::discover(
-        ServiceTokenClientConfig::new(
-            &config.issuer,
-            config.service_client_id,
-            secret(&config.service_client_secret_ref)?,
-            "labweaver-resource".into(),
-            BTreeSet::from(["invoke".into()]),
-            30,
-            TransportSecurityMode::Strict,
-        )?,
+    let callers = service_runtime::discover_caller_verifier(
+        &config.issuer,
+        config.allowed_client_ids,
+        config.jwt_algorithms,
+        http.clone(),
+    )
+    .await?;
+    let tokens = service_runtime::discover_service_tokens(
+        &config.issuer,
+        config.service_client_id,
+        &config.service_client_secret_ref,
+        "labweaver-resource",
+        BTreeSet::from(["invoke".into()]),
         http.clone(),
     )
     .await?;
@@ -95,17 +74,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         resources,
     };
     clients.validate()?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
-        .connect(&secret(&config.database_url_secret_ref)?)
-        .await?;
-    let catalog = MigrationCatalog::load(&config.migrations_root.join("catalog.yaml"))?;
-    let expected = catalog
-        .domains
-        .into_iter()
-        .find(|d| d.name == Domain::Experiment)
-        .ok_or("Experiment migrations absent")?;
-    SchemaVerifier::require_ready(&pool, &expected).await?;
+    let (pool, expected) = service_runtime::connect_verified_pool(
+        &config.database_url_secret_ref,
+        &config.migrations_root,
+        Domain::Experiment,
+        20,
+    )
+    .await?;
     let store = Store { pool: pool.clone() };
     let state = Arc::new(ApiState {
         store: store.clone(),
@@ -115,7 +90,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         workspace_service_client_id: config.workspace_service_client_id,
         clients: clients.clone(),
     });
-    let app = router(state).route("/readyz", readiness(pool, expected));
+    let app = router(state).route(
+        "/readyz",
+        service_runtime::readiness_handler(pool, expected),
+    );
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
@@ -128,35 +106,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     Ok(())
 }
-fn readiness(
-    pool: sqlx::PgPool,
-    expected: persistence::CatalogDomain,
-) -> axum::routing::MethodRouter {
-    axum::routing::get(move || {
-        let pool = pool.clone();
-        let expected = expected.clone();
-        async move {
-            if SchemaVerifier::classify(&pool, &expected).await == persistence::SchemaStatus::Ready
-            {
-                http::StatusCode::OK
-            } else {
-                http::StatusCode::SERVICE_UNAVAILABLE
-            }
-        }
-    })
-}
 async fn serve(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-    tls: Arc<rustls::ServerConfig>,
+    tls: http_transport::TlsServerConfig,
     store: Store,
     clients: Clients,
 ) -> Result<(), http_transport::HttpTransportError> {
     let server = http_transport::serve_tls(listener, app, tls);
     let worker = Box::pin(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-        while service_runtime::worker_tick(&mut interval).await {
-            if let Err(e) = store.tick(&clients).await {
+        let mut wake = persistence::wake::PgWake::new(
+            store.pool.clone(),
+            "lw_experiment",
+            std::time::Duration::from_secs(2),
+        );
+        while service_runtime::worker_wake(&mut wake).await {
+            if let Err(e) = store.tick_batch(&clients, 8).await {
                 tracing::error!(
                     event = "experiment.command.failed",
                     diagnostic_code = e.code

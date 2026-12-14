@@ -68,7 +68,15 @@ async fn resolve(
     service: Option<String>,
 ) -> Result<Actor, Error> {
     let client_id = caller.client_id().to_owned();
-    let consumer=sqlx::query("SELECT consumer_id,allowed_tenants,can_delegate_subject,enabled,provisioning_state FROM platform.service_clients WHERE client_id=$1").bind(&client_id).fetch_optional(pool).await?;
+    let is_workspace_client = client_id.starts_with("lw-workspace-");
+    let consumer = if is_workspace_client {
+        None
+    } else {
+        sqlx::query("SELECT consumer_id,allowed_tenants,can_delegate_subject,enabled,provisioning_state FROM platform.service_clients WHERE client_id=$1")
+            .bind(&client_id)
+            .fetch_optional(pool)
+            .await?
+    };
     let mut actor = Actor {
         issuer: caller.issuer.clone(),
         subject: caller.claims.sub.clone(),

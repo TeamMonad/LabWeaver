@@ -838,15 +838,23 @@ fn build(
         .map_err(io)?
         .as_nanos();
     let existing_builder = std::env::var("LABWEAVER_BUILDX_BUILDER").ok();
-    let builder = existing_builder
-        .clone()
-        .unwrap_or_else(|| format!("lw-v3-{}-{epoch}", stage.name()));
+    let persistent_dev = existing_builder.is_none() && stage == Stage::Dev && fast;
+    let builder = existing_builder.clone().unwrap_or_else(|| {
+        if persistent_dev {
+            format!("lw-v3-{}-warm", stage.name())
+        } else {
+            format!("lw-v3-{}-{epoch}", stage.name())
+        }
+    });
     let mirrors = site.buildkit_mirrors();
-    if existing_builder.is_some() {
+    let container = format!("buildx_buildkit_{builder}0");
+    let reuse_existing = existing_builder.is_some()
+        || (persistent_dev
+            && run_command(command(root, "docker").args(["inspect", &container])).is_ok());
+    if reuse_existing {
         if !builder.starts_with(&format!("lw-v3-{}-", stage.name())) {
             return Err(invalid("reused builder must belong to this stage"));
         }
-        let container = format!("buildx_buildkit_{builder}0");
         let image = run_command(command(root, "docker").args([
             "inspect",
             &container,
@@ -1024,7 +1032,7 @@ fn build(
         };
         save_manifest(root, &manifest, &site.registry)
     })();
-    let cleanup = if existing_builder.is_none() {
+    let cleanup = if existing_builder.is_none() && !persistent_dev {
         run_command(command(root, "docker").args(["buildx", "rm", &builder]))
     } else {
         Ok(String::new())
