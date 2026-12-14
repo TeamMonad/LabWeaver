@@ -793,6 +793,8 @@ pub struct Site {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SiteSettings {
+    /// Supply this snapshot revision in If-Match when saving site settings.
+    pub revision: Revision,
     pub site_name: String,
     /// Zero disables classroom idle shutdown. Otherwise 600 through 604800 seconds.
     pub course_idle_seconds: u32,

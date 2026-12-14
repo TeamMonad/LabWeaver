@@ -71,7 +71,10 @@ pub enum FoundationChange {
     DeleteSshKey {
         id: Uuid,
     },
-    UpdateSiteSettings(UpdateSiteSettings),
+    UpdateSiteSettings {
+        revision: u64,
+        body: UpdateSiteSettings,
+    },
     CreateFeedback(CreateFeedback),
     ResolveFeedback {
         id: Uuid,
@@ -203,11 +206,11 @@ impl FoundationChange {
                 "/api/v1/me/ssh-keys/{id}",
                 json!({"id":id}),
             ),
-            Self::UpdateSiteSettings(_) => (
+            Self::UpdateSiteSettings { revision, .. } => (
                 "updateSiteSettings",
                 "PUT",
                 "/api/v1/admin/site-settings",
-                json!({}),
+                json!({"ifMatch":revision}),
             ),
             Self::CreateFeedback(_) => ("createFeedback", "POST", "/api/v1/feedback", json!({})),
             Self::ResolveFeedback { id, .. } => (
@@ -285,8 +288,8 @@ pub(crate) async fn apply(
         }
         FoundationChange::AddSshKey(body) => profile::add_ssh_key(tx, actor, body).await,
         FoundationChange::DeleteSshKey { id } => profile::delete_ssh_key(tx, actor, id).await,
-        FoundationChange::UpdateSiteSettings(body) => {
-            profile::update_site(tx, body, operation).await
+        FoundationChange::UpdateSiteSettings { revision, body } => {
+            profile::update_site(tx, revision, body, operation).await
         }
         FoundationChange::CreateFeedback(body) => profile::create_feedback(tx, actor, body).await,
         FoundationChange::ResolveFeedback { id, body } => {
