@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import type * as Sdk from '@labweaver/client-sdk'
 import type { Pool, RateVersion } from '@labweaver/client-sdk'
 import PoolsAdminView from '@/views/supervisor/PoolsAdminView.vue'
@@ -11,6 +12,8 @@ const sdk = vi.hoisted(() => ({
   listRates: vi.fn(), listCreditOperations: vi.fn(), putBillingSettings: vi.fn(), publishRate: vi.fn(),
 }))
 vi.mock('@labweaver/client-sdk', async (original) => ({ ...await original<typeof Sdk>(), ...sdk }))
+let route: { query: Record<string, string> }
+vi.mock('vue-router', () => ({ useRoute: () => route }))
 enableAutoUnmount(afterEach)
 
 const now = '2031-04-12T12:00:30Z'
@@ -21,7 +24,7 @@ const root: Pool = {
   creditsAccountProjectId: project, revision: 4, createdAt: now, updatedAt: now, overcommitted: false,
 }
 const org: Pool = { ...root, id: 'org', kind: 'organization', ownerId: 'faculty', creditsAccountProjectId: orgProject }
-const course: Pool = { ...root, id: 'course', kind: 'course', ownerId: 'lab', creditsAccountProjectId: 'course-payer' }
+const course: Pool = { ...root, id: 'course', kind: 'course', ownerId: 'lab', parentPoolId: org.id, creditsAccountProjectId: 'course-payer' }
 const page = <T>(items: T[], nextCursor: string | null = null) => ({ data: { items, nextCursor } })
 const refused = (diagnosticCode: string, detail: string) => ({ error: { status: 409, diagnosticCode, detail, retryable: false } })
 const field = (id: string) => `[data-testid="${id}"]`
@@ -33,6 +36,7 @@ async function decide(confirm: boolean) {
 }
 
 beforeEach(() => {
+  route = reactive({ query: {} })
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(now))
   sdk.listOrganizations.mockResolvedValue(page([{ id: 'faculty', name: '学院' }]))
@@ -47,6 +51,31 @@ afterEach(() => {
 })
 
 describe('resource pool account changes', () => {
+  it('opens the exact course pool and never falls back to a previous pool on an unavailable deep link', async () => {
+    route.query.poolId = 'course'
+    const view = mount(PoolsAdminView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.get('#pool-detail-title').text()).toContain('课程池')
+    expect(sdk.getPoolAllocation).toHaveBeenCalledWith({ path: { id: 'course' } })
+    await view.get(field('pool-parent')).trigger('click')
+    await flushPromises()
+    expect(view.get('#pool-detail-title').text()).toContain('组织池')
+    route.query.poolId = 'unavailable'
+    await flushPromises()
+    expect(view.text()).toContain('未选中其他池')
+    expect(view.find(field('pool-save')).exists()).toBe(false)
+    expect(view.find('#pool-detail-title').exists()).toBe(false)
+    expect(sdk.updatePool).not.toHaveBeenCalled()
+  })
+
+  it('does not open the root pool when the linked course pool is missing on the first load', async () => {
+    route.query.poolId = 'missing'
+    const view = mount(PoolsAdminView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.find('#pool-detail-title').exists()).toBe(false)
+    expect(sdk.getPoolAllocation).not.toHaveBeenCalled()
+  })
+
   it.each([root, org])('asks before explicitly removing the $kind binding and uses the returned revision', async (pool) => {
     sdk.listPools.mockResolvedValue(page([pool]))
     sdk.updatePool.mockResolvedValue({ data: { ...pool, revision: 5, creditsAccountProjectId: null } })
