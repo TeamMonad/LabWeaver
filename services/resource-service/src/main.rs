@@ -131,12 +131,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ca_pem: ca.clone(),
         experiment_base: config.experiment_base,
     });
-    let mut application = router(Arc::clone(&state), &public_base, &config.issuer);
-    if state.platform.access.is_some() {
-        application = application.merge(
-            sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?,
-        );
-    }
+    let application = router(Arc::clone(&state), &public_base, &config.issuer)
+        .merge(sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?);
     let application = with_readiness(application, pool, expected);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(

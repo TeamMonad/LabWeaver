@@ -539,6 +539,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
         if matches!(route.id, "getNodeImpactInternal" | "getNodeDiagnosticsInternal" | "applyNodeStep") {
             op["security"] = json!([{"serviceJwt":[],"forwardedCaller":[]}]);
+        } else if matches!(route.path, ARTIFACT_BACKUP_LIST | ARTIFACT_BACKUP_ITEM) {
+            op["security"] = json!([{"serviceJwt":[]}]);
+            op["description"] = json!("Only labweaver-artifact-backup with Resource invoke, without delegated identity. Ready, unexpired versioned artifacts only. Lists use descending artifactId and signed cursors.");
         }
         if route.id == "downloadArtifact" {
             op["responses"]["200"] = json!({"description":"Binary object returned after following the authenticated redirect","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}});
