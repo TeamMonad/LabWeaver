@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use contracts::resource::AuthorizedEndpoint;
 use futures_util::{SinkExt, StreamExt};
 use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::{
@@ -113,8 +114,11 @@ impl Kind {
             && since_authorized < self.reauthorize_every() * 2 + Duration::from_secs(30)
     }
 }
-pub type Upstream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub struct Upstream {
+    stream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    target: Option<AuthorizedEndpoint>,
+    channel: Option<&'static str>,
+}
 pub struct Binding {
     pub identity: browser::Identity,
     pub reauthenticate: HeaderMap,
@@ -123,7 +127,7 @@ pub struct Binding {
     pub client: supervisor::ClientIp,
 }
 impl Binding {
-    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<Target, Close> {
+    async fn recheck(&mut self, app: &App, kind: Kind, id: Uuid) -> Result<AuthorizedEndpoint, Close> {
         if supervisor::is_disabled(app, &self.identity)
             .await
             .map_err(|error| Close::from_error(&error))?
@@ -181,20 +185,13 @@ fn same_caller(a: &browser::Identity, b: &browser::Identity) -> bool {
 fn cookie_name(kind: Kind, id: Uuid) -> String {
     format!("__Host-labweaver_{}_{}", kind.name(), id.simple())
 }
-#[derive(Clone, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Target {
-    pub resource_id: Option<Uuid>,
-    pub project_id: Option<Uuid>,
-    pub role: Option<contracts::platform::EffectiveProjectRole>,
-}
 async fn authorize(
     app: &App,
     kind: Kind,
     id: Uuid,
     caller: &auth::caller::VerifiedCaller,
     context: &HeaderMap,
-) -> Result<Target, Error> {
+) -> Result<AuthorizedEndpoint, Error> {
     let route = app.config.route(kind.route())?;
     let target = route
         .base_url
@@ -219,16 +216,10 @@ async fn authorize(
     };
     let status = response.status();
     if status.is_success() {
-        if status == StatusCode::NO_CONTENT {
-            return Ok(Target::default());
-        }
-        return Ok(
-            tokio::time::timeout(Duration::from_secs(1), response.json::<Target>())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
-        );
+        return tokio::time::timeout(Duration::from_secs(1), response.json::<AuthorizedEndpoint>())
+            .await
+            .map_err(|_| crate::unavailable())?
+            .map_err(|_| crate::unavailable());
     }
     let body = tokio::time::timeout(Duration::from_secs(1), response.bytes())
         .await
@@ -375,7 +366,6 @@ pub async fn connect_browser(
     }
     let context = ticket.credentials.headers()?;
     supervisor::refuse_disabled(&app, &identity).await?;
-    authorize(&app, kind, id, &identity.caller, &context).await?;
     let upstream = open_upstream(&app, kind, id, &identity.caller, &context, None).await?;
     let binding = Binding {
         identity,
@@ -398,6 +388,13 @@ pub async fn open_upstream(
     context: &HeaderMap,
     ticket: Option<HeaderValue>,
 ) -> Result<Upstream, Error> {
+    // Resource verifies the single-use tunnel ticket during the handshake;
+    // it only authorizes a consumed tunnel. Browser endpoints authorize first.
+    let authorized = if kind == Kind::Tunnel {
+        None
+    } else {
+        Some(authorize(app, kind, id, caller, context).await?)
+    };
     let route = app.config.route(kind.route())?;
     let mut target = route
         .base_url
@@ -428,7 +425,15 @@ pub async fn open_upstream(
     )
     .await
     {
-        Ok(Ok((stream, _))) => Ok(stream),
+        Ok(Ok((stream, response))) => {
+            let channel = access_channel(kind, response.headers());
+            let target = if kind == Kind::Tunnel && channel.is_some() {
+                Some(authorize(app, kind, id, caller, context).await?)
+            } else {
+                authorized
+            };
+            Ok(Upstream { stream, target, channel })
+        }
         Ok(Err(UpstreamError::Http(response))) => {
             log_upstream_failure(
                 kind,
@@ -457,6 +462,31 @@ pub async fn open_upstream(
         }
     }
 }
+fn access_channel(kind: Kind, headers: &HeaderMap) -> Option<&'static str> {
+    // Only the TLS-authenticated Resource response supplies this header.
+    match (kind, headers.get("x-labweaver-access-channel")?.to_str().ok()?) {
+        (Kind::Console, "vnc") => Some("vnc"),
+        (Kind::Console, "serial") => Some("serial"),
+        (Kind::Tunnel, "tunnel") => Some("tunnel"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn staff_access_ignores_refused_tunnels_and_untrusted_channels() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(access_channel(Kind::Tunnel, &headers), None);
+    for channel in ["vnc", "serial"] {
+        headers.insert("x-labweaver-access-channel", HeaderValue::from_static(channel));
+        assert_eq!(access_channel(Kind::Tunnel, &headers), None);
+        assert_eq!(access_channel(Kind::Console, &headers), Some(channel));
+    }
+    headers.insert("x-labweaver-access-channel", HeaderValue::from_static("tunnel"));
+    assert_eq!(access_channel(Kind::Tunnel, &headers), Some("tunnel"));
+    assert_eq!(access_channel(Kind::Console, &headers), None);
+}
+
 pub fn upgrade(
     app: Arc<App>,
     kind: Kind,
@@ -515,28 +545,31 @@ async fn bridge(
     socket: WebSocket,
     upstream: Upstream,
 ) {
+    // Both ends have upgraded. Do not wait for the first periodic recheck:
+    // even a short-lived connection needs exactly one audit event.
+    if let Some(target) = upstream.target
+        && let Ok(mut event) = supervisor::ConnectionEvent::new(
+            kind.audit(), &binding.identity.caller, binding.client, id.to_string(),
+        )
+    {
+        event.resource_id = Some(target.resource_id);
+        event.project_id = Some(target.project_id);
+        event.actor_kind = supervisor::actor_kind(&app, &binding.identity.caller, Some(target.role));
+        if let Some(channel) = upstream.channel {
+            event.detail = serde_json::json!({"channel":channel});
+        }
+        supervisor::audit(&app, event).await;
+    }
     let (mut client_sink, mut client_source) = socket.split();
-    let (mut resource_sink, mut resource_source) = upstream.split();
+    let (mut resource_sink, mut resource_source) = upstream.stream.split();
     let mut checks = tokio::time::interval(kind.reauthorize_every());
     let mut last_authorized = tokio::time::Instant::now();
     let mut close = None;
-    let mut audited = false;
     loop {
         tokio::select! {
             _=checks.tick()=> {
                 match binding.recheck(&app,kind,id).await {
-                    Ok(target) => {
-                        last_authorized = tokio::time::Instant::now();
-                        if !audited {
-                            audited = true;
-                            if let Ok(mut event) = supervisor::ConnectionEvent::new(kind.audit(), &binding.identity.caller, binding.client, id.to_string()) {
-                                event.resource_id = target.resource_id;
-                                event.project_id = target.project_id;
-                                event.actor_kind = supervisor::actor_kind(&app, &binding.identity.caller, target.role);
-                                supervisor::audit(&app, event);
-                            }
-                        }
-                    }
+                    Ok(_) => last_authorized = tokio::time::Instant::now(),
                     Err(refused) if kind.keep_after_failed_check(refused.code,last_authorized.elapsed())=>{}
                     Err(refused)=>{close=Some(refused);break;}
                 }

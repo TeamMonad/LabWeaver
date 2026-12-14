@@ -247,6 +247,9 @@ pub fn actor_kind(
     if !app.config.interactive(caller.client_id()) {
         return Some(AuditActorKind::Service);
     }
+    if caller.platform_admin() {
+        return Some(AuditActorKind::PlatformAdmin);
+    }
     role.map(|role| match role {
         EffectiveProjectRole::Owner
         | EffectiveProjectRole::Editor
@@ -262,9 +265,10 @@ impl Default for Audit {
     }
 }
 const AUDIT_ATTEMPTS: u32 = 5;
-pub fn audit(app: &Arc<App>, event: ConnectionEvent) {
-    let Ok(permit) = Arc::clone(&app.audit.0).try_acquire_owned() else {
-        tracing::warn!(event = "gateway.audit.dropped", kind = ?event.kind, event_id = %event.event_id);
+pub async fn audit(app: &Arc<App>, event: ConnectionEvent) {
+    // Apply backpressure rather than lose a successful access at the queue limit.
+    let Ok(permit) = Arc::clone(&app.audit.0).acquire_owned().await else {
+        tracing::warn!(event = "gateway.audit.closed", kind = ?event.kind, event_id = %event.event_id);
         return;
     };
     let app = Arc::clone(app);

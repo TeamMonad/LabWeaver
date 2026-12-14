@@ -771,7 +771,11 @@ async fn record_audit_event(
     h: HeaderMap,
     MutationJson { typed, .. }: MutationJson<ConnectionAuditEvent>,
 ) -> Result<StatusCode, Error> {
-    service(&s, &h).await?;
+    let source = service(&s, &h).await?;
+    crate::audit::event_source(&source.client_id, &s.resource_service_client_id, typed.kind)?;
+    if h.contains_key(auth::caller::CALLER_TOKEN) || h.contains_key("x-labweaver-on-behalf-of-operation") {
+        return Err(Error::forbidden());
+    }
     crate::audit::record_connection(&s.store.pool, &typed).await?;
     Ok(StatusCode::NO_CONTENT)
 }

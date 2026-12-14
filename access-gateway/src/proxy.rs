@@ -128,12 +128,7 @@ pub async fn forward(
         {
             event.resource_id = resource.then_some(id);
             event.actor_kind = supervisor::actor_kind(&app, &identity.caller, None);
-            event.detail = serde_json::json!({"path": parts.uri.query().and_then(|query| {
-                url::form_urlencoded::parse(query.as_bytes())
-                    .find(|(name, _)| name == "path")
-                    .map(|(_, value)| value.into_owned())
-            })});
-            supervisor::audit(&app, event);
+            supervisor::audit(&app, event).await;
         }
     }
     let mut headers = response.headers().clone();

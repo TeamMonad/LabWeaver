@@ -297,7 +297,7 @@ pub async fn console_stream(
             connect_vmi(&s, &resource, subresource).await?
         }
     };
-    Ok(relay(
+    let mut response = relay(
         s,
         ws,
         upstream,
@@ -306,7 +306,15 @@ pub async fn console_stream(
             resource_id: resource.resource_id,
             endpoint: Endpoint::Console(id),
         },
-    ))
+    );
+    response.headers_mut().insert(
+        "x-labweaver-access-channel",
+        header::HeaderValue::from_static(match kind {
+            ConsoleKind::Vnc => "vnc",
+            ConsoleKind::Serial => "serial",
+        }),
+    );
+    Ok(response)
 }
 pub async fn tunnel_stream(
     State(s): State<Arc<ApiState>>,
@@ -338,7 +346,7 @@ pub async fn tunnel_stream(
         }
         Err(error) => return Err(error),
     };
-    Ok(relay(
+    let mut response = relay(
         s,
         ws,
         upstream,
@@ -347,7 +355,13 @@ pub async fn tunnel_stream(
             resource_id,
             endpoint: Endpoint::Tunnel(id),
         },
-    ))
+    );
+    // An unavailable destination also upgrades to send a close frame. Only
+    // this successful port-forward represents a connection to the machine.
+    response.headers_mut().insert(
+        "x-labweaver-access-channel", header::HeaderValue::from_static("tunnel"),
+    );
+    Ok(response)
 }
 const TUNNEL_UPSTREAM_UNAVAILABLE: &str = "tunnel_upstream_unavailable";
 async fn refuse_upstream(mut socket: WebSocket, reason: &'static str) {

@@ -74,6 +74,16 @@ pub async fn list_project(
 ) -> Result<AuditPage, Error> {
     let mut tx = pool.begin().await?;
     store::authorize(&mut tx, actor, project, true).await?;
+    // A project role alone must not disclose the identities or addresses of
+    // staff to a student, even while course membership is being reconciled.
+    if !actor.admin && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM platform.projects p WHERE p.id=$1 AND p.hidden \
+         AND NOT EXISTS(SELECT 1 FROM experiment.course_project_access c \
+             WHERE c.project_id=p.id AND c.issuer=$2 AND c.subject_id=$3 \
+             AND c.role IN ('teacher','assistant')))",
+    ).bind(project).bind(&actor.issuer).bind(&actor.subject).fetch_one(&mut *tx).await? {
+        return Err(Error::forbidden());
+    }
     tx.commit().await?;
     query(pool, Some(project), q).await
 }
@@ -85,6 +95,40 @@ const fn actor_kind(kind: AuditActorKind) -> &'static str {
         AuditActorKind::Service => "service",
     }
 }
+/// Only the Gateway reports interactive access. StaffAccess is a derived fact,
+/// never a claim that a service (or a forwarded client) may submit.
+pub(crate) fn event_source(
+    service: &str, resource_service: &str, kind: ConnectionEventKind,
+) -> Result<(), Error> {
+    let allowed = match kind {
+        ConnectionEventKind::StaffAccess => false,
+        ConnectionEventKind::ImagePromote => service == resource_service,
+        ConnectionEventKind::TerminalConnect | ConnectionEventKind::ConsoleConnect
+        | ConnectionEventKind::TunnelConnect | ConnectionEventKind::FileRead
+        | ConnectionEventKind::FileWrite => service == "labweaver-access-gateway",
+    };
+    if allowed { Ok(()) } else { Err(Error::forbidden()) }
+}
+
+fn connection_detail(e: &ConnectionAuditEvent) -> Result<Value, Error> {
+    if !e.detail.is_object() {
+        return Err(Error::invalid("detail must be a JSON object"));
+    }
+    // Do not persist file paths, terminal input, tickets, or user claims.
+    let mut detail = match e.kind {
+        ConnectionEventKind::ImagePromote => e.detail.clone(),
+        ConnectionEventKind::ConsoleConnect => match e.detail["channel"].as_str() {
+            Some(channel @ ("vnc" | "serial")) => json!({"channel":channel}),
+            _ => json!({}),
+        },
+        _ => json!({}),
+    };
+    if let Some(resource) = e.resource_id {
+        detail["resourceId"] = json!(resource);
+    }
+    Ok(detail)
+}
+
 pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Result<(), Error> {
     if e.event_id.get_version_num() != 7 {
         return Err(Error::invalid("eventId must be UUIDv7"));
@@ -108,13 +152,7 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
                 .map_err(|_| Error::invalid("clientIp must be an IP address"))
         })
         .transpose()?;
-    let Value::Object(mut detail) = e.detail.clone() else {
-        return Err(Error::invalid("detail must be a JSON object"));
-    };
-    if let Some(resource) = e.resource_id {
-        detail.insert("resourceId".into(), json!(resource));
-    }
-    let detail = Value::Object(detail);
+    let detail = connection_detail(e)?;
     if e.object.is_empty()
         || e.object.len() > 512
         || e.actor_client_id.len() > 255
@@ -130,7 +168,7 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
         ConnectionEventKind::TunnelConnect => "tunnel_connect",
         ConnectionEventKind::FileRead => "file_read",
         ConnectionEventKind::FileWrite => "file_write",
-        ConnectionEventKind::StaffAccess => "staff_access",
+        ConnectionEventKind::StaffAccess => return Err(Error::forbidden()),
         ConnectionEventKind::ImagePromote => "image_promote",
     };
     let file = matches!(
@@ -140,11 +178,47 @@ pub async fn record_connection(pool: &PgPool, e: &ConnectionAuditEvent) -> Resul
     let sandbox = (file && e.resource_id.is_none())
         .then(|| e.object.parse::<Uuid>().ok())
         .flatten();
-    sqlx::query("WITH target AS (SELECT COALESCE($8::uuid,(SELECT project_id FROM resource.project_references WHERE object_id=$11 AND kind IN ('container','vm','task','volume','network') LIMIT 1),(SELECT project_id FROM sandbox.project_references WHERE object_id=$12 AND kind='sandbox' LIMIT 1)) AS project_id) INSERT INTO platform.audit_events(id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,project_id,object,detail) SELECT $1,$2,$3,$4,COALESCE($13,platform.actor_kind($3,$4,$5,t.project_id)),$5,$6::inet,$7,t.project_id,$9,$10 FROM target t ON CONFLICT DO NOTHING")
-        .bind(e.event_id).bind(e.at.get()).bind(&e.actor_issuer).bind(&e.actor_subject).bind(&e.actor_client_id)
-        .bind(client_ip).bind(kind).bind(e.project_id).bind(&e.object).bind(&detail)
-        .bind(e.resource_id).bind(sandbox).bind(e.actor_kind.map(actor_kind))
-        .execute(pool).await?;
+    // RETURNING fences retries: a duplicate cannot acquire a second staff
+    // entry, even if course roles change before the Gateway retries delivery.
+    // Both rows commit together, using one snapshot of the owning services'
+    // read-only projections. The Gateway does not decide who is course staff.
+    sqlx::query(
+        "WITH machine AS (
+             SELECT project_id,kind FROM resource.project_references
+             WHERE object_id=$11 AND kind IN ('container','vm')
+         ), target AS (
+             SELECT COALESCE((SELECT project_id FROM machine), $8::uuid,
+                 (SELECT project_id FROM sandbox.project_references
+                  WHERE object_id=$12 AND kind='sandbox' LIMIT 1)) AS project_id
+         ), recorded AS (
+             INSERT INTO platform.audit_events
+                 (id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,project_id,object,detail)
+             SELECT $1,$2,$3,$4,COALESCE($13,platform.actor_kind($3,$4,$5,t.project_id)),
+                    $5,$6::text::inet,$7,t.project_id,$9,$10 FROM target t
+             ON CONFLICT DO NOTHING RETURNING *
+         )
+         INSERT INTO platform.audit_events
+             (id,at,actor_issuer,actor_subject,actor_kind,client_id,client_ip,kind,project_id,object,detail)
+         SELECT $14,e.at,e.actor_issuer,e.actor_subject,e.actor_kind,e.client_id,e.client_ip,
+                'staff_access',e.project_id,e.object,
+                e.detail || jsonb_build_object('sourceEventId',e.id,'accessKind',e.kind,
+                    'resourceKind',r.kind,'courseId',c.course_id,'role',c.role)
+         FROM recorded e
+         JOIN machine r ON r.project_id=e.project_id
+         JOIN platform.projects p ON p.id=e.project_id AND p.hidden AND p.deleted_at IS NULL
+         JOIN platform.accounts a ON a.issuer=e.actor_issuer AND a.subject=e.actor_subject
+             AND a.status='active' AND NOT a.platform_admin
+         JOIN experiment.course_project_access c ON c.project_id=e.project_id
+             AND c.issuer=e.actor_issuer AND c.subject_id=e.actor_subject
+         WHERE e.actor_kind='user' AND c.role IN ('teacher','assistant')
+             AND ($8::uuid IS NULL OR $8=e.project_id)
+             AND e.kind IN ('terminal_connect','console_connect','tunnel_connect','file_read','file_write')
+         LIMIT 1",
+    )
+    .bind(e.event_id).bind(e.at.get()).bind(&e.actor_issuer).bind(&e.actor_subject).bind(&e.actor_client_id)
+    .bind(client_ip).bind(kind).bind(e.project_id).bind(&e.object).bind(&detail)
+    .bind(e.resource_id).bind(sandbox).bind(e.actor_kind.map(actor_kind)).bind(Uuid::now_v7())
+    .execute(pool).await?;
     Ok(())
 }
 fn provider_event_id(event: &Value) -> Uuid {
@@ -244,8 +318,43 @@ pub async fn maintain(pool: &PgPool) -> Result<(), Error> {
 }
 #[cfg(test)]
 mod tests {
-    use super::provider_event_id;
+    use super::{connection_detail, event_source, provider_event_id};
+    use contracts::platform::{ConnectionAuditEvent, ConnectionEventKind};
     use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn staff_access_cannot_be_asserted_by_any_event_sender() {
+        use ConnectionEventKind::*;
+        for service in ["labweaver-access-gateway", "labweaver-resource", "labweaver-workspace"] {
+            assert!(event_source(service, "labweaver-resource", StaffAccess).is_err());
+            assert_eq!(event_source(service, "labweaver-resource", ImagePromote).is_ok(),
+                service == "labweaver-resource");
+            for kind in [TerminalConnect, ConsoleConnect, TunnelConnect, FileRead, FileWrite] {
+                assert_eq!(event_source(service, "labweaver-resource", kind).is_ok(),
+                    service == "labweaver-access-gateway");
+            }
+        }
+    }
+
+    #[test]
+    fn staff_access_details_never_copy_claims_paths_or_connection_payloads() -> Result<(), Box<dyn std::error::Error>> {
+        let resource = Uuid::from_u128(1);
+        let mut event: ConnectionAuditEvent = serde_json::from_value(json!({
+            "eventId":Uuid::from_u128(2),"at":"2026-01-01T00:00:00.000Z","kind":"file_read",
+            "actorIssuer":"issuer","actorSubject":"subject","actorClientId":"client",
+            "resourceId":resource,"object":resource.to_string(),
+            "detail":{"resourceId":Uuid::from_u128(3),"role":"teacher","channel":"vnc","path":"private","ticket":"sensitive"}
+        }))?;
+        assert_eq!(connection_detail(&event)?, json!({"resourceId":resource}));
+        event.kind = ConnectionEventKind::ConsoleConnect;
+        assert_eq!(connection_detail(&event)?, json!({"resourceId":resource,"channel":"vnc"}));
+        event.detail["channel"] = json!("untrusted");
+        assert_eq!(connection_detail(&event)?, json!({"resourceId":resource}));
+        event.kind = ConnectionEventKind::FileWrite;
+        assert_eq!(connection_detail(&event)?, json!({"resourceId":resource}));
+        Ok(())
+    }
     #[test]
     fn provider_event_ids_are_stable() {
         let a = provider_event_id(&json!({"id":"e-1","time":1}));
