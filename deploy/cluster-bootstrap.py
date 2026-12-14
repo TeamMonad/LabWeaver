@@ -81,7 +81,7 @@ import cluster_identity
 import cluster_barman
 import cluster_tailnet
 from cluster_identity import bind_default_scopes
-from cluster_bootstrap_checks import wait_forwarded_port
+from cluster_bootstrap_checks import verify_node_authority, verify_node_fences, wait_forwarded_port
 
 # Every hostname, address and node role below comes from the deployment-site file.
 SITE = Site(config)
@@ -433,14 +433,39 @@ def stage_authorization():
     for ns, deployment in (('kubevirt', 'virt-controller'), ('cdi', 'cdi-deployment')):
         account = get('deployment', deployment, ns)['spec']['template']['spec']['serviceAccountName']
         controllers.append('system:serviceaccount:' + ns + ':' + account)
-    rendered = Environment(undefined=StrictUndefined).from_string(template).render(stage=STAGE, node_admin=STAGE == NODE_ADMIN_STAGE, project_pod_controllers=controllers)
+    workers = [node['name'] for node in SITE.workers if not SITE.is_local(node)]
+    if not workers:
+        raise ValueError('node administration requires a non-control-plane worker')
+    # Only the owner's full bootstrap may install shared node authority. Before
+    # that transition, other stages must still verify the original drift fence.
+    install_node_ops = STAGE == NODE_ADMIN_STAGE and args.action == 'stage' and not STAGE_ONLY
+    node_operations = install_node_ops or get('validatingadmissionpolicy', 'lw-node-admin-evictions') is not None
+    if not node_operations and get('validatingadmissionpolicybinding', 'lw-node-admin-evictions'):
+        raise ValueError('node eviction admission policy is missing')
+    if STAGE == NODE_ADMIN_STAGE:
+        for candidate in ('dev', 'test', 'prod'):
+            if candidate != STAGE and get('clusterrolebinding', 'lw-' + candidate + '-node-admin'):
+                raise ValueError('revoke the previous node-admin binding before transferring authority')
+    rendered = Environment(undefined=StrictUndefined).from_string(template).render(
+        stage=STAGE, node_admin_stage=NODE_ADMIN_STAGE, managed_workers=workers, node_operations=node_operations,
+        project_pod_controllers=controllers)
     # The isolation template carries reservation hold RBAC inside
     # lw-<stage>-reservations. Create it here too: cluster apply runs
     # service-configs, and therefore this function, before the first bootstrap.
     reservations_namespace()
     for obj in yaml.safe_load_all(rendered):
-        if obj:
+        if not obj:
+            continue
+        name = obj['metadata']['name']
+        if install_node_ops and name == 'lw-node-admin':
+            verify_node_fences(kubectl, get, workers[0], NS)
+        authority = name in ('lw-node-admin', 'lw-node-admin-labels', 'lw-node-admin-evictions', NS + '-node-admin')
+        if install_node_ops or not authority:
             apply(obj)
+        if authority or name in ('lw-node-reader', NS + '-node-reader'):
+            live = get(obj['kind'], name)
+            verify_node_authority(obj, live)
+            adoptable(live, obj)
     if STAGE != NODE_ADMIN_STAGE:
         # Only the node-admin stage keeps Node patch rights; others revoke their own binding.
         binding = get('clusterrolebinding', NS + '-node-admin')
