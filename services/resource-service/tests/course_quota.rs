@@ -6,7 +6,6 @@ use uuid::Uuid;
 
 async fn reserve(pool: &PgPool, machine: Uuid) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL ROLE lw_resource_runtime").execute(&mut *tx).await?;
     course_limits::reserve_execution(&mut tx, machine).await?;
     tx.commit().await?;
     Ok(())
@@ -15,6 +14,31 @@ async fn reserve(pool: &PgPool, machine: Uuid) -> Result<(), Error> {
 #[tokio::test]
 async fn course_execution_is_approved_once_per_project_and_bounded_by_the_whole_chain() -> TestResult {
     postgres::run(|pool| async move {
+        // The isolated fixture is not a service principal. Inspect the actual
+        // runtime grants without requiring permission to impersonate that role.
+        let (views_read_only, ledger_access, base_tables_private, course_columns): (bool, bool, bool, bool) =
+            sqlx::query_as(
+                "SELECT bool_and(has_schema_privilege('lw_resource_runtime',split_part(v,'.',1),'USAGE')
+                            AND has_table_privilege('lw_resource_runtime',v,'SELECT')
+                            AND NOT has_table_privilege('lw_resource_runtime',v,'INSERT,UPDATE,DELETE')),
+                    has_table_privilege('lw_resource_runtime','resource.course_limit_approvals','SELECT')
+                    AND has_table_privilege('lw_resource_runtime','resource.course_execution_reservations','SELECT')
+                    AND has_table_privilege('lw_resource_runtime','resource.course_execution_reservations','INSERT')
+                    AND has_table_privilege('lw_resource_runtime','resource.course_execution_reservations','UPDATE'),
+                    NOT has_table_privilege('lw_resource_runtime','platform.projects','SELECT')
+                    AND NOT has_table_privilege('lw_resource_runtime','experiment.assignments','SELECT')
+                    AND NOT has_table_privilege('lw_resource_runtime','experiment.courses','SELECT'),
+                    has_column_privilege('lw_resource_runtime','experiment.courses','id','SELECT')
+                    AND has_column_privilege('lw_resource_runtime','experiment.courses','archived_at','SELECT')
+                    AND has_column_privilege('lw_resource_runtime','experiment.courses','concurrency_cap','SELECT')
+                    AND NOT has_column_privilege('lw_resource_runtime','experiment.courses','invite_code_sha256','SELECT')
+                 FROM unnest(ARRAY['platform.course_quota_projects','experiment.course_quota_courses',
+                                   'experiment.course_quota_projects','experiment.course_individual_projects']) AS views(v)",
+            ).fetch_one(&pool).await?;
+        assert!(views_read_only, "Resource needs read-only access to the quota views");
+        assert!(ledger_access, "Resource cannot record or release its own reservations");
+        assert!(base_tables_private, "quota access must not grant full project, assignment or course reads");
+        assert!(course_columns, "course admission requires cap and lifecycle, never invite codes");
         let org = Uuid::now_v7();
         let course = Uuid::now_v7();
         let payer = Uuid::now_v7();
