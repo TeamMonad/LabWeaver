@@ -1,0 +1,238 @@
+"""Shared Keycloak PROXY listener: restrict the existing VIP without rolling identity."""
+import hashlib
+import http.client
+import json
+import socket
+import ssl
+
+import cluster_entry as entry
+
+NAMESPACE = 'lw-identity'
+SERVICE = 'keycloak-public'
+POLICY = 'keycloak-public-proxy'
+MANAGER = 'lw-v3-bootstrap'
+OWNER = 'v3-bootstrap'
+ACTIONS = ('entry-keycloak-check', 'entry-keycloak-prepare', 'entry-keycloak-rollback')
+
+
+def policy(source):
+    # hostNetwork HAProxy is a node identity, not an endpoint in its Pod namespace.
+    # Never let an additive KNP grant Pods access to the unsigned PROXY preamble.
+    ports = [{'ports': [{'port': '8443', 'protocol': 'TCP'}]}]
+    return {'apiVersion': 'cilium.io/v2', 'kind': 'CiliumNetworkPolicy',
+            'metadata': {'namespace': NAMESPACE, 'name': POLICY, 'annotations': {'labweaver.io/managed-by': OWNER}},
+            'spec': {'endpointSelector': {'matchLabels': {'app': 'keycloak'}},
+                     'ingress': [{'fromCIDR': [source + '/32'], 'toPorts': ports}],
+                     'ingressDeny': [{'fromEndpoints': [{'matchExpressions': [
+                         {'key': 'k8s:io.kubernetes.pod.namespace', 'operator': 'Exists'}]}], 'toPorts': ports},
+                                     {'fromEntities': ['world', 'ingress'], 'toPorts': ports}]}}
+
+
+def check_policy(obj, source, ready=True):
+    if (not obj or obj['metadata'].get('annotations', {}).get('labweaver.io/managed-by') != OWNER
+            or obj['metadata'].get('deletionTimestamp') or obj.get('specs') or obj.get('spec') != policy(source)['spec']):
+        raise ValueError('missing or divergent Keycloak source fence')
+    if ready and not any(c['type'] == 'Valid' and c['status'] == 'True'
+                         for c in obj.get('status', {}).get('conditions', [])):
+        raise ValueError('Keycloak source fence not validated by Cilium')
+
+
+def service_changes(service, vip, source, *, rollback=False):
+    """Only transition the reviewed legacy or already-restricted Service in place.
+
+    A rollback reverts the Local routing decision, NOT the security controls.
+    Cluster still uses the entry /32; it cannot pass the release gate.
+    """
+    meta, spec = service['metadata'], service['spec']
+    ann = meta.get('annotations', {})
+    cidr = source + '/32'
+    assigned = service.get('status', {}).get('loadBalancer', {}).get('ingress', [])
+    ports = spec.get('ports', [])
+    if (meta['name'] != SERVICE or meta['namespace'] != NAMESPACE or meta.get('deletionTimestamp')
+            or ann.get('labweaver.io/managed-by') != OWNER or ann.get('metallb.io/loadBalancerIPs') != vip
+            or ann.get('service.cilium.io/src-ranges-policy', 'allow') != 'allow'
+            or spec.get('type') != 'LoadBalancer' or spec.get('selector') != {'app': 'keycloak'}
+            or [i.get('ip') for i in assigned] != [vip] or spec.get('externalIPs') or spec.get('loadBalancerIP', vip) != vip
+            or spec.get('internalTrafficPolicy', 'Cluster') != 'Cluster'
+            or spec.get('externalTrafficPolicy') not in ('Local', 'Cluster')
+            or spec.get('loadBalancerSourceRanges', []) not in ([], [cidr]) or len(ports) != 1
+            or {k: v for k, v in ports[0].items() if k != 'nodePort'} != {
+                'name': 'https', 'port': 443, 'targetPort': 8443, 'protocol': 'TCP'}):
+        raise ValueError('unexpected Keycloak VIP, exposure, selector or target; refusing to repurpose it')
+    changes = []
+    if spec.get('loadBalancerSourceRanges') != [cidr]:
+        changes.append({'op': 'add', 'path': '/spec/loadBalancerSourceRanges', 'value': [cidr]})
+    if spec.get('allocateLoadBalancerNodePorts') is not False:
+        changes.append({'op': 'add', 'path': '/spec/allocateLoadBalancerNodePorts', 'value': False})
+    if ports[0].get('nodePort'):
+        changes.append({'op': 'remove', 'path': '/spec/ports/0/nodePort'})
+    if rollback and changes:
+        raise ValueError('rollback requires the restricted Service; never restore a forwarding NodePort')
+    target = 'Cluster' if rollback else 'Local'
+    if spec['externalTrafficPolicy'] != target:
+        changes.append({'op': 'replace', 'path': '/spec/externalTrafficPolicy', 'value': target})
+        # Kubernetes allocates a health-only port in Local mode. Do not
+        # confuse that port with a traffic-forwarding spec.ports[].nodePort.
+        if rollback and spec.get('healthCheckNodePort'):
+            changes.append({'op': 'remove', 'path': '/spec/healthCheckNodePort'})
+    return changes
+
+
+def discovery(site):
+    # Real HAProxy SNI path; no manufactured source address, forwarded HTTP
+    # headers, tokens, redirect following or credentials. Independent of realms
+    # that may not have been bootstrapped yet.
+    source = site.local_node['address']
+    with socket.create_connection((source, 443), timeout=8, source_address=(source, 0)) as stream:
+        with ssl.create_default_context().wrap_socket(stream, server_hostname=site.keycloak) as tls:
+            tls.sendall(('GET /realms/master/.well-known/openid-configuration HTTP/1.1\r\nHost: '
+                         + site.keycloak + '\r\nConnection: close\r\n\r\n').encode())
+            with http.client.HTTPResponse(tls) as response:
+                response.begin()
+                if response.status != 200 or json.loads(response.read(131072)).get('issuer') != site.identity_url + '/realms/master':
+                    raise ValueError('Keycloak TLS discovery via the retained public entry failed')
+
+
+def check_services(services, labels):
+    internal = False
+    for service in services:
+        if service['metadata']['name'] == SERVICE:
+            continue
+        spec = service['spec']
+        selector = spec.get('selector')
+        if selector and all(labels.get(key) == value for key, value in selector.items()):
+            if spec['type'] != 'ClusterIP' or spec.get('externalIPs'):
+                raise ValueError('a second externally exposed Service selects Keycloak')
+            if service['metadata']['name'] == 'keycloak':
+                internal = any(p['port'] == 8443 and p.get('protocol') == 'TCP'
+                               and p['targetPort'] in ('https', 8443) for p in spec['ports'])
+    if not internal:
+        raise ValueError('the internal Keycloak HTTPS Service must be retained')
+
+
+def inspect(get, kubectl, site, vip, image):
+    source = site.local_node['address']
+    cilium = get('configmap', 'cilium-config', 'kube-system')['data']
+    if (cilium.get('policy-cidr-match-mode') != 'nodes' or cilium.get('kube-proxy-replacement') != 'true'
+            or cilium.get('enable-policy') not in ('default', 'always')):
+        raise ValueError('Keycloak requires Cilium node CIDR matching and kube-proxy replacement')
+    deployment = get('deployment', 'keycloak', NAMESPACE)
+    if not deployment or not deployment.get('status', {}).get('availableReplicas'):
+        raise ValueError('Keycloak must be available before changing its VIP')
+    pod = deployment['spec']['template']
+    containers = [c for c in pod['spec']['containers'] if c['name'] == 'keycloak']
+    if (pod['metadata']['labels'].get('app') != 'keycloak' or pod['spec'].get('hostNetwork') or len(containers) != 1
+            or containers[0]['image'] != image or '--proxy-protocol-enabled=true' not in containers[0].get('args', [])
+            or containers[0].get('readinessProbe', {}).get('tcpSocket', {}).get('port') != 'https'
+            or not any(p['name'] == 'https' and p['containerPort'] == 8443 for p in containers[0].get('ports', []))):
+        raise ValueError('unexpected Keycloak PROXY listener or readiness probe')
+    check_services(json.loads(kubectl('-n', NAMESPACE, 'get', 'services', '-o', 'json'))['items'], pod['metadata']['labels'])
+    service = get('service', SERVICE, NAMESPACE)
+    if not service:
+        raise ValueError('existing Keycloak public VIP required')
+    service_changes(service, vip, source)
+    fence = get('ciliumnetworkpolicy', POLICY, NAMESPACE)
+    if fence:
+        check_policy(fence, source)
+    return service, fence
+
+
+def revision(service, fence, source, vip):
+    meta = service['metadata']
+    material = [service['spec'], source, vip, policy(source)['spec']]
+    if fence:
+        material.extend([fence['metadata']['uid'], fence['metadata']['resourceVersion']])
+    checksum = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+    return ':'.join((meta['uid'], meta['resourceVersion'], checksum))
+
+
+def require_ready(get, kubectl, site, vip, image):
+    service, fence = inspect(get, kubectl, site, vip, image)
+    source = site.local_node['address']
+    check_policy(fence, source)
+    if service_changes(service, vip, source):
+        raise ValueError('prepare the shared Keycloak VIP before release or a forward portal switch')
+    discovery(site)
+
+
+def create_fence(kubectl, source, dry):
+    obj = json.loads(kubectl('create', *(['--dry-run=server'] if dry else []), '-f', '-', '-o', 'json',
+                             data=json.dumps(policy(source)).encode()))
+    check_policy(obj, source, ready=False)
+    if not dry:
+        kubectl('-n', NAMESPACE, 'wait', 'ciliumnetworkpolicy/' + POLICY, '--for=condition=Valid', '--timeout=60s')
+
+
+def bootstrap_fence(get, kubectl, source):
+    """First installation only, before the identity workload exists."""
+    fence = get('ciliumnetworkpolicy', POLICY, NAMESPACE)
+    if not fence:
+        create_fence(kubectl, source, True)
+        create_fence(kubectl, source, False)
+        fence = get('ciliumnetworkpolicy', POLICY, NAMESPACE)
+    check_policy(fence, source)
+
+
+def reconcile(action, approved, site, vip, image, get, kubectl, unchanged):
+    source = site.local_node['address']
+    service, fence = inspect(get, kubectl, site, vip, image)
+    observed = revision(service, fence, source, vip)
+    preview = action == 'entry-keycloak-check'
+    rollback = action == 'entry-keycloak-rollback'
+    if not preview and (action not in ACTIONS or approved != observed):
+        raise ValueError('Keycloak Service or source fence changed since approval')
+    changes = service_changes(service, vip, source, rollback=rollback)
+
+    def update(dry, operations, reverse):
+        patch = json.dumps(entry.patch(service, operations)).encode()
+        response = json.loads(kubectl('-n', NAMESPACE, 'patch', 'service', SERVICE, '--type=json',
+                                      '--field-manager=' + MANAGER, '--patch-file=/dev/stdin', '-o', 'json',
+                                      *(['--dry-run=server'] if dry else []), data=patch))
+        if (response['metadata']['uid'] != service['metadata']['uid']
+                or service_changes(response, vip, source, rollback=reverse)):
+            raise ValueError('API did not preserve the restricted Keycloak Service contract')
+        return response
+
+    if changes:
+        update(True, changes, rollback)
+    elif preview:
+        update(True, service_changes(service, vip, source, rollback=True), True)
+    if not fence:
+        create_fence(kubectl, source, True)
+    unchanged()
+    if preview:
+        # A degraded VIP must still yield the observed revision for an
+        # authorized recovery, but never masquerade as a passing check.
+        plan = {'keycloakRevision': observed, 'keycloakProtected': False,
+                'createFence': not fence, 'patchFields': [op['path'] for op in changes]}
+        try:
+            discovery(site)
+            plan['keycloakProtected'] = bool(fence) and not changes
+        finally:
+            print(json.dumps(plan), flush=True)
+        return
+    if not rollback:
+        discovery(site)
+    unchanged()
+    if revision(*inspect(get, kubectl, site, vip, image), source, vip) != observed:
+        raise ValueError('Keycloak approval changed during preflight')
+    # First close the externally routable NodePort and constrain the LB, then
+    # install both Pod allow/deny rules atomically. Never open a compensating
+    # hole on errors; re-inspect the current revision for controlled recovery.
+    if rollback and not fence:
+        # An interrupted first prepare may have closed the LB but not yet
+        # created the Pod fence. Restore isolation before routing back.
+        create_fence(kubectl, source, False)
+        unchanged()
+    written = update(False, changes, rollback) if changes else service
+    if not rollback and not fence:
+        unchanged()
+        create_fence(kubectl, source, False)
+    unchanged()
+    current, installed = inspect(get, kubectl, site, vip, image)
+    if (current['metadata']['uid'] != written['metadata']['uid'] or service_changes(current, vip, source, rollback=rollback)
+            or not installed or (fence and installed['metadata']['uid'] != fence['metadata']['uid'])):
+        raise ValueError('Keycloak protection changed during reconciliation')
+    discovery(site)
+    print(json.dumps({'keycloakRevision': revision(current, installed, source, vip),
+                      'keycloakProtected': not rollback}))

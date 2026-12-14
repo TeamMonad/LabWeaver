@@ -1,5 +1,6 @@
-"""One-stage HAProxy transitions. No cluster I/O or site credentials here."""
+"""Validate the retained public listener and plan one-stage HAProxy transitions."""
 import hashlib
+import json
 from pathlib import Path
 
 from jinja2 import Environment, StrictUndefined
@@ -8,6 +9,19 @@ from cluster_site import STAGES
 
 ENTRY = 'labweaver-public-entry'
 RELOADED = 'labweaver.io/reloaded-sha256'
+
+
+def active_pod(daemon, site, kubectl):
+    pods = json.loads(kubectl('-n', ENTRY, 'get', 'pods', '-o', 'json'))['items']
+    owned = [pod for pod in pods if any(owner['uid'] == daemon['metadata']['uid']
+                                       for owner in pod['metadata'].get('ownerReferences', []))]
+    if (len(owned) != 1 or not owned[0]['spec'].get('hostNetwork') or owned[0]['spec'].get('hostPID')
+            or owned[0]['status'].get('podIP') != site.local_node['address']
+            or owned[0]['spec']['nodeName'] != site.local_node['name']
+            or owned[0]['metadata'].get('deletionTimestamp')
+            or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in owned[0]['status']['conditions'])):
+        raise ValueError('expected a single ready hostNetwork public entry on the control-plane node')
+    return owned[0]['metadata']
 
 
 def digest(text):
@@ -28,8 +42,8 @@ def template(site, vips, source, stages):
     return render(gateway_vip=site.gateway_vip, sni_routes=routes, backends=backends, source=source).rstrip('\n') + '\n'
 
 
-def plan(cm, site, vips, source, stage, action, requested, approved):
-    """Preserve every byte except the selected portal's server directive.
+def current(cm, site, vips, source, approved):
+    """Recognize the complete retained listener, including the Keycloak route.
 
     The original installation omitted the explicit source bind. It is accepted
     only on an otherwise exact PROXY server line, never on a public frontend.
@@ -40,8 +54,6 @@ def plan(cm, site, vips, source, stage, action, requested, approved):
     active = cm['metadata'].get('annotations', {}).get(RELOADED)
     if active is not None and active != digest(previous):
         raise ValueError('entry content does not match the last confirmed reload')
-    if requested is not None and (not isinstance(requested, list) or requested != list(STAGES[:len(requested)])):
-        raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
     lines = previous.splitlines(keepends=True)
     actual = [(i, line.strip()) for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')]
     baseline = template(site, vips, source, ())
@@ -65,6 +77,15 @@ def plan(cm, site, vips, source, stage, action, requested, approved):
             raise ValueError('unrecognized public-entry directive at line ' + str(number + 1))
     if enabled != list(STAGES[:len(enabled)]):
         raise ValueError('live portals do not form an ordered rollout')
+    return enabled, slots
+
+
+def plan(cm, site, vips, source, stage, action, requested, approved):
+    """Preserve every byte except the selected portal's server directive."""
+    enabled, slots = current(cm, site, vips, source, approved)
+    previous = cm['data']['haproxy.cfg']
+    if requested is not None and (not isinstance(requested, list) or requested != list(STAGES[:len(requested)])):
+        raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
     if action == 'entry-prepare':
         if stage in enabled or enabled + [stage] != list(STAGES[:len(enabled) + 1]):
             raise ValueError('prepare only the next inactive portal')
@@ -80,6 +101,7 @@ def plan(cm, site, vips, source, stage, action, requested, approved):
     if requested != enabled + [stage] and enabled != requested + [stage]:
         raise ValueError('advance or roll back only the named portal, one stage at a time')
     number, plain, proxied = slots[stage]
+    lines = previous.splitlines(keepends=True)
     lines[number] = '  ' + (proxied if stage in requested else plain) + '\n'
     return enabled, requested, ''.join(lines)
 

@@ -32,6 +32,7 @@ yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.const
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
+import cluster_keycloak_entry as identity_entry
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch')
@@ -40,6 +41,7 @@ parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-templa
 parser.add_argument('--vpn-approval', type=Path, help='vpn-upgrade only: protected 0600 copy of vpn-inspect JSON with approved set to true')
 parser.add_argument('--artifact-request', type=Path, help='artifact-restore: protected JSON with projectId, key, version and sha256; creates a new isolated output PVC')
 parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
+parser.add_argument('--keycloak-revision', help='approved Keycloak VIP revision from entry-keycloak-check')
 parser.add_argument('--source-uid', type=uuid.UUID, help='approved current business-db UID')
 parser.add_argument('--source-resource-version', help='approved production business-db resourceVersion for barman-supervise')
 parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
@@ -53,7 +55,11 @@ STAGE = args.stage
 NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
 if (args.entry_revision is not None) != (args.action in ENTRY_ACTIONS[1:]):
-    parser.error('--entry-revision is required only for entry-prepare, entry-check and entry-switch')
+    parser.error('--entry-revision is required for public-entry operations other than entry-inspect')
+if (args.keycloak_revision is not None) != (args.action in ('entry-keycloak-prepare', 'entry-keycloak-rollback')):
+    parser.error('--keycloak-revision is required only for entry-keycloak-prepare and entry-keycloak-rollback')
+if args.action in identity_entry.ACTIONS and (STAGE_ONLY or STAGE != 'prod'):
+    parser.error('shared Keycloak entry operations require --stage prod outside stage-only mode')
 if args.action == 'barman-supervise':
     if STAGE != 'prod' or STAGE_ONLY or not args.source_uid or not args.source_resource_version or args.enable_wal:
         parser.error('barman-supervise requires prod, --source-uid and --source-resource-version; no stage-only or WAL activation')
@@ -119,7 +125,10 @@ def run(argv, data=None, env=None):
     if completed.returncode:
         # Preserve diagnostics only in the protected operator directory; never echo secrets.
         diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
-        save(private / ('failure-' + diagnostic + '.json'), {'program': Path(argv[0]).name, 'returncode': completed.returncode, 'stdout': completed.stdout.decode(errors='replace'), 'stderr': completed.stderr.decode(errors='replace')})
+        failure = {'program': Path(argv[0]).name, 'returncode': completed.returncode}
+        if args.action not in ENTRY_ACTIONS:
+            failure.update(stdout=completed.stdout.decode(errors='replace'), stderr=completed.stderr.decode(errors='replace'))
+        save(private / ('failure-' + diagnostic + '.json'), failure)
         if STAGE_ONLY and 'gateway' in argv and 'patch' in argv and (b'Conflict' in completed.stderr or b'resourceVersion' in completed.stderr or b'test failed' in completed.stderr):
             raise SystemExit(75)
         raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + diagnostic + '.json')
@@ -151,7 +160,13 @@ def save(path, value):
 
 def private_exception(kind, value, tb):
     diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
-    save(private / ('exception-' + diagnostic + '.json'), {'traceback': ''.join(traceback.format_exception(kind, value, tb))})
+    if args.action in ENTRY_ACTIONS:
+        # Neither kubectl responses nor identity HTTP bodies belong in entry diagnostics.
+        frame = traceback.extract_tb(tb)[-1]
+        detail = {'type': kind.__name__, 'file': Path(frame.filename).name, 'line': frame.lineno}
+    else:
+        detail = {'traceback': ''.join(traceback.format_exception(kind, value, tb))}
+    save(private / ('exception-' + diagnostic + '.json'), detail)
     print('Bootstrap ' + args.action + ' failed; inspect protected exception-' + diagnostic + '.json', file=sys.stderr)
 
 sys.excepthook = private_exception
@@ -690,6 +705,7 @@ def entry_handshake(host, vip, source, proxy):
 
 def public_entry():
     import cluster_entry as entry
+    keycloak_action = args.action in identity_entry.ACTIONS
     name = entry.ENTRY
     cm = get('configmap', name, name)
     daemon = get('daemonset', name, name)
@@ -717,6 +733,10 @@ def public_entry():
         # exist yet. Only the retained listener may be adopted, never created.
         vips = entry_vips((STAGE, 'keycloak'))
         text = entry.template(SITE, vips, source, ())
+    elif keycloak_action:
+        vips = entry_vips(('keycloak',))
+        entry.current(cm, SITE, vips, source, args.entry_revision)
+        text = previous
     else:
         requested = config.get('publicEntryProxyStages')
         if 'publicEntryProxyStages' in config and requested is None:
@@ -726,17 +746,9 @@ def public_entry():
         current, selected, text = entry.plan(cm, SITE, vips, source, STAGE, args.action, requested, args.entry_revision)
         if args.action == 'entry-switch' and current == selected:
             return
-    pods = json.loads(kubectl('-n', name, 'get', 'pods', '-o', 'json'))['items']
-    owned = [pod for pod in pods if any(owner['uid'] == daemon['metadata']['uid']
-                                        for owner in pod['metadata'].get('ownerReferences', []))]
-    if (len(owned) != 1 or not owned[0]['spec'].get('hostNetwork') or owned[0]['spec'].get('hostPID')
-            or owned[0]['status'].get('podIP') != source or owned[0]['spec']['nodeName'] != SITE.local_node['name']
-            or owned[0]['metadata'].get('deletionTimestamp')
-            or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in owned[0]['status']['conditions'])):
-        raise ValueError('expected a single ready hostNetwork public entry on the control-plane node')
+    pod = entry.active_pod(daemon, SITE, kubectl)
     if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
         raise ValueError('public entry requires node CIDR policies')
-    pod = owned[0]['metadata']
     exec_entry = ('-n', name, 'exec', '-i', pod['name'], '-c', 'haproxy', '--', 'sh', '-ec')
     kubectl(*exec_entry, r'''
         test "$(cat /proc/1/comm)" = haproxy
@@ -744,26 +756,36 @@ def public_entry():
         cfg=/usr/local/etc/haproxy/haproxy.cfg
         test "$(sha256sum "$cfg" | cut -d' ' -f1)" = "$1"
         haproxy -c -f "$cfg"
+        if [ "$1" = "$2" ]; then exit 0; fi
         f=$(mktemp)
         trap 'rm -f "$f"' EXIT
         cat >"$f"
         haproxy -c -f "$f"
-    ''', 'check', entry.digest(previous), data=text.encode())
+    ''', 'check', entry.digest(previous), entry.digest(text), data=text.encode() if text != previous else None)
 
     def unchanged():
+        now = get('daemonset', name, name)
         if (entry.revision(get('configmap', name, name)) != entry.revision(cm)
-                or get('daemonset', name, name)['metadata']['uid'] != daemon['metadata']['uid']
-                or get('pod', pod['name'], name)['metadata']['uid'] != pod['uid']):
+                or now['metadata']['uid'] != daemon['metadata']['uid']
+                or now['metadata']['generation'] != daemon['metadata']['generation']
+                or entry.active_pod(now, SITE, kubectl)['uid'] != pod['uid']):
             raise ValueError('entry identity or configuration changed during preflight')
 
+    if keycloak_action:
+        identity_entry.reconcile(args.action, args.keycloak_revision, SITE, vips['keycloak'],
+                                 lock['identity_foundation']['images']['keycloak'], get, kubectl, unchanged)
+        return
     if initial:
         unchanged()
         for key in (STAGE, 'keycloak'):
             entry_service(key, vips[key], source, True)
+        identity_entry.bootstrap_fence(get, kubectl, source)
     elif len(selected) < len(current):
         # Never depend on the failing PROXY listener for recovery.
         entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
     else:
+        if args.action in ('entry-check', 'entry-switch'):
+            identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], lock['identity_foundation']['images']['keycloak'])
         if STAGE in selected and STAGE not in current:
             entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
         for stage in selected:
@@ -826,6 +848,25 @@ def public_entry():
             reload(previous)
         raise
     print(entry.revision(confirmed))
+
+# The production apply/promote path starts with s3; full bootstrap starts
+# with prepare. Build and ordinary isolated dev/test stages do not depend on
+# a pending shared cutover. Recovery of a portal must remain independent.
+if ((STAGE == 'prod' and args.action in ('s3', 'stage', 'service-configs', 'verify'))
+        or (args.action in ('prepare', 'ingress', 'identity') and get('deployment', 'keycloak', 'lw-identity'))):
+    import cluster_entry as entry
+    vips = entry_vips(())
+    cm = get('configmap', entry.ENTRY, entry.ENTRY)
+    if not cm:
+        raise ValueError('missing public entry; refusing an unprotected release')
+    adoptable(cm, cm)
+    daemon = get('daemonset', entry.ENTRY, entry.ENTRY)
+    if not daemon:
+        raise ValueError('missing public entry controller')
+    adoptable(daemon, daemon)
+    entry.active_pod(daemon, SITE, kubectl)
+    entry.current(cm, SITE, vips, SITE.local_node['address'], entry.revision(cm))
+    identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], lock['identity_foundation']['images']['keycloak'])
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
@@ -1020,6 +1061,8 @@ elif args.action == 'operators':
 
 elif args.action in ENTRY_ACTIONS:
     public_entry()
+    # Inspection and preview stdout carry an approval token, not a step receipt.
+    raise SystemExit(0)
 
 elif args.action == 'ingress':
     public_entry()

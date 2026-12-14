@@ -7,6 +7,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_entry as entry
+import cluster_keycloak_entry as identity
 from cluster_site import ROOT, Site
 
 
@@ -75,6 +76,70 @@ class EntryTests(unittest.TestCase):
         self.cm['data']['haproxy.cfg'] = initial + '# changed independently\n'
         with self.assertRaises(ValueError):
             self.transition('dev', [], 'entry-prepare')
+
+
+class KeycloakEntryTests(unittest.TestCase):
+    source = '203.0.113.10'
+    vip = '198.51.100.144'
+
+    def setUp(self):
+        self.service = {
+            'metadata': {'name': 'keycloak-public', 'namespace': 'lw-identity',
+                         'uid': 'retained', 'resourceVersion': '31',
+                         'annotations': {'labweaver.io/managed-by': 'v3-bootstrap', 'metallb.io/loadBalancerIPs': self.vip}},
+            'spec': {'type': 'LoadBalancer', 'selector': {'app': 'keycloak'}, 'externalTrafficPolicy': 'Cluster',
+                     'allocateLoadBalancerNodePorts': True, 'internalTrafficPolicy': 'Cluster',
+                     'ports': [{'name': 'https', 'port': 443, 'targetPort': 8443, 'protocol': 'TCP', 'nodePort': 31000}]},
+            'status': {'loadBalancer': {'ingress': [{'ip': self.vip}]}},
+        }
+
+    def test_rollback_never_restores_unrestricted_vip_or_application_nodeport(self):
+        with self.assertRaises(ValueError):
+            identity.service_changes(self.service, self.vip, self.source, rollback=True)
+        spec = self.service['spec']
+        spec.update(externalTrafficPolicy='Local', allocateLoadBalancerNodePorts=False,
+                    loadBalancerSourceRanges=[self.source + '/32'], healthCheckNodePort=32001)
+        del spec['ports'][0]['nodePort']
+        self.assertEqual(identity.service_changes(self.service, self.vip, self.source), [])
+        changes = identity.service_changes(self.service, self.vip, self.source, rollback=True)
+        self.assertEqual(changes, [{'op': 'replace', 'path': '/spec/externalTrafficPolicy', 'value': 'Cluster'},
+                                   {'op': 'remove', 'path': '/spec/healthCheckNodePort'}])
+        # Older Kubernetes Services can retain a NodePort after allocation is disabled.
+        spec['ports'][0]['nodePort'] = 31000
+        self.assertEqual(identity.service_changes(self.service, self.vip, self.source),
+                         [{'op': 'remove', 'path': '/spec/ports/0/nodePort'}])
+
+    def test_wrong_vip_or_inverted_source_filter_is_not_an_approved_transition(self):
+        with self.assertRaises(ValueError):
+            identity.service_changes(self.service, '198.51.100.141', self.source)
+        self.service['metadata']['annotations']['service.cilium.io/src-ranges-policy'] = 'deny'
+        with self.assertRaises(ValueError):
+            identity.service_changes(self.service, self.vip, self.source)
+
+    def test_extra_exposure_or_a_pod_grant_blocks_release(self):
+        internal = {'metadata': {'name': 'keycloak'}, 'spec': {
+            'type': 'ClusterIP', 'selector': {'app': 'keycloak'},
+            'ports': [{'port': 8443, 'targetPort': 'https', 'protocol': 'TCP'}]}}
+        with self.assertRaisesRegex(ValueError, 'second externally exposed'):
+            identity.check_services([internal, {'metadata': {'name': 'alternate'}, 'spec': {
+                'type': 'NodePort', 'selector': {'app': 'keycloak'}}}], {'app': 'keycloak'})
+        internal['spec']['ports'][0]['targetPort'] = 8080
+        with self.assertRaisesRegex(ValueError, 'internal Keycloak HTTPS'):
+            identity.check_services([internal], {'app': 'keycloak'})
+        fence = identity.policy(self.source)
+        fence['status'] = {'conditions': [{'type': 'Valid', 'status': 'True'}]}
+        with self.assertRaises(ValueError):
+            identity.check_policy(fence, '203.0.113.11')
+        fence['spec']['ingress'].append({'fromEndpoints': [{}]})
+        with self.assertRaises(ValueError):
+            identity.check_policy(fence, self.source)
+
+    def test_changed_policy_identity_invalidates_service_approval(self):
+        fence = identity.policy(self.source)
+        fence['metadata'].update(uid='original', resourceVersion='42')
+        approved = identity.revision(self.service, fence, self.source, self.vip)
+        fence['metadata']['uid'] = 'replacement'
+        self.assertNotEqual(approved, identity.revision(self.service, fence, self.source, self.vip))
 
 
 if __name__ == '__main__':
