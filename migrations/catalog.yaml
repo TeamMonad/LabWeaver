@@ -177,6 +177,9 @@ domains:
       - id: 6
         file: experiment/0006_classroom.sql
         sha256: d9cc69f22c137f0ca204cea6d5b1851065ff551060ab592ebabf1d8dbf24f9e1
+      - id: 7
+        file: experiment/0007_section_access.sql
+        sha256: 92abaa006f44241bae399922bf88f26ce4f6cfb6d05c77d387f47dec41001455
   - name: access
     migrations:
       - id: 1
