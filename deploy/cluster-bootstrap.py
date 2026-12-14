@@ -1863,4 +1863,7 @@ elif args.action == 'verify':
     (output / 'bootstrap.json').write_text(json.dumps({'stage': STAGE, 'registry': REGISTRY, 'clusterUid': receipt['clusterUid'], 'registryPushPullVerified': not STAGE_ONLY, 'registryReadPullVerified': True, 'sharedComponentsReused': STAGE_ONLY, 'oidcDiscoveryVerified': True, 'probeImage': reference}))
     # Do not write secrets to the receipt or copy them to the repository Docker configuration.
 
-print(json.dumps({'stage': STAGE, 'step': args.action, 'clusterUid': receipt['clusterUid']}))
+# vpn-inspect emits the one JSON document that the operator reviews and
+# supplies to --vpn-approval. A trailing step receipt would invalidate it.
+if args.action != 'vpn-inspect':
+    print(json.dumps({'stage': STAGE, 'step': args.action, 'clusterUid': receipt['clusterUid']}))
