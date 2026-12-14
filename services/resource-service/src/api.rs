@@ -153,6 +153,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route(crate::pi::CREDENTIALS, axum::routing::put(data::pi_credentials))
         .route(crate::pi::COMMAND, post(data::pi))
         .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
+        .route(contracts::experiment::VALIDATE_GRADER, post(crate::tasks::graders::validate))
         .route("/internal/v1/subjects/offboard", post(crate::offboard::offboard))
         .route("/internal/v1/projects/{id}/purge", get(crate::purge::status).post(crate::purge::request))
         .route("/api/v1/me/devices", get(crate::tailnet::my_devices))

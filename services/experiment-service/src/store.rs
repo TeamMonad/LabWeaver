@@ -4,7 +4,7 @@ use contracts::{
         AdjustGrade, AssignmentMode, CopyCourse, CourseRole, CreateAppeal, CreateAssignment,
         CreateCourse, CreateEvaluation, CreateExperiment, CreateExtension, CreateGroup,
         CreateSection, CreateSubmission, EvaluationResult, ForceUpgrade, ForceUpgradeResult,
-        GradeRelease, InviteState, PreviewExperiment, PublishRelease, Regrade, ResetAssignment,
+        GradeRelease, GraderTemplate, InviteState, PreviewExperiment, PublishRelease, Regrade, ResetAssignment,
         ResolveAppeal, RosterImportResult, RubricItem, RubricScore, RubricScoreSet, SetCourseMember,
         SetInvite, SetRubricScores, Subject,
     },
@@ -177,7 +177,7 @@ impl Store {
             ),
             "releases" => (
                 "experiment.releases t JOIN experiment.labs l ON l.id=t.lab_id",
-                "(to_jsonb(t)-'lab_id')||jsonb_build_object('experimentId',t.lab_id)",
+                "(to_jsonb(t)-'lab_id'-'routing_approved')||jsonb_build_object('experimentId',t.lab_id)",
                 "t.id",
                 "t.created_at",
                 "l.id",
@@ -201,7 +201,7 @@ impl Store {
             ),
             "evaluations" => (
                 "experiment.evaluation_attempts t JOIN experiment.submissions s ON s.id=t.submission_id JOIN experiment.assignments a ON a.id=s.assignment_id JOIN experiment.releases r ON r.id=t.source_release_id JOIN experiment.labs l ON l.id=r.lab_id",
-                "to_jsonb(t)-'published_at'",
+                "(to_jsonb(t)-'published_at')||jsonb_build_object('experimentId',l.id)",
                 "t.id",
                 "t.created_at",
                 "l.id",
@@ -388,6 +388,18 @@ impl Store {
         key: &str,
         body: &Value,
     ) -> Result<MutationResponse, Error> {
+        self.commit_change(actor, route, id, attempt, key, body, None).await
+    }
+    pub(crate) async fn commit_change(
+        &self,
+        actor: &Actor,
+        route: &contracts::experiment_catalog::Route,
+        id: Option<Uuid>,
+        attempt: Option<Uuid>,
+        key: &str,
+        body: &Value,
+        approved_project: Option<Uuid>,
+    ) -> Result<MutationResponse, Error> {
         let mut tx = self.pool.begin().await?;
         let enrollment_change = matches!(route.id, "experimentSetMember" | "experimentRemoveMember" | "experimentImportRoster");
         if enrollment_change {
@@ -425,7 +437,7 @@ impl Store {
             MutationDecision::Reserved => {}
         }
         let op = Uuid::now_v7();
-        let result = apply(&mut tx, actor, route.id, id, attempt, body, op).await?;
+        let result = apply(&mut tx, actor, route.id, id, attempt, body, approved_project).await?;
         if enrollment_change {
             let course = id.ok_or_else(Error::not_found)?;
             let has_teacher: bool = sqlx::query_scalar(
@@ -804,7 +816,8 @@ async fn inserted(
     id: Uuid,
 ) -> Result<Value, Error> {
     let projection = match table {
-        "grade_adjustments" => "to_jsonb(t)||jsonb_build_object('earned',t.earned::text)",
+        "grade_adjustments" => "to_jsonb(t)||jsonb_build_object('earned',trim_scale(t.earned)::text,'max',trim_scale(t.max)::text)",
+        "releases" => "to_jsonb(t)-'routing_approved'",
         "courses" => "to_jsonb(t)-'invite_code_sha256'",
         _ => "to_jsonb(t)",
     };
@@ -822,7 +835,7 @@ async fn apply(
     parent: Option<Uuid>,
     attempt: Option<Uuid>,
     b: &Value,
-    _op: Uuid,
+    approved_project: Option<Uuid>,
 ) -> Result<Applied, Error> {
     let id = Uuid::now_v7();
     let parent = parent.unwrap_or(Uuid::nil());
@@ -936,6 +949,9 @@ async fn apply(
             validation::release(&b)?;
             let (_, project) = lab(tx, a, parent, true, true).await?;
             a.project(project, false)?;
+            if approved_project != Some(project) {
+                return Err(Error::forbidden());
+            }
             sqlx::query("SELECT id FROM experiment.labs WHERE id=$1 FOR UPDATE")
                 .bind(parent)
                 .execute(&mut **tx)
@@ -955,7 +971,7 @@ async fn apply(
                 .map(str::to_owned);
             let rubric = (!b.rubric.is_empty()).then(|| json!(&b.rubric));
             sqlx::query(
-                "INSERT INTO experiment.releases(id,lab_id,version,snapshot,rubric,grade_visibility,eval_limit,grader_template) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                "INSERT INTO experiment.releases(id,lab_id,version,snapshot,rubric,grade_visibility,eval_limit,grader_template,routing_approved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             )
             .bind(id)
             .bind(parent)
@@ -965,6 +981,7 @@ async fn apply(
             .bind(visibility)
             .bind(b.eval_limit)
             .bind(template)
+            .bind(b.grader_template == GraderTemplate::VmProbe)
             .execute(&mut **tx)
             .await?;
             let mut value = inserted(tx, "releases", id).await?;
@@ -994,7 +1011,7 @@ async fn apply(
             let project_id = b
                 .project_id
                 .ok_or_else(|| Error::invalid("projectId is required outside a course"))?;
-            let row=sqlx::query("SELECT r.snapshot,l.course_id,l.project_id,c.billing_project_id FROM experiment.releases r JOIN experiment.labs l ON l.id=r.lab_id LEFT JOIN experiment.courses c ON c.id=l.course_id WHERE r.id=$1 AND r.lab_id=$2").bind(b.release_id).bind(parent).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
+            let row=sqlx::query("SELECT r.snapshot,r.routing_approved,l.course_id,l.project_id,c.billing_project_id FROM experiment.releases r JOIN experiment.labs l ON l.id=r.lab_id LEFT JOIN experiment.courses c ON c.id=l.course_id WHERE r.id=$1 AND r.lab_id=$2").bind(b.release_id).bind(parent).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
             let release: PublishRelease = parse(&row.try_get::<Value, _>("snapshot")?)?;
             let c: Option<Uuid> = row.try_get("course_id")?;
             if !preview {
@@ -1056,7 +1073,7 @@ async fn apply(
             };
             let payload = json!({"workspaceRequest":workspace,"billingProjectId":project_billing,"preview":preview,"workspaceId":null,
                 "courseId":c,"templateProjectId":row.try_get::<Uuid,_>("project_id")?,
-                "piEnabled":release.pi_enabled});
+                "routingSample":row.try_get::<bool,_>("routing_approved")?,"piEnabled":release.pi_enabled});
             sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,cluster_id,subject_issuer,subject_id,group_id,preview,expires_at,request,billing_project_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 THEN now()+interval '1 hour' END,$9,$10)").bind(id).bind(b.release_id).bind(project_id).bind(b.cluster_id).bind(subject.map(|s|s.issuer.as_str())).bind(subject.map(|s|s.subject_id.as_str())).bind(b.group_id).bind(preview).bind(&payload).bind(project_billing).execute(&mut **tx).await?;
             Ok(command(id, project_id, "workspace", payload))
         }
@@ -1132,19 +1149,45 @@ async fn apply(
         }
         "experimentAdjustGrade" => {
             let b: AdjustGrade = parse(b)?;
-            validation::text(&b.reason, 4000)?;
-            let earned = validation::decimal(&b.earned)?;
             let attempt = attempt.ok_or_else(|| Error::invalid("attemptId required"))?;
-            let row=sqlx::query("SELECT e.result,a.project_id FROM experiment.evaluation_attempts e JOIN experiment.submissions s ON s.id=e.submission_id JOIN experiment.assignments a ON a.id=s.assignment_id JOIN experiment.releases r ON r.id=a.release_id WHERE e.id=$1 AND e.status='valid' AND r.lab_id=$2 FOR UPDATE OF e").bind(attempt).bind(parent).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
-            let result: EvaluationResult = parse(&row.try_get::<Value, _>("result")?)?;
-            if earned < rust_decimal::Decimal::ZERO
-                || earned > validation::decimal(&result.score.max)?
-            {
-                return Err(Error::invalid("Adjustment outside score bounds"));
+            let row = sqlx::query(
+                "SELECT e.status,e.result,a.project_id FROM experiment.evaluation_attempts e
+                 JOIN experiment.submissions s ON s.id=e.submission_id
+                 JOIN experiment.assignments a ON a.id=s.assignment_id
+                 JOIN experiment.releases r ON r.id=e.source_release_id
+                 WHERE e.id=$1 AND e.status IN ('valid','manual_review','manually_graded')
+                   AND r.lab_id=$2 FOR UPDATE OF e",
+            ).bind(attempt).bind(parent).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
+            let status: &str = row.try_get("status")?;
+            let previous = if status == "manual_review" {
+                // Any older awards predate isolation of the bad evidence. Keep
+                // the audit rows, but do not inherit their score or maximum.
+                None
+            } else {
+                let grade: Option<Value> = sqlx::query_scalar(
+                    "SELECT jsonb_build_object('earned',trim_scale(earned)::text,
+                       'max',COALESCE(trim_scale(max)::text,previous_grade->>'max'))
+                     FROM experiment.grade_adjustments WHERE attempt_id=$1
+                       AND ($2 OR max IS NOT NULL) ORDER BY created_at DESC,id DESC LIMIT 1",
+                ).bind(attempt).bind(status == "valid").fetch_optional(&mut **tx).await?;
+                let score = match grade {
+                    Some(value) => parse(&value)?,
+                    None if status == "valid" => parse::<EvaluationResult>(&row.try_get::<Value, _>("result")?)?.score,
+                    None => return Err(Error::conflict("Missing prior manual review")),
+                };
+                Some(score)
+            };
+            let max = validation::adjustment(&b, previous.as_ref().map(|score| score.max.as_str()))?;
+            sqlx::query("INSERT INTO experiment.grade_adjustments(id,attempt_id,earned,reason,actor,actor_issuer,previous_grade,max)
+                VALUES($1,$2,$3::text::numeric,$4,$5,$6,$7,$8::text::numeric)")
+                .bind(id).bind(attempt).bind(b.earned).bind(b.reason).bind(&a.subject).bind(&a.issuer)
+                .bind(json!(previous)).bind(max).execute(&mut **tx).await?;
+            if status == "manual_review" {
+                sqlx::query("UPDATE experiment.evaluation_attempts SET status='manually_graded',published_at=NULL WHERE id=$1")
+                    .bind(attempt).execute(&mut **tx).await?;
+            } else {
+                unpublish(tx, attempt).await?;
             }
-            let previous:Value=sqlx::query_scalar("SELECT COALESCE((SELECT jsonb_build_object('earned',earned::text,'max',$2::text) FROM experiment.grade_adjustments WHERE attempt_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1),$3::jsonb)").bind(attempt).bind(&result.score.max).bind(json!(result.score)).fetch_one(&mut **tx).await?;
-            sqlx::query("INSERT INTO experiment.grade_adjustments(id,attempt_id,earned,reason,actor,actor_issuer,previous_grade) VALUES($1,$2,$3::text::numeric,$4,$5,$6,$7)").bind(id).bind(attempt).bind(b.earned).bind(b.reason).bind(&a.subject).bind(&a.issuer).bind(previous).execute(&mut **tx).await?;
-            unpublish(tx, attempt).await?;
             Ok(immediate(
                 id,
                 Some(row.try_get("project_id")?),
@@ -1266,14 +1309,14 @@ async fn apply(
                 .execute(&mut **tx)
                 .await?;
                 let releases = sqlx::query(
-                    "SELECT version,snapshot,rubric,grade_visibility,eval_limit,grader_template FROM experiment.releases WHERE lab_id=$1 ORDER BY version,id",
+                    "SELECT version,snapshot,rubric,grade_visibility,eval_limit,grader_template,routing_approved FROM experiment.releases WHERE lab_id=$1 ORDER BY version,id",
                 )
                 .bind(source_lab)
                 .fetch_all(&mut **tx)
                 .await?;
                 for release in releases {
                     sqlx::query(
-                        "INSERT INTO experiment.releases(id,lab_id,version,snapshot,rubric,grade_visibility,eval_limit,grader_template) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                        "INSERT INTO experiment.releases(id,lab_id,version,snapshot,rubric,grade_visibility,eval_limit,grader_template,routing_approved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                     )
                     .bind(Uuid::now_v7())
                     .bind(new_lab)
@@ -1283,6 +1326,7 @@ async fn apply(
                     .bind(release.try_get::<String, _>("grade_visibility")?)
                     .bind(release.try_get::<i32, _>("eval_limit")?)
                     .bind(release.try_get::<Option<String>, _>("grader_template")?)
+                    .bind(release.try_get::<bool, _>("routing_approved")?)
                     .execute(&mut **tx)
                     .await?;
                 }
@@ -1455,7 +1499,8 @@ async fn apply(
                    JOIN experiment.latest_grades g ON g.assignment_id=a.id
                    WHERE e.submission_id=s.id AND r.lab_id=$1 AND r.grade_visibility='after_release'
                      AND NOT a.preview AND NOT g.pending AND g.score IS NOT NULL
-                     AND e.status='valid' AND e.result IS NOT NULL AND e.published_at IS NULL
+                     AND ((e.status='valid' AND e.result IS NOT NULL) OR e.status='manually_graded')
+                     AND e.published_at IS NULL
                    RETURNING e.published_at
                  )
                  UPDATE experiment.labs SET grades_released_at=(SELECT max(published_at) FROM published)
@@ -1497,8 +1542,8 @@ async fn apply(
             .fetch_optional(&mut **tx)
             .await?
             .ok_or_else(Error::not_found)?;
-            if row.try_get::<String, _>("status")? != "valid" {
-                return Err(Error::conflict("Only a valid attempt can be scored manually"));
+            if !matches!(row.try_get::<&str, _>("status")?, "valid" | "manually_graded") {
+                return Err(Error::conflict("Resolve the base score before recording rubric scores"));
             }
             let rubric: Vec<RubricItem> = row
                 .try_get::<Option<Value>, _>("rubric")?
@@ -1671,8 +1716,8 @@ async fn apply(
             if lab_id != row.try_get::<Uuid, _>("lab_id")? {
                 return Err(Error::not_found());
             }
-            let snapshot: Value =
-                sqlx::query_scalar("SELECT snapshot FROM experiment.releases WHERE id=$1")
+            let (snapshot, routing): (Value, bool) =
+                sqlx::query_as("SELECT snapshot,routing_approved FROM experiment.releases WHERE id=$1")
                     .bind(target)
                     .fetch_one(&mut **tx)
                     .await?;
@@ -1701,6 +1746,7 @@ async fn apply(
                 "workspaceRequest": workspace,
                 "courseId": course,
                 "templateProjectId": template_project,
+                "routingSample": routing,
                 "piEnabled": release.pi_enabled,
                 "workspaceId": null,
                 "oldWorkspaceId": row.try_get::<Option<Uuid>, _>("workspace_id")?,
@@ -1727,7 +1773,7 @@ async fn apply(
                 ));
             }
             let target = sqlx::query(
-                "SELECT r.version,r.snapshot,l.title,l.id,l.project_id FROM experiment.releases r JOIN experiment.labs l ON l.id=r.lab_id WHERE r.id=$1 AND l.course_id=$2",
+                "SELECT r.version,r.snapshot,r.routing_approved,l.title,l.id,l.project_id FROM experiment.releases r JOIN experiment.labs l ON l.id=r.lab_id WHERE r.id=$1 AND l.course_id=$2",
             )
             .bind(b.release_id)
             .bind(parent)
@@ -1802,6 +1848,7 @@ async fn apply(
                     "workspaceRequest": workspace,
                     "courseId": parent,
                     "templateProjectId": target.try_get::<Uuid,_>("project_id")?,
+                    "routingSample": target.try_get::<bool,_>("routing_approved")?,
                     "piEnabled": release.pi_enabled,
                     "workspaceId": null,
                     "oldWorkspaceId": assignment.try_get::<Option<Uuid>, _>("workspace_id")?,
@@ -1880,14 +1927,14 @@ async fn create_attempt(
     id: Uuid,
     origin: &'static str,
 ) -> Result<Applied, Error> {
-    let row=sqlx::query("SELECT s.release_id,s.resource_id,s.manifest,s.status,a.project_id,a.cluster_id,a.billing_project_id,a.id AS assignment_id,r.lab_id,l.project_id AS material_project_id FROM experiment.submissions s JOIN experiment.assignments a ON a.id=s.assignment_id JOIN experiment.releases r ON r.id=s.release_id JOIN experiment.labs l ON l.id=r.lab_id WHERE s.id=$1 FOR SHARE OF s").bind(submission).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
+    let row=sqlx::query("SELECT s.release_id,s.resource_id,s.manifest,s.status,a.project_id,a.workspace_id,a.cluster_id,a.billing_project_id,a.id AS assignment_id,r.lab_id,l.project_id AS material_project_id FROM experiment.submissions s JOIN experiment.assignments a ON a.id=s.assignment_id JOIN experiment.releases r ON r.id=s.release_id JOIN experiment.labs l ON l.id=r.lab_id WHERE s.id=$1 FOR SHARE OF s").bind(submission).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
     if row.try_get::<String, _>("status")? != "frozen" {
         return Err(Error::conflict("Submission is not frozen"));
     }
     let source: Uuid = row.try_get("release_id")?;
     let target = target.unwrap_or(source);
     let target_row =
-        sqlx::query("SELECT snapshot,eval_limit FROM experiment.releases WHERE id=$1 AND lab_id=$2")
+        sqlx::query("SELECT snapshot,eval_limit,routing_approved FROM experiment.releases WHERE id=$1 AND lab_id=$2")
             .bind(target)
             .bind(row.try_get::<Uuid, _>("lab_id")?)
             .fetch_optional(&mut **tx)
@@ -1914,6 +1961,10 @@ async fn create_attempt(
         json!({"resourceRequests":[{"method":"POST","routeTemplate":"/api/v1/resources","pathParameters":{},"body":request}],
             "assignmentId":row.try_get::<Uuid,_>("assignment_id")?,"submissionId":submission,
             "materialProjectId":row.try_get::<Uuid,_>("material_project_id")?,
+            "graderTemplate":release.grader_template,
+            "routingSample":target_row.try_get::<bool,_>("routing_approved")?,
+            "workspaceId":row.try_get::<Option<Uuid>,_>("workspace_id")?,
+            "templateVersionId":release.template_version_id,
             "resourceId":row.try_get::<Uuid,_>("resource_id")?,
             "billingProjectId":row.try_get::<Uuid,_>("billing_project_id")?,"resourceOperationId":null}),
     ))

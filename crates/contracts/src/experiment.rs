@@ -141,6 +141,57 @@ pub struct Grader {
     pub input_paths: Vec<String>,
     pub result_path: String,
 }
+/// Experiment sends only grading fields and the authenticated lab project to
+/// Resource. Never forward the release instructions, roster or agent settings.
+pub const VALIDATE_GRADER: &str = "/internal/v1/graders/validate";
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GraderCheck {
+    pub project_id: Uuid,
+    pub template_version_id: Uuid,
+    pub grader_template: GraderTemplate,
+    pub grader: Grader,
+    pub materials: Vec<Uuid>,
+    pub valid_through: UtcTimestamp,
+}
+
+/// A trusted command runs as the grader, not as the submitting student.
+/// Each approved entry has a single input, no optional shell or extra args.
+pub fn grader_builtin(
+    template: GraderTemplate,
+    command: &[String],
+    source: &str,
+    result: &str,
+    material_count: usize,
+) -> Option<&'static str> {
+    match template {
+        GraderTemplate::IoCases if material_count <= 1 => {
+            let matches = match source {
+                "solution.py" => command == ["python3", "/opt/lw-grader.py"],
+                "main.c" | "main.cpp" => command == ["python3", "/opt/lw-grader.py", source],
+                _ => false,
+            };
+            matches.then_some("grader-reference")
+        }
+        GraderTemplate::ScriptTests
+            if command == ["python3", "/opt/lw-xv6-grader.py"]
+                && source == "student.c"
+                && result == "result.json"
+                && material_count == 0 =>
+        {
+            Some("grader-xv6")
+        }
+        GraderTemplate::VmProbe
+            if command == ["python3", "/opt/lw-probe.py"]
+                && source == "report.txt"
+                && result == "result.json"
+                && material_count == 0 =>
+        {
+            Some("grader-templates")
+        }
+        _ => None,
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PublishRelease {
@@ -299,6 +350,7 @@ pub struct EvaluationResult {
 #[serde(rename_all = "camelCase")]
 pub struct Evaluation {
     pub id: Uuid,
+    pub experiment_id: Uuid,
     pub submission_id: Uuid,
     pub source_release_id: Uuid,
     pub target_release_id: Uuid,
@@ -312,6 +364,9 @@ pub struct Evaluation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdjustGrade {
     pub earned: String,
+    /// Required only on the first manual review of an ungraded attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
     pub reason: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -371,10 +426,12 @@ pub struct GradeAdjustment {
     pub id: Uuid,
     pub attempt_id: Uuid,
     pub earned: String,
+    pub max: String,
     pub reason: String,
     pub actor: String,
     pub actor_issuer: String,
-    pub previous_grade: Score,
+    /// No trusted score exists before the first manual review.
+    pub previous_grade: Option<Score>,
     pub created_at: UtcTimestamp,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

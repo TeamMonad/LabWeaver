@@ -40,22 +40,51 @@ fn plan() -> Result<TaskPlan, serde_json::Error> {
 #[test]
 fn approved_image_does_not_authorize_another_repository_or_root_command() -> TestResult {
     let mut spec = plan()?.spec;
+    let approved = |images: &[BuiltinImage], spec: &TaskSpec| {
+        graders::approved_task(images, contracts::experiment::GraderTemplate::IoCases, spec)
+    };
     let images = [BuiltinImage {
         name: "grader-reference".into(),
         kind: ImageKind::Container,
         reference: spec.image.clone(),
     }];
-    assert!(approved_grader(&images, &spec, &[]).is_ok());
+    assert!(approved(&images, &spec).is_ok());
     spec.image = spec.image.replace("registry.example/lab", "other.example/lab");
-    assert!(approved_grader(&images, &spec, &[]).is_err());
+    assert!(approved(&images, &spec).is_err());
     spec.image = images[0].reference.replace(&"a".repeat(64), &"d".repeat(64));
-    assert!(approved_grader(&images, &spec, &[]).is_err());
+    assert!(approved(&images, &spec).is_err());
     spec.image.clone_from(&images[0].reference);
     spec.env.insert("PYTHONPATH".into(), "/workspace".into());
-    assert!(approved_grader(&images, &spec, &[]).is_err());
+    assert!(approved(&images, &spec).is_err());
     spec.env.clear();
     spec.argv = vec!["python3".into(), "/workspace/student.py".into()];
-    assert!(approved_grader(&images, &spec, &[]).is_err());
+    assert!(approved(&images, &spec).is_err());
+    Ok(())
+}
+
+#[test]
+fn xv6_only_accepts_the_fixed_deployment_and_single_student_source() -> TestResult {
+    use contracts::experiment::GraderTemplate;
+    let mut spec = plan()?.spec;
+    spec.image = format!("registry.example/lab/grader-xv6@sha256:{}", "f".repeat(64));
+    spec.argv = vec!["python3".into(), "/opt/lw-xv6-grader.py".into()];
+    spec.input_artifacts[0].path = "student.c".into();
+    let images = [BuiltinImage {
+        name: "grader-xv6".into(),
+        kind: ImageKind::Container,
+        reference: spec.image.clone(),
+    }];
+    let approved = |spec: &TaskSpec| graders::approved_task(&images, GraderTemplate::ScriptTests, spec);
+    assert_eq!(approved(&spec)?, "grader-xv6");
+    assert!(graders::approved_task(&images, GraderTemplate::Custom, &spec).is_err());
+    spec.argv.push("/workspace/student.c".to_owned());
+    assert!(approved(&spec).is_err());
+    spec.argv.pop();
+    spec.input_artifacts[0].path = "runner.sh".into();
+    assert!(approved(&spec).is_err());
+    spec.input_artifacts[0].path = "student.c".into();
+    spec.evaluation.as_mut().ok_or("evaluation")?.materials.push(Uuid::from_u128(99));
+    assert!(approved(&spec).is_err());
     Ok(())
 }
 
@@ -92,6 +121,9 @@ fn private_cases_never_share_the_workspace_or_result_transfer_secret() -> TestRe
             sha256: "d".repeat(64),
         }],
     });
+    let mut untrusted = plan.clone();
+    untrusted.bindings.materials.as_mut().ok_or("materials")?.files[0].path = "probe.json".into();
+    assert!(untrusted.render().is_err());
     let job = plan.render()?;
     let pod = &job.data["spec"]["template"]["spec"];
     assert_eq!(job.data["spec"]["backoffLimit"], 0);

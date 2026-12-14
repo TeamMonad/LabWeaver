@@ -1,7 +1,6 @@
 use crate::Error;
-use contracts::experiment::{CreateCourse, EvaluationResult, GraderTemplate, PublishRelease};
+use contracts::experiment::{AdjustGrade, CreateCourse, EvaluationResult, PublishRelease};
 use rust_decimal::Decimal;
-use std::str::FromStr;
 pub fn text(value: &str, max: usize) -> Result<(), Error> {
     if value.trim().is_empty() || value.len() > max || value.contains('\0') {
         return Err(Error::invalid("Text is empty or exceeds its limit"));
@@ -67,24 +66,20 @@ pub fn release(r: &PublishRelease) -> Result<(), Error> {
             "Release window must have opensAt < dueAt < lateUntil",
         ));
     }
-    if r.materials.len() > 100 || r.materials.iter().collect::<std::collections::BTreeSet<_>>().len() != r.materials.len() {
-        return Err(Error::invalid("Expected at most 100 distinct material artifacts"));
-    }
     if r.grader.resources.gpu.is_some() {
         return Err(Error::invalid("Evaluation tasks do not support GPU resources"));
     }
-    if r.grader_template == GraderTemplate::IoCases {
-        let argv = &r.grader.argv;
-        let source = match argv.len() {
-            2 => "solution.py",
-            3 if matches!(argv[2].as_str(), "main.cpp" | "main.c") => &argv[2],
-            _ => return Err(Error::invalid("IO cases require main.c, main.cpp or solution.py")),
-        };
-        if argv[0] != "python3" || argv[1] != "/opt/lw-grader.py"
-            || r.grader.input_paths != [source] || r.materials.len() > 1
-        {
-            return Err(Error::invalid("IO cases require the trusted grader, its matching source file and at most one cases.json"));
-        }
+    let [source] = r.grader.input_paths.as_slice() else {
+        return Err(Error::invalid("Select exactly the source file required by the grader"));
+    };
+    if contracts::experiment::grader_builtin(
+        r.grader_template,
+        &r.grader.argv,
+        source,
+        &r.grader.result_path,
+        r.materials.len(),
+    ).is_none() {
+        return Err(Error::invalid("Unapproved grader template, command, source or materials"));
     }
     let Some((image, digest)) = r.grader.image.rsplit_once("@sha256:") else {
         return Err(Error::invalid(
@@ -99,21 +94,11 @@ pub fn release(r: &PublishRelease) -> Result<(), Error> {
     {
         return Err(Error::invalid("Invalid grader image digest"));
     }
-    if r.grader.argv.is_empty()
-        || r.grader.argv.len() > 128
-        || r.grader.timeout_seconds == 0
-        || r.grader.timeout_seconds > 86400
-    {
-        return Err(Error::invalid("Invalid grader argv or timeout"));
+    if !(1..=86400).contains(&r.grader.timeout_seconds) {
+        return Err(Error::invalid("Invalid grader timeout"));
     }
-    for arg in &r.grader.argv {
-        if arg.contains('\0') {
-            return Err(Error::invalid("Invalid grader argument"));
-        }
-    }
-    paths(&r.grader.input_paths)?;
     path(&r.grader.result_path)?;
-    if r.grader.result_path.len() > 96 || r.grader.result_path == ".lw-grader-complete.json" {
+    if r.grader.result_path.len() > 96 || r.grader.result_path.starts_with(".lw-") {
         return Err(Error::invalid("Invalid evaluation result path"));
     }
     for value in [&r.grader.resources.cpu, &r.grader.resources.memory] {
@@ -169,11 +154,41 @@ pub fn decimal(value: &str) -> Result<Decimal, Error> {
             "Score must be a nonnegative canonical decimal string",
         ));
     }
-    let d = Decimal::from_str(value).map_err(|_| Error::invalid("Invalid decimal score"))?;
-    if d.scale() > 6 {
-        return Err(Error::invalid("Score precision exceeds six decimal places"));
+    Decimal::from_str_exact(value).map_err(|_| Error::invalid("Invalid decimal score"))
+}
+pub(crate) fn adjustment(request: &AdjustGrade, prior_max: Option<&str>) -> Result<String, Error> {
+    text(&request.reason, 4000)?;
+    let max = match (prior_max, request.max.as_deref()) {
+        (None, Some(value)) | (Some(value), None) => decimal(value)?,
+        (None, None) => return Err(Error::invalid("First manual review requires a maximum score")),
+        (Some(_), Some(_)) => return Err(Error::invalid("Only the first manual review sets the maximum")),
+    };
+    if max <= Decimal::ZERO || decimal(&request.earned)? > max {
+        return Err(Error::invalid("Score must be between zero and a positive maximum"));
     }
-    Ok(d)
+    Ok(max.normalize().to_string())
+}
+#[cfg(test)]
+mod review_tests {
+    use super::{AdjustGrade, adjustment};
+
+    #[test]
+    fn first_manual_grade_requires_a_positive_exact_scale_and_later_edits_cannot_replace_it() {
+        let mut request = AdjustGrade { earned: "0".into(), max: None, reason: "Checked by staff".into() };
+        assert!(adjustment(&request, None).is_err());
+        for invalid in ["0", "-1", "NaN", "1.0000001", "99999999999999999999999999999.5"] {
+            request.max = Some(invalid.into());
+            assert!(adjustment(&request, None).is_err());
+        }
+        request.max = Some("1.000001".into());
+        assert!(adjustment(&request, None).is_ok());
+        assert!(adjustment(&request, Some("1")).is_err());
+        request.max = None;
+        request.earned = "1.000002".into();
+        assert!(adjustment(&request, Some("1.000001")).is_err());
+        request.earned = "1.000001".into();
+        assert!(adjustment(&request, Some("1.000001")).is_ok());
+    }
 }
 pub fn result(r: &EvaluationResult) -> Result<(), Error> {
     if r.version != "1" {
