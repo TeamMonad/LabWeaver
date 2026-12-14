@@ -2,6 +2,7 @@
 """Publish reusable Workspace and teaching content via the stage's public portal only."""
 import argparse
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import hashlib
 import http.client
 import json
@@ -17,7 +18,8 @@ from uuid import UUID
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cluster_site import ROOT, STAGES, load_file
+from cluster_site import ROOT, STAGES, Site, load_config
+from cluster_service_configs import PROJECT_DEFAULTS, PYTORCH, _routing_sample, pytorch_p40
 
 
 class SeedError(Exception):
@@ -90,12 +92,15 @@ class Portal:
             code = problem.get('diagnosticCode') if isinstance(problem, dict) else None
             safe = isinstance(code, str) and re.fullmatch('[a-z_]{2,64}', code) and not code.startswith('lwpat_')
             detail = f' ({code})' if safe else ''
-            raise SeedError(f'{method} /api/v1/{path}: HTTP {response.status}{detail}')
+            # The path may contain deployment approval and verification identifiers.
+            route = re.sub(r'/[0-9a-f-]{36}(?=/|$)', '/{id}', path)
+            raise SeedError(f'{method} /api/v1/{route}: HTTP {response.status}{detail}')
         return json.loads(raw)
 
-    def pages(self, path, *, limit=200):
+    def pages(self, path, *, limit=200, **query):
         # Resource ImageList accepts neither limit nor offset on its initial request.
-        query = {'limit': limit} if limit else {}
+        if limit:
+            query['limit'] = limit
         seen = set()
         while True:
             page = self.request(path, query=query)
@@ -231,6 +236,44 @@ def xv6_template(image):
     return template('xv6 RISC-V · 用户程序与文件系统（QEMU TCG）', container('xv6', image))
 
 
+def p40_evidence(grant, images, resource, execution):
+    # A project Harbor import is immutable. A builtin ID, in contrast, can point
+    # to a newer digest after a rollout and cannot substantiate an old execution.
+    if (resource['kind'] != 'container' or resource['status'] not in ('ready', 'stopped')
+            or resource['resourceId'] != grant['resourceId'] or execution['resourceId'] != resource['resourceId']
+            or execution['executionId'] != grant['executionId'] or execution['state'] != 'succeeded'
+            or execution['exitCode'] != 0 or not execution['outputAvailable'] or execution['stdout']['truncated']
+            or execution['shell'] is not None or execution['argv'] != ['/usr/local/bin/check-pytorch-p40']):
+        return False
+    profile = resource['spec']['profile']
+    if (profile.get('sudo', False) or profile.get('nodeGroup') != grant['nodeGroup']
+            or profile.get('gpu') != {'mode': grant['mode'], 'count': 1}):
+        return False
+    if not any(i['kind'] == 'container' and i['status'] == 'ready' and i['imageId'] == profile['imageId']
+               and i['projectId'] == resource['projectId'] and i['digest'] == grant['imageDigest']
+               and i['source'].get('harbor', {}).get('reference') == grant['imageDigest'] for i in images):
+        return False
+    try:
+        return json.loads(execution['stdout']['text']) == grant['check']
+    except ValueError:
+        return False
+
+
+def pytorch_template(image, grant, groups):
+    if not image or not grant or image['digest'] != grant['imageDigest']:
+        return None
+    name, mode = grant['nodeGroup'], grant['mode']
+    # Resource places by group + GPU mode, not GPU model. A mixed group can
+    # therefore land a student on a card that never passed this check.
+    devices = [gpu for group in groups if group['name'] == name for gpu in group['gpu']
+               if gpu['mode'] == mode and gpu['allocatable'] > 0]
+    if not devices or not all(re.search(r'(?<![A-Z0-9])P40(?![A-Z0-9])', d['model'].upper()) for d in devices):
+        return None
+    dev = container('torch', image, gpu={'mode': mode, 'count': 1}, group=name)
+    dev['spec']['profile']['memory'] = '4Gi'
+    return template('PyTorch 2.14.1 · CUDA 12.6 · P40', dev)
+
+
 def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups):
     yield template('Ubuntu 24.04 · 单机开发与数据分析', container('dev', ubuntu, online=True))
     if desktop and (desktop['capabilities'] or {}).get('desktop') is True:
@@ -350,7 +393,92 @@ def check_project(project, body):
                             'billingProjectId': identifier(project)}, '教学样例付款项目')
 
 
-def samples(api, ubuntu, grader, xv6, xv6_grader):
+def routing_template(images, sha256, ubuntu):
+    from cluster_network_sample import network_template
+
+    disk = unique((i for i in images if i['kind'] == 'vm_disk' and i['projectId'] is None
+                   and i['status'] == 'ready' and i['source'].get('upload', {}).get('sha256') == sha256),
+                  '路由教学专用磁盘')
+    body = network_template(disk, verified_vm_image=sha256, report_image=ubuntu)
+    if not body:
+        raise SeedError('三节点模板需要独立核准的限权教学磁盘，普通 VM 不能替代。')
+    return body
+
+
+def quantity(value, *, memory=False):
+    # Same integer quantities as Resource: bytes (including binary units) or millicores.
+    match = re.fullmatch(r'([0-9]+)([KMGT]i)?' if memory else r'([0-9]+)(m)?', str(value))
+    if not match:
+        raise SeedError('无法核对资源规格，未发布三节点实验。')
+    scales = {None: 1, 'Ki': 1 << 10, 'Mi': 1 << 20, 'Gi': 1 << 30, 'Ti': 1 << 40} if memory else {None: 1000, 'm': 1}
+    return int(match[1]) * scales[match[2]]
+
+
+def routing_capacity(limits, resources=()):
+    cpu = quantity(limits['cpu'])
+    memory = quantity(limits['memory'], memory=True)
+    slots, storage = limits['vmCount'], limits['storageGiB']
+    for row in resources:
+        kind, status, spec = row['kind'], row['status'], row['spec']
+        if status == 'deleted' or kind == 'network':
+            continue
+        if kind == 'volume':
+            storage -= spec['diskGiB']
+            continue
+        if kind == 'vm':
+            slots -= 1
+            storage -= spec['systemDiskGiB']
+        elif kind == 'container':
+            spec = spec['profile']
+            storage -= spec['diskGiB']
+        if status != 'stopped':
+            cpu -= quantity(spec['cpu'])
+            memory -= quantity(spec['memory'], memory=True)
+            if kind == 'task':
+                cpu -= 1000
+                memory -= 256 << 20
+    # Three 1C/2Gi VM disks, 1C/1Gi report container and 5Gi shared volume.
+    # Namespace quota also caps limits.cpu/memory for the grader and results sidecar.
+    return slots >= 3 and storage >= 70 and cpu >= 6000 and memory >= (8 << 30) + (256 << 20)
+
+
+def routing_ready(api, pid, hidden_projects):
+    # First enrollment gets an independent hidden project. Raising the course
+    # pool or payer limits does not increase that project's default ceiling.
+    if not routing_capacity(PROJECT_DEFAULTS):
+        raise SeedError('未发布三节点实验：新学生独立项目默认额度不足。每个项目需至少 3 台 VM、70 GiB 存储、'
+                        '6 CPU、8448 MiB 内存（含评分与结果容器）；仅给付款项目提额无效。')
+    primary = unique(api.pages('clusters'), '教学集群')
+    if (not primary or primary['status'] != 'ready' or primary['name'] != 'primary'
+            or primary['accessBaseUrl'].rstrip('/') != api.base):
+        raise SeedError('未发布三节点实验：本站 primary 集群未就绪。')
+    cid = identifier(primary)
+    caps = api.request(f'clusters/{cid}/capabilities')
+    if (caps['clusterId'] != cid or caps['status'] != 'ready'
+            or caps['attachedNetworks'] is not True or caps['kubevirt'] is not True):
+        raise SeedError('未发布三节点实验：集群的附加网络和 KubeVirt 必须均已就绪。')
+    for project in [pid, *hidden_projects]:
+        limits = api.request(f'project-limits/{project}')
+        if limits['projectId'] != project or not routing_capacity(limits, api.pages('resources', projectId=project)):
+            raise SeedError('未发布三节点实验：样例项目或已有学生项目的剩余额度不足。')
+
+
+def publish_lesson(api, pid, cid, labs, title, make_release):
+    lab = api.ensure('experiments', title, {'title': title, 'projectId': pid, 'courseId': cid},
+                     unique((item for item in labs if item['title'] == title), title))
+    lid = identifier(lab)
+    path = f'experiments/{lid}/releases'
+    release = make_release(lab['createdAt'])
+    if datetime.fromisoformat(release['dueAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc):
+        raise SeedError(f'{title} 已过截止日期；请由教师发布新的开放时间，不自动改写历史版本。')
+    api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), release_for=lid)
+    print(f'实验：{api.base}/experiments/experiments/{lid}')
+
+
+def samples(api, ubuntu, images, config):
+    grader = builtin(images, 'grader-reference', api.registry)
+    xv6 = builtin(images, 'xv6-lab', api.registry, required=False)
+    xv6_grader = builtin(images, 'grader-xv6', api.registry, required=False)
     project_name, course_name = 'LabWeaver 样例教学', 'LW 编程入门'
     project = unique((p for p in api.pages('projects') if p['name'] == project_name), project_name)
     course = unique((c for c in api.pages('courses') if c['name'] == course_name), course_name)
@@ -384,16 +512,30 @@ def samples(api, ubuntu, grader, xv6, xv6_grader):
     print(f'课程：{api.base}/experiments/courses/{cid}')
     labs = [lab for lab in api.pages('experiments') if lab['courseId'] == cid]
     for language, environment, grading_image in lessons:
-        title = exercise_title(language)
-        lab = api.ensure('experiments', title, {'title': title, 'projectId': pid, 'courseId': cid},
-                         unique((item for item in labs if item['title'] == title), title))
-        lid = identifier(lab)
-        path = f'experiments/{lid}/releases'
-        release = exercise(language, identifier(versions[environment['name']]), grading_image['digest'], lab['createdAt'])
-        if datetime.fromisoformat(release['dueAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc):
-            raise SeedError(f'{title} 已过截止日期；请由教师发布新的开放时间，不自动改写历史版本。')
-        api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), release_for=lid)
-        print(f'实验：{api.base}/experiments/experiments/{lid}')
+        version = identifier(versions[environment['name']])
+        publish_lesson(api, pid, cid, labs, exercise_title(language),
+                       partial(exercise, language, version, grading_image['digest']))
+    if config.get('routingSample'):
+        probe = builtin(images, 'grader-templates', api.registry, required=False)
+        try:
+            grant = _routing_sample(config, api.stage, probe and probe['digest'])
+        except ValueError as error:
+            raise SeedError('未发布三节点实验：教学盘、模板版本或评分镜像不满足本阶段受保护授权。') from error
+    else:
+        grant = None
+    if grant:
+        from cluster_network_sample import EXERCISE_TITLE, network_release
+
+        body = routing_template(images, grant['imageSha256'], ubuntu)
+        version = grant['templateVersionId']
+        # A sample run may use an approved immutable version, never create or replace one.
+        actual = api.request(f"templates/{version}/versions/{body['version']}")
+        check_content(actual, {**body, 'id': version}, body['name'])
+        hidden = (identifier(p) for p in api.pages('projects') if p['hidden'] and p['billingProjectId'] == pid)
+        routing_ready(api, pid, hidden)
+        publish_lesson(api, pid, cid, labs, EXERCISE_TITLE, partial(network_release, version, grant['graderDigest']))
+    else:
+        print('未发布三节点实验：本阶段未配置受保护的 routingSample 授权。', file=sys.stderr)
     print('下一步：确认付款项目配额与 Credits，教师预览实验，再从课程页邀请学生；学生提交源码后在成绩册发布成绩。')
 
 
@@ -401,30 +543,53 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('kind', choices=('builtin', 'samples'))
     parser.add_argument('--stage', required=True, choices=STAGES)
-    parser.add_argument('--vm-image', type=UUID)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--vm-image', type=UUID)
+    selection.add_argument('--routing-image-sha256')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    config = os.environ.get('LABWEAVER_BOOTSTRAP_VARS')
-    if not config:
+    if args.kind != 'builtin' and (args.vm_image or args.routing_image_sha256 is not None):
+        raise SeedError('VM 镜像选择参数仅供 seed builtin 使用。')
+    if args.routing_image_sha256 is not None and not re.fullmatch('[a-f0-9]{64}', args.routing_image_sha256):
+        raise SeedError('--routing-image-sha256 需要 64 位小写十六进制 SHA-256。')
+    path = os.environ.get('LABWEAVER_BOOTSTRAP_VARS')
+    if not path:
         raise SeedError('LABWEAVER_BOOTSTRAP_VARS is required')
-    api = Portal(load_file(config), args.stage, args.check)
+    config = load_config(path)
+    api = Portal(Site(config), args.stage, args.check)
     images = list(api.pages('images', limit=None))
     ubuntu = builtin(images, 'ubuntu-24.04', api.registry)
     policies = {p['name']: p['mode'] for p in api.request('egress-policies')['items']}
     if policies.get('offline') != 'none':
         raise SeedError('教学环境要求 offline 出网策略为 none。')
-    xv6 = builtin(images, 'xv6-lab', api.registry, required=False)
+    if args.routing_image_sha256:
+        publish_templates(api, [routing_template(images, args.routing_image_sha256, ubuntu)])
+        print('仅申领路由教学模板版本，未开启探测或发布实验。')
+        return
     if args.kind == 'samples':
-        samples(api, ubuntu, builtin(images, 'grader-reference', api.registry), xv6,
-                builtin(images, 'grader-xv6', api.registry, required=False))
+        samples(api, ubuntu, images, config)
     else:
         if policies.get('public-web') != 'public':
             raise SeedError('单机开发环境要求 public-web 出网策略。')
+        groups = api.request('node-groups')['items']
+        xv6 = builtin(images, 'xv6-lab', api.registry, required=False)
         templates = list(builtin_templates(ubuntu,
                          builtin(images, 'ubuntu-24.04-docker', api.registry, required=False),
                          builtin(images, 'ubuntu-24.04-desktop', api.registry, required=False),
                          builtin(images, 'cuda-check', api.registry, required=False),
-                         vm_disk(images, args.vm_image), api.request('node-groups')['items']))
+                         vm_disk(images, args.vm_image), groups))
+        torch = builtin(images, PYTORCH, api.registry, required=False)
+        verified = pytorch_p40(config, args.stage, torch and torch['digest'])
+        torch_template = pytorch_template(torch, verified, groups)
+        if torch_template:
+            source = 'resources/' + verified['resourceId']
+            tested_resource = api.request(source)
+            execution = api.request(source + '/executions/' + verified['executionId'])
+            if not p40_evidence(verified, images, tested_resource, execution):
+                raise SeedError('未发布 PyTorch：研发项目实机测试资源、镜像或执行记录与授权不符。')
+            templates.append(torch_template)
+        else:
+            print('未发布 PyTorch：需本阶段同一镜像 digest、节点组与模式的 P40 实卡验证、明确授权和可用设备。', file=sys.stderr)
         if xv6:
             templates.append(xv6_template(xv6))
         else:
@@ -434,8 +599,10 @@ def main():
         if xv6:
             print('xv6：进入容器终端执行 cd /workspace && xv6-start，编辑 student.c 后运行 xv6-test。')
         print('示例任务会在创建工作区时编译并运行 C/C++ 程序，查看任务日志和 sums.txt 工件。')
-        print('GPU 环境要求项目已有 GPU 配额；未发布 PyTorch（无已验证的兼容内置镜像）。', file=sys.stderr)
-    print('未发布 CTF Web（缺 V1 配套环境和评分镜像）及三节点路由（缺网络引用绑定和 VM 探测证据）。', file=sys.stderr)
+        print('GPU 环境要求项目已有 GPU 配额。')
+        if torch_template:
+            print('PyTorch：进入容器终端运行 check-pytorch-p40 复核实卡计算。')
+    print('未发布 CTF Web（缺 V1 配套环境和评分镜像）。', file=sys.stderr)
 
 
 if __name__ == '__main__':

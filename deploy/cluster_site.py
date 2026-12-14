@@ -330,14 +330,18 @@ class Site:
                 'vpn': self.vpn(stage), 'accessNetwork': self.access_network(stage)}
 
 
-def load_file(path):
-    """Load the protected site file (absolute, regular, 0600, outside the repository)."""
+def load_config(path):
+    """Read protected deployment inputs without exposing them in Site or its export."""
     path = Path(path)
     if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise SiteError('deployment-site file must be an absolute regular 0600 file')
     if path.resolve().is_relative_to(ROOT):
         raise SiteError('deployment-site file must be outside the repository')
-    return Site(yaml.safe_load(path.read_text()))
+    return yaml.safe_load(path.read_text())
+
+
+def load_file(path):
+    return Site(load_config(path))
 
 
 def main():

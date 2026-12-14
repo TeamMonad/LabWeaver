@@ -15,11 +15,41 @@ from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
 from cluster_site import ARTIFACT_STORE, BACKUP_STORE, STAGES, UUID, Site
 
 
-def _builtin_images(images, registry, features):
+PROJECT_DEFAULTS = {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1,
+                    'privilegedContainers': False}
+PYTORCH = 'pytorch-cu126'
+
+
+def pytorch_p40(config, stage, digest):
+    """The operator must bind the actual device check to this immutable build and placement."""
+    grants = config.get('pytorchP40') or {}
+    grant = grants.get(stage) if isinstance(grants, dict) else None
+    fields = {'imageDigest', 'nodeGroup', 'mode', 'check', 'resourceId', 'executionId'}
+    if not digest or not isinstance(grant, dict) or grant.keys() != fields:
+        return None
+    for key in ('resourceId', 'executionId'):
+        if not isinstance(grant[key], str) or not UUID.fullmatch(grant[key]) or not uuid.UUID(grant[key]).int:
+            return None
+    check = grant['check']
+    if (grant['imageDigest'] != digest or grant['mode'] not in ('exclusive', 'time_slice')
+            or not isinstance(grant['nodeGroup'], str)
+            or not re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?', grant['nodeGroup'])
+            or not isinstance(check, dict) or not isinstance(check.get('device'), str)
+            or 'P40' not in check['device'].split() or check.get('capability') != [6, 1]
+            or check.get('torch') != '2.14.1+cu126' or check.get('cuda') != '12.6'
+            or check.get('sumOfSquares') != sum(i * i for i in range(1, 129))
+            or check.get('matmul') != [128, 128]):
+        return None
+    return grant
+
+
+def _builtin_images(images, registry, features, *, config=None, stage=None):
     names = ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
     if features == 'full':
         names.extend(['ubuntu-24.04-desktop', 'pi', 'grader-reference', 'grader-templates',
                       'xv6-lab', 'grader-xv6'])
+        if pytorch_p40(config or {}, stage, images.get(PYTORCH)):
+            names.append(PYTORCH)
     for name in ['toolbox', 'task-io', 'buildkit', *names]:
         prefix = f'{registry}/labweaver/{name}@sha256:'
         if not re.fullmatch(re.escape(prefix) + '[0-9a-f]{64}', images.get(name, '')):
@@ -58,7 +88,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
     # successful apply, so a first promotion has none yet.
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
     lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
-    builtin_images = _builtin_images(images, site.registry, features)
+    builtin_images = _builtin_images(images, site.registry, features, config=config, stage=stage)
     routing = _routing_sample(config, stage, images['grader-templates']) if features == 'full' else None
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
     clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())
@@ -252,7 +282,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 # rule, compiled to this address's /32.
                 'modelEndpoints': [{'name': 'qengine', 'address': '49.52.27.63', 'port': 8080}],
                 'builtinImages': builtin_images,
-                'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
+                'projectDefaults': PROJECT_DEFAULTS,
                 # The pause image a classroom reservation hold runs. It is not built by
                 # this repository, so it comes from the version lock rather than the
                 # release receipt; the worker refuses an unpinned reference.

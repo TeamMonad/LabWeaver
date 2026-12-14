@@ -40,6 +40,8 @@ const FULL_COMPONENTS: &[&str] = &[
     "xv6-lab",
     "grader-xv6",
 ];
+// Explicit component builds only. A regular full build/apply needs no PyTorch image.
+const PYTORCH: &str = "pytorch-cu126";
 const RUNTIME_COMPONENTS: &[&str] = &[
     "toolbox",
     "ubuntu-24.04",
@@ -70,8 +72,11 @@ fn resolve_build_components(
     skip_runtime: bool,
     requested: &[String],
 ) -> Result<(Vec<&'static str>, bool), AppError> {
-    let allowed = known_components(features);
+    let mut allowed = known_components(features);
     if !requested.is_empty() {
+        if matches!(features, Features::Full) && !skip_runtime {
+            allowed.push(PYTORCH);
+        }
         let mut selected = Vec::new();
         for name in requested {
             let trimmed = name.trim();
@@ -152,7 +157,9 @@ fn runtime_image(
                 lock(&["runtime_images", "ubuntu_apt_mirror"])?,
             ),
         ],
-        "ubuntu-24.04-desktop" | "xv6-lab" => vec![("UBUNTU_BASE", built("ubuntu-24.04")?)],
+        "ubuntu-24.04-desktop" | "xv6-lab" | PYTORCH => {
+            vec![("UBUNTU_BASE", built("ubuntu-24.04")?)]
+        }
         "grader-xv6" => vec![("GRADER_BASE", built("grader-reference")?)],
         "ubuntu-24.04-docker" => vec![
             ("BASE", built("ubuntu-24.04")?),
@@ -195,6 +202,35 @@ fn runtime_image(
     let file = if component == "grader-reference" { "Dockerfile" } else { "Containerfile" };
     Ok(Some((format!("runtime-images/{component}/{file}"), args)))
 }
+#[test]
+fn pytorch_requires_opt_in_and_an_existing_ubuntu_digest() {
+    let requested = [PYTORCH.to_owned()];
+    let build = |features, selected: &[String]| {
+        resolve_build_components(features, false, false, selected)
+    };
+    assert!(!build(Features::Full, &[]).unwrap().0.contains(&PYTORCH));
+    assert!(build(Features::Sandbox, &requested).is_err());
+    assert_eq!(build(Features::Full, &requested).unwrap(), (vec![PYTORCH], true));
+    let registry = "registry.example.org";
+    let mut images = BTreeMap::new();
+    assert!(runtime_image(PYTORCH, &serde_yaml::Value::Null, &images).is_err());
+    for name in COMPONENTS.iter().copied().chain([PYTORCH]) {
+        let reference = format!("{registry}/labweaver/{name}@sha256:{}", "a".repeat(64));
+        images.insert(name.to_owned(), reference);
+    }
+    let (_, args) = runtime_image(PYTORCH, &serde_yaml::Value::Null, &images).unwrap().unwrap();
+    assert_eq!(args, [("UBUNTU_BASE", images["ubuntu-24.04"].clone())]);
+    let manifest = DigestManifest {
+        schema_version: 1,
+        stage: Stage::Dev,
+        source_commit: "a".repeat(40),
+        fast_dev: false,
+        images,
+    };
+    let promoted = manifest.promoted(Stage::Dev, Stage::Test, registry).unwrap();
+    assert_eq!(promoted.images[PYTORCH], manifest.images[PYTORCH]);
+}
+
 #[cfg(test)]
 #[test]
 fn xv6_builds_use_distinct_runtime_and_grading_bases() {
@@ -382,6 +418,7 @@ impl DigestManifest {
         for (component, reference) in &self.images {
             if !COMPONENTS.contains(&component.as_str())
                 && !FULL_COMPONENTS.contains(&component.as_str())
+                && component != PYTORCH
             {
                 return Err(invalid("unknown image component"));
             }

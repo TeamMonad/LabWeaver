@@ -7,6 +7,18 @@ cleanupReceipt: /srv/labweaver-inputs/v3-cleanup-receipt.json
 cloudflareTokenFile: /srv/labweaver-inputs/cloudflare.env
 acmeEmail: ops@example.edu
 labweaver_node_admin_stage: dev                       # optional; default dev
+# Optional PyTorch: after building Ubuntu, use cluster build --features full
+# --components pytorch-cu126. Import that Harbor digest in a restricted project
+# as a project-scoped Harbor image. On that non-sudo container with one GPU,
+# run the Resource execution argv ["/usr/local/bin/check-pytorch-p40"] (no shell).
+# Keep the imported image and execution evidence; the container can be stopped.
+# Only in the protected file, pytorchP40.<stage> has imageDigest (the full
+# registry/labweaver/pytorch-cu126@sha256:... reference), nodeGroup, mode
+# (exclusive or time_slice), resourceId, executionId and check (the exact
+# successful JSON output). Seed checks these against the authenticated portal.
+# Apply the same digest, then seed builtin. Build or CPU checks alone do not qualify.
+# For a reviewed routing disk, seed builtin --routing-image-sha256 <sha256>
+# reserves only its platform template ID, without publishing an exercise.
 # Optional full-only routing probe authorization, disabled when omitted. In the
 # protected site file only, routingSample.<stage> must contain exactly:
 # imageSha256 (64 lowercase hex digits of the reviewed probe-enabled disk),
@@ -14,6 +26,9 @@ labweaver_node_admin_stage: dev                       # optional; default dev
 # graderDigest (full registry/labweaver/grader-templates@sha256:... reference
 # matching that stage's release). Ordinary Ubuntu disks and new CLI uploads
 # are NOT probe-ready. Never copy a grant across stages or infer one on import.
+# Apply the approved binding before seed samples. Both the sample project and
+# independent student projects need sufficient VM, storage and compute quotas;
+# changing the payer's limits alone does not grant capacity to student projects.
 gatewayVip: 198.51.100.140                            # MetalLB address of the shared public Gateway
 # M12 public entry (4.3): fixed MetalLB addresses inside the same pool as
 # gatewayVip. The haproxy public entry SNI-dispatches the three portal
