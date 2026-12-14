@@ -96,9 +96,7 @@ pub struct AccessSettings {
     pub network: String,
     /// Headscale API base including the /api/v1 suffix.
     pub headscale_api: url::Url,
-    /// Protected file holding the Headscale API key.
-    pub headscale_api_key_secret_ref: PathBuf,
-    /// Where the key lives in Kubernetes so the 60-day rotation can rewrite it.
+    /// Dedicated, live Secret shared by the Resource API and worker.
     pub api_key_secret_namespace: String,
     pub api_key_secret_name: String,
     pub api_key_secret_key: String,
@@ -265,18 +263,22 @@ impl Config {
             })?;
             if access.headscale_api.scheme() != "https"
                 || access.headscale_api.cannot_be_a_base()
+                || !access.headscale_api.username().is_empty()
+                || access.headscale_api.password().is_some()
                 || access.headscale_api.query().is_some()
                 || access.headscale_api.fragment().is_some()
             {
                 return Err("headscaleApi must be an HTTPS API base".into());
             }
-            if access.headscale_api_key_secret_ref.as_os_str().is_empty()
-                || !contracts::names::dns_label(&access.vpn_namespace)
-                || !contracts::names::dns_label(&access.router_secret)
+            if access.vpn_namespace != format!("lw-{}-vpn", self.stage.as_str())
+                || access.api_key_secret_namespace != access.vpn_namespace
+                || access.api_key_secret_name != "lw-headscale-api-key"
+                || access.api_key_secret_key != "headscale-api-key"
+            {
+                return Err("Headscale requires the dedicated stage VPN API key Secret".into());
+            }
+            if !contracts::names::dns_label(&access.router_secret)
                 || !contracts::names::dns_label(&access.router_secret_key)
-                || !contracts::names::dns_label(&access.api_key_secret_namespace)
-                || !contracts::names::dns_label(&access.api_key_secret_name)
-                || !contracts::names::dns_label(&access.api_key_secret_key)
                 || !access.base_domain.split('.').all(contracts::names::dns_label)
             {
                 return Err("access network names and the base domain must be DNS labels".into());
