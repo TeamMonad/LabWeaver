@@ -18,9 +18,6 @@ export function gpuConfigLabel(config: string | null | undefined): string {
 export function gpuConfigValue(mode: 'exclusive' | 'time_slice', replicas: number): string {
   return mode === 'exclusive' ? 'exclusive' : `time-slice-${replicas}`
 }
-export function nodeAdminHere(nodes: readonly AdminNode[]): boolean {
-  return nodes.some((node) => node.cpu.requested != null)
-}
 export function switchableGpus(node: AdminNode): NodeGpu[] {
   return node.gpu.filter((gpu) => gpu.mode !== 'vm_passthrough')
 }
