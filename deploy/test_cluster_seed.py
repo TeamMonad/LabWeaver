@@ -1,6 +1,7 @@
 """Offline checks for the public seed client. No portal, credentials or cluster required."""
 from contextlib import redirect_stderr
 from io import StringIO
+import json
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_seed as seed
 from cluster_site import ROOT, Site
-from cluster_service_configs import _builtin_images, _routing_sample
+from cluster_service_configs import _builtin_images, _routing_sample, pytorch_p40
 
 
 class SeedTests(unittest.TestCase):
@@ -67,6 +68,61 @@ class SeedTests(unittest.TestCase):
         for name in [desktop, 'xv6-lab', 'grader-xv6']:
             self.assertNotIn(name, sandbox)
             self.assertEqual(catalog[name], images[name])
+
+    def test_routing_needs_three_machines_disks_and_simultaneous_grading_capacity(self):
+        limits = {'vmCount': 3, 'storageGiB': 70, 'cpu': '6000m', 'memory': '8448Mi'}
+        self.assertTrue(seed.routing_capacity(limits))
+        for change in ({'vmCount': 2}, {'cpu': '5999m'}, {'memory': '8Gi'}, {'storageGiB': 69}):
+            self.assertFalse(seed.routing_capacity({**limits, **change}))
+        retained = {'kind': 'vm', 'status': 'stopped', 'spec': {'systemDiskGiB': 20}}
+        self.assertFalse(seed.routing_capacity({**limits, 'storageGiB': 90}, [retained]))
+        self.assertTrue(seed.routing_capacity(limits, [{**retained, 'status': 'deleted'}]))
+        self.assertFalse(seed.routing_capacity(limits, [{'kind': 'volume', 'status': 'ready', 'spec': {'diskGiB': 5}}]))
+
+    def test_p40_proof_must_match_the_execution_and_immutable_import_even_after_stop(self):
+        digest = 'registry.example.org/labweaver/pytorch-cu126@sha256:' + 'f' * 64
+        rid, eid = '019640db-5387-7f24-83d4-c0c984192638', '019640db-5387-7f24-83d4-c0c984192639'
+        check = {'torch': '2.14.1+cu126', 'cuda': '12.6', 'device': 'Tesla P40', 'capability': [6, 1],
+                 'sumOfSquares': 707264, 'matmul': [128, 128]}
+        grant = {'imageDigest': digest, 'nodeGroup': 'labs', 'mode': 'exclusive', 'check': check,
+                 'resourceId': rid, 'executionId': eid}
+        config = {'pytorchP40': {'dev': grant}}
+        self.assertIsNone(pytorch_p40(config, 'prod', digest))
+        self.assertIsNone(pytorch_p40(config, 'dev', digest[:-1] + '0'))
+        invalid = {**grant, 'check': {**check, 'device': 'Tesla V100'}}
+        self.assertIsNone(pytorch_p40({'pytorchP40': {'dev': invalid}}, 'dev', digest))
+        approved = pytorch_p40(config, 'dev', digest)
+        image = {'kind': 'container', 'status': 'ready', 'projectId': 'lab', 'imageId': 'import',
+                 'digest': digest, 'source': {'harbor': {'reference': digest}}}
+        profile = {'imageId': 'import', 'gpu': {'mode': 'exclusive', 'count': 1}, 'nodeGroup': 'labs'}
+        resource = {'kind': 'container', 'status': 'stopped', 'resourceId': rid, 'projectId': 'lab',
+                    'spec': {'profile': profile}}
+        execution = {'state': 'succeeded', 'resourceId': rid, 'executionId': eid, 'exitCode': 0, 'shell': None,
+                     'argv': ['/usr/local/bin/check-pytorch-p40'], 'outputAvailable': True,
+                     'stdout': {'truncated': False, 'text': json.dumps(check)}}
+        self.assertTrue(seed.p40_evidence(approved, [image], resource, execution))
+        for change in ({'resourceId': eid}, {'argv': ['echo', json.dumps(check)]}, {'outputAvailable': False},
+                       {'stdout': {'truncated': False, 'text': '{}'}}, {'exitCode': 1}):
+            self.assertFalse(seed.p40_evidence(approved, [image], resource, {**execution, **change}))
+        for change in ({'projectId': None}, {'digest': 'other'}, {'source': {'builtin': {'name': 'pytorch-cu126'}}}):
+            self.assertFalse(seed.p40_evidence(approved, [{**image, **change}], resource, execution))
+
+    def test_p40_never_selects_a_different_mode_or_a_mixed_gpu_group(self):
+        digest = 'registry.example.org/labweaver/pytorch-cu126@sha256:' + 'f' * 64
+        image = {'imageId': '019640db-5387-7f24-83d4-c0c984192638', 'digest': digest,
+                 'source': {'builtin': {'name': 'pytorch-cu126'}}}
+        grant = {'imageDigest': digest, 'nodeGroup': 'labs', 'mode': 'time_slice'}
+        gpu = {'model': 'Tesla-P40-SHARED', 'mode': 'time_slice', 'allocatable': 4}
+        group = {'name': 'labs', 'gpu': [gpu]}
+        self.assertIsNone(seed.pytorch_template(image, None, [group]))
+        for changed in ({'name': 'other'}, {'gpu': [{**gpu, 'mode': 'exclusive'}]},
+                        {'gpu': [{**gpu, 'model': 'P400'}]}, {'gpu': [gpu, {**gpu, 'model': 'V100'}]},
+                        {'gpu': [{**gpu, 'allocatable': 0}]}):
+            self.assertIsNone(seed.pytorch_template(image, grant, [{**group, **changed}]))
+        template = seed.pytorch_template(image, grant, [group])
+        profile = template['resources'][0]['spec']['profile']
+        self.assertEqual(profile['gpu'], {'mode': 'time_slice', 'count': 1})
+        self.assertEqual(profile['nodeGroup'], 'labs')
 
     def test_routing_grant_is_stage_and_release_bound_and_errors_do_not_disclose_inputs(self):
         grader = 'registry.example.org/labweaver/grader-templates@sha256:' + 'a' * 64
