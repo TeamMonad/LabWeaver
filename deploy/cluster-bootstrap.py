@@ -24,7 +24,6 @@ import tempfile
 import urllib.parse
 import urllib.request
 import uuid
-import tempfile
 
 import yaml
 # Upstream CRD enums contain plain '=' scalars; PyYAML's YAML 1.1 value resolver
@@ -36,7 +35,8 @@ sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch')
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup', 'artifact-restore'))
+parser.add_argument('--artifact-request', type=Path, help='artifact-restore: protected JSON with projectId, key, version and sha256; creates a new isolated output PVC')
 parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
 parser.add_argument('--source-uid', type=uuid.UUID, help='required current business-db UID for barman-test')
 parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
@@ -55,7 +55,9 @@ if (args.source_uid or args.enable_wal) and args.action != 'barman-test':
     parser.error('--source-uid and --enable-wal are only valid for barman-test')
 if args.action == 'barman-test' and (STAGE != 'test' or not args.source_uid or not STAGE_ONLY):
     parser.error('barman-test requires stage-only mode, --stage test and --source-uid')
-if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn', 'barman-test'):
+if (args.artifact_request is not None) != (args.action == 'artifact-restore'):
+    parser.error('--artifact-request is required only for artifact-restore')
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn', 'barman-test', 'artifact-restore'):
     raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
 # Isolated Python deliberately excludes the script directory; only repository
 # helper modules, never a download/cache directory, enter its import path.
@@ -76,7 +78,8 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, STAGES as PORTALS, Site
+from cluster_site import ARTIFACT_STORE, HARBOR_PROXY_UPSTREAMS, STAGES as PORTALS, Site
+import cluster_backup
 import cluster_identity
 import cluster_barman
 import cluster_tailnet
@@ -180,10 +183,10 @@ def credentials(name, factory):
     save(path, value)
     return value
 
-if STAGE_ONLY:
+if STAGE_ONLY and args.action != 'artifact-restore':
     private_file(private / 'v3-shared.json')
     private_file(private / 'v3-registry-robot.json')
-if args.action not in ENTRY_ACTIONS:
+if args.action not in ENTRY_ACTIONS and args.action != 'artifact-restore':
     shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
 
 # Check cluster identity on every invocation, including isolated 82/95 entrypoints.
@@ -880,8 +883,11 @@ elif args.action == 'backup':
     # restic password and the daily full-backup CronJob; the offsite copy
     # CronJob appears only with the offsite deployment inputs. Database
     # backups stay with CNPG/Barman - this action never touches them.
-    from cluster_backup import backup
-    backup(apply, namespace, secret, credentials, lock, config, SITE, private_file)
+    cluster_backup.backup(apply, namespace, secret, credentials, lock, config, SITE, private_file)
+
+elif args.action == 'artifact-restore':
+    images = cluster_backup.artifact_images(lock, REGISTRY, ROOT / '.tmp/cluster' / STAGE / 'digests.json')
+    cluster_backup.restore_artifact(STAGE, private_file(args.artifact_request), config, SITE, images, get, kubectl)
 
 elif args.action == 'cilium':
     cilium = lock['cilium']
@@ -1450,10 +1456,9 @@ elif args.action == 'vpn':
     # M12 backup: consistent Headscale SQLite copy on the control-plane node,
     # uploaded to the stage object store (the VPN namespace cannot reach
     # the backup node's local-path repository).
-    from cluster_backup import headscale_backup
-    headscale_backup(apply, secret, lock, STAGE, vpn_ns, NS, control['name'],
-                     credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'], get,
-                     sqlite_image=sqlite_image)
+    cluster_backup.headscale_backup(apply, secret, lock, STAGE, vpn_ns, NS, control['name'],
+                                   credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'],
+                                   get, sqlite_image=sqlite_image)
 
     # The tailnet loop reads the Headscale API key from the Resource
     # configuration file. Create it once; the loop rotates it every 60 days
@@ -1489,7 +1494,7 @@ elif args.action == 'stage':
     agent_profile()
     cert('access-gateway-public', NS, [values['portalHostname']], 'public-acme')
     public_s3()
-    account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 's3Access': secrets.token_hex(12), 's3Secret': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
+    account = credentials('v3-' + STAGE, lambda: {'postgres': secrets.token_urlsafe(36), 'provisioner': secrets.token_urlsafe(36), 'minioRoot': secrets.token_urlsafe(36), 'roles': {name: secrets.token_urlsafe(36) for name in [*(f'lw_{d}_{r}' for d in DOMAINS for r in ('migration', 'runtime')), 'lw_release_coordinator', 'lw_test']}, 'adminPassword': secrets.token_urlsafe(36), 'testPasswords': [secrets.token_urlsafe(36) for _ in range(2)]})
     secret('lw-postgres-superuser', NS, {'username': 'postgres', 'password': account['postgres']})
     secret('lw-postgres-provisioner', NS, {'username': 'lw_provisioner', 'password': account['provisioner']})
     secret('lw-minio-root', NS, {'MINIO_ROOT_USER': 'lw-root', 'MINIO_ROOT_PASSWORD': account['minioRoot']})
@@ -1544,42 +1549,8 @@ elif args.action == 'stage':
     forward = subprocess.Popen(['kubectl', '--kubeconfig', os.environ['KUBECONFIG'], '-n', NS, 'port-forward', '--address=127.0.0.1', 'service/minio', str(forward_port) + ':9000'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         wait_forwarded_port(forward, forward_port)
-        mc_dir = private / ('mc-' + STAGE)
-        mc_dir.mkdir(mode=0o700, exist_ok=True)
-        ca_dir = mc_dir / 'certs/CAs'
-        ca_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-        (ca_dir / 'stage.crt').write_text(stage_ca)
-        # TLS hostname remains minio.<stage>.svc via --resolve; no insecure mode.
-        endpoint = 'https://minio.' + NS + '.svc:' + str(forward_port)
-        mc_args = [str(mc), '--config-dir', str(mc_dir), '--resolve', 'minio.' + NS + '.svc:' + str(forward_port) + '=127.0.0.1']
-        until = time.monotonic() + 30
-        while True:
-            try:
-                run([*mc_args, 'alias', 'set', 'stage', endpoint, 'lw-root', account['minioRoot']])
-                break
-            except RuntimeError:
-                if time.monotonic() >= until:
-                    raise
-                time.sleep(1)
-        bucket = ARTIFACT_STORE['bucket']
-        backup_bucket = BACKUP_STORE['bucket']
-        run([*mc_args, 'mb', '--ignore-existing', 'stage/' + bucket])
-        run([*mc_args, 'version', 'enable', 'stage/' + bucket])
-        save(private / ('s3-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + bucket])))
-        run([*mc_args, 'mb', '--ignore-existing', 'stage/' + backup_bucket])
-        save(private / ('s3-backup-bucket-' + STAGE + '.json'), json.loads(run([*mc_args, 'stat', '--json', 'stage/' + backup_bucket])))
-        run([*mc_args, 'admin', 'user', 'add', 'stage', account['s3Access'], account['s3Secret']])
-        policy_path = private / ('s3-policy-' + STAGE + '.json')
-        save(policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + bucket + '/*']}]})
-        run([*mc_args, 'admin', 'policy', 'create', 'stage', 'artifacts-only', str(policy_path)])
-        run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'artifacts-only', '--user', account['s3Access']])
-        # M12: the same runtime user writes the encrypted restic repositories for
-        # per-Volume and Headscale backups; the artifact policy above stays
-        # untouched so a rerun never narrows access an older stage still needs.
-        backup_policy_path = private / ('s3-backup-policy-' + STAGE + '.json')
-        save(backup_policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + backup_bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + backup_bucket + '/*']}]})
-        run([*mc_args, 'admin', 'policy', 'create', 'stage', 'backups-only', str(backup_policy_path)])
-        run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'backups-only', '--user', account['s3Access']])
+        cluster_backup.configure_minio(mc, STAGE, forward_port, stage_ca, account, private, credentials, save, get, secret,
+                                       cluster_barman.scoped_account)
     finally:
         forward.terminate()
         forward.wait(timeout=10)
@@ -1625,13 +1596,15 @@ elif args.action == 'stage':
     client_defs += [{'clientId': 'labweaver-supervisor-admin', 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}]
     if STAGE != 'prod':
         client_defs += [{'clientId': 'labweaver-verification', 'publicClient': False, 'standardFlowEnabled': False, 'directAccessGrantsEnabled': True}]
-    vpn_clients = set(cluster_tailnet.CLIENTS.values())
+    backup_client = cluster_backup.artifacts.CLIENT
+    restricted = {cid: 'v3-tailnet' for cid in cluster_tailnet.CLIENTS.values()}
+    restricted[backup_client] = 'v3-artifact-backup'
     client_defs += [{'clientId': cid, 'publicClient': False, 'serviceAccountsEnabled': True, 'standardFlowEnabled': False}
-                    for cid in sorted(vpn_clients)]
+                    for cid in sorted(restricted)]
     edges = {'labweaver-resource': ['supervisor', 'sandbox', 'workspace', 'experiment'], 'labweaver-sandbox': ['supervisor', 'resource'], 'labweaver-workspace': ['supervisor', 'resource', 'experiment'], 'labweaver-experiment': ['supervisor', 'resource', 'workspace'], 'labweaver-supervisor': ['resource', 'sandbox', 'workspace', 'experiment'], 'labweaver-access-gateway': ['resource', 'sandbox', 'supervisor', 'workspace', 'experiment'], 'labweaver-alertmanager': ['supervisor']}
-    callers = {**edges, **{cid: ['resource'] for cid in vpn_clients}}
+    callers = {**edges, **{cid: ['resource'] for cid in restricted}}
     client_secrets = {}
-    vpn_secrets = {}
+    restricted_secrets = {}
     available_scopes = {scope['name']: scope['id'] for scope in http(admin_url + '/client-scopes', token=token)}
     scope_evidence = {}
     interactive = ('labweaver-web', 'labweaver-cli', 'labweaver-pi', cluster_identity.PAT_CLIENT, 'labweaver-verification')
@@ -1641,9 +1614,9 @@ elif args.action == 'stage':
         password_grant = cid == 'labweaver-verification' and STAGE != 'prod'
         definition.update({'enabled': True, 'protocol': 'openid-connect', 'directAccessGrantsEnabled': password_grant, 'fullScopeAllowed': False, 'consentRequired': False, 'defaultClientScopes': ['basic', 'profile', 'email', 'roles']})
         definition.setdefault('optionalClientScopes', [])
-        if cid in vpn_clients:
+        if cid in restricted:
             definition['defaultClientScopes'] = ['basic', 'roles']
-            definition['attributes'] = {'labweaver-managed-by': 'v3-tailnet'}
+            definition['attributes'] = {'labweaver-managed-by': restricted[cid]}
         audiences = ['labweaver-' + d for d in callers[cid]] if cid in callers else ['labweaver-api']
         if cid == 'labweaver-supervisor-admin':
             audiences = ['realm-management']
@@ -1653,8 +1626,8 @@ elif args.action == 'stage':
             definition['protocolMappers'] += [cluster_identity.attribute_claim(attribute) for attribute in cluster_identity.CAMPUS_ATTRIBUTES]
         found = next((c for c in clients if c['clientId'] == cid), None)
         if found:
-            if cid in vpn_clients and found.get('attributes', {}).get('labweaver-managed-by') != 'v3-tailnet':
-                raise ValueError('refusing to adopt an unowned VPN service client')
+            if cid in restricted and found.get('attributes', {}).get('labweaver-managed-by') != restricted[cid]:
+                raise ValueError('refusing to adopt an unowned restricted service client')
             definition['id'] = found['id']
             http(admin_url + '/clients/' + found['id'], 'PUT', definition, token=token)
         else:
@@ -1662,11 +1635,11 @@ elif args.action == 'stage':
             found = http(admin_url + '/clients?clientId=' + cid, token=token)[0]
         # Client PUT ignores protocolMappers; reconcile them so existing clients gain new mappers.
         cluster_identity.ensure_named(http, admin_url + '/clients/' + found['id'] + '/protocol-mappers/models', token, definition['protocolMappers'], 'protocolMapper')
-        scope_evidence[cid] = bind_default_scopes(http, admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token, exact=cid in vpn_clients)
-        if cid == cluster_identity.PAT_CLIENT or cid in vpn_clients:
+        scope_evidence[cid] = bind_default_scopes(http, admin_url, found['id'], definition['defaultClientScopes'], available_scopes, token, exact=cid in restricted)
+        if cid == cluster_identity.PAT_CLIENT or cid in restricted:
             scope_evidence[cid]['optional'] = cluster_identity.bind_optional_scopes(http, admin_url, found['id'], definition['optionalClientScopes'], available_scopes, token)
         if not definition['publicClient']:
-            target_secrets = vpn_secrets if cid in vpn_clients else client_secrets
+            target_secrets = restricted_secrets if cid in restricted else client_secrets
             target_secrets[cid] = http(admin_url + '/clients/' + found['id'] + '/client-secret', token=token)['value']
         if cid in interactive:
             # fullScopeAllowed=false: tokens carry only scope-mapped realm roles; offline_access is PAT-only.
@@ -1705,8 +1678,8 @@ elif args.action == 'stage':
             role = invoke_roles[target]
             http(admin_url + '/users/' + service_user + '/role-mappings/clients/' + target_id, 'POST', [role], token=token)
             http(admin_url + '/clients/' + caller_id + '/scope-mappings/clients/' + target_id, 'POST', [role], token=token)
-        if caller in vpn_clients:
-            cluster_identity.verify_tailnet_grants(http, admin_url, token, caller_id, service_user, registered['labweaver-resource']['id'])
+        if caller in restricted:
+            cluster_identity.verify_resource_grants(http, admin_url, token, caller_id, service_user, registered['labweaver-resource']['id'])
     management_id = registered['realm-management']['id']
     management_client = registered['labweaver-supervisor-admin']['id']
     management_user = http(admin_url + '/clients/' + management_client + '/service-account-user', token=token)['id']
@@ -1719,12 +1692,17 @@ elif args.action == 'stage':
         retired = [r for r in http(admin_url + mapping + management_id, token=token) if r['name'] == 'manage-identity-providers']
         if retired:
             http(admin_url + mapping + management_id, 'DELETE', retired, token=token)
-    if set(vpn_secrets.values()).intersection(client_secrets.values()):
-        raise ValueError('VPN credentials must not be shared with other services')
+    if (len(set(restricted_secrets.values())) != len(restricted)
+            or set(restricted_secrets.values()).intersection(client_secrets.values())):
+        raise ValueError('restricted credentials must not be shared with other services')
+    backup_secret = restricted_secrets.pop(backup_client)
+    backup_receipt = 'artifact-client-' + STAGE
+    if credentials(backup_receipt, lambda: {'secret': backup_secret}) != {'secret': backup_secret}:
+        raise ValueError('artifact client secret changed; refusing implicit rotation')
     save(private / ('v3-' + STAGE + '-clients.json'), client_secrets)
     # Preserve the existing client receipt byte-for-byte on an additive rollout.
     vpn_credentials = 'tailnet-clients-' + STAGE + '.json'
-    save(private / vpn_credentials, vpn_secrets)
+    save(private / vpn_credentials, restricted_secrets)
     users = [('admin', account['adminPassword'])]
     if STAGE != 'prod':
         users += [('user-' + str(i + 1), p) for i, p in enumerate(account['testPasswords'])]
@@ -1748,10 +1726,14 @@ elif args.action == 'stage':
     campus = cluster_identity.campus_identity_provider(http, admin_url, token, upstream) if upstream else None
     save(private / ('realm-policy-' + STAGE + '.json'), {**realm_evidence, 'campusIdentityProvider': campus})
     identities = {'realmId': http(admin_url, token=token)['id'], 'clients': {d['clientId']: registered[d['clientId']]['id'] for d in client_defs}, 'users': user_ids, 'credentialSha256': {name: hashlib.sha256((private / name).read_bytes()).hexdigest() for name in ('v3-shared.json', 'v3-registry-robot.json', 'v3-' + STAGE + '.json', 'v3-' + STAGE + '-clients.json', vpn_credentials)}}
+    backup_file = backup_receipt + '.json'
+    identities['credentialSha256'][backup_file] = hashlib.sha256(private_file(private / backup_file).read_bytes()).hexdigest()
     identity_path = private / ('identities-' + STAGE + '.json')
     if identity_path.exists() and cluster_identity.identity_drift(json.loads(private_file(identity_path).read_text()), identities):
         raise ValueError('bootstrap re-run changed a recorded identity or credential')
     save(identity_path, identities)
+    images = cluster_backup.artifact_images(lock, REGISTRY, ROOT / '.tmp/cluster' / STAGE / 'digests.json')
+    cluster_backup.artifact_backup(apply, secret, credentials, private, STAGE, config, SITE, images, get, backup_secret)
     if STAGE != 'prod':
         verification = {'issuer': IDENTITY + '/realms/' + NS, 'passwordClient': {'clientId': 'labweaver-verification', 'clientSecret': client_secrets['labweaver-verification']}, 'admin': {'username': 'admin', 'password': account['adminPassword']}, 'users': [{'username': 'user-' + str(i + 1), 'password': p} for i, p in enumerate(account['testPasswords'])], 'serviceClientIds': list(edges)}
         # Acceptance reads delivered mail from the Mailpit API and signs in through the campus mock.
