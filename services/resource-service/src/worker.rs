@@ -880,6 +880,7 @@ impl Worker {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        crate::pools::course_limits::release_execution(&mut tx, id).await?;
         sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
             .bind(id)
             .execute(&mut *tx)
@@ -928,6 +929,7 @@ impl Worker {
             .fetch_optional(&mut *tx)
             .await?;
             let Some(owner) = owner else { return Ok(()) };
+            crate::pools::course_limits::release_execution(&mut tx, id).await?;
             sqlx::query("UPDATE resource.executions SET status='failed',diagnostic_code='resource_creation_failed',finished_at=now() WHERE resource_id=$1 AND status='queued'").bind(id).execute(&mut *tx).await?;
             if owner == OwnerService::Sandbox.as_str() {
                 // Sessions cannot retry a failed container in place. Reclaim even if

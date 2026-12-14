@@ -49,6 +49,9 @@ domains:
       - id: 14
         file: platform/0014_node_operations.sql
         sha256: fe36239a2d1bdf0d91073c68cf21ad22380733ed144c2093193ce318258c9fad
+      - id: 15
+        file: platform/0015_course_quota.sql
+        sha256: 6c0c6df862b2ec19203bdb571aaaed7b52ff913e4481e4e3448cba3dac41e323
   - name: resource
     migrations:
       - id: 1
@@ -120,6 +123,9 @@ domains:
       - id: 23
         file: resource/0023_classroom.sql
         sha256: 52f96f95971318c252fe734d71cc157979c53050357bbfd0678866446d386755
+      - id: 24
+        file: resource/0024_course_quota.sql
+        sha256: 7242f9fde97a72a67648607452317ae4919038643961d0f8eefc3921a94f1482
   - name: sandbox
     migrations:
       - id: 1
@@ -183,6 +189,9 @@ domains:
       - id: 8
         file: experiment/0008_evidence_review.sql
         sha256: c2e1aea8ce0af3052c1cfa408711d2cc6439e6fec134418b91342c8826e4658d
+      - id: 9
+        file: experiment/0009_course_quota.sql
+        sha256: 4dcc37e36d92a65c997c122ed68c0b87c56d3fa5dc56b430c6aea32c692f017f
   - name: access
     migrations:
       - id: 1

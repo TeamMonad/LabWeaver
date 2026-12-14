@@ -192,6 +192,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("listNodeGroups", "get", "/api/v1/node-groups", None, "NodeGroupList", 200, false, false, false),
     route!("getAdminProjectLimits", "get", "/api/v1/admin/project-limits/{projectId}", None, "ProjectLimits", 200, false, false, false),
+    route!("getAdminCourseLimits", "get", "/api/v1/admin/course-limits/{courseId}", None, "CourseLimits", 200, false, false, false),
     route!("putAdminProjectLimits", "put", "/api/v1/admin/project-limits/{projectId}", Some("PutProjectLimits"),
         "ProjectLimits",
         200,
@@ -376,6 +377,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("UpdateNode", crate::resource::UpdateNode);
     schema!("NodeGroupList", crate::resource::NodeGroupList);
     schema!("ProjectLimits", crate::resource::ProjectLimits);
+    schema!("CourseLimits", crate::resource::CourseLimits);
     schema!("PutProjectLimits", crate::resource::PutProjectLimits);
     schema!("QueueQuota", crate::resource::QueueQuota);
     // M9 resource governance.

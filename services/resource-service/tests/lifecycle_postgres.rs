@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 const BLOCK: &str = "172.30.0.0/26";
 
+mod course_quota;
+
 struct Fixture {
     store: Store,
     actor: Actor,
