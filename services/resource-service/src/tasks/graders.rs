@@ -148,7 +148,7 @@ pub(crate) async fn validate(
         &grader.argv, source, &grader.result_path, check.materials.len())?;
     ready(&s.store.pool, name, &grader.image).await?;
     if check.grader_template == GraderTemplate::VmProbe {
-        return Err(Error::unprocessable("invalid_evidence", "A trusted managed VM deployment is required"));
+        crate::vm_probe::validate_release(&s, check.template_version_id, &check.grader.image).await?;
     }
     if grader.resources.gpu.is_some()
         || !profile::valid_quantity(&grader.resources.cpu, false)
