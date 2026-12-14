@@ -1,20 +1,22 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { getMe, getSite, listCurrentAnnouncements, listNotifications } from '@labweaver/client-sdk'
-import type { Announcement, Me, Site } from '@labweaver/client-sdk'
+import type { Announcement, ConsentState, Me, Site } from '@labweaver/client-sdk'
 import { sessionEpoch } from '@/api/session'
 import { diagnosticFromError, type AsyncState } from '@/types/async'
 const me = ref<AsyncState<Me>>({ kind: 'idle' })
-let meEpoch = -1
 let meRead: Promise<void> | null = null
+watch(sessionEpoch, () => {
+  meRead = null
+  me.value = { kind: 'idle' }
+}, { flush: 'sync' })
 export function useMe() {
   function load(force = false): Promise<void> {
     const epoch = sessionEpoch.value
-    if (!force && epoch === meEpoch && meRead) return meRead
-    if (!force && epoch === meEpoch && me.value.kind === 'success') return Promise.resolve()
-    if (epoch !== meEpoch || me.value.kind !== 'success') me.value = { kind: 'loading' }
-    meEpoch = epoch
+    if (!force && meRead) return meRead
+    if (!force && me.value.kind === 'success') return Promise.resolve()
+    if (me.value.kind !== 'success') me.value = { kind: 'loading' }
     const read = getMe().then((result) => {
-      if (epoch !== sessionEpoch.value) return
+      if (epoch !== sessionEpoch.value || meRead !== read) return
       me.value = result.error
         ? { kind: 'error', diagnostic: diagnosticFromError(result.error, 'ME_LOAD_FAILED', '读取个人资料失败。') }
         : { kind: 'success', data: result.data }
@@ -24,7 +26,14 @@ export function useMe() {
     meRead = read
     return read
   }
-  return { me, load }
+  function applyConsent(consent: ConsentState) {
+    // The policy endpoint is authoritative. A slower /me from before acceptance
+    // must not overwrite the receipt or cause the prompt to open a second time.
+    meRead = null
+    if (me.value.kind === 'success') me.value.data.consent = consent
+    else void load()
+  }
+  return { me, load, applyConsent }
 }
 const site = ref<Site | null>(null)
 let siteRead: Promise<void> | null = null

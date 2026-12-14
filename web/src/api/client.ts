@@ -6,7 +6,7 @@ import { createClient, type Client } from '@labweaver/client-sdk/client'
 import { client as defaultSdkClient } from '@labweaver/client-sdk/client.gen'
 import type { ServerSentEventsOptions, ServerSentEventsResult } from '@labweaver/client-sdk/core/serverSentEvents.gen'
 import { REQUEST_ID_HEADER, rememberHeaderRequestId } from './requestId'
-import { isConsentRefusal, reportConsentRequired } from './consent'
+import { consentRevision, isConsentRefusal, reportConsentRequired, waitForConsent } from './consent'
 import { isAccountDisabledRefusal, reportAccountDisabled } from './accountDisabled'
 import {
   IdentityWaitInterrupted,
@@ -161,7 +161,8 @@ function createBffCsrfTokenProvider(baseUrl: string, timeout: number): CsrfToken
   }
 }
 class CallStart {
-  constructor(readonly epoch: number, readonly startedAt: number) {
+  readonly consent = consentRevision.value
+  constructor(readonly epoch: number, readonly startedAt: number, readonly resumed = false) {
     Object.freeze(this)
   }
 }
@@ -319,17 +320,41 @@ function attachAuthInterceptor(instance: AxiosInstance, authentication: LabWeave
     return config
   })
 }
+// Only ordinary SDK JSON reads can be resumed. Do not hold policy/identity
+// reads behind the very dialog that needs them, or replay commands/downloads.
+function recoverableRead(error: AxiosError) {
+  const config = error.config
+  if (config?.method !== 'get' || config.responseType !== 'json' || config.data != null) return false
+  const path = config.url?.split('?', 1)[0]
+  return path?.startsWith('/api/v1/') && !/^\/api\/v1\/(?:auth|me|policies|site)(?:\/|$)/.test(path)
+}
 function attachResponseInterceptor(instance: AxiosInstance, sessionRejected?: () => void): void {
   instance.interceptors.response.use(
     (response) => (startedInEarlierSession(response.config) ? Promise.reject(sessionChanged()) : response),
-    (error: unknown) => {
+    async (error: unknown) => {
       if (error instanceof LabWeaverApiError) return Promise.reject(error)
       if (!axios.isAxiosError(error)) {
         return Promise.reject(new LabWeaverApiError('LW_SDK_TRANSPORT_FAILED', 'The API transport failed.'))
       }
       if (startedInEarlierSession(error.config)) return Promise.reject(sessionChanged())
       if (sessionRejected && isSessionRejection(error)) sessionRejected()
-      if (isConsentRefusal(error.response?.status, error.response?.data)) reportConsentRequired()
+      if (isConsentRefusal(error.response?.status, error.response?.data)) {
+        const config = error.config
+        const start = config && callStartOf(config)
+        if (start && config && !start.resumed && recoverableRead(error)) {
+          const accepted = await waitForConsent(start.consent, config.signal)
+          if (startedInEarlierSession(config)) throw sessionChanged()
+          if (config.signal?.aborted) throw new LabWeaverApiError('LW_SDK_REQUEST_CANCELLED', 'The read was cancelled while awaiting consent.')
+          if (accepted) {
+            // Return to the original caller (and its existing stale-result guards).
+            // Go through authentication again, still pinned to the original epoch.
+            const retry = { ...config, [CALL_START]: new CallStart(start.epoch, Date.now(), true) }
+            return instance.request(retry)
+          }
+        } else if (!start?.resumed) {
+          reportConsentRequired(start?.consent)
+        }
+      }
       if (axios.isCancel(error) || error.code === AxiosError.ERR_CANCELED) {
         return Promise.reject(new LabWeaverApiError('LW_SDK_REQUEST_CANCELLED', 'The API request was cancelled.'))
       }

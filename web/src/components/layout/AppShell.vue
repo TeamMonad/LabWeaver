@@ -106,7 +106,9 @@
       </section>
       <AppFooter :signed-in="auth.isAuthenticated.value" />
     </main>
-    <ConsentDialog />
+    <!-- Consent has an actor lifetime, not a page lifetime. Do not remount the
+         routed form just because a policy changed. -->
+    <ConsentDialog v-if="auth.isAuthenticated.value && !accountDisabled" :key="sessionEpoch" />
   </div>
 </template>
 <script setup lang="ts">

@@ -117,7 +117,7 @@ function codeNextStep(code: string): string | undefined {
     case 'quota_exceeded':
       return '请停止或删除项目中的其他资源，或请平台管理员调整项目配额。'
     case 'consent_required':
-      return '请在弹出的对话框中阅读并点击“同意并继续”，然后重新操作。'
+      return '请阅读协议并点击“同意并继续”。若已同意，请核对内容后手动重新操作；平台不会自动重新提交。'
     case 'account_disabled':
       return '账号停用后不能登录或调用接口。如需恢复，请联系平台管理员。'
     case 'account_disabling':
