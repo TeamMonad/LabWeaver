@@ -9,6 +9,7 @@ import { groupTemplates, templateInputJson, templateVisibilityLabel, validateTem
 
 const sdk = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
+  listWorkspacePiSessions: vi.fn(),
   createWorkspace: vi.fn(),
   getWorkspace: vi.fn(),
   listTemplates: vi.fn(),
@@ -29,6 +30,7 @@ const sdk = vi.hoisted(() => ({
   previewWorkspaceUpgrade: vi.fn(),
   upgradeWorkspace: vi.fn(),
   deleteWorkspace: vi.fn(),
+  deleteWorkspaceResource: vi.fn(),
   getWorkspaceOperation: vi.fn(),
   listClusters: vi.fn(),
   createResourceConsole: vi.fn(),
@@ -106,6 +108,15 @@ const resource = (id: string, kind: Resource['kind'], status: Resource['status']
 })
 const containerResource = resource(RES_CONTAINER, 'container', 'ready', ['10.0.1.5'])
 const vmResource = resource(RES_VM, 'vm', 'ready', ['10.0.2.7'])
+const volume = {
+  ...resource('0198f3a4-0000-7000-8000-0000000000e3', 'volume', 'ready', []),
+  owner: { ...vmResource.owner, ownerId: '0198f3a4-0000-7000-8000-0000000000d8' },
+  spec: { shared: true, private: false },
+}
+const retainedWorkspace: Workspace = {
+  ...workspace, status: 'deleted', templateVersionId: null,
+  resources: [{ logicalName: 'project-work', shared: true, deletePolicy: 'retain', resourceId: volume.resourceId, dependsOn: [] }],
+}
 const templateVersion = (id: string, name: string, version: string, visibility: TemplateVersion['visibility'], createdAt: string): TemplateVersion => ({
   id, name, version, visibility, createdAt, ownerId: visibility === 'project' ? PROJECT : null,
   resources: [{ name: 'dev', kind: 'container', spec: {}, deletePolicy: 'delete' }],
@@ -464,6 +475,110 @@ describe('WorkspaceDetailView', () => {
       headers: { 'Idempotency-Key': expect.any(String) },
     })
     wrapper.unmount()
+  })
+
+  it('refuses to export a local credential binding from an HTTP portal', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    sdk.getWorkspace.mockResolvedValue({ data: { ...workspace, templateVersionId: null, resources: [], piEnabled: true } })
+    sdk.listWorkspacePiSessions.mockResolvedValue({ data: { items: [], nextCursor: null } })
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain('HTTPS 门户')
+    expect(view.find('[data-testid="pi-download-config"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('never reclaims shared data on workspace deletion; requires a separate volume confirmation and operation', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    const releaseId = '0198f3a4-0000-7000-8000-0000000000ab'
+    sdk.getWorkspace.mockResolvedValueOnce({ data: { ...retainedWorkspace, status: 'ready' } })
+      .mockResolvedValueOnce({ data: retainedWorkspace })
+      .mockResolvedValue({ data: { ...retainedWorkspace, resources: [] } })
+    sdk.getResource.mockResolvedValue({ data: volume })
+    sdk.deleteWorkspace.mockResolvedValue({ data: accepted('delete') })
+    sdk.deleteWorkspaceResource.mockResolvedValue({ data: { ...accepted('resource_action'), operationId: releaseId, statusUrl: `/api/v1/workspaces/operations/${releaseId}` } })
+    sdk.getWorkspaceOperation.mockImplementation(async ({ path }) => ({
+      data: { operationId: path.id, workspaceId: WS_ID, status: 'succeeded', results: [] },
+    }))
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.find('[data-testid="ws-release-open"]').exists()).toBe(false)
+    await view.get('[data-testid="ws-delete-open"]').trigger('click')
+    await setInput('ws-delete-name', workspace.name)
+    clickBody('ws-delete-confirm')
+    await flushPromises()
+    expect(view.get('[data-testid="ws-state"]').text()).toContain('已删除')
+    expect(sdk.deleteWorkspaceResource).not.toHaveBeenCalled()
+    await view.get('[data-testid="ws-release-open"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toMatch(/共享.*不可恢复.*备份/s)
+    await setInput('ws-release-id', WS_ID)
+    clickBody('ws-release-confirm')
+    expect(sdk.deleteWorkspaceResource).not.toHaveBeenCalled()
+    await setInput('ws-release-id', volume.resourceId)
+    clickBody('ws-release-confirm')
+    await flushPromises()
+    expect(sdk.deleteWorkspaceResource).toHaveBeenCalledWith({ path: { id: WS_ID, resourceId: volume.resourceId }, headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(sdk.deleteWorkspaceResource.mock.calls[0][0].headers['Idempotency-Key']).not.toBe(sdk.deleteWorkspace.mock.calls[0][0].headers['Idempotency-Key'])
+    expect(sdk.getWorkspaceOperation).toHaveBeenLastCalledWith({ path: { id: releaseId } })
+    expect(view.text()).toContain('释放操作已完成')
+    expect(view.find('[data-testid="ws-release-open"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('does not claim the volume was released when the completion belongs to another workspace', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    sdk.getWorkspace.mockResolvedValue({ data: retainedWorkspace })
+    sdk.getResource.mockResolvedValue({ data: volume })
+    sdk.deleteWorkspaceResource.mockResolvedValue({ data: accepted('resource_action') })
+    sdk.getWorkspaceOperation.mockResolvedValue({ data: { operationId: OP, workspaceId: volume.owner.ownerId, status: 'succeeded', results: [] } })
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="ws-release-open"]').trigger('click')
+    await setInput('ws-release-id', volume.resourceId)
+    clickBody('ws-release-confirm')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toContain('与当前工作区不匹配')
+    expect(view.text()).not.toContain('释放操作已完成')
+    view.unmount()
+  })
+
+  it('explains occupied project directories and refreshes state without retrying the release', async () => {
+    routeState.params = { workspaceId: WS_ID }
+    sdk.getWorkspace.mockResolvedValue({ data: retainedWorkspace })
+    sdk.getResource.mockResolvedValueOnce({ data: { ...volume, status: 'failed' } })
+      .mockResolvedValue({ data: { ...volume, status: 'deleting' } })
+    sdk.deleteWorkspaceResource.mockResolvedValue({ error: problem(409, 'conflict', 'Attached workspaces remain') })
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="ws-release-open"]').trigger('click')
+    await setInput('ws-release-id', volume.resourceId)
+    clickBody('ws-release-confirm')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toContain('其他工作区占用')
+    await view.get('[data-testid="ws-refresh"]').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('删除中')
+    expect(view.find('[data-testid="ws-release-open"]').exists()).toBe(false)
+    expect(sdk.deleteWorkspaceResource).toHaveBeenCalledTimes(1)
+    expect(sdk.getWorkspaceOperation).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it.each([
+    { role: 'viewer' }, { spec: { shared: true, private: true } }, { spec: { shared: false, private: false } },
+    { kind: 'container' }, { projectId: OTHER_PROJECT }, { clusterId: 'other' }, { status: 'deleted' }, { status: 'unknown' },
+  ])('does not offer release for an unauthorized or invalid resource: %o', async ({ role, ...change }) => {
+    routeState.params = { workspaceId: WS_ID }
+    projectState.role = role ?? 'editor'
+    sdk.getWorkspace.mockResolvedValue({ data: retainedWorkspace })
+    sdk.getResource.mockResolvedValue({ data: { ...volume, ...change } })
+    const view = mount(WorkspaceDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain(volume.resourceId)
+    expect(view.find('[data-testid="ws-release-open"]').exists()).toBe(false)
+    expect(view.find('[data-testid="ws-terminal-project-work"]').exists()).toBe(false)
+    view.unmount()
   })
 
   it('previews a template upgrade and applies it with the preview id', async () => {
