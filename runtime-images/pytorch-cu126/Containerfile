@@ -1,0 +1,22 @@
+# Optional Linux/amd64 image. UBUNTU_BASE is the built LabWeaver ubuntu-24.04
+# digest, not the upstream Ubuntu image. Use the repository root as context.
+ARG UBUNTU_BASE
+FROM ${UBUNTU_BASE}
+ARG UBUNTU_BASE
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --chmod=0444 runtime-images/pytorch-cu126/requirements.lock /usr/local/share/labweaver/pytorch-cu126.lock
+
+# Install as the owner of the existing development environment. The lock names
+# each required wheel directly; do not resolve extras or retain a wheel cache.
+USER 1000:1000
+RUN [[ "$UBUNTU_BASE" =~ @sha256:[0-9a-f]{64}$ ]] \
+    && /opt/venv/bin/python -I -B -c 'import platform, sys; sys.exit(sys.version_info[:2] != (3, 12) or platform.machine() != "x86_64")' \
+    && /opt/venv/bin/pip install --disable-pip-version-check --no-cache-dir \
+       --no-index --only-binary=:all: --no-deps --require-hashes \
+       -r /usr/local/share/labweaver/pytorch-cu126.lock
+RUN --network=none /opt/venv/bin/pip check \
+    && /opt/venv/bin/python -I -B -c 'import sys, torch; sys.exit(torch.__version__ != "2.14.1+cu126" or torch.version.cuda != "12.6" or torch.arange(4, device="cpu").sum().item() != 6)'
+USER 0:0
+
+# Run only on an allocated P40, never during the image build.
+COPY --chmod=0555 runtime-images/pytorch-cu126/check_p40.py /usr/local/bin/check-pytorch-p40
