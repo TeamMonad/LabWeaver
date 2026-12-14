@@ -93,8 +93,9 @@ class Portal:
             raise SeedError(f'{method} /api/v1/{path}: HTTP {response.status}{detail}')
         return json.loads(raw)
 
-    def pages(self, path):
-        query = {'limit': 200}
+    def pages(self, path, *, limit=200):
+        # Resource ImageList accepts neither limit nor offset on its initial request.
+        query = {'limit': limit} if limit else {}
         seen = set()
         while True:
             page = self.request(path, query=query)
@@ -107,19 +108,22 @@ class Portal:
             seen.add(cursor)
             query['cursor'] = cursor
 
-    def ensure(self, path, label, body, existing, *, snapshot=False):
+    def ensure(self, path, label, body, existing, *, release_for=None):
         if existing is None:
             row = self.request(path, body=body, label=label)
         else:
             row = existing
-        actual = row['snapshot'] if snapshot else row
-        check_content(actual, body, label)
+        if release_for is not None:
+            check_content(row, {'experimentId': release_for, 'version': 1}, label)
+            check_content(row['snapshot'], body, label)
+        else:
+            check_content(row, body, label)
         print(f'{"已复用" if existing else "已发布"}：{label}  {identifier(row)}')
         return row
 
 
 def check_content(actual, desired, label):
-    if any(actual.get(key) != value for key, value in desired.items()):
+    if any(key not in actual or actual[key] != value for key, value in desired.items()):
         raise SeedError(f'{label}：同名内容或版本不一致，未覆盖；请人工检查。')
 
 
@@ -164,14 +168,18 @@ def resource(name, kind, spec, depends=()):
             'guestSupportsVirtiofs': kind == 'vm', 'deletePolicy': 'delete'}
 
 
-def container(name, image, *, online=False, docker=False, gpu=None, group=None, depends=()):
+def container(name, image, *, online=False, docker=False, desktop=False, gpu=None, group=None, depends=()):
     profile = {'name': image['source']['builtin']['name'], 'imageId': identifier(image, 'imageId'),
                'cpu': '2' if docker else '1', 'memory': '4Gi' if docker else '2Gi',
                'diskGiB': 20 if docker else 5, 'maxTimeoutSeconds': 3600,
-               'sudo': online and image['capabilities']['sudo'] == 'ok',
+               'sudo': online and (image['capabilities'] or {}).get('sudo') == 'ok',
                'dockerMode': 'rootless' if docker else 'none',
                'egressPolicy': 'public-web' if online else 'offline', 'gpu': gpu, 'nodeGroup': group}
-    return resource(name, 'container', {'profile': profile}, depends)
+    spec = {'profile': profile}
+    if desktop:
+        # Resource accounts for the additional 1 GiB; memory remains the base request.
+        spec['desktop'] = True
+    return resource(name, 'container', spec, depends)
 
 
 def vm(image, *, group=None, depends=()):
@@ -190,7 +198,7 @@ def template(name, *resources, backing='local'):
         for key in ('cpu', 'memory'):
             parameters[key] = {'default': resources[0]['spec']['profile'][key],
                                'fields': [{'resource': r['name'], 'pointer': '/profile/' + key} for r in resources]}
-    return {'name': name, 'version': '1', 'parameters': parameters,
+    return {'name': name, 'version': '1', 'visibility': 'platform', 'ownerId': None, 'parameters': parameters,
             'sharedDirectory': {'sizeGiB': 5, 'backing': backing}, 'resources': list(resources)}
 
 
@@ -219,8 +227,12 @@ def teaching_template(ubuntu):
     return template('C/C++ · 整数求和实验', container('code', ubuntu))
 
 
-def builtin_templates(ubuntu, docker, cuda, disk, groups):
+def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups):
     yield template('Ubuntu 24.04 · 单机开发与数据分析', container('dev', ubuntu, online=True))
+    if desktop and (desktop['capabilities'] or {}).get('desktop') is True:
+        yield template('Ubuntu 24.04 · 图形桌面', container('desktop', desktop, online=True, desktop=True))
+    else:
+        print('未发布图形桌面：需要已就绪的 ubuntu-24.04-desktop 内置镜像，且自检 desktop=true。', file=sys.stderr)
     yield teaching_template(ubuntu)
     yield template('C/C++ · 求和示例任务（gVisor）', resource('sum', 'task', {
         'class': 'batch', 'imageId': identifier(ubuntu, 'imageId'), 'argv': ['sh', '-c', SUM_TASK],
@@ -228,7 +240,7 @@ def builtin_templates(ubuntu, docker, cuda, disk, groups):
         'outputPaths': ['sums.txt']}))
     yield template('Ubuntu 24.04 · 双容器共享 /workspace', container('builder', ubuntu),
                    container('runner', ubuntu, depends=('builder',)))
-    if docker and docker['capabilities']['docker'] == 'ok':
+    if docker and (docker['capabilities'] or {}).get('docker') == 'ok':
         yield template('Ubuntu 24.04 · Rootless Docker', container('docker', docker, online=True, docker=True))
     devices = sorted((gpu['mode'], group['name'], gpu['model'].upper())
                      for group in groups for gpu in group['gpu'] if gpu['allocatable'] > 0)
@@ -252,16 +264,28 @@ def builtin_templates(ubuntu, docker, cuda, disk, groups):
         yield template('Ubuntu 24.04 · V100 直通 VM（需 GPU 配额）', vm(disk, group=passthrough))
 
 
-def publish_templates(api, desired):
-    names = {t['name'] for t in desired}
-    installed = [t for t in api.pages('templates') if t['name'] in names
-                 and t.get('visibility') in (None, 'platform') and t.get('ownerId') is None]
-    published = {}
+def installed_templates(rows, desired):
+    # listTemplates returns every visible version, including private families with the same name.
+    families = {body['name']: [] for body in desired}
+    for row in rows:
+        if row['name'] in families and row['visibility'] == 'platform' and row['ownerId'] is None:
+            families[row['name']].append(row)
+    found = {}
     for body in desired:
         name = body['name']
-        previous = unique((t for t in installed if t['name'] == name), name)
-        published[name] = api.ensure('templates', name, body, previous)
-    return published
+        family = families[name]
+        if family:
+            previous = unique((t for t in family if t['version'] == body['version']), name)
+            if previous is None:
+                raise SeedError(f'{name}：已有同名平台模板族但版本不匹配，未修改。')
+            check_content(previous, body, name)
+            found[name] = previous
+    return found
+
+
+def publish_templates(api, desired):
+    installed = installed_templates(api.pages('templates'), desired)
+    return {t['name']: api.ensure('templates', t['name'], t, installed.get(t['name'])) for t in desired}
 
 
 def exercise_title(language):
@@ -334,7 +358,7 @@ def samples(api, ubuntu, grader):
         release = exercise(language, identifier(version), grader['digest'], lab['createdAt'])
         if datetime.fromisoformat(release['dueAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc):
             raise SeedError(f'{title} 已过截止日期；请由教师发布新的开放时间，不自动改写历史版本。')
-        api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), snapshot=True)
+        api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), release_for=lid)
         print(f'实验：{api.base}/experiments/experiments/{lid}')
     print('下一步：确认付款项目配额与 Credits，教师预览实验，再从课程页邀请学生；学生提交源码后在成绩册发布成绩。')
 
@@ -350,7 +374,7 @@ def main():
     if not config:
         raise SeedError('LABWEAVER_BOOTSTRAP_VARS is required')
     api = Portal(load_file(config), args.stage, args.check)
-    images = api.request('images')['items']
+    images = list(api.pages('images', limit=None))
     ubuntu = builtin(images, 'ubuntu-24.04', api.registry)
     policies = {p['name']: p['mode'] for p in api.request('egress-policies')['items']}
     if policies.get('offline') != 'none':
@@ -362,6 +386,7 @@ def main():
             raise SeedError('单机开发环境要求 public-web 出网策略。')
         templates = list(builtin_templates(ubuntu,
                          builtin(images, 'ubuntu-24.04-docker', api.registry, required=False),
+                         builtin(images, 'ubuntu-24.04-desktop', api.registry, required=False),
                          builtin(images, 'cuda-check', api.registry, required=False),
                          vm_disk(images, args.vm_image), api.request('node-groups')['items']))
         publish_templates(api, templates)
