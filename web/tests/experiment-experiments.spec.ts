@@ -221,6 +221,52 @@ describe('ExperimentDetailView', () => {
     wrapper.unmount()
   })
 
+  it('limits assistant delegation to assigned classes even when the account is also a global teacher', async () => {
+    sdk.experimentListMembers.mockResolvedValueOnce(page([
+      { ...member, role: 'assistant', sectionIds: ['class-a'] },
+      { ...member, role: 'student', id: 's1', subjectId: 'other-user', sectionIds: ['class-b'] },
+      { ...member, role: 'student', id: 's2', subjectId: 'own-user', sectionIds: ['class-a'] },
+    ]))
+    const wrapper = await mountDetail()
+    expect(wrapper.text()).toContain('助教视图')
+    expect(wrapper.find('[data-testid="release-publish-open"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="experiment-tab-extensions"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="gradebook-export"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="gradebook-release"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="experiment-tab-assignments"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="assignment-create-open"]').trigger('click')
+    await flushPromises()
+    const options = document.querySelector('[data-testid="assignment-subject"]')!.textContent!
+    expect(options).toContain('own-user')
+    expect(options).not.toContain('other-user')
+    wrapper.unmount()
+  })
+
+  it('clears a gradebook and unsaved scores when an assistant loses their class, then recovers after assignment', async () => {
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="rubric-score-attempt-1-style"]').setValue('7')
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...member, role: 'assistant', sectionIds: [] }]))
+    sdk.experimentSetRubricScores.mockResolvedValue({ error: problem(404, 'not_found', 'unavailable') })
+    await wrapper.get(`[data-testid="rubric-save-${ASSIGNMENT}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('尚未分配班级')
+    expect(wrapper.find('[data-testid="gradebook-total"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="experiment-tab-gradebook"]').exists()).toBe(false)
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...member, role: 'assistant', sectionIds: ['class-a'] }]))
+    await wrapper.get('[data-testid="experiment-refresh"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="rubric-score-attempt-1-style"]').element as HTMLInputElement).value).toBe('')
+    expect(sdk.experimentSetRubricScores).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('validates the publish-release dialog before calling the API', async () => {
     const wrapper = await mountDetail(true)
     await wrapper.get('[data-testid="experiment-tab-releases"]').trigger('click')

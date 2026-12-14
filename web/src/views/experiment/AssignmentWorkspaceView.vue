@@ -39,7 +39,7 @@ import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
 import { resourceStateLabel, workspaceStateLabel } from '@/utils/workspace'
-import { ASSIGNMENT_STATUS_LABEL } from './labels'
+import { assignmentProgress } from './labels'
 import { useCourseRole } from './useCourseRole'
 import AssignmentEditor from './components/AssignmentEditor.vue'
 
@@ -52,7 +52,7 @@ const workspace = shallowRef<Workspace>()
 const ready = shallowRef<ResourceBinding[]>([])
 const unavailable = shallowRef<string[]>([])
 const courseId = ref<string | null>(null)
-const { role, roleState, load: loadRole } = useCourseRole(() => courseId.value)
+const { role, roleState, load: loadRole, onScopeChanged, reset: resetRole } = useCourseRole(() => courseId.value)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const progress = ref('')
 const loading = ref(false)
@@ -110,7 +110,7 @@ async function load() {
     waiting.value = ['creating', 'resetting'].includes(item.status)
     if (item.status !== 'ready' || !item.workspaceId) {
       workspace.value = undefined
-      progress.value = waiting.value ? `${ASSIGNMENT_STATUS_LABEL[item.status]}，请勿重复创建。` : `${ASSIGNMENT_STATUS_LABEL[item.status] ?? item.status}，无法打开工作区。请联系教师核对模板和资源配额，必要时重置作业。`
+      progress.value = waiting.value ? assignmentProgress(item) : `${assignmentProgress(item)}，无法打开工作区。请联系教师核对模板和资源配额，必要时重置作业。`
       return
     }
     const ws = await getWorkspace({ path: { id: item.workspaceId } })
@@ -146,7 +146,12 @@ async function load() {
     waiting.value = starting && !available.length
     progress.value = waiting.value ? '正在准备容器，页面会自动更新。' : `工作区${workspaceStateLabel(ws.data.status)}，没有可用的运行中容器。请在工作区详情启动容器后刷新；如模板没有容器，请联系教师。`
   } catch (error) {
-    if (current === generation) diagnostic.value = diagnosticFromError(error, 'ASSIGNMENT_LOAD_FAILED', '读取作业工作区失败，请从原实验重新打开。')
+    if (current !== generation) return
+    diagnostic.value = diagnosticFromError(error, 'ASSIGNMENT_LOAD_FAILED', '读取作业工作区失败，请从原实验重新打开。')
+    if (diagnostic.value.status === 403 || diagnostic.value.status === 404) {
+      clearWorkspace()
+      diagnostic.value.nextStep = '作业可能已被重置，或你的课程权限已变化。请从「我的作业」重新进入或联系教师。'
+    }
   } finally {
     if (current === generation) {
       loading.value = false
@@ -154,13 +159,22 @@ async function load() {
     }
   }
 }
-watch([experimentId, assignmentId], () => {
+function clearWorkspace() {
   generation++
   loading.value = waiting.value = false
   release.value = workspace.value = assignment.value = undefined
+  courseId.value = null
+  resetRole()
+  ready.value = []
+  unavailable.value = []
+}
+function reload() {
+  clearWorkspace()
   progress.value = '正在读取作业…'
   void load()
-}, { immediate: true })
+}
+onScopeChanged(reload)
+watch([experimentId, assignmentId], reload, { immediate: true })
 </script>
 <style scoped>
 .lw-page { grid-template-columns: minmax(0, 1fr); }

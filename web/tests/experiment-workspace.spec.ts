@@ -107,6 +107,19 @@ describe('作业工作区', () => {
     wrapper.unmount()
   })
 
+  it('distinguishes a queued course assignment from failure and resumes without a second creation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    sdk.experimentGetAssignment.mockResolvedValueOnce({ data: { ...assignment, status: 'creating', diagnosticCode: 'course_pool_full', workspaceId: null } })
+    const { wrapper } = await open()
+    expect(wrapper.text()).toContain('课程并发已满，正在排队')
+    expect(sdk.getWorkspace).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="file-text"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在排队')
+    wrapper.unmount()
+  })
+
   it('rejects traversal and duplicate paths and preserves the draft on a write conflict', async () => {
     const { wrapper } = await open()
     for (const paths of ['main.cpp\n/etc/file', 'main.cpp\n../file', 'main.cpp\nmain.cpp', 'file.c']) {

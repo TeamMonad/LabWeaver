@@ -1,0 +1,237 @@
+<template>
+  <section class="md-card lw-card" aria-labelledby="capacity-title">
+    <div class="lw-actions">
+      <h2 id="capacity-title">课堂并发</h2>
+      <button class="text-button small" type="button" :disabled="refreshing" data-testid="capacity-refresh" @click="refresh">刷新用量和预留</button>
+    </div>
+    <AsyncStateView :state="pool" empty-text="未找到本课程的资源池，请联系管理员检查课程付款项目和资源池。" @retry="refresh">
+      <template #success="{ data }">
+        <div class="lw-actions" role="status" data-testid="course-capacity">
+          <span>运行环境 <strong>{{ data.runningEnvironments ?? '—' }}</strong></span>
+          <span>并发上限 <strong>{{ data.concurrencyCap ?? '—' }}</strong></span>
+          <span>排队等待 <strong>{{ data.waiting ?? '—' }}</strong></span>
+        </div>
+        <p v-if="data.waiting" class="lw-hint">有环境在等待启动。请提醒学生停止闲置环境，名额释放后平台会自动继续。</p>
+        <p v-if="data.running" class="lw-hint">运行资源：CPU {{ data.running.cpu ?? '—' }} · 内存 {{ data.running.memory ?? '—' }} · GPU {{ data.running.gpu ?? '—' }} · 虚拟机 {{ data.running.vmCount ?? '—' }}</p>
+      </template>
+    </AsyncStateView>
+  </section>
+  <section class="md-card lw-card" aria-labelledby="reservations-title">
+    <div class="lw-actions">
+      <h2 id="reservations-title">课堂预留</h2>
+      <button v-if="manage" type="button" class="filled-button small" data-testid="reservation-open" @click="start">{{ admin ? '登记预留' : '申请预留' }}</button>
+    </div>
+    <p class="lw-hint">批准后按每周时段生效。「当前时段」按预留时区计算，不代表环境已经启动。</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <DiagnosticBanner v-if="actionError && !open" :diagnostic="actionError" :retryable="false" />
+    <DiagnosticBanner v-if="templateState.kind === 'error'" :diagnostic="templateState.diagnostic" @retry="loadTemplates" />
+    <AsyncStateView :state="reservations" empty-text="本课程还没有课堂预留。" @retry="refresh">
+      <template #success="{ data }">
+        <DataTable :columns="columns" :rows="data" aria-label="本课程课堂预留">
+          <template #templateVersionId="{ row }">{{ names.get(row.templateVersionId) ?? shortId(row.templateVersionId) }}</template>
+          <template #window="{ row }">{{ days(row.weekdayMask) }}<br />{{ row.startTime }} – {{ row.endTime }} · {{ row.timezone }}</template>
+          <template #nodeGroup="{ row }">{{ row.nodeGroup || '不限' }}</template>
+          <template #status="{ row }">{{ activeIds.has(row.id) ? '已批准 · 当前时段' : statuses[row.status] ?? row.status }}</template>
+          <template #actions="{ row }">
+            <button v-if="row.status === 'pending'" type="button" class="text-button" :disabled="busy" :aria-label="`批准 ${days(row.weekdayMask)} ${row.startTime} 的预留`" :data-testid="`approve-${row.id}`" @click="approval = row">批准</button>
+          </template>
+        </DataTable>
+      </template>
+    </AsyncStateView>
+  </section>
+  <FormDialog v-if="manage" :open="open" :title="admin ? '登记课堂预留' : '申请课堂预留'" :busy="busy" @close="open = false">
+    <form :id="id" class="lw-form" method="post" @submit.prevent="submit" @input="actionError = null">
+      <label class="lw-field" :for="`${id}-template`">
+        <span class="lw-field-label">工作区模板版本（必选）</span>
+        <select :id="`${id}-template`" v-model="form.templateVersionId" required class="text-input" name="template" data-testid="reservation-template">
+          <option value="" disabled>选择平台或本课程的模板</option>
+          <option v-for="template in choices" :key="template.id" :value="template.id">{{ templateVersionLabel(template) }}</option>
+        </select>
+      </label>
+      <DiagnosticBanner v-if="templateState.kind === 'error'" :diagnostic="templateState.diagnostic" @retry="loadTemplates" />
+      <p v-else-if="!choices.length && templateState.kind !== 'loading'" class="lw-hint">没有可用模板，请联系平台管理员登记模板。</p>
+      <fieldset class="days">
+        <legend>每周重复（至少一天）</legend>
+        <label v-for="(day, index) in weekdays" :key="day"><input v-model="form.days" type="checkbox" name="weekday" :value="index" :data-testid="`weekday-${index}`" />{{ day }}</label>
+      </fieldset>
+      <div class="lw-form-row">
+        <label class="lw-field">开始时间<input v-model="form.startTime" class="text-input" type="time" name="start" required data-testid="reservation-start" /></label>
+        <label class="lw-field">结束时间<input v-model="form.endTime" class="text-input" type="time" name="end" required data-testid="reservation-end" /></label>
+      </div>
+      <label class="lw-field">预留时区<select v-model="form.timezone" class="text-input" name="timezone"><option>Asia/Shanghai</option><option>UTC</option></select></label>
+      <label class="lw-field">节点分组<select v-model="form.nodeGroup" class="text-input" name="group" data-testid="reservation-node-group">
+        <option value="">不限节点组</option><option v-for="group in groups" :key="group.name" :value="group.name">{{ group.name }}</option>
+      </select></label>
+      <DiagnosticBanner v-if="groupError" :diagnostic="groupError" @retry="loadGroups" />
+      <label class="lw-field">环境数量（1–1000）<input v-model.number="form.count" class="text-input" type="number" name="count" required min="1" max="1000" data-testid="reservation-count" /></label>
+      <p class="lw-hint">{{ admin ? '管理员登记会直接批准预留。' : '提交后须等平台管理员批准。' }}</p>
+      <DiagnosticBanner v-if="actionError" :diagnostic="actionError" :retryable="false" />
+    </form>
+    <template #actions>
+      <button type="button" class="text-button" :disabled="busy" @click="open = false">取消</button>
+      <button type="submit" :form="id" class="filled-button" :disabled="busy || !choices.length" data-testid="reservation-submit">{{ admin ? '登记并批准' : '提交申请' }}</button>
+    </template>
+  </FormDialog>
+  <ConfirmDialog :open="!!approval" title="批准课堂预留？" :description="approvalDescription" confirm-text="批准预留" @cancel="approval = null" @confirm="approve" />
+</template>
+<script setup lang="ts">
+import { computed, onMounted, onScopeDispose, ref, shallowRef, useId } from 'vue'
+import { fromDate, getDayOfWeek, parseTime, toTime } from '@internationalized/date'
+import { createReservation, getPoolAllocation, listNodeGroups, listPools, listReservations, listTemplates, type CreateReservation, type NodeGroup, type PoolAllocation, type Reservation } from '@labweaver/client-sdk'
+import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { collectCursorPages } from '@/utils/cursorPagination'
+import { idempotencyKey, shortId } from '@/utils/format'
+import { templateVersionLabel } from '@/utils/workspace'
+import { useCollection } from '../teaching'
+const props = defineProps<{ courseId: string; manage: boolean; admin: boolean; archived: boolean }>()
+const emit = defineEmits<{ denied: [diagnostic: DiagnosticViewModel] }>()
+const id = useId()
+const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const statuses: Record<string, string> = { approved: '已批准', pending: '待审批', rejected: '已拒绝', cancelled: '已取消', completed: '已结束' }
+const columns = computed(() => [
+  { key: 'templateVersionId', title: '模板' }, { key: 'window', title: '预留时段' }, { key: 'nodeGroup', title: '节点组' }, { key: 'count', title: '数量' }, { key: 'status', title: '状态' },
+  ...(props.admin && props.manage ? [{ key: 'actions', title: '审批' }] : []),
+])
+const pool = shallowRef<AsyncState<PoolAllocation>>({ kind: 'loading' })
+const reservations = shallowRef<AsyncState<Reservation[]>>({ kind: 'loading' })
+const { state: templateState, items: templates, load: loadTemplates } = useCollection(cursor => listTemplates({ query: { limit: 200, cursor } }), 'TEMPLATE_LIST_FAILED', '模板')
+const choices = computed(() => templates.value.filter(t => t.visibility === 'platform' || (t.visibility === 'course' && t.ownerId === props.courseId)))
+const names = computed(() => new Map(choices.value.map(t => [t.id, templateVersionLabel(t)])))
+const groups = shallowRef<NodeGroup[]>([])
+const groupError = ref<DiagnosticViewModel | null>(null)
+const actionError = ref<DiagnosticViewModel | null>(null)
+const notice = ref('')
+const open = ref(false)
+const busy = ref(false)
+const approval = shallowRef<Reservation | null>(null)
+const refreshing = ref(false)
+const now = shallowRef(new Date())
+const polling = ref(!props.archived)
+let poolId: string | undefined
+let disposed = false
+let denied = false
+onScopeDispose(() => { disposed = true; polling.value = false })
+useVisiblePolling(refresh, polling, 15000, 30000)
+function days(mask: number) { return weekdays.filter((_, i) => mask & (1 << i)).join('、') }
+const activeIds = computed(() => {
+  const active = new Set<string>()
+  if (props.archived || reservations.value.kind !== 'success') return active
+  for (const row of reservations.value.data) {
+    if (row.status !== 'approved' || !['Asia/Shanghai', 'UTC'].includes(row.timezone)) continue
+    const local = fromDate(now.value, row.timezone)
+    const time = toTime(local)
+    if ((row.weekdayMask & (1 << getDayOfWeek(local, 'zh-CN', 'mon'))) && time.compare(parseTime(row.startTime)) >= 0 && time.compare(parseTime(row.endTime)) < 0) active.add(row.id)
+  }
+  return active
+})
+function failure(error: unknown, code: string, message: string) {
+  const diagnostic = diagnosticFromError(error, code, message)
+  if (!disposed && !denied && (diagnostic.status === 403 || diagnostic.status === 404)) {
+    denied = true
+    polling.value = false
+    emit('denied', diagnostic)
+  }
+  return diagnostic
+}
+async function loadPool() {
+  try {
+    if (!poolId) {
+      const page = await collectCursorPages(cursor => listPools({ query: { limit: 200, cursor } }))
+      if (disposed) return
+      poolId = page.items.find(p => p.kind === 'course' && p.ownerId === props.courseId)?.id
+    }
+    if (!poolId) { pool.value = { kind: 'empty' }; return }
+    const result = await getPoolAllocation({ path: { id: poolId } })
+    if (result.error) throw result.error
+    pool.value = { kind: 'success', data: result.data }
+  } catch (error) {
+    poolId = undefined
+    pool.value = { kind: 'error', diagnostic: failure(error, 'COURSE_POOL_FAILED', '无法读取本课程的并发占用。') }
+  }
+}
+async function loadReservations() {
+  try {
+    const page = await collectCursorPages(cursor => listReservations({ query: { limit: 200, cursor } }))
+    if (disposed) return
+    const rows = page.items.filter(r => r.courseId === props.courseId)
+    reservations.value = rows.length ? { kind: 'success', data: rows } : { kind: 'empty' }
+    if (approval.value && !rows.some(r => r.id === approval.value?.id && r.status === 'pending')) approval.value = null
+  } catch (error) {
+    approval.value = null
+    reservations.value = { kind: 'error', diagnostic: failure(error, 'COURSE_RESERVATIONS_FAILED', '无法读取课堂预留。') }
+  }
+}
+async function refresh() {
+  if (refreshing.value || disposed || busy.value) return
+  refreshing.value = true
+  now.value = new Date()
+  await Promise.all([loadPool(), loadReservations()])
+  polling.value = !disposed && !denied && !props.archived && pool.value.kind !== 'error' && reservations.value.kind !== 'error'
+  refreshing.value = false
+}
+async function loadGroups() {
+  const result = await listNodeGroups()
+  groupError.value = result.error ? diagnosticFromError(result.error, 'NODE_GROUPS_FAILED', '无法读取节点组，可选择不限节点组。') : null
+  groups.value = result.data?.items ?? []
+}
+function initial() {
+  return { templateVersionId: '', days: [] as number[], startTime: '', endTime: '', timezone: 'Asia/Shanghai', nodeGroup: '', count: 1 }
+}
+const form = ref(initial())
+function start() {
+  form.value = initial()
+  actionError.value = null
+  open.value = true
+  void loadGroups()
+}
+function submit() {
+  const { days, ...fields } = form.value
+  if (!days.length || fields.startTime >= fields.endTime) {
+    actionError.value = makeDiagnostic('RESERVATION_DATES', '请至少选择一天，结束时间须晚于开始时间，不可跨午夜。')
+    return
+  }
+  void save({ courseId: props.courseId, ...fields, weekdayMask: days.reduce((mask, day) => mask | (1 << day), 0) })
+}
+const approvalDescription = computed(() => {
+  const row = approval.value
+  return row ? `${names.value.get(row.templateVersionId) ?? shortId(row.templateVersionId)} · ${days(row.weekdayMask)} ${row.startTime} – ${row.endTime}（${row.timezone}）· ${row.nodeGroup || '不限节点组'} · ${row.count} 个环境。` : ''
+})
+function approve() {
+  if (!props.admin || !approval.value) return
+  const { courseId, templateVersionId, weekdayMask, startTime, endTime, timezone, nodeGroup, count } = approval.value
+  approval.value = null
+  void save({ courseId, templateVersionId, weekdayMask, startTime: startTime.slice(0, 5), endTime: endTime.slice(0, 5), timezone, nodeGroup, count })
+}
+async function save(body: CreateReservation) {
+  if (!props.manage || busy.value || denied) return
+  busy.value = true
+  actionError.value = null
+  notice.value = ''
+  try {
+    const result = await createReservation({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
+    if (disposed) return
+    if (result.error) {
+      actionError.value = failure(result.error, 'COURSE_RESERVATION_FAILED', '预留未能提交，请核对时段后重试。')
+      return
+    }
+    open.value = false
+    notice.value = `课堂预留：${statuses[result.data.status] ?? result.data.status}。`
+    await loadReservations()
+  } finally { busy.value = false }
+}
+onMounted(() => { void refresh(); void loadTemplates() })
+</script>
+<style scoped>
+h2 { margin-inline-end: auto; }
+.lw-form, .lw-field { min-inline-size: 0; grid-template-columns: minmax(0, 1fr); }
+.lw-form-row .lw-field { flex: 1 1 12rem; }
+.days { display: flex; flex-wrap: wrap; gap: var(--space-2); border: 1px solid var(--md-sys-color-outline-variant); padding: var(--space-2); border-radius: var(--md-sys-shape-medium); }
+.days label { display: inline-flex; align-items: center; gap: var(--space-1); min-block-size: 44px; cursor: pointer; }
+.days input { inline-size: 1.1em; block-size: 1.1em; accent-color: var(--md-sys-color-primary); }
+</style>
