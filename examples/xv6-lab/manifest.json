@@ -56,7 +56,7 @@
       {
         "path": "scripts/run-xv6.py",
         "role": "public",
-        "sha256": "ae4ca6038133281f5e03cb0af9379514444154ba25b330cd515aab5561fa7cda"
+        "sha256": "0357226fc4bdf8e7527f89bfd7de5da4fabe18760aa3ea4891e796621e0e1a81"
       },
       {
         "path": "scripts/run-xv6.sh",

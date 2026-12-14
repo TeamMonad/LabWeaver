@@ -37,6 +37,8 @@ const FULL_COMPONENTS: &[&str] = &[
     "pi",
     "grader-reference",
     "grader-templates",
+    "xv6-lab",
+    "grader-xv6",
 ];
 const RUNTIME_COMPONENTS: &[&str] = &[
     "toolbox",
@@ -49,6 +51,8 @@ const RUNTIME_COMPONENTS: &[&str] = &[
     "pi",
     "grader-reference",
     "grader-templates",
+    "xv6-lab",
+    "grader-xv6",
 ];
 fn is_false(value: &bool) -> bool {
     !*value
@@ -115,11 +119,11 @@ fn runtime_image(
     let lock = |path: &[&str]| locked(versions, path).map(str::to_owned);
     let toolbox = |name: &str, field: &str| lock(&["runtime_toolbox", name, field]);
     let docker = |field: &str| lock(&["runtime_images", "docker_apt", field]);
-    let ubuntu = || {
+    let built = |base: &str| {
         images
-            .get("ubuntu-24.04")
+            .get(base)
             .cloned()
-            .ok_or_else(|| invalid(format!("ubuntu-24.04 must be built before {component}")))
+            .ok_or_else(|| invalid(format!("{base} must be built before {component}")))
     };
     let args = match component {
         "toolbox" => vec![
@@ -148,9 +152,10 @@ fn runtime_image(
                 lock(&["runtime_images", "ubuntu_apt_mirror"])?,
             ),
         ],
-        "ubuntu-24.04-desktop" => vec![("UBUNTU_BASE", ubuntu()?)],
+        "ubuntu-24.04-desktop" | "xv6-lab" => vec![("UBUNTU_BASE", built("ubuntu-24.04")?)],
+        "grader-xv6" => vec![("GRADER_BASE", built("grader-reference")?)],
         "ubuntu-24.04-docker" => vec![
-            ("BASE", ubuntu()?),
+            ("BASE", built("ubuntu-24.04")?),
             (
                 "UBUNTU_APT_MIRROR",
                 lock(&["runtime_images", "ubuntu_apt_mirror"])?,
@@ -190,6 +195,26 @@ fn runtime_image(
     let file = if component == "grader-reference" { "Dockerfile" } else { "Containerfile" };
     Ok(Some((format!("runtime-images/{component}/{file}"), args)))
 }
+#[cfg(test)]
+#[test]
+fn xv6_builds_use_distinct_runtime_and_grading_bases() {
+    let (full, _) = resolve_build_components(Features::Full, false, false, &[]).unwrap();
+    let (services, _) = resolve_build_components(Features::Full, false, true, &[]).unwrap();
+    let position = |name: &str| full.iter().position(|&item| item == name).unwrap();
+    for (component, base, arg) in [
+        ("xv6-lab", "ubuntu-24.04", "UBUNTU_BASE"),
+        ("grader-xv6", "grader-reference", "GRADER_BASE"),
+    ] {
+        assert!(position(base) < position(component));
+        assert!(!services.contains(&component));
+        assert!(!known_components(Features::Sandbox).contains(&component));
+        let reference = format!("registry.example.org/labweaver/{base}@sha256:{}", "d".repeat(64));
+        let images = BTreeMap::from([(base.to_owned(), reference.clone())]);
+        let (_, args) = runtime_image(component, &serde_yaml::Value::Null, &images).unwrap().unwrap();
+        assert_eq!(args, [(arg, reference)]);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn desktop_build_uses_the_stage_ubuntu_digest_only_in_full() {

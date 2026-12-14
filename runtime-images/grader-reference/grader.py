@@ -109,7 +109,10 @@ def main():
     source = sys.argv[1] if len(sys.argv) == 2 else None
     if len(sys.argv) > 2 or source not in (None, 'main.c', 'main.cpp'):
         raise ValueError('expected main.c or main.cpp')
-    result = grade(source, cases(source), execute)
+    write_result(grade(source, cases(source), execute))
+
+
+def write_result(result):
     relative = os.environ.get('LW_GRADER_RESULT_PATH', 'result.json')
     path = Path(relative)
     if path.is_absolute() or not path.parts or any(p in ('..', '.') for p in path.parts):

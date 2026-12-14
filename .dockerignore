@@ -14,6 +14,13 @@
 !web/**
 !xtask/**
 !examples/**
+examples/xv6-lab/**
+!examples/xv6-lab/xv6/xv6-source.tar.gz
+!examples/xv6-lab/student/student.c
+!examples/xv6-lab/scripts/build-xv6.sh
+!examples/xv6-lab/scripts/run-xv6.py
+!examples/xv6-lab/tests/xv6-riscv64/*.in
+!examples/xv6-lab/tests/xv6-riscv64/*.out
 !packages/**
 !tests/fixtures/**
 !runtime-images/**

@@ -12,18 +12,41 @@ import uuid
 import yaml
 
 from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
-from cluster_site import ARTIFACT_STORE, BACKUP_STORE, Site
+from cluster_site import ARTIFACT_STORE, BACKUP_STORE, STAGES, UUID, Site
 
 
 def _builtin_images(images, registry, features):
     names = ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
     if features == 'full':
-        names.extend(['ubuntu-24.04-desktop', 'pi', 'grader-reference', 'grader-templates'])
+        names.extend(['ubuntu-24.04-desktop', 'pi', 'grader-reference', 'grader-templates',
+                      'xv6-lab', 'grader-xv6'])
     for name in ['toolbox', 'task-io', 'buildkit', *names]:
         prefix = f'{registry}/labweaver/{name}@sha256:'
         if not re.fullmatch(re.escape(prefix) + '[0-9a-f]{64}', images.get(name, '')):
             raise ValueError(f'stage runtime image digest receipt required for {name}')
     return [{'name': name, 'kind': 'container', 'reference': images[name]} for name in names]
+
+
+def _routing_sample(config, stage, grader):
+    # Only an explicit grant for this stage can enable the probe. Never derive
+    # authorization from the VM catalog, CLI uploads, or another stage.
+    grants = config.get('routingSample')
+    if grants is None:
+        return None
+    if not isinstance(grants, dict) or not grants.keys() <= set(STAGES):
+        raise ValueError('routingSample must be keyed by stage')
+    grant = grants.get(stage)
+    if grant is None:
+        return None
+    fields = {'imageSha256', 'templateVersionId', 'graderDigest'}
+    if not isinstance(grant, dict) or grant.keys() != fields or not all(isinstance(v, str) for v in grant.values()):
+        raise ValueError('routingSample requires exactly imageSha256, templateVersionId and graderDigest')
+    version = grant['templateVersionId']
+    if not re.fullmatch('[0-9a-f]{64}', grant['imageSha256']) or not UUID.fullmatch(version) or not uuid.UUID(version).int:
+        raise ValueError('invalid routingSample image hash or template version')
+    if grant['graderDigest'] != grader:
+        raise ValueError('routingSample grader does not match the current stage release')
+    return grant
 
 
 def render(root, stage, private, config, get, kubectl, save, credentials, features='sandbox'):
@@ -36,6 +59,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
     lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
     builtin_images = _builtin_images(images, site.registry, features)
+    routing = _routing_sample(config, stage, images['grader-templates']) if features == 'full' else None
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
     clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())
     identity_path = private / ('service-identity-' + stage + '.json')
@@ -140,6 +164,8 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
             'migrationsRoot': '/workspace/migrations',
         }
         if domain == 'resource':
+            if routing is not None:
+                settings['routingSample'] = routing
             robot = json.loads((private / 'v3-registry-robot.json').read_text())
             files.update({
                 'kubeconfig': yaml.safe_dump(kubeconfig),

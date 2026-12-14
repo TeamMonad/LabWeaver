@@ -1,0 +1,14 @@
+ARG GRADER_BASE
+FROM ${GRADER_BASE}
+RUN --mount=type=bind,source=runtime-images/xv6-lab,target=/tools \
+    --mount=type=bind,source=examples/xv6-lab/scripts,target=/src/scripts \
+    --mount=type=bind,source=examples/xv6-lab/xv6,target=/src/xv6 \
+    sh /tools/install.sh
+COPY --chmod=0400 runtime-images/grader-xv6/grader.py /opt/lw-xv6-grader.py
+COPY --chmod=0400 examples/xv6-lab/tests/xv6-riscv64/*.in examples/xv6-lab/tests/xv6-riscv64/*.out /grader/private/
+RUN python3 -I -B -c 'import runpy; assert callable(runpy.run_path("/opt/lw-grader.py")["write_result"])'
+USER 1000:1000
+RUN --mount=type=bind,source=examples/xv6-lab/student,target=/workspace \
+    cd /workspace && test ! -r /grader/private/smoke.out && test ! -w /grader/results && xv6-test
+USER 0:0
+ENTRYPOINT ["lw-runtime", "grade", "--", "python3", "/opt/lw-xv6-grader.py"]

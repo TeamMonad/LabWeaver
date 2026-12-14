@@ -1,0 +1,11 @@
+# Use the Ubuntu development image already built for this release.
+ARG UBUNTU_BASE
+FROM ${UBUNTU_BASE}
+RUN --mount=type=bind,source=runtime-images/xv6-lab,target=/tools \
+    --mount=type=bind,source=examples/xv6-lab/scripts,target=/src/scripts \
+    --mount=type=bind,source=examples/xv6-lab/xv6,target=/src/xv6 \
+    sh /tools/install.sh && install -m 0755 /tools/xv6-start /usr/local/bin/
+USER 1000:1000
+RUN --mount=type=bind,source=examples/xv6-lab/student,target=/workspace \
+    cd /workspace && xv6-test
+USER 0:0
