@@ -479,7 +479,7 @@ async fn create(
     let kind_text = crate::store::enum_text(&body.kind)?;
     let mut sealed = None;
     let (plan, expiry, storage) = if body.kind == ResourceKind::Vm {
-        let (plan, storage) = crate::vm::authorize_create(&s, id, &body).await?;
+        let (plan, storage) = crate::vm::authorize_create(&s, &a, id, &body).await?;
         (plan, None, storage)
     } else if body.kind == ResourceKind::Network {
         let (plan, storage) = crate::networks::authorize_create(&s, id, &body).await?;
@@ -1006,6 +1006,9 @@ async fn manifest(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ResourceManifest>, Error> {
     let r = authorized(&s, &a, id, Access::View, false).await?;
+    if crate::vm_probe::protected(&r) {
+        return Err(Error::forbidden());
+    }
     let actual = s.worker.native(r.resource_id).await?;
     let rv = kube::ResourceExt::resource_version(&actual)
         .ok_or_else(|| Error::conflict("Native resourceVersion missing"))?;
@@ -1022,6 +1025,9 @@ async fn put_manifest(
     MutationJson { typed: body, raw }: MutationJson<ResourceManifest>,
 ) -> Result<Response, Error> {
     let r = authorized(&s, &a, id, Access::Mutate, true).await?;
+    if crate::vm_probe::protected(&r) {
+        return Err(Error::forbidden());
+    }
     if let Some(replay) = s
         .store
         .replay(

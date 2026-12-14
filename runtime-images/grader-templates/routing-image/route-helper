@@ -1,0 +1,15 @@
+#!/usr/bin/python3 -I
+"""Only the client can install or clear the single course route."""
+from pathlib import Path
+import subprocess
+import sys
+
+if Path('/etc/lw-routing/role').read_text().strip() != 'client':
+    raise SystemExit(1)
+action = sys.stdin.buffer.read(16)
+verb = {b'install\n': 'replace', b'clear\n': 'del'}.get(action)
+if not verb:
+    raise SystemExit(1)
+subprocess.run(['/usr/sbin/ip', '-4', 'route', verb, '192.168.50.0/24', 'via', '192.168.40.2',
+                'dev', 'lan-a', 'proto', 'static'], check=True, timeout=3, env={'LC_ALL': 'C'})
+print('ok')

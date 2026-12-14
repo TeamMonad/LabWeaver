@@ -1,118 +1,79 @@
 #!/usr/bin/env python3
-"""Trusted vm_probe rubric (M11).
-
-The probe Task runs in the student project's namespace with egress disabled. Its
-per-run NetworkPolicy only permits TCP 22 to the VM named in the task payload, so
-this script can reach exactly one host: the input evidence identifies the same
-resource id and generation. A missing key or user makes the connection fail; the
-result then says `invalidEvidence` and the teacher must review it manually instead
-of recording a zero.
-"""
+"""Only the Resource-created, offline routing verifier may use this entrypoint."""
+import ipaddress
 import json
 import os
+from pathlib import Path
 import subprocess
 import time
-from pathlib import Path
-
-RESULT_PATH = Path("/grader/results") / os.environ.get("LW_PROBE_RESULT", "result.json")
-INPUT_PATH = Path("/grader/private/probe.json")
+import uuid
 
 
-def fail(feedback):
-    return {
-        "version": "1",
-        "verdict": "partial",
-        "score": {"earned": "0", "max": "0"},
-        "tests": [],
-        "artifacts": [],
-        "feedback": feedback,
-    }
+class MissingEvidence(Exception):
+    pass
 
 
-def main():
-    evidence = json.loads(INPUT_PATH.read_text())
-    host = evidence.get("host")
-    user = evidence.get("user", "lw-probe")
-    key = evidence.get("keyPath", "/grader/private/id_ed25519")
-    tests = evidence.get("tests") or []
-    observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    evidence_text = (
-        f"resourceId={evidence.get('resourceId', '')};"
-        f"generation={evidence.get('generation', '')};observedAt={observed_at}"
-    )
-    if not host or not tests or len(tests) > 100:
-        result = fail(f"invalidEvidence: probe input is incomplete ({evidence_text})")
-        RESULT_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        RESULT_PATH.write_text(json.dumps(result, allow_nan=False))
-        return
-    base = [
-        "ssh",
-        "-i",
-        key,
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
-        "-o",
-        "ConnectTimeout=10",
+def observation(payload, resource_id):
+    # Compare whole records: partial messages, errors, extra output or an SSH
+    # endpoint without the image's forced command are not a negative grade.
+    if payload == f'lw-route-v1 {resource_id} present\n'.encode('ascii'):
+        return True
+    if payload == f'lw-route-v1 {resource_id} absent\n'.encode('ascii'):
+        return False
+    raise MissingEvidence
+
+
+def collect():
+    # The immutable verifier mount pins a single launcher IP and Ed25519
+    # host identity. No caller input, environment setting or DNS chooses it.
+    known = Path('/run/lw-proof/known_hosts').read_text(encoding='ascii')
+    address, algorithm, _ = known.split()
+    host = str(ipaddress.IPv4Address(address))
+    if algorithm != 'ssh-ed25519' or address != host:
+        raise MissingEvidence
+    resource = str(uuid.UUID(os.environ['LW_PROBE_VM']))
+    expires = int(os.environ['LW_PROBE_EXPIRES'])
+    if time.time() >= expires:
+        raise MissingEvidence
+    command = [
+        '/usr/bin/ssh', '-F', '/dev/null', '-T', '-4', '-p', '22', '-l', 'lw-probe',
+        '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oIdentityAgent=none',
+        '-oStrictHostKeyChecking=yes', '-oCheckHostIP=yes', '-oUpdateHostKeys=no',
+        '-oHostKeyAlgorithms=ssh-ed25519', '-oPreferredAuthentications=publickey',
+        '-oClearAllForwardings=yes', '-oForwardAgent=no', '-oPermitLocalCommand=no',
+        '-oConnectionAttempts=1', '-oConnectTimeout=8',
+        '-oGlobalKnownHostsFile=/dev/null', '-oUserKnownHostsFile=/run/lw-proof/known_hosts',
+        '-i', '/run/lw-proof/id_ed25519', '-oCertificateFile=/run/lw-proof/id_ed25519-cert.pub',
+        '--', host, 'lw-route-v1',
     ]
-    results = []
-    passed = 0
-    evidence_invalid = False
-    for case in tests:
-        argv = " ".join(case.get("argv") or [])
-        command = base + [f"{user}@{host}", argv]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env={'LC_ALL': 'C'}) as process:
         try:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=case.get("timeoutSeconds", 30),
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            results.append({"name": case["name"], "status": "failed", "feedback": "timeout"})
-            continue
-        if completed.returncode == 255:
-            # ssh itself failed: the VM, key or probe user is missing. Never score 0.
-            evidence_invalid = True
-            results.append(
-                {
-                    "name": case["name"],
-                    "status": "skipped",
-                    "feedback": "invalidEvidence: SSH evidence unavailable",
-                }
-            )
-            continue
-        ok = completed.returncode == 0 and completed.stdout.strip() == str(
-            case.get("expectedStdout", "")
-        ).strip()
-        if ok:
-            passed += 1
-        results.append(
-            {
-                "name": case["name"],
-                "status": "passed" if ok else "failed",
-                "feedback": (completed.stderr or "").strip()[:512] or None,
-            }
-        )
-    total = len(tests)
-    result = {
-        "version": "1",
-        "verdict": "accepted" if passed == total else "wrong_answer",
-        "score": {"earned": str(passed), "max": str(total)},
-        "tests": results,
-        "artifacts": [],
-        "feedback": evidence_text,
+            # Wait before reading; an oversized response fills the pipe and
+            # times out rather than allocating memory controlled by a guest.
+            if process.wait(timeout=15) != 0:
+                raise MissingEvidence
+            present = observation(process.stdout.read(128), resource)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    now = int(time.time())
+    if now >= expires:
+        raise MissingEvidence
+    return {
+        'resourceId': resource,
+        'vmiUid': str(uuid.UUID(os.environ['LW_PROBE_VMI'])),
+        'generation': int(os.environ['LW_PROBE_GENERATION']),
+        'taskId': str(uuid.UUID(os.environ['LW_PROBE_TASK'])),
+        'podUid': str(uuid.UUID(os.environ['LW_POD_UID'])),
+        'observedAt': now,
+        'route': present,
     }
-    if evidence_invalid:
-        result["verdict"] = "partial"
-        result["feedback"] = f"invalidEvidence: {evidence_text}"
-    RESULT_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    RESULT_PATH.write_text(json.dumps(result, allow_nan=False))
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    try:
+        evidence = collect()
+        Path('/dev/termination-log').write_text(json.dumps(evidence), encoding='ascii')
+    except (KeyError, OSError, ValueError, MissingEvidence, subprocess.TimeoutExpired):
+        raise SystemExit(1) from None

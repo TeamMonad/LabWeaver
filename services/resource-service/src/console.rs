@@ -168,6 +168,9 @@ pub fn authorized_endpoint(
     }))
 }
 fn require_console(resource: &Resource, kind: ConsoleKind) -> Result<(), Error> {
+    if crate::vm_probe::protected(resource) {
+        return Err(Error::forbidden());
+    }
     console_endpoint(resource.kind, resource.status, kind)?;
     if resource.kind == ResourceKind::Container && resource.spec["desktop"] != true {
         return Err(Error::new(StatusCode::CONFLICT, "execution_unsupported",

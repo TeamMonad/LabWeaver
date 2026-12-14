@@ -65,6 +65,11 @@ pub fn effective(record: &VmRecord) -> VmPlan {
         );
     }
     let mut attachments = subnet_attachments(&record.plan);
+    if let Some(scope) = &record.plan.bindings.routing_sample {
+        for interface in &mut attachments {
+            interface.address = scope.role.address(&interface.interface).map(Into::into);
+        }
+    }
     attachments.extend(record.links.iter().cloned());
     plan.bindings.template_annotations = crate::attached_network::endpoint_annotations(
         stage,
@@ -428,6 +433,7 @@ fn check_image_source(source: &Value) -> Result<(), Error> {
 }
 pub async fn authorize_create(
     s: &ApiState,
+    actor: &crate::identity::Actor,
     id: Uuid,
     body: &CreateResource,
 ) -> Result<(Value, Value), Error> {
@@ -449,7 +455,7 @@ pub async fn authorize_create(
     let pool = &s.store.pool;
     let stage = s.worker.stage;
     let image = sqlx::query(
-        "SELECT kind,status,project_id,source,data_source,size_bytes FROM resource.images WHERE id=$1",
+        "SELECT kind,status,project_id,source,data_source,size_bytes,digest FROM resource.images WHERE id=$1",
     )
     .bind(spec.image_id)
     .fetch_optional(pool)
@@ -485,6 +491,12 @@ pub async fn authorize_create(
     if source_namespace != crate::catalog::images_namespace(stage) {
         return Err(unusable());
     }
+    let digest: Option<&str> = image.try_get("digest")?;
+    let routing_sample = crate::vm_probe::enroll(
+        s, actor, body, &spec, digest, image_capabilities.as_ref().map(|c| c.default_user.as_str()),
+    ).await?;
+    let routing_digest = routing_sample.as_ref()
+        .and_then(|_| digest?.strip_prefix("sha256:")).map(str::to_owned);
     let managed = image_capabilities.as_ref().is_some_and(|caps| caps.guest_agent);
     let registered = if managed && spec.ssh_authorized_keys.is_empty() {
         BTreeSet::new()
@@ -504,6 +516,9 @@ pub async fn authorize_create(
     let (egress, egress_revision) = crate::profile::egress_mode(pool, &spec.egress_policy)
         .await?
         .ok_or_else(|| Error::unprocessable("invalid_argument", "Egress policy does not exist"))?;
+    if routing_sample.is_some() && egress != EgressMode::None {
+        return Err(Error::forbidden());
+    }
     let (limits, _) =
         crate::limits::effective(pool, &s.platform.project_defaults, body.project_id).await?;
     let live = sqlx::query("SELECT count(*)::bigint AS vms,COALESCE(sum((plan->'plan'->'spec'->'gpu'->>'count')::int),0)::bigint AS gpus FROM resource.resource_locations WHERE project_id=$1 AND kind='vm' AND lifecycle NOT IN ('deleted','failed')")
@@ -625,6 +640,8 @@ pub async fn authorize_create(
             storage_class: s.platform.vm_disk_storage_class.clone(),
             architecture: "amd64".into(),
             image_capabilities,
+            routing_sample,
+            routing_digest,
             claims,
             network_attachments: attachments,
             device: device.map(|d| (VmDeviceKind::HostDevice, d)),
@@ -640,10 +657,14 @@ pub async fn authorize_create(
         egress_policy: spec.egress_policy.clone(),
         links: vec![],
     };
-    Ok((
-        serde_json::to_value(record)?,
-        json!({"egressPolicy":spec.egress_policy,"egressPolicyRevision":egress_revision}),
-    ))
+    // The enrolled machines use the immutable offline policy, never a mutable
+    // policy definition that can later be changed to enable internet access.
+    let storage = if record.plan.bindings.routing_sample.is_some() {
+        json!({})
+    } else {
+        json!({"egressPolicy":spec.egress_policy,"egressPolicyRevision":egress_revision})
+    };
+    Ok((serde_json::to_value(record)?, storage))
 }
 #[must_use]
 pub fn context(stage: container::Stage, resource: &Resource) -> ResourceContext {
@@ -816,6 +837,7 @@ async fn ensure_credentials(worker: &Worker, plan: &VmPlan) -> Result<(), Error>
 pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Error> {
     let (plan, mut refs) = load(worker, id).await?;
     let mut record: VmRecord = serde_json::from_value(plan)?;
+    crate::vm_probe::check_start(&worker.platform, &record.plan)?;
     if !refs.iter().any(|r| r.kind == "VirtualMachine") {
         if !crate::networks::subnets_ready(worker, &subnet_attachments(&record.plan)).await? {
             return Ok(());
@@ -824,6 +846,9 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
         // identical. Later link changes are applied together at next start.
         if !refs.iter().any(|r| r.kind == "Secret") {
             let links = crate::networks::link_attachments(worker, id).await?;
+            if record.plan.bindings.routing_sample.is_some() && !links.is_empty() {
+                return Err(Error::forbidden());
+            }
             if links != record.links {
                 record.links = links;
                 save_record(worker, id, &record).await?;
@@ -831,15 +856,26 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
         }
         let mut plan = effective(&record);
         crate::networks::apply_vm_access(worker, id, &mut plan).await?;
-        let (egress, revision) =
-            crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
-        record_egress_revision(worker, id, &refs, revision).await?;
-        let prerequisites = [
-            policy(worker, &plan.context, &egress)?,
-            plan.render_system_disk()?,
-            plan.render_cloud_init()?,
-        ];
-        if create_next(worker, &plan.context, &prerequisites, &mut refs).await? {
+        let access_policy = if plan.bindings.routing_sample.is_some() {
+            let mut offline = policy(worker, &plan.context, &EgressDefinition::none())?;
+            offline.data["spec"]["egress"] = json!([]);
+            offline
+        } else {
+            let (egress, revision) =
+                crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
+            record_egress_revision(worker, id, &refs, revision).await?;
+            policy(worker, &plan.context, &egress)?
+        };
+        let prerequisites = [access_policy, plan.render_system_disk()?];
+        if !create_next(worker, &plan.context, &prerequisites, &mut refs).await? {
+            return Ok(());
+        }
+        let seeded = if plan.bindings.routing_sample.is_some() {
+            crate::vm_probe::prepare_seed(worker, &plan, &mut refs).await?
+        } else {
+            create_next(worker, &plan.context, &[plan.render_cloud_init()?], &mut refs).await?
+        };
+        if seeded {
             ensure_credentials(worker, &plan).await?;
             create_next(worker, &plan.context, &[plan.render_vm()?], &mut refs).await?;
         }
@@ -896,20 +932,26 @@ pub async fn run_state(
     if actual.data["spec"]["runStrategy"] != desired {
         if running {
             let mut record: VmRecord = serde_json::from_value(stored)?;
+            crate::vm_probe::check_start(&worker.platform, &record.plan)?;
             ensure_credentials(worker, &record.plan).await?;
             let links = crate::networks::link_attachments(worker, id).await?;
+            if record.plan.bindings.routing_sample.is_some() && !links.is_empty() {
+                return Err(Error::forbidden());
+            }
             let priority = container::priority_class(worker.stage, record.plan.context.in_course_window);
             if links != record.links || actual.data["spec"]["template"]["spec"]["priorityClassName"] != priority {
                 record.links = links;
                 let mut plan = effective(&record);
                 crate::networks::apply_vm_access(worker, id, &mut plan).await?;
-                let seed = plan.render_cloud_init()?;
-                if let Some(target) = refs.iter().find(|r| r.kind == "Secret") {
-                    kubevirt::observe(&worker.kube, target).await?.ok_or(CoreError::IdentityChanged)?;
-                    reapply_owned(worker, &plan.context, seed).await?;
-                } else {
-                    // Older VMs used inline cloud-init, without a seed Secret.
-                    create_next(worker, &plan.context, &[seed], &mut refs).await?;
+                if plan.bindings.routing_sample.is_none() {
+                    let seed = plan.render_cloud_init()?;
+                    if let Some(target) = refs.iter().find(|r| r.kind == "Secret") {
+                        kubevirt::observe(&worker.kube, target).await?.ok_or(CoreError::IdentityChanged)?;
+                        reapply_owned(worker, &plan.context, seed).await?;
+                    } else {
+                        // Older VMs used inline cloud-init, without a seed Secret.
+                        create_next(worker, &plan.context, &[seed], &mut refs).await?;
+                    }
                 }
                 reapply_owned(worker, &plan.context, plan.render_vm()?).await?;
                 save_record(worker, id, &record).await?;
@@ -993,6 +1035,7 @@ pub async fn delete(
             format!("{name}-system"),
         ),
         ("v1", "Secret", kubevirt::cloud_init_name(&context)),
+        ("v1", "Secret", crate::vm_probe::trust_name(context.resource_id)),
         ("cilium.io/v2", "CiliumNetworkPolicy", name),
     ];
     if capture_named(worker, &context, refs, &expected).await? {
@@ -1007,10 +1050,10 @@ pub async fn delete(
         }
     }
     for kind in ["Secret", "DataVolume", "CiliumNetworkPolicy"] {
-        if let Some(target) = refs.iter().find(|r| r.kind == kind)
-            && !kubevirt::delete_observed(&worker.kube, target).await?
-        {
-            return Ok(false);
+        for target in refs.iter().filter(|r| r.kind == kind) {
+            if !kubevirt::delete_observed(&worker.kube, target).await? {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -1314,6 +1357,8 @@ mod guest_access {
                 storage_class: "network".into(),
                 architecture: "amd64".into(),
                 image_capabilities: capabilities,
+                routing_sample: None,
+                routing_digest: None,
                 claims: BTreeMap::new(),
                 network_attachments: BTreeMap::new(),
                 device: None,
