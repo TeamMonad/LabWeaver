@@ -35,10 +35,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         && install -D -m 0555 "/workspace/target/release/${SERVICE}" /out/service; \
     fi
 RUN rustc --edition=2024 -O containers/config-install.rs -o /out/lw-config-install
+
+# COPY preserves the checkout's permissions. Normalize only public schema files,
+# independently of the compiler cache, before running as the distroless user.
+FROM rust-base AS service-schema
+COPY migrations /catalog
+RUN chmod -R a=rX /catalog
+
 FROM ${RUST_RUNTIME} AS service
 COPY --from=rust-build /out/service /usr/local/bin/labweaver-service
 COPY --from=rust-build /out/lw-config-install /usr/local/bin/lw-config-install
-COPY migrations /workspace/migrations
+COPY --from=service-schema /catalog /workspace/migrations
 USER 65532:65532
 EXPOSE 8443
 ENTRYPOINT ["/usr/local/bin/labweaver-service"]
