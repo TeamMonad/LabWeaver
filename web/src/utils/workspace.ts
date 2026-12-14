@@ -1,5 +1,7 @@
-import type { ContainerProfile, Image, Resource, SandboxProfile, TemplateResource, TemplateVersion, Workspace, WorkspaceTemplateInput } from '@labweaver/client-sdk'
+import type { ContainerProfile, ContainerResourceSpec, Image, Resource, SandboxProfile, TemplateResource, TemplateVersion, Workspace, WorkspaceTemplateInput } from '@labweaver/client-sdk'
 import { shortId } from '@/utils/format'
+import { parseQuantity, validMemoryQuantity } from '@/utils/quantity'
+import { MIN_PROFILE_MEMORY_BYTES } from '@/utils/sandboxProfile'
 
 export const WORKSPACE_STATUS_LABEL: Record<string, string> = {
   creating: '创建中',
@@ -147,9 +149,32 @@ export function profileSummary(profile: ContainerProfile): string {
   return `${profile.name} · CPU ${profile.cpu} · 内存 ${profile.memory} · 磁盘 ${profile.diskGiB} GiB${gpu}`
 }
 
+// The template stores base memory. Only Resource adds the desktop budget to the runtime profile.
+const DESKTOP_BYTES = 1n << 30n
+const MAX_MEMORY_BYTES = (1n << 63n) - 1n
+export function desktopMemory(base: string): string | null {
+  if (!validMemoryQuantity(base)) return null
+  const digits = base.replace(/[KMGT]i$/, '')
+  if (digits.length > 19) return null
+  const bytes = BigInt(digits) * BigInt(parseQuantity(`1${base.slice(digits.length)}`)!)
+  const total = bytes + DESKTOP_BYTES
+  if (bytes < MIN_PROFILE_MEMORY_BYTES || total > MAX_MEMORY_BYTES) return null
+  const mib = 1n << 20n
+  return total % mib === 0n ? `${total / mib}Mi` : `${total} 字节`
+}
+export const DESKTOP_MEMORY_ERROR = '请使用至少 256Mi 的正整数基础内存（字节或 Ki/Mi/Gi/Ti），加上桌面 1 GiB 后总量不得超过 9223372036854775807 字节。'
+export function templateMemberSummary(resource: TemplateResource) {
+  const profile = memberProfile(resource)
+  if (!profile) return resourceKindLabel(resource.kind)
+  const summary = profileSummary(profile)
+  if (!isPlainObject(resource.spec) || resource.spec.desktop !== true) return summary
+  const total = desktopMemory(profile.memory)
+  return `${summary} · 桌面另加 1 GiB · 总内存 ${total ?? '待核对'}`
+}
+
 export interface TemplateMember {
   key: number
-  resource: TemplateResource & { spec: { profile?: ContainerProfile } }
+  resource: TemplateResource & { spec: Partial<Pick<ContainerResourceSpec, 'profile' | 'desktop'>> }
   // Refer to rows rather than editable names, including during a rename.
   requires: number[]
 }
@@ -192,6 +217,7 @@ export function draftFromTemplate(input: WorkspaceTemplateInput): TemplateDraft 
     if (!profile || profile.imageName || !isPlainObject(resource.spec)) return null
     for (const [field, value] of Object.entries(resource.spec)) {
       if (field === 'profile' || (field === 'maxExpiresAt' && value == null)) continue
+      if (field === 'desktop' && typeof value === 'boolean') continue
       if (field === 'env' && isPlainObject(value) && !Object.keys(value).length) continue
       if (['ports', 'volumes', 'interfaces', 'secretEnvNames'].includes(field) && Array.isArray(value) && !value.length) continue
       return null
@@ -241,6 +267,17 @@ export function validateTemplateDefinition(parsed: unknown): { ok: true; input: 
       return { ok: false, error: `${at}/kind 必须是 ${TEMPLATE_RESOURCE_KINDS.join('、')} 之一。` }
     }
     if (!isPlainObject(item.spec)) return { ok: false, error: `${at}/spec 必须是对象。` }
+    if (item.kind === 'container') {
+      if ('desktop' in item.spec && typeof item.spec.desktop !== 'boolean') {
+        return { ok: false, error: `${at}/spec/desktop 必须是 true 或 false。` }
+      }
+      if ('desktopBaseMemory' in item.spec) {
+        return { ok: false, error: `${at}/spec/desktopBaseMemory 是运行时字段，请移除并将基础内存写入 profile.memory。` }
+      }
+      if (item.spec.desktop && isPlainObject(item.spec.profile) && typeof item.spec.profile.memory === 'string' && !desktopMemory(item.spec.profile.memory)) {
+        return { ok: false, error: `${at}/spec/profile/memory：${DESKTOP_MEMORY_ERROR}` }
+      }
+    }
     if (item.kind === 'vm' && item.guestSupportsVirtiofs !== true) {
       return { ok: false, error: `${at}/guestSupportsVirtiofs：请确认客户机支持 virtiofs 后设为 true。` }
     }
