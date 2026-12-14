@@ -46,7 +46,13 @@
       <p class="lw-hint">
         池 ID <code class="lw-mono">{{ selected.id }}</code> · 版本 {{ selected.revision }} · 更新于 {{ formatTimestamp(selected.updatedAt) }}
       </p>
-      <p v-if="selected.parentPoolId" class="lw-hint">上级池 <code class="lw-mono">{{ selected.parentPoolId }}</code></p>
+      <div v-if="selected.parentPoolId" class="lw-actions">
+        <button v-if="parentPool" type="button" class="text-button small" :disabled="saving" data-testid="pool-parent" @click="select(parentPool)">
+          查看上级池：{{ KIND_LABEL[parentPool.kind] }} · {{ ownerLabel(parentPool) }}
+        </button>
+        <p v-else class="lw-hint">上级池不在当前可见列表中，请核对权限与池绑定。</p>
+      </div>
+      <p v-if="selected.kind === 'course'" class="lw-hint">课程池总上限与单学生上限分别管理。新增执行项目须能容纳整份额度，组织池和平台根池也不能超配。请在课程「并发与预留」核对最新余量和单学生审批状态。</p>
       <section aria-labelledby="pool-allocation-title">
         <h3 id="pool-allocation-title">已分配与上限</h3>
         <AsyncStateView :state="allocation" empty-text="这个池还没有分配记录。" @retry="loadAllocation">
@@ -61,7 +67,7 @@
               />
             </div>
             <p class="lw-hint">
-              已分配量 = 子池上限 + 池内项目上限。
+              {{ selected.kind === 'course' ? '已分配量包含尚未释放的学生和小组执行项目预留。' : '已分配量 = 子池上限 + 池内项目上限。' }}
               <template v-if="data.concurrencyCap != null">课程并发上限 {{ data.concurrencyCap }}，等待启动 {{ data.waiting ?? 0 }} 个。</template>
               <template v-if="data.running">正在运行：CPU {{ data.running.cpu ?? '0' }}、内存 {{ data.running.memory ?? '0' }}、VM {{ data.running.vmCount ?? 0 }}。</template>
             </p>
@@ -182,7 +188,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { getOrganizationUsage, getPoolAllocation, getProjectCreditAccount, listOrganizations, listPlatformProjects, listPools, updatePool } from '@labweaver/client-sdk'
 import type { CreditAccount, Organization, PlatformProject, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool, UsageExportRow } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
@@ -221,6 +228,7 @@ const pools = ref<AsyncState<Pool[]>>({ kind: 'idle' })
 const allocation = ref<AsyncState<PoolAllocation>>({ kind: 'idle' })
 const organizations = ref<Organization[]>([])
 const accounts = ref<AsyncState<AccountRow[]>>({ kind: 'idle' })
+const route = useRoute()
 const selectedId = ref<string | null>(null)
 const form = reactive<PoolForm>({ cpu: '', memory: '', storageGib: '', gpu: '', vmCount: '' })
 // Only the picker can request a change. A missing catalog entry is not an unbind.
@@ -267,6 +275,29 @@ const accountColumns: DataTableColumn[] = [
 const selected = computed<Pool | null>(() => (pools.value.kind === 'success'
   ? pools.value.data.find((pool) => pool.id === selectedId.value) ?? null
   : null))
+
+const parentPool = computed(() => pools.value.kind === 'success'
+  ? pools.value.data.find(pool => pool.id === selected.value?.parentPoolId) : undefined)
+
+function selectFromRoute(rows: Pool[]) {
+  const requested = route.query.poolId
+  pending.value = null
+  outcome.value = null
+  if (requested !== undefined) {
+    selectedId.value = rows.find(pool => pool.id === requested)?.id ?? null
+    if (!selectedId.value) {
+      outcome.value = { kind: 'error', diagnostic: makeDiagnostic('POOL_LINK_UNAVAILABLE', '链接中的资源池不存在或不可见。未选中其他池，请核对链接或从列表重新选择。') }
+    }
+  } else {
+    selectedId.value = rows.find(pool => pool.id === selectedId.value)?.id ?? rows[0]?.id ?? null
+  }
+  if (selected.value) fillForm(selected.value)
+}
+watch(() => route.query.poolId, () => {
+  if (pools.value.kind !== 'success') return
+  selectFromRoute(pools.value.data)
+  void loadAllocation()
+})
 
 const creditsCandidates = computed<PlatformProject[]>(() => {
   const pool = selected.value
@@ -400,8 +431,7 @@ async function load() {
   try {
     const page = await collectCursorPages((cursor) => listPools({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
     pools.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
-    if (!page.items.some((pool) => pool.id === selectedId.value)) selectedId.value = page.items[0]?.id ?? null
-    if (selected.value) fillForm(selected.value)
+    selectFromRoute(page.items)
     await Promise.all([loadAllocation(), loadAccounts()])
   } catch (error) {
     pools.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOLS_LOAD_FAILED', '加载资源池失败。') }
@@ -526,6 +556,10 @@ async function persist(pool: Pool, body: UpdatePool) {
     const updated = result.data
     if (pools.value.kind !== 'success') return
     pools.value.data[pools.value.data.indexOf(pool)] = updated
+    if (selectedId.value !== pool.id) {
+      await loadAccounts()
+      return
+    }
     fillForm(updated)
     if (body.creditsAccountProjectId !== undefined && (updated.creditsAccountProjectId ?? null) !== body.creditsAccountProjectId) {
       outcome.value = { kind: 'error', diagnostic: makeDiagnostic('POOL_BINDING_UNCHANGED', '服务端返回的账户绑定与请求不一致。请核对当前绑定及上限，联系管理员检查服务版本。') }
@@ -534,6 +568,7 @@ async function persist(pool: Pool, body: UpdatePool) {
     }
     await Promise.all([loadAllocation(), loadAccounts()])
   } catch (error) {
+    if (selectedId.value !== pool.id) return
     const diagnostic = adminFailure(error, 'POOL_UPDATE_FAILED', '无法确认保存结果，请刷新核对；表单内容已保留。').diagnostic
     if (diagnostic.code === 'billing_account_required') diagnostic.nextStep = '计费已开启或预约开启。请先让其他池绑定余额为正的账户，或改绑至有余额的项目。'
     else if (diagnostic.code === 'conflict' || diagnostic.status === 412) diagnostic.nextStep = '版本冲突。请先记下改动，刷新并核对最新绑定和上限，再决定是否提交。'

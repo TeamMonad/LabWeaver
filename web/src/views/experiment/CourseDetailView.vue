@@ -57,7 +57,7 @@
 
           <CourseMembersPanel v-else-if="tab === 'members' && canReview" :course-id="course.id" :own-id="ownMember?.id" :members="isAssistant ? students : roster" :sections="sections" :manage="canManage" :assistant="isAssistant" @changed="reloadMembers" @denied="recover" @left="leaveCourse" @retry-sections="loadSections" />
 
-          <CourseCapacityPanel v-else-if="tab === 'capacity' && canReview" :course-id="course.id" :manage="canManage" :admin="admin" :archived="!!course.archivedAt" @denied="recover" />
+          <CourseCapacityPanel v-else-if="tab === 'capacity' && canReview" :key="course.id" :course="course" :manage="canManage" :admin="admin" @denied="recover" />
 
           <section v-else-if="tab === 'groups' && canReview" class="md-card lw-card" aria-labelledby="course-groups-title">
             <div class="section-header">

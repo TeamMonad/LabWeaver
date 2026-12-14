@@ -17,6 +17,9 @@ const sdk = vi.hoisted(() => ({
   searchDirectoryUsers: vi.fn(),
   listPools: vi.fn(),
   getPoolAllocation: vi.fn(),
+  getAdminCourseLimits: vi.fn(),
+  getAdminProjectLimits: vi.fn(),
+  putAdminProjectLimits: vi.fn(),
   listReservations: vi.fn(),
   createReservation: vi.fn(),
   approveReservation: vi.fn(),
@@ -424,6 +427,9 @@ describe('CourseDetailView', () => {
       expect(wrapper.text()).toContain('已批准 · 当前时段')
       expect(wrapper.text()).not.toContain('foreign-group')
       expect(wrapper.get('[data-testid="course-capacity"]').text()).toContain('排队等待 2')
+      expect(wrapper.find('[data-testid="course-limits"]').exists()).toBe(false)
+      expect(sdk.getAdminCourseLimits).not.toHaveBeenCalled()
+      expect(sdk.getAdminProjectLimits).not.toHaveBeenCalled()
       await wrapper.get('[data-testid="reservation-open"]').trigger('click')
       await flushPromises()
       expect(document.body.textContent).not.toContain('其他模板')
@@ -444,6 +450,146 @@ describe('CourseDetailView', () => {
       expect(sdk.createReservation.mock.calls[0][0].body).toEqual({ courseId: COURSE, templateVersionId: 'tpl', count: 1, weekdayMask: 65, nodeGroup: '', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Shanghai' })
       expect(wrapper.text()).toContain('课堂预留：待审批')
     } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  const payer = course.billingProjectId
+  const baseLimits = {
+    projectId: payer, cpu: '1500m', memory: '4Gi', storageGiB: 20, vmCount: 2,
+    gpu: 0, privilegedContainers: false, isDefault: false, revision: 4,
+  } satisfies Sdk.ProjectLimits
+  const quota = {
+    courseId: COURSE, coursePoolId: 'course-pool', payerProjectId: payer, limits: baseLimits,
+    approved: true, overcommitted: false, concurrencyCap: course.concurrencyCap, missingIndividualProjects: 2,
+    available: { cpu: '4000m', memory: String(9 * 2 ** 30), storageGib: 60, vmCount: 6, gpu: '0' },
+    students: [
+      { projectId: 'reserved-private', limits: { ...baseLimits, projectId: 'reserved-private' }, reserved: true },
+      { projectId: 'custom-private', limits: { ...baseLimits, projectId: 'custom-private', cpu: '1', memory: '2Gi' }, reserved: false },
+    ],
+  } satisfies Sdk.CourseLimits
+  async function showQuota(override: Partial<Sdk.Course> = {}) {
+    meState.value.data.roles = ['platform_admin']
+    routeState.params = { courseId: COURSE }
+    mockCourseDetail()
+    sdk.experimentGetCourse.mockResolvedValue({ data: { ...course, ...override } })
+    sdk.listPools.mockResolvedValue(page([{ kind: 'course', ownerId: COURSE, id: 'course-pool' }]))
+    sdk.getPoolAllocation.mockResolvedValue({ data: { poolId: 'course-pool', concurrencyCap: course.concurrencyCap, runningEnvironments: 1, waiting: 0 } })
+    sdk.listTemplates.mockResolvedValue(page([]))
+    sdk.listReservations.mockResolvedValue(page([]))
+    const view = mount(CourseDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(sdk.getAdminCourseLimits).not.toHaveBeenCalled()
+    await view.get('[data-testid="course-tab-capacity"]').trigger('click')
+    await flushPromises()
+    return view
+  }
+
+  it('does not fetch hidden-payer details for a personal or archived course', async () => {
+    for (const override of [{ organizationId: null }, { archivedAt: '2031-03-01T00:00:00Z' }]) {
+      const view = await showQuota(override)
+      expect(view.find('[data-testid="course-limits"]').exists()).toBe(false)
+      expect(sdk.getAdminCourseLimits).not.toHaveBeenCalled()
+      expect(sdk.getAdminProjectLimits).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
+
+  it('budgets only unreserved personal projects, includes missing students and exposes no individual identifiers', async () => {
+    sdk.getAdminCourseLimits.mockResolvedValue({ data: quota })
+    const view = await showQuota()
+    const summary = view.get('[data-testid="course-limit-summary"]').text()
+    expect(summary).toContain('已批准')
+    expect(summary).toContain('已预留个人项目 1 / 2')
+    expect(summary).toContain('尚缺个人项目 2 人')
+    const rows = view.get('[data-testid="course-limits"]').findAll('tbody tr')
+    expect(rows[0].text()).toContain('4 核')
+    expect(rows[0].text()).not.toContain('余量不足')
+    expect(rows[1].text()).toContain('9.00 GiB')
+    expect(rows[1].text()).toContain('10.00 GiB（余量不足）')
+    expect(view.html()).not.toMatch(/reserved-private|custom-private/)
+    const link = JSON.parse(view.get('[data-testid="course-pool-link"]').attributes('data-to'))
+    expect(link).toEqual({ path: '/supervisor/pools', query: { poolId: 'course-pool' } })
+    await view.get('[data-testid="capacity-refresh"]').trigger('click')
+    await flushPromises()
+    expect(sdk.getAdminCourseLimits).toHaveBeenCalledTimes(1)
+    expect(sdk.getAdminProjectLimits).not.toHaveBeenCalled()
+    expect(sdk.putAdminProjectLimits).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('requires explicit confirmation even for unchanged defaults and refreshes the approval independently of the project receipt', async () => {
+    const defaultLimits = { ...baseLimits, revision: 0, isDefault: true }
+    sdk.getAdminCourseLimits.mockResolvedValueOnce({ data: { ...quota, limits: defaultLimits, approved: false } }).mockResolvedValue({ data: { ...quota, overcommitted: true } })
+    sdk.getAdminProjectLimits.mockResolvedValue({ data: { ...defaultLimits, gpu: 2 } })
+    sdk.putAdminProjectLimits.mockResolvedValue({ data: { ...baseLimits, gpu: 2 } })
+    const view = await showQuota()
+    expect(sdk.getAdminCourseLimits).toHaveBeenCalledWith({ path: { courseId: COURSE } })
+    expect(view.get('[data-testid="course-limit-summary"]').text()).toContain('未批准')
+    await view.get('[data-testid="course-limits-edit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.getAdminProjectLimits).toHaveBeenCalledWith({ path: { projectId: payer } })
+    expect(view.get<HTMLInputElement>('[data-testid="limits-gpu"]').element.readOnly).toBe(true)
+    await view.get('[data-testid="limits-save"]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.textContent).toBe('返回，不修改')
+    expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('同时批准单学生上限')
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .text-button')!.click()
+    await flushPromises()
+    expect(sdk.putAdminProjectLimits).not.toHaveBeenCalled()
+    await view.get('[data-testid="limits-save"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.putAdminProjectLimits).toHaveBeenCalledWith({
+      path: { projectId: payer }, headers: { 'If-Match': '"0"' },
+      body: { cpu: '1500m', memory: '4Gi', storageGiB: 20, gpu: 2, vmCount: 2, privilegedContainers: false },
+    })
+    expect(sdk.getAdminCourseLimits).toHaveBeenCalledTimes(2)
+    expect(view.get('[data-testid="course-limit-summary"]').text()).toContain('已批准')
+    expect(view.text()).toContain('课程池或上级池已超配')
+    expect(view.find('[data-testid="limits-save"]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('refuses to edit missing, forbidden or mismatched course bindings', async () => {
+    for (const response of [
+      { error: problem(403, 'forbidden', 'denied') },
+      { error: problem(404, 'not_found', 'not linked') },
+      { data: { ...quota, payerProjectId: 'other-payer' } },
+      { data: { ...quota, coursePoolId: 'other-pool' } },
+      { data: { ...quota, limits: { ...baseLimits, projectId: 'other-payer' } } },
+    ]) {
+      sdk.getAdminCourseLimits.mockResolvedValueOnce(response)
+      const view = await showQuota()
+      expect(view.get('[data-testid="course-limits"]').find('[role="alert"]').exists()).toBe(true)
+      expect(view.find('[data-testid="course-limits-edit"]').exists()).toBe(false)
+      expect(sdk.getAdminProjectLimits).not.toHaveBeenCalled()
+      view.unmount()
+      sdk.getAdminCourseLimits.mockClear()
+    }
+  })
+
+  it('keeps an approval draft on revision conflict without retrying or reusing the stale revision', async () => {
+    sdk.getAdminCourseLimits.mockResolvedValue({ data: quota })
+    sdk.getAdminProjectLimits.mockResolvedValueOnce({ data: baseLimits }).mockResolvedValue({ data: { ...baseLimits, revision: 5, memory: '6Gi' } })
+    sdk.putAdminProjectLimits.mockResolvedValue({ error: problem(409, 'conflict', 'If-Match revision is stale') })
+    const view = await showQuota()
+    await view.get('[data-testid="course-limits-edit"]').trigger('click')
+    await flushPromises()
+    await view.get('[data-testid="limits-memory"]').setValue('9Gi')
+    await view.get('[data-testid="limits-save"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('4Gi → 9Gi')
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(view.get<HTMLInputElement>('[data-testid="limits-memory"]').element.value).toBe('9Gi')
+    expect(view.get('[role="alert"]').text()).toContain('不会自动重试')
+    expect(view.find('[data-testid="limits-save"]').exists()).toBe(false)
+    await view.get('[data-testid="limits-reload"]').trigger('click')
+    await flushPromises()
+    expect(view.get<HTMLInputElement>('[data-testid="limits-memory"]').element.value).toBe('6Gi')
+    expect(view.get('[data-testid="limits-source"]').text()).toContain('版本 5')
+    expect(sdk.putAdminProjectLimits).toHaveBeenCalledTimes(1)
+    view.unmount()
   })
 
   it('approves the original revision without recreating or rounding a teacher’s requested window', async () => {

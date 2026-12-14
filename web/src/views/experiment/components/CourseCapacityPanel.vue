@@ -16,6 +16,16 @@
       </template>
     </AsyncStateView>
   </section>
+  <template v-if="admin && editable && course.organizationId">
+    <CourseLimitsPanel
+      v-if="coursePool && pool.kind === 'success'"
+      :key="`${coursePool.id}:${course.billingProjectId}:${course.concurrencyCap}`"
+      :course="course"
+      :pool-id="coursePool.id"
+      @saved="loadPool"
+    />
+    <p v-else-if="pool.kind === 'empty'" class="lw-hint">缺少课程池，无法核对单学生上限。请先在<RouterLink to="/supervisor/pools">资源池</RouterLink>核对课程与组织的绑定。</p>
+  </template>
   <section class="md-card lw-card" aria-labelledby="reservations-title">
     <div class="lw-actions">
       <h2 id="reservations-title">课堂预留</h2>
@@ -82,6 +92,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, useId } from 'vue'
 import { fromDate, getDayOfWeek, parseTime, toTime } from '@internationalized/date'
+import { RouterLink } from 'vue-router'
+import type { Course, Pool } from '@labweaver/client-sdk'
+import CourseLimitsPanel from './CourseLimitsPanel.vue'
 import { createReservation, getPoolAllocation, listNodeGroups, listPools, listReservations, listTemplates, type CreateReservation, type NodeGroup, type PoolAllocation, type Reservation } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -95,11 +108,11 @@ import { collectCursorPages } from '@/utils/cursorPagination'
 import { idempotencyKey, shortId } from '@/utils/format'
 import { templateVersionLabel } from '@/utils/workspace'
 import { useCollection } from '../teaching'
-const props = defineProps<{ courseId: string; manage: boolean; admin: boolean; archived: boolean }>()
+const props = defineProps<{ course: Course; manage: boolean; admin: boolean }>()
 const emit = defineEmits<{ denied: [diagnostic: DiagnosticViewModel] }>()
 const id = useId()
 const denied = ref(false)
-const editable = computed(() => props.manage && !props.archived && !denied.value)
+const editable = computed(() => props.manage && !props.course.archivedAt && !denied.value)
 const columns = computed(() => [
   { key: 'templateVersionId', title: '模板' }, { key: 'window', title: '预留时段' }, { key: 'nodeGroup', title: '节点组' }, { key: 'count', title: '数量' }, { key: 'status', title: '状态' },
   ...(editable.value ? [{ key: 'actions', title: '操作' }] : []),
@@ -107,13 +120,13 @@ const columns = computed(() => [
 const pool = shallowRef<AsyncState<PoolAllocation>>({ kind: 'loading' })
 const reservations = shallowRef<AsyncState<Reservation[]>>({ kind: 'loading' })
 const { state: templateState, items: templates, load: loadTemplates } = useCollection(cursor => listTemplates({ query: { limit: 200, cursor } }), 'TEMPLATE_LIST_FAILED', '模板')
-const choices = computed(() => templates.value.filter(t => t.visibility === 'platform' || (t.visibility === 'course' && t.ownerId === props.courseId)))
+const choices = computed(() => templates.value.filter(t => t.visibility === 'platform' || (t.visibility === 'course' && t.ownerId === props.course.id)))
 const names = computed(() => new Map(choices.value.map(t => [t.id, templateVersionLabel(t)])))
 const groups = shallowRef<NodeGroup[]>([])
 const groupError = ref<DiagnosticViewModel | null>(null)
 const { allowed, ask, dismiss, confirm, confirmation, busy, actionError, notice } = useReservationActions({
   reservations,
-  role: row => editable.value && row.courseId === props.courseId ? (props.admin ? 'admin' : 'teacher') : null,
+  role: row => editable.value && row.courseId === props.course.id ? (props.admin ? 'admin' : 'teacher') : null,
   identify: row => names.value.get(row.templateVersionId) ?? shortId(row.templateVersionId),
   refresh: loadReservations,
   denied: handleDenied,
@@ -121,14 +134,14 @@ const { allowed, ask, dismiss, confirm, confirmation, busy, actionError, notice 
 const open = ref(false)
 const refreshing = ref(false)
 const now = shallowRef(new Date())
-const polling = ref(!props.archived)
-let poolId: string | undefined
+const polling = ref(!props.course.archivedAt)
+const coursePool = shallowRef<Pool>()
 let disposed = false
 onScopeDispose(() => { disposed = true; polling.value = false })
 useVisiblePolling(refresh, polling, 15000, 30000)
 const activeIds = computed(() => {
   const active = new Set<string>()
-  if (props.archived || reservations.value.kind !== 'success') return active
+  if (props.course.archivedAt || reservations.value.kind !== 'success') return active
   for (const row of reservations.value.data) {
     if (row.status !== 'approved' || !['Asia/Shanghai', 'UTC'].includes(row.timezone)) continue
     const local = fromDate(now.value, row.timezone)
@@ -150,17 +163,17 @@ function failure(error: unknown, code: string, message: string) {
 }
 async function loadPool() {
   try {
-    if (!poolId) {
+    if (!coursePool.value) {
       const page = await collectCursorPages(cursor => listPools({ query: { limit: 200, cursor } }))
       if (disposed) return
-      poolId = page.items.find(p => p.kind === 'course' && p.ownerId === props.courseId)?.id
+      coursePool.value = page.items.find(p => p.kind === 'course' && p.ownerId === props.course.id)
     }
-    if (!poolId) { pool.value = { kind: 'empty' }; return }
-    const result = await getPoolAllocation({ path: { id: poolId } })
+    if (!coursePool.value) { pool.value = { kind: 'empty' }; return }
+    const result = await getPoolAllocation({ path: { id: coursePool.value.id } })
     if (result.error) throw result.error
     pool.value = { kind: 'success', data: result.data }
   } catch (error) {
-    poolId = undefined
+    coursePool.value = undefined
     pool.value = { kind: 'error', diagnostic: failure(error, 'COURSE_POOL_FAILED', '无法读取本课程的并发占用。') }
   }
 }
@@ -168,7 +181,7 @@ async function loadReservations() {
   try {
     const page = await collectCursorPages(cursor => listReservations({ query: { limit: 200, cursor } }))
     if (disposed) return
-    const rows = page.items.filter(r => r.courseId === props.courseId)
+    const rows = page.items.filter(r => r.courseId === props.course.id)
     reservations.value = rows.length ? { kind: 'success', data: rows } : { kind: 'empty' }
   } catch (error) {
     reservations.value = { kind: 'error', diagnostic: failure(error, 'COURSE_RESERVATIONS_FAILED', '无法读取课堂预留。') }
@@ -179,7 +192,7 @@ async function refresh() {
   refreshing.value = true
   now.value = new Date()
   await Promise.all([loadPool(), loadReservations()])
-  polling.value = !disposed && !denied.value && !props.archived && pool.value.kind !== 'error' && reservations.value.kind !== 'error'
+  polling.value = !disposed && !denied.value && !props.course.archivedAt && pool.value.kind !== 'error' && reservations.value.kind !== 'error'
   refreshing.value = false
 }
 async function loadGroups() {
@@ -203,7 +216,7 @@ function submit() {
     actionError.value = makeDiagnostic('RESERVATION_DATES', '请至少选择一天，结束时间须晚于开始时间，不可跨午夜。')
     return
   }
-  void save({ courseId: props.courseId, ...fields, weekdayMask: days.reduce((mask, day) => mask | (1 << day), 0) })
+  void save({ courseId: props.course.id, ...fields, weekdayMask: days.reduce((mask, day) => mask | (1 << day), 0) })
 }
 async function save(body: CreateReservation) {
   if (!editable.value || busy.value) return
