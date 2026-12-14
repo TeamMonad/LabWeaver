@@ -199,19 +199,23 @@ def bind_optional_scopes(http, admin_url, client_id, names, available, token):
     return {'before': sorted(before), 'after': after}
 
 
-def verify_tailnet_grants(http, admin_url, token, client_id, user_id, resource_id):
+def verify_resource_grants(http, admin_url, token, client_id, user_id, resource_id):
     """Existing service accounts must not retain another service's grants."""
     base = admin_url + '/clients/' + client_id
-    for endpoint in (base + '/scope-mappings', admin_url + '/users/' + user_id + '/role-mappings'):
-        mappings = http(endpoint, token=token)
+    validate_resource_grants(resource_id, http(base + '/scope-mappings', token=token),
+                             http(admin_url + '/users/' + user_id + '/role-mappings', token=token),
+                             http(base + '/protocol-mappers/models', token=token))
+
+
+def validate_resource_grants(resource_id, scopes, roles, mappers):
+    for mappings in (scopes, roles):
         grants = {(client['id'], role['name']) for client in mappings.get('clientMappings', {}).values()
                   for role in client.get('mappings', [])}
-        if grants != {(resource_id, 'invoke')} or (endpoint.startswith(base) and mappings.get('realmMappings')):
-            raise ValueError('VPN clients must be scoped exclusively to Resource invoke')
-    mappers = http(base + '/protocol-mappers/models', token=token)
+        if grants != {(resource_id, 'invoke')} or scopes.get('realmMappings'):
+            raise ValueError('restricted clients must be scoped exclusively to Resource invoke')
     audiences = [m['config'].get('included.custom.audience') for m in mappers if m['protocolMapper'] == 'oidc-audience-mapper']
     if audiences != ['labweaver-resource']:
-        raise ValueError('unexpected VPN service client audience')
+        raise ValueError('unexpected restricted service client audience')
 
 
 def mock_users():
