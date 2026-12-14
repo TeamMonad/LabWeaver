@@ -13,6 +13,8 @@ CREATE TABLE experiment.evidence_reviews (
  recorded_at timestamptz(3) NOT NULL DEFAULT now(),
  notified_status text CHECK (notified_status IN ('manual_review','manually_graded'))
 );
+-- The owner grants full DML by default. A column grant cannot narrow that.
+REVOKE UPDATE,DELETE ON experiment.evidence_reviews FROM lw_experiment_runtime;
 GRANT SELECT,INSERT ON experiment.evidence_reviews TO lw_experiment_runtime;
 GRANT UPDATE(notified_status) ON experiment.evidence_reviews TO lw_experiment_runtime;
 

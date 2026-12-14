@@ -207,6 +207,7 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!("validateGrader", "post", crate::experiment::VALIDATE_GRADER, Some("GraderCheck"), "GraderCheck", 204, false, false, true),
     route!("getResourceLogs", "get", "/api/v1/resources/{id}/logs", None, "Resource", 200, false, false, false),
     route!("listAdminQueues", "get", "/api/v1/admin/queues", None, "QueueOverview", 200, false, false, false),
     route!("putAdminQueueQuota", "put", "/api/v1/admin/queues/{nodeGroup}", Some("PutQueueQuota"),
@@ -339,6 +340,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("Artifact", Artifact);
     schema!("ArtifactPage", Page<Artifact>);
     if internal {
+        schema!("GraderCheck", crate::experiment::GraderCheck);
         schema!("BackupArtifact", crate::resource::BackupArtifact);
         schema!("BackupArtifactPage", Page<crate::resource::BackupArtifact>);
     }
@@ -530,12 +532,13 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
             let description = match (route.method, route.id) {
                 ("delete", _) => "Deleted",
                 (_, "validateContainerProfile") => "Profile is valid",
+                (_, "validateGrader") => "Deployed grader and release materials approved for this project",
                 _ => "Authorized connection",
             };
             response = json!({"description": description});
         }
         let mut op = json!({"operationId":route.id,"tags":["Resource"],"security":[{"bearerJwt":[]}],"parameters":parameters,"responses":{route.status.to_string():response}});
-        if matches!(route.id, "getNodeImpactInternal" | "getNodeDiagnosticsInternal" | "applyNodeStep") {
+        if matches!(route.id, "getNodeImpactInternal" | "getNodeDiagnosticsInternal" | "applyNodeStep" | "validateGrader") {
             op["security"] = json!([{"serviceJwt":[],"forwardedCaller":[]}]);
         } else if matches!(route.path, ARTIFACT_BACKUP_LIST | ARTIFACT_BACKUP_ITEM) {
             op["security"] = json!([{"serviceJwt":[]}]);

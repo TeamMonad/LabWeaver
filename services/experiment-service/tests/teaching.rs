@@ -378,6 +378,25 @@ fn release_rejects_custom_shell_and_teacher_supplied_vm_credentials() -> TestRes
 }
 
 #[tokio::test]
+async fn evidence_review_runtime_cannot_rewrite_or_delete_reports() -> TestResult {
+    postgres::run(|pool| async move {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege($1,$2,'SELECT') AND has_table_privilege($1,$2,'INSERT')
+               AND NOT has_table_privilege($1,$2,'UPDATE,DELETE')
+               AND has_column_privilege($1,$2,'notified_status','UPDATE')
+               AND NOT EXISTS (
+                 SELECT FROM pg_attribute
+                 WHERE attrelid=$2::text::regclass AND attnum>0 AND NOT attisdropped
+                   AND attname<>'notified_status' AND has_column_privilege($1,$2,attnum,'UPDATE')
+               )",
+        ).bind("lw_experiment_runtime").bind("experiment.evidence_reviews")
+            .fetch_one(&pool).await?;
+        assert!(allowed, "only notification delivery state may change after evidence is recorded");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn evidence_review_has_no_score_until_staff_review_and_publication() -> TestResult {
     postgres::run(|pool| async move {
         let mut student = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
@@ -418,6 +437,26 @@ async fn evidence_review_has_no_score_until_staff_review_and_publication() -> Te
         assert_eq!(next.body["previousGrade"], json!({"earned":"7.125","max":"8"}));
         let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
         assert!(grades["items"][0]["score"].is_null());
+        assert_eq!(grades["items"][0]["released"], false);
+        f.store.change(&teacher, route("experimentReleaseGrades"), Some(f.experiment), None, "republish", &Value::Null).await?;
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(grades["items"][0]["score"], json!({"earned":"7.5","max":"8"}));
+        assert_eq!(grades["items"][0]["released"], true);
+
+        sqlx::query("UPDATE experiment.releases SET grade_visibility='immediate' WHERE id=$1")
+            .bind(f.release).execute(&f.store.pool).await?;
+        let later = attempt(&f, sub, None, 1020).await?;
+        sqlx::query("UPDATE experiment.evaluation_attempts SET status='manual_review',diagnostic_code='invalid_evidence' WHERE id=$1")
+            .bind(later).execute(&f.store.pool).await?;
+        f.store.change(&teacher, adjust, Some(f.experiment), Some(later), "immediate-review", &body).await?;
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(grades["items"][0]["score"], json!({"earned":"7.125","max":"8"}));
+        assert_eq!(grades["items"][0]["released"], true);
+        f.store.change(&teacher, adjust, Some(f.experiment), Some(later), "immediate-revise",
+            &json!({"earned":"8","reason":"All requirements verified"})).await?;
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(grades["items"][0]["score"], json!({"earned":"8","max":"8"}));
+        assert_eq!(grades["items"][0]["released"], true);
         Ok(())
     }).await
 }
