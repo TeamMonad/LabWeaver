@@ -11,6 +11,7 @@ import uuid
 
 import yaml
 
+import cluster_headscale_key
 from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
 from cluster_site import ARTIFACT_STORE, BACKUP_STORE, STAGES, UUID, Site
 
@@ -207,23 +208,9 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 'harbor-password': robot['password'],
             })
             if features == 'full':
-                # M10 experiment network: the tailnet loop needs the stage
-                # access block, the Headscale API and the router key Secret.
-                api_key = json.loads((private / ('headscale-api-key-' + stage + '.json')).read_text())['key']
-                files['headscale-api-key'] = api_key
-                settings['access'] = {
-                    'network': site.access_network(stage),
-                    'headscaleApi': 'https://' + site.vpn(stage) + '/api/v1/',
-                    'headscaleApiKeySecretRef': base + 'headscale-api-key',
-                    'apiKeySecretNamespace': ns,
-                    'apiKeySecretName': 'resource-service-configuration',
-                    'apiKeySecretKey': 'headscale-api-key',
-                    'vpnNamespace': ns + '-vpn',
-                    'routerSecret': 'lw-tailnet-router-key',
-                    'routerSecretKey': 'authkey',
-                    'baseDomain': 'labweaver.internal' if stage == 'prod' else stage + '.labweaver.internal',
-                    'internalBase': service_url('resource-service'),
-                }
+                # Both Resource roles read the same live key by name. No key
+                # material enters startup copies or the verification bundle.
+                settings['access'] = cluster_headscale_key.access(site, stage)
             files['restic-password'] = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password']
             settings.update({
                 'serviceClientId': outgoing,

@@ -94,6 +94,7 @@ def private_file(path):
 config = yaml.safe_load(private_file(args.config).read_text())
 from cluster_site import ARTIFACT_STORE, HARBOR_PROXY_UPSTREAMS, STAGES as PORTALS, Site
 import cluster_backup
+import cluster_headscale_key
 import cluster_identity
 import cluster_barman
 import cluster_tailnet
@@ -511,6 +512,12 @@ def stage_authorization():
         uri = '/apis/coordination.k8s.io/v1/namespaces/' + NS + '/leases/resource-worker'
         kubectl('delete', '--raw=' + uri, '-f', '-', data=json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': obsolete['metadata']['uid']}}).encode())
         kubectl('-n', NS, 'wait', 'lease/resource-worker', '--for=delete', '--timeout=2m')
+
+def headscale_authority():
+    return cluster_headscale_key.Bootstrap(
+        STAGE, SITE, lock['platform_container_images']['headscale'], private,
+        private_file(os.environ['KUBECONFIG']), get, private_file, adoptable)
+
 
 def remove_bootstrap(kind, name, ns):
     obj = get(kind, name, ns)
@@ -1517,24 +1524,10 @@ elif args.action == 'vpn':
                                    get, transition.cron)
     transition.finish()
 
-    # The tailnet loop reads the Headscale API key from the Resource
-    # configuration file. Create it once; the loop rotates it every 60 days
-    # through the same Secret the file is mounted from.
-    key_path = private / ('headscale-api-key-' + STAGE + '.json')
-    if not key_path.exists():
-        wait('deployment', 'headscale', vpn_ns, 'Available')
-        output = kubectl('-n', vpn_ns, 'exec', 'deploy/headscale', '-c', 'headscale', '--',
-                         'headscale', 'apikeys', 'create', '--expiration', '2160h')
-        if isinstance(output, bytes):
-            output = output.decode()
-        key = output.strip()
-        try:
-            key = json.loads(key)['key']
-        except (ValueError, KeyError, TypeError):
-            key = key.splitlines()[-1].strip()
-        if not key or key.startswith('pending-'):
-            raise ValueError('Headscale did not return an API key')
-        save(key_path, {'key': key})
+    # First installation precedes the Helm TLSRoute. Verify the serving Pod
+    # over a loopback tunnel with the public certificate and exact stage SNI.
+    kubectl('-n', vpn_ns, 'rollout', 'status', 'deployment/headscale', '--timeout=5m')
+    headscale_authority().ensure(new_install=True)
 
 elif args.action == 'stage':
     if STAGE in cluster_barman.STAGES:
@@ -1813,6 +1806,12 @@ elif args.action == 'service-configs':
     services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
     directory_client()
     stage_authorization()
+    # Apply/promote can precede the next VPN reconciliation. Preserve and
+    # verify the effective legacy key *before* SSA replaces any startup copy.
+    headscale = headscale_authority()
+    check_mirrors = args.features == 'full' or headscale.has_mirrors()
+    if check_mirrors:
+        headscale.ensure(new_install=False)
     if args.features == 'full':
         services += ['workspace-service', 'experiment-service']
     configured = config.get('serviceConfigFiles', {}).get(STAGE, {})
@@ -1824,6 +1823,10 @@ elif args.action == 'service-configs':
             if service == 'resource-worker':
                 client = 'labweaver-resource'
             values = {'config.yaml': source.read_text(), 'service-client-secret': client_secrets[client]}
+            if service in cluster_headscale_key.RESOURCES:
+                settings = cluster_headscale_key.configure_external(yaml.safe_load(values['config.yaml']), SITE,
+                                                                   STAGE, args.features)
+                values['config.yaml'] = yaml.safe_dump(settings, sort_keys=False)
             if service == 'supervisor-service':
                 values['keycloak-admin-client-id'] = 'labweaver-supervisor-admin'
                 values['keycloak-admin-client-secret'] = client_secrets['labweaver-supervisor-admin']
@@ -1838,6 +1841,8 @@ elif args.action == 'service-configs':
         from cluster_service_configs import render
         for service, values in render(ROOT, STAGE, private, config, get, kubectl, save, credentials, args.features).items():
             secret(service + '-configuration', NS, values)
+    if check_mirrors:
+        headscale.retire_copies()
 
 elif args.action in ('template-open', 'template-seal'):
     if STAGE == 'prod':
