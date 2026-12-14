@@ -64,6 +64,12 @@ pub struct CreateResource {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerResourceSpec {
+    /// Opt in to XFCE. On create, profile.memory excludes the extra 1 GiB.
+    #[serde(default)]
+    pub desktop: bool,
+    /// Original memory before desktop overhead. Returned profile.memory is the total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_base_memory: Option<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing)]

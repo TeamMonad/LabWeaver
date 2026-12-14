@@ -108,6 +108,10 @@ pub fn selftest() -> Result<()> {
         "sudo": if user::setuid_root(Path::new("/usr/bin/sudo")) { "ok" } else { "unavailable" },
         "docker": if docker_ok(&context) { "ok" } else { "unavailable" },
         "tmux": "ok",
+        "desktop": Path::new("/usr/bin/Xtigervnc").exists()
+            && crate::desktop::session(true).map_err(|error| {
+                eprintln!("desktop unavailable: {error}");
+            }).is_ok(),
     })
     .to_string();
     if let Ok(mut log) = fs::OpenOptions::new()

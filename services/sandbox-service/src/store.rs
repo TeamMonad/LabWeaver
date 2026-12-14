@@ -71,6 +71,8 @@ pub fn resource_create(
     max_expires_at: contracts::UtcTimestamp,
 ) -> Result<Value, Error> {
     let mut spec = serde_json::to_value(ContainerResourceSpec {
+        desktop: false,
+        desktop_base_memory: None,
         env: env.clone(),
         secret_env: BTreeMap::new(),
         secret_env_names: Vec::new(),

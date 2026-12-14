@@ -169,6 +169,8 @@ pub fn valid_env_name(name: &str) -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerSpec {
     #[serde(default)]
+    pub desktop: bool,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub ports: Vec<u16>,
@@ -426,7 +428,14 @@ pub fn render_container(plan: &ContainerPlan) -> Result<DynamicObject, CoreError
     if profile.docker_mode != DockerMode::None {
         mounts.push(json!({"name":"data","mountPath":"/var/lib/lw-docker","subPath":".docker"}));
     }
-    let mut runtime = json!({"name":"runtime","image":profile.image,"command":[RUNTIME_BINARY,"serve"],
+    let mut command = vec![RUNTIME_BINARY, "serve"];
+    if plan.spec.desktop {
+        if !plan.access_machine() {
+            return Err(CoreError::Invalid("Desktop requires a user machine"));
+        }
+        command.push("--desktop");
+    }
+    let mut runtime = json!({"name":"runtime","image":profile.image,"command":command,
         "securityContext":security,"env":env,
         "resources":runtime_resources(profile),"volumeMounts":mounts});
     if !plan.spec.ports.is_empty() {
@@ -949,6 +958,17 @@ mod access_tests {
             assert_eq!(template["metadata"]["annotations"].get(networks).is_some(), machine);
             assert_eq!(template["metadata"]["annotations"]["labweaver.io/env-revision"], "3");
             let pod = &template["spec"];
+            assert_eq!(pod["containers"][0]["command"], json!([RUNTIME_BINARY, "serve"]));
+            plan.spec.desktop = true;
+            let desktop = render_container(&plan);
+            plan.spec.desktop = false;
+            if machine {
+                let desktop = desktop?;
+                let runtime = &desktop.data["spec"]["template"]["spec"]["containers"][0];
+                assert_eq!(runtime["command"], json!([RUNTIME_BINARY, "serve", "--desktop"]));
+            } else {
+                assert!(desktop.is_err());
+            }
             let mounted = pod["containers"][0]["volumeMounts"].as_array().is_some_and(|mounts| {
                 mounts.iter().any(|mount| mount["mountPath"] == "/var/lib/lw-runtime/ssh-keys")
             });
@@ -983,6 +1003,9 @@ mod access_tests {
             e["name"] == "LW_PI_AGENT" && e["value"] == "true")));
         assert!(!template["spec"]["initContainers"].as_array().is_some_and(|containers|
             containers.iter().any(|c| c["command"][0] == "chown")));
+        plan.spec.desktop = true;
+        assert!(render_container(&plan).is_err());
+        plan.spec.desktop = false;
         plan.profile.sudo = true;
         assert!(render_container(&plan).is_err());
         Ok(())

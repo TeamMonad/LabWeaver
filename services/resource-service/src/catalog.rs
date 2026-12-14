@@ -839,6 +839,24 @@ pub(crate) fn pods(worker: &Worker) -> Api<DynamicObject> {
         &network::api_resource("v1", "Pod"),
     )
 }
+const DESKTOP_IMAGE: &str = "ubuntu-24.04-desktop";
+
+fn trusted_desktop(platform: &Platform, reference: &str) -> bool {
+    platform.builtin_images.iter().any(|image|
+        image.name == DESKTOP_IMAGE && image.reference == reference)
+}
+
+pub(crate) async fn require_desktop(worker: &Worker, id: Uuid, reference: &str) -> Result<(), Error> {
+    if trusted_desktop(&worker.platform, reference) && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM resource.images WHERE id=$1 AND digest=$2
+         AND source->'builtin'->>'name'=$3 AND project_id IS NULL AND status='ready'
+         AND capabilities->'desktop'='true'::jsonb)",
+    ).bind(id).bind(reference).bind(DESKTOP_IMAGE).fetch_one(&worker.store.pool).await? {
+        return Ok(());
+    }
+    Err(Error::unprocessable("capability_unavailable", "Select a verified desktop image"))
+}
+
 async fn selftest_step(worker: &Worker, row: &PgRow) -> Result<(), Error> {
     let id: Uuid = row.try_get("id")?;
     let revision: i64 = row.try_get("revision")?;
@@ -901,7 +919,9 @@ async fn selftest_step(worker: &Worker, row: &PgRow) -> Result<(), Error> {
             ))
         }
         Outcome::Pending(_) | Outcome::NeedLogs => Ok(()),
-        Outcome::Ready(capabilities) => {
+        Outcome::Ready(mut capabilities) => {
+            capabilities.desktop &= trusted_desktop(&worker.platform, &reference)
+                && row.try_get::<Value, _>("source")?["builtin"]["name"] == DESKTOP_IMAGE;
             sqlx::query("UPDATE resource.images SET status='ready',capabilities=$3,failure=NULL,import_state='{}',revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$2 AND status='verifying'")
                 .bind(id)
                 .bind(revision)
@@ -988,7 +1008,10 @@ pub fn render_selftest(
     if !images::digest_image(reference) || !images::digest_image(&platform.toolbox_image) {
         return Err(Error::invalid("Selftest images must be digest-pinned"));
     }
-    let quantities = json!({"cpu":"250m","memory":"256Mi","ephemeral-storage":"1Gi"});
+    let desktop = trusted_desktop(platform, reference);
+    let uid = if desktop { 1000 } else { 0 };
+    let memory = if desktop { "1Gi" } else { "256Mi" };
+    let quantities = json!({"cpu":"250m","memory":memory,"ephemeral-storage":"1Gi"});
     Ok(network::dynamic(
         "v1",
         "Pod",
@@ -1007,7 +1030,7 @@ pub fn render_selftest(
                     "resources":init_resources(),
                     "volumeMounts":[{"name":"toolbox","mountPath":"/toolbox"}]}],
                 "containers":[{"name":"selftest","image":reference,"command":[RUNTIME_BINARY,"selftest"],
-                    "securityContext":{"runAsUser":0,"runAsGroup":0,"runAsNonRoot":false,"privileged":false,
+                    "securityContext":{"runAsUser":uid,"runAsGroup":uid,"runAsNonRoot":desktop,"privileged":false,
                         "allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},
                         "seccompProfile":{"type":"RuntimeDefault"}},
                     "resources":{"requests":quantities.clone(),"limits":quantities},

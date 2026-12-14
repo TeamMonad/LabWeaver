@@ -152,6 +152,9 @@ async fn operated(
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let (resource, role) = authorized_with_role(s, a, id, Access::Operate, false).await?;
     access_endpoint(resource.kind, resource.status)?;
+    if crate::pi::is_agent(&resource) {
+        return Err(Error::forbidden());
+    }
     Ok((resource, role))
 }
 pub fn authorized_endpoint(
@@ -164,6 +167,15 @@ pub fn authorized_endpoint(
         role: role.ok_or_else(Error::forbidden)?,
     }))
 }
+fn require_console(resource: &Resource, kind: ConsoleKind) -> Result<(), Error> {
+    console_endpoint(resource.kind, resource.status, kind)?;
+    if resource.kind == ResourceKind::Container && resource.spec["desktop"] != true {
+        return Err(Error::new(StatusCode::CONFLICT, "execution_unsupported",
+            "This container was not created with a desktop"));
+    }
+    Ok(())
+}
+
 pub async fn create_console(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
@@ -171,7 +183,7 @@ pub async fn create_console(
     MutationJson { typed, raw }: MutationJson<CreateConsole>,
 ) -> Result<Response, Error> {
     let (resource, _) = operated(&s, &a, id).await?;
-    console_endpoint(resource.kind, resource.status, typed.kind)?;
+    require_console(&resource, typed.kind)?;
     s.identity.continuation_request(
         &a,
         "POST",
@@ -266,7 +278,7 @@ async fn console_target(
     } else {
         ConsoleKind::Serial
     };
-    console_endpoint(resource.kind, resource.status, kind)?;
+    require_console(&resource, kind)?;
     Ok((resource, kind, role))
 }
 pub async fn console_authorize(
@@ -565,6 +577,36 @@ async fn connect_vmi(
         .await,
     )
 }
+async fn pod_uid(api: &Api<Pod>, name: &str, controller_uid: &str) -> Result<String, Error> {
+    let pod = api.get_opt(name).await
+        .map_err(|_| Error::unavailable("Container identity lookup failed"))?
+        .ok_or_else(|| Error::conflict("Container is not running"))?;
+    checked_pod_uid(pod, name, controller_uid)
+}
+
+fn checked_pod_uid(pod: Pod, name: &str, controller_uid: &str) -> Result<String, Error> {
+    if pod.metadata.deletion_timestamp.is_some()
+        || !pod.metadata.owner_references.iter().flatten().any(|owner|
+            owner.controller == Some(true) && owner.kind == "StatefulSet"
+            && owner.api_version == "apps/v1" && owner.uid == controller_uid
+            && Some(owner.name.as_str()) == name.strip_suffix("-0"))
+    {
+        return Err(Error::forbidden());
+    }
+    pod.metadata.uid.ok_or_else(Error::forbidden)
+}
+
+#[test]
+fn portforward_rejects_recreated_or_unowned_controller() -> Result<(), Error> {
+    let pod: Pod = serde_json::from_value(json!({"metadata":{"uid":"pod",
+        "ownerReferences":[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"r-id",
+        "controller":true,"uid":"current"}]}}))?;
+    assert!(checked_pod_uid(pod.clone(), "r-id-0", "stale").is_err());
+    assert!(checked_pod_uid(pod.clone(), "other-0", "current").is_err());
+    assert_eq!(checked_pod_uid(pod, "r-id-0", "current")?, "pod");
+    Ok(())
+}
+
 /// Opens a Pod port-forward into a container. The port-forward subresource is
 /// the only in-cluster path to a container port: exec cannot speak SSH or RFB.
 async fn connect_pod_portforward(
@@ -573,8 +615,14 @@ async fn connect_pod_portforward(
     port: u16,
 ) -> Result<Upstream, Error> {
     let namespace = network::namespace_name(s.worker.stage, resource.project_id);
-    let name = format!("r-{}", resource.resource_id.simple());
+    let controller = format!("r-{}", resource.resource_id.simple());
+    let target = resource.references.iter().find(|r| r.kind == "StatefulSet"
+        && r.name == controller && r.namespace == namespace
+        && r.resource_id == resource.resource_id && r.cluster_id == resource.cluster_id
+        && !r.uid.is_empty()).ok_or_else(|| Error::conflict("Container is not running"))?;
+    let name = format!("{controller}-0");
     let api: Api<Pod> = Api::namespaced(s.worker.stream_kube.clone(), &namespace);
+    let uid = pod_uid(&api, &name, &target.uid).await?;
     let mut forwarder =
         tokio::time::timeout(Duration::from_secs(10), api.portforward(&name, &[port]))
             .await
@@ -591,6 +639,11 @@ async fn connect_pod_portforward(
                     Error::unavailable("Container API refused the connection")
                 }
             })?;
+    // Port-forward is name-based. Check again before exposing any bytes.
+    if pod_uid(&api, &name, &target.uid).await? != uid {
+        forwarder.abort();
+        return Err(Error::conflict("Container changed while connecting"));
+    }
     let stream = forwarder
         .take_stream(port)
         .ok_or_else(|| Error::unavailable("Container port forward failed"))?;

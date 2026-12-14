@@ -56,7 +56,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         }
         finish(status);
     });
-    crate::serve()
+    crate::serve(false)
 }
 fn supervise(argv: &[String]) -> Result<i32> {
     let until = Instant::now() + Duration::from_secs(30);

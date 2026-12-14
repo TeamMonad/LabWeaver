@@ -1337,6 +1337,7 @@ impl Worker {
                 serde_json::from_value(request["spec"].clone())?;
             let env_changed = plan.spec.env != spec.env;
             plan.spec = container::ContainerSpec {
+                desktop: spec.desktop,
                 env: spec.env,
                 ports: spec.ports,
             };
@@ -1925,11 +1926,17 @@ impl Worker {
                 .and_then(|profile| profile.get("memory"))
                 .or_else(|| spec.get("memory"))
             {
-                memory_bytes += crate::pools::memory_bytes(
+                let memory = memory.as_str()
+                    .ok_or_else(|| Error::invalid("Invalid template memory"))?;
+                let effective;
+                let request = if kind == "container" && spec["desktop"] == true {
+                    effective = crate::profile::desktop_memory(memory)?;
+                    &effective
+                } else {
                     memory
-                        .as_str()
-                        .ok_or_else(|| Error::invalid("Invalid template memory"))?,
-                )?;
+                };
+                memory_bytes = memory_bytes.checked_add(crate::pools::memory_bytes(request)?)
+                    .ok_or_else(|| Error::invalid("Reservation memory exceeds supported range"))?;
             }
             // Containers are rendered with a fixed ephemeral-storage request; VM
             // disks are PVCs and Tasks request none, so only containers add here.

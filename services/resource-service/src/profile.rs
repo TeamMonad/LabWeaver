@@ -74,8 +74,33 @@ pub fn valid_quantity(value: &str, memory: bool) -> bool {
     };
     !digits.is_empty() && !digits.starts_with('0') && allowed.contains(&suffix)
 }
+#[test]
+fn desktop_budget_includes_overhead_in_billed_memory() -> Result<(), Error> {
+    let total = desktop_memory("1536Mi")?;
+    assert_eq!(memory_bytes(&total), Some(2560 << 20));
+    let spec = serde_json::json!({"desktop":true, "desktopBaseMemory":"1536Mi",
+        "profile":{"memory":total,"cpu":"1"}});
+    assert!(crate::billing::meters_for("container", &spec).iter().any(|meter|
+        meter.meter == "gib_memory_hour" && meter.allocated == "2.500000"));
+    assert!(desktop_memory("255Mi").is_err());
+    assert!(desktop_memory("18446744073709551615").is_err());
+    Ok(())
+}
 const MIN_CPU_MILLIS: u64 = 100;
 const MIN_MEMORY_BYTES: u64 = 256 << 20;
+
+pub(crate) fn desktop_memory(base: &str) -> Result<String, Error> {
+    let bytes = memory_bytes(base)
+        .filter(|v| valid_quantity(base, true) && *v >= MIN_MEMORY_BYTES)
+        .and_then(|v| v.checked_add(1 << 30))
+        .filter(|v| i64::try_from(*v).is_ok())
+        .ok_or_else(|| Error::invalid("Desktop needs a valid base memory of at least 256Mi"))?;
+    Ok(if bytes.is_multiple_of(1 << 20) {
+        format!("{}Mi", bytes >> 20)
+    } else {
+        bytes.to_string()
+    })
+}
 #[must_use]
 pub fn cpu_millis(value: &str) -> Option<u64> {
     if let Some(millis) = value.strip_suffix('m') {
