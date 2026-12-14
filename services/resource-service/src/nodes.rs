@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
+mod maintenance;
+pub use maintenance::{apply_step, diagnostics, node_impact};
 pub const GROUP_LABEL: &str = "labweaver.io/node-group";
 pub const GPU_CONFIG_LABEL: &str = "nvidia.com/device-plugin.config";
 const GPU: &str = "nvidia.com/gpu";
@@ -266,7 +268,17 @@ pub fn admin_node(
                 .sum::<u128>()
         })
     };
+    let mut gpu = gpu_rows(node, pods);
+    for row in &mut gpu {
+        if let Some(holders) = &mut row.holders {
+            holders.retain(|holder| platform.node_admin_stage.is_some_and(|stage| {
+                holder.stage.as_deref() == Some(stage.as_str())
+                    && holder.namespace.starts_with(&format!("lw-{}-p-", stage.as_str()))
+            }));
+        }
+    }
     AdminNode {
+        maintenance_allowed: platform.node_admin && maintenance::managed(node),
         node_group: labels.get(GROUP_LABEL).cloned(),
         ready: ready(node),
         cpu: QuantityUsage {
@@ -281,7 +293,7 @@ pub fn admin_node(
             remaining_bytes: rawfile,
         },
         egress_direct: labels.get("labweaver.io/egress-direct").map(String::as_str) == Some("true"),
-        gpu: gpu_rows(node, pods),
+        gpu,
         admin_stage: platform.node_admin_stage.map(|s| s.as_str().to_owned()),
         resource_version: node.metadata.resource_version.clone().unwrap_or_default(),
         name,
@@ -428,6 +440,11 @@ pub fn aggregate_impact(
     }
     NodeImpact {
         node: node.to_owned(),
+        node_uid: String::new(),
+        cordoned: false,
+        blockers: Vec::new(),
+        remaining_pods: Vec::new(),
+        pod_versions: Vec::new(),
         vms: vms.into_values().collect(),
         sandboxes: sandboxes.into_values().collect(),
         gpu_holders: gpu_holders.into_values().collect(),
@@ -540,26 +557,12 @@ pub fn require_node_admin(platform: &Platform) -> Result<(), Error> {
         ),
     ))
 }
-/// `GET /internal/v1/nodes/{nodeName}/impact` — service-only preview that
-/// Supervisor's node-administration flow reads. Announcement fields are
-/// operation-dependent and stay false/absent here; Supervisor fills them.
-pub async fn node_impact(
-    State(s): State<Arc<ApiState>>,
-    Path(name): Path<String>,
-) -> Result<Json<NodeImpact>, Error> {
-    require_node_admin(&s.platform)?;
-    let kube = &s.worker.kube;
-    let node = Api::<Node>::all(kube.clone())
-        .get_opt(&name)
-        .await
-        .map_err(CoreError::from)?
-        .ok_or_else(Error::not_found)?;
+async fn workload_impact(s: &ApiState, node: &Node, name: &str, pods: &[PodFacts]) -> Result<NodeImpact, Error> {
     let gpu_product = node
         .metadata
         .labels
         .as_ref()
         .and_then(|labels| labels.get("nvidia.com/gpu.product").cloned());
-    let pods = list_pods(kube, Some(&name)).await?;
     let ids: Vec<Uuid> = pods
         .iter()
         .filter_map(|pod| pod.resource_id)
@@ -570,9 +573,10 @@ pub async fn node_impact(
         "SELECT l.resource_id,l.project_id,l.kind,l.owner_service,l.name,l.namespace,\
          COALESCE(a.last_interactive_at IS NOT NULL,false) AS interactive \
          FROM resource.resource_locations l LEFT JOIN resource.activity a USING(resource_id) \
-         WHERE l.resource_id=ANY($1)",
+         WHERE l.resource_id=ANY($1) AND l.cluster_id=$2 AND l.lifecycle<>'deleted'",
     )
     .bind(&ids)
+    .bind(s.worker.cluster_id)
     .fetch_all(&s.store.pool)
     .await?;
     let resources = rows
@@ -589,12 +593,7 @@ pub async fn node_impact(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    Ok(Json(aggregate_impact(
-        &name,
-        &pods,
-        &resources,
-        gpu_product.as_deref(),
-    )))
+    Ok(aggregate_impact(name, pods, &resources, gpu_product.as_deref()))
 }
 pub fn check_update(
     node: &Node,
@@ -673,10 +672,21 @@ async fn update_node(
         .await
         .map_err(CoreError::from)?
         .ok_or_else(Error::not_found)?;
+    if !maintenance::managed(&node) {
+        return Err(Error::forbidden());
+    }
     if node.metadata.resource_version.as_deref() != Some(expected) {
         return Err(Error::conflict("If-Match resourceVersion is stale"));
     }
-    let pods = list_pods(kube, Some(name)).await?;
+    let mut pods = list_pods(kube, Some(name)).await?;
+    let prefix = format!("lw-{}-p-",s.worker.stage.as_str());
+    for pod in &mut pods {
+        if !pod.namespace.starts_with(&prefix) || pod.stage.as_deref()!=Some(s.worker.stage.as_str()) {
+            pod.namespace = "protected".into();
+            pod.name = "out-of-scope".into();
+            pod.resource_id = None;
+        }
+    }
     let labels = check_update(&node, &pods, body)?;
     let patch = json!({"metadata":{"resourceVersion":expected,"labels":labels}});
     let patched = match nodes

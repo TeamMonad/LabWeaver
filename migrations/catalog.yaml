@@ -46,6 +46,9 @@ domains:
       - id: 13
         file: platform/0013_organization_references.sql
         sha256: 7f24486945d303495b7c48a2bb8b13bad834adec3ba10042636c022e3b379f67
+      - id: 14
+        file: platform/0014_node_operations.sql
+        sha256: fe36239a2d1bdf0d91073c68cf21ad22380733ed144c2093193ce318258c9fad
   - name: resource
     migrations:
       - id: 1

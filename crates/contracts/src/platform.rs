@@ -956,6 +956,23 @@ pub struct AccessSnapshot {
     pub platform_admins: Vec<AccessSubjectRef>,
 }
 
+/// Bounded, redacted diagnostics. Event messages and container output never
+/// cross project boundaries through the node administration surface.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeDiagnostics {
+    pub event_counts: std::collections::BTreeMap<String, u64>,
+    pub operations: Vec<NodeLogEntry>,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeLogEntry {
+    pub preview_id: uuid::Uuid,
+    pub version: i32,
+    pub operation: NodeOperation,
+    pub status: NodeStepStatus,
+    pub at: String,
+}
 /// A node availability operation in the M12 operations allowlist. Cordon and
 /// drain need a 24-hour announcement when they affect running workloads;
 /// uncordon never does.
@@ -970,9 +987,14 @@ pub enum NodeOperation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpNodeRequest {
     pub operation: NodeOperation,
-    /// `false` returns the impact preview only; `true` asks to execute after
-    /// the administrator has seen that preview.
+    /// Confirm one step of the referenced preview, never a background loop.
     pub confirm: bool,
+    #[serde(default)]
+    pub cancel: bool,
+    pub preview_id: Option<uuid::Uuid>,
+    pub version: Option<i32>,
+    /// A published disruptive notice containing [node:<name>:<operation>] on its own line.
+    pub announcement_id: Option<uuid::Uuid>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1004,6 +1026,12 @@ pub struct ImpactGpu {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeImpact {
     pub node: String,
+    pub node_uid: String,
+    pub cordoned: bool,
+    pub blockers: Vec<String>,
+    pub remaining_pods: Vec<String>,
+    /// Sorted same-stage Pod UID/resourceVersion pairs bound to this preview.
+    pub pod_versions: Vec<String>,
     pub vms: Vec<ImpactVm>,
     pub sandboxes: Vec<ImpactSandbox>,
     pub gpu_holders: Vec<ImpactGpu>,
@@ -1013,10 +1041,24 @@ pub struct NodeImpact {
     pub announce_reason: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStepStatus {
+    Preview,
+    InProgress,
+    Blocked,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpNodeResult {
-    /// Always `false` until the cluster-side executor exists; the preview is
-    /// still complete and authoritative.
+    pub preview_id: uuid::Uuid,
+    pub version: i32,
+    pub operation: NodeOperation,
+    pub announcement_id: Option<uuid::Uuid>,
+    pub status: NodeStepStatus,
+    pub detail: Option<String>,
     pub accepted: bool,
     pub impact: NodeImpact,
 }
