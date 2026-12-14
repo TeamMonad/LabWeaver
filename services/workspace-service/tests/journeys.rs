@@ -165,6 +165,22 @@ impl Fixture {
         let value=self.expect(&self.admin,Method::POST,&path,json!({"name":name,"version":version,"parameters":{},"sharedDirectory":null,"resources":resources}),StatusCode::CREATED).await?;
         Ok(serde_json::from_value(value["id"].clone())?)
     }
+    async fn workspace(&self, id: Uuid) -> Result<Value> {
+        self.expect(&self.user, Method::GET, &format!("/api/v1/workspaces/{id}"),
+            Value::Null, StatusCode::OK).await
+    }
+    async fn delete_workspace(&self, id: Uuid) -> Result {
+        let accepted = self.expect(
+            &self.user, Method::DELETE,
+            &format!("/api/v1/workspaces/{id}?confirmName=verification"),
+            Value::Null, StatusCode::ACCEPTED,
+        ).await?;
+        let operation = self.wait(accepted["statusUrl"].as_str().ok_or("missing cleanup statusUrl")?).await?;
+        if operation["status"] != "succeeded" {
+            return Err(format!("Workspace cleanup failed: {operation}").into());
+        }
+        Ok(())
+    }
     async fn cleanup(&self) -> Result {
         let ids = self
             .workspaces
@@ -172,24 +188,8 @@ impl Fixture {
             .map_err(|_| "fixture lock poisoned")?
             .clone();
         for id in &ids {
-            let value = self
-                .expect(
-                    &self.user,
-                    Method::DELETE,
-                    &format!("/api/v1/workspaces/{id}?confirmName=verification"),
-                    Value::Null,
-                    StatusCode::ACCEPTED,
-                )
-                .await?;
-            let operation = self
-                .wait(
-                    value["statusUrl"]
-                        .as_str()
-                        .ok_or("missing cleanup statusUrl")?,
-                )
-                .await?;
-            if operation["status"] != "succeeded" {
-                return Err(format!("Workspace cleanup failed: {operation}").into());
+            if self.workspace(*id).await?["status"] != "deleted" {
+                self.delete_workspace(*id).await?;
             }
         }
         // A retained shared project directory outlives its workspaces, so the
@@ -204,6 +204,9 @@ impl Fixture {
             )
             .await?;
         for item in volumes["items"].as_array().cloned().unwrap_or_default() {
+            if item["status"] == "deleted" {
+                continue;
+            }
             let Some(volume) = item["resourceId"].as_str() else {
                 continue;
             };
@@ -292,6 +295,71 @@ async fn template_errors_are_422_with_paths_and_viewer_pi_start_is_403() -> Resu
     let error=fixture.expect(&fixture.admin,Method::POST,"/api/v1/templates",invalid,StatusCode::UNPROCESSABLE_ENTITY).await?;assert_eq!(error["violations"][0]["field"],"/resources/0/dependsOn/0");
     fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/projects/{}/members",fixture.project),json!({"issuer":fixture.issuer,"subjectId":fixture.viewer_sub,"role":"viewer"}),StatusCode::OK).await?;
     let (id,operation)=fixture.create(None).await?;assert_eq!(operation["status"],"succeeded");fixture.expect(&fixture.viewer,Method::POST,&format!("/api/v1/workspaces/{id}/pi-sessions"),json!({"mode":"rpc"}),StatusCode::FORBIDDEN).await?;Ok(())}).await
+}
+#[tokio::test]
+async fn last_deleted_workspace_can_reclaim_the_original_shared_volume_once() -> Result {
+    run(|f| async move {
+        let (owner, created) = f.create(None).await?;
+        assert_eq!(created["status"], "succeeded");
+        let (alias, created) = f.create(None).await?;
+        assert_eq!(created["status"], "succeeded");
+        let shared = |ws: &Value| -> Result<Uuid> {
+            let binding = ws["resources"].as_array().ok_or("missing bindings")?
+                .iter().find(|item| item["logicalName"] == "project-work"
+                    && item["shared"] == true && item["deletePolicy"] == "retain")
+                .ok_or("missing retained project binding")?;
+            Ok(serde_json::from_value(binding["resourceId"].clone())?)
+        };
+        let volume = shared(&f.workspace(owner).await?)?;
+        let path = |id| format!("/api/v1/workspaces/{id}/resources/{volume}");
+        assert_eq!(shared(&f.workspace(alias).await?)?, volume);
+        f.expect(&f.user, Method::DELETE, &path(owner), Value::Null, StatusCode::CONFLICT).await?;
+        f.delete_workspace(owner).await?;
+        f.expect(&f.user, Method::DELETE, &path(owner), Value::Null, StatusCode::CONFLICT).await?;
+        f.delete_workspace(alias).await?;
+        let tombstone = f.workspace(alias).await?;
+        assert_eq!(tombstone["status"], "deleted");
+        assert_eq!(shared(&tombstone)?, volume);
+        let volume_url = f.base.join(&format!("/api/v1/resources/{volume}"))?;
+        let get_volume = || f.http.get(volume_url.clone()).bearer_auth(&f.user);
+        let retained: Value = get_volume().send().await?.error_for_status()?.json().await?;
+        assert_eq!(retained["status"], "ready");
+        assert_eq!(retained["owner"]["ownerId"], json!(owner));
+        f.expect(&f.user, Method::POST, &format!("{}/start", path(alias)),
+            Value::Null, StatusCode::CONFLICT).await?;
+        f.expect(&f.user, Method::POST, &format!("/api/v1/projects/{}/members", f.project),
+            json!({"issuer":f.issuer,"subjectId":f.viewer_sub,"role":"viewer"}), StatusCode::OK).await?;
+        f.expect(&f.viewer, Method::DELETE, &path(alias), Value::Null, StatusCode::FORBIDDEN).await?;
+        let (status, _) = f.request(&f.user, Method::DELETE, &path(alias), Value::Null,
+            Some((tombstone["revision"].as_u64().ok_or("missing revision")? + 1).to_string())).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let key = Uuid::now_v7().to_string();
+        let url = f.base.join(&path(alias))?;
+        let reclaim = || f.http.delete(url.clone()).bearer_auth(&f.user).header("Idempotency-Key", &key).send();
+        let (a, b) = tokio::try_join!(reclaim(), reclaim())?;
+        assert_eq!(a.status(), StatusCode::ACCEPTED);
+        assert_eq!(b.status(), StatusCode::ACCEPTED);
+        let accepted: Value = a.json().await?;
+        assert_eq!(accepted, b.json::<Value>().await?);
+        assert_eq!(accepted["workspaceId"], json!(alias));
+        let operation = f.wait(accepted["statusUrl"].as_str().ok_or("missing statusUrl")?).await?;
+        assert_eq!(operation["status"], "succeeded", "{operation}");
+        for id in [owner, alias] {
+            let ws = f.workspace(id).await?;
+            assert_eq!(ws["status"], "deleted");
+            assert!(ws["resources"].as_array().ok_or("missing resources")?.is_empty());
+        }
+        assert_eq!(get_volume().send().await?.error_for_status()?.json::<Value>().await?["status"], "deleted");
+        let (next, created) = f.create(None).await?;
+        assert_eq!(created["status"], "succeeded");
+        let replacement = shared(&f.workspace(next).await?)?;
+        assert_ne!(replacement, volume);
+        let replay = reclaim().await?;
+        assert_eq!(replay.status(), StatusCode::ACCEPTED);
+        assert_eq!(replay.json::<Value>().await?, accepted);
+        assert_eq!(shared(&f.workspace(next).await?)?, replacement);
+        Ok(())
+    }).await
 }
 #[tokio::test]
 async fn same_named_project_templates_have_isolated_versions_and_destinations() -> Result {
