@@ -24,6 +24,10 @@ identity:
   enabled: false
   image: ""
   hostname: ""
+  entrySource: ""
+  relayImage: ""
+  # Only the identity bootstrap preserving a verified pre-relay release uses legacy.
+  entryMode: relay
 registry:
   enabled: false
   # Harbor is installed by 95-harbor.yml from the checksum-verified upstream chart.

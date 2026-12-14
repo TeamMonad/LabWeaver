@@ -41,11 +41,18 @@ gatewayVip: 198.51.100.140                            # MetalLB address of the s
 # Keycloak is shared by all stages. Before production apply or a forward
 # portal switch, run entry-inspect then entry-keycloak-check --stage prod
 # --entry-revision <approved-entry-revision>. Check performs a server dry-run;
-# keycloakProtected=false is NOT release approval. After separate authorization
-# use entry-keycloak-prepare with the same options and --keycloak-revision
-# <approved-keycloakRevision>. Recheck, then verify login from a separate
-# client and denial from ordinary Pods. Keep the TLS passthrough and PROXY
-# listener; no client should call Keycloak's Pod IP or internal Service directly.
+# keycloakProtected=false is NOT release approval. First use separately
+# approved entry-keycloak-prepare with the same options and --keycloak-revision
+# <approved-keycloakRevision> to restrict the VIP and install the Pod fence.
+# Recheck. A legacy Deployment needs a separate entry-keycloak-upgrade with
+# both fresh approvals and --identity-revision <approved-identityRevision>.
+# It keeps the old Pod serving while the loopback Keycloak and TCP relay start.
+# Check again, then verify external login and terminal audit, ordinary Pod
+# denial and same-node host denial. Never send PROXY to a public frontend.
+# To restore an upgraded Pod template, recheck and explicitly approve
+# entry-keycloak-restore with all three fresh revisions. This preserves the
+# network fences but reopens the same-node host exception, blocking release.
+# It is not automatic on failure. A fresh installation has no legacy rollback.
 # To revert Local routing only, inspect again and use entry-keycloak-rollback
 # with fresh approvals. It retains the /32 and Pod fence, never restores a
 # forwarding NodePort, and blocks release until Local is verified again.
@@ -60,6 +67,9 @@ gatewayVip: 198.51.100.140                            # MetalLB address of the s
 # Confirm external login and terminal audit IPs before advancing. To roll back
 # one stage, use its new revision and the preceding prefix; the shared TLSRoute
 # must still be healthy. Unselected portals and Keycloak are never switched.
+# Ordinary bootstrap preserves the recognized identity layout; a completed
+# bootstrap alone is not release approval. Production apply/promote and
+# forward portal switches require the ready relay and restricted Local VIP.
 # Ordinary ingress only initializes a retained entry on first bootstrap.
 # publicEntryProxyStages: []
 # M12 backup (4.4): the node whose local-path disk holds the encrypted restic

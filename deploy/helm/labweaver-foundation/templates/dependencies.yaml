@@ -122,12 +122,22 @@ spec:
   dnsNames: [minio, {{ printf "minio.%s.svc" .Release.Namespace | quote }}]
 {{- end }}
 {{- if and .Values.identity.enabled .Values.identity.image }}
+{{- $guard := eq .Values.identity.entryMode "relay" }}
+{{- if not (or $guard (eq .Values.identity.entryMode "legacy")) }}{{ fail "unrecognized identity entry mode" }}{{ end }}
+{{- $source := required "identity.entrySource must be the single HAProxy node IP" .Values.identity.entrySource }}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $source) }}{{ fail "expected an IPv4 address for identity.entrySource" }}{{ end }}
+{{- $relay := required "identity.relayImage must be the locked web runtime" .Values.identity.relayImage }}
+{{- if not (regexMatch "^docker\\.io/nginxinc/nginx-unprivileged:[a-z0-9.-]+@sha256:[a-f0-9]{64}$" $relay) }}{{ fail "identity.relayImage must be digest pinned" }}{{ end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: keycloak}
 spec:
   replicas: 1
+  {{- if $guard }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  minReadySeconds: 10
+  {{- end }}
   selector: {matchLabels: {app: keycloak}}
   template:
     metadata: {labels: {app: keycloak}}
@@ -137,17 +147,77 @@ spec:
       containers:
         - name: keycloak
           image: {{ .Values.identity.image | quote }}
+          {{- if $guard }}
+          args: [start, --http-host=127.0.0.1, --https-port=9443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-protocol-enabled=true, --health-enabled=true, --http-management-host=127.0.0.1, --http-management-port=9000, --http-management-scheme=http]
+          {{- else }}
           args: [start, --https-port=8443, --https-certificate-file=/run/tls/tls.crt, --https-certificate-key-file=/run/tls/tls.key, --proxy-protocol-enabled=true]
+          {{- end }}
           env:
             - {name: KC_HOSTNAME, value: {{ printf "https://%s" (required "identity.hostname is required (deployment-site file)" .Values.identity.hostname) | quote }}}
             - {name: KC_DB, value: postgres}
           envFrom: [{secretRef: {name: lw-keycloak}}]
+          {{- if $guard }}
+          # A TCP accept on the relay is not proof that Keycloak can serve.
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  exec 3<>/dev/tcp/127.0.0.1/9000
+                  printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+                  read -r proto status rest <&3
+                  test "$status" = 200
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- else }}
           ports: [{name: https, containerPort: 8443}]
           readinessProbe: {tcpSocket: {port: https}, initialDelaySeconds: 10, periodSeconds: 5}
+          {{- end }}
           resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tls, mountPath: /run/tls, readOnly: true}]
-      volumes: [{name: tls, secret: {secretName: keycloak-tls}}]
+        {{- if $guard }}
+        # Access runs on the actual TCP peer before proxying. Never consume
+        # or generate a PROXY header; forward the original TLS stream intact.
+        - name: entry-peer
+          image: {{ $relay | quote }}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              umask 077
+              nginx -V 2>&1 | grep -Eq '(^| )--with-stream( |$)'
+              printf '%s\n' "$1" > /tmp/relay.conf
+              exec nginx -e /dev/null -p /tmp/ -c /tmp/relay.conf -g 'daemon off;'
+            - entry-peer
+            - |
+              pid /tmp/relay.pid;
+              error_log /dev/null emerg;
+              worker_processes 1;
+              events { worker_connections 2048; }
+              stream {
+                access_log off;
+                server {
+                  listen 0.0.0.0:8443;
+                  allow {{ $source }};
+                  deny all;
+                  proxy_connect_timeout 5s;
+                  proxy_timeout 1h;
+                  proxy_pass 127.0.0.1:9443;
+                }
+              }
+          ports: [{name: https, containerPort: 8443, protocol: TCP}]
+          readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5, timeoutSeconds: 2}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 500m, memory: 64Mi}}
+          securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: entry-runtime, mountPath: /tmp}]
+        {{- end }}
+      volumes:
+        - {name: tls, secret: {secretName: keycloak-tls}}
+        {{- if $guard }}
+        - {name: entry-runtime, emptyDir: {medium: Memory, sizeLimit: 4Mi}}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

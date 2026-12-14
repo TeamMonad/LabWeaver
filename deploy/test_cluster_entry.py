@@ -1,5 +1,10 @@
 """Offline safety checks for the shared hostNetwork entry."""
+import copy
+import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,6 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_entry as entry
 import cluster_keycloak_entry as identity
+import cluster_keycloak_workload as workload
 from cluster_site import ROOT, Site
 
 
@@ -140,6 +146,76 @@ class KeycloakEntryTests(unittest.TestCase):
         approved = identity.revision(self.service, fence, self.source, self.vip)
         fence['metadata']['uid'] = 'replacement'
         self.assertNotEqual(approved, identity.revision(self.service, fence, self.source, self.vip))
+
+
+class IdentityRolloutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        site = Site(yaml.safe_load((ROOT / 'deploy/site.example.yaml').read_text()))
+        lock = yaml.safe_load((ROOT / 'deploy/versions.lock.yml').read_text())
+        cls.offline = {**os.environ, 'KUBECONFIG': os.devnull}
+        cls.layouts = workload.layouts(site, lock, lambda cmd, data: subprocess.check_output(
+            cmd, input=data, env=cls.offline))
+
+    def deployment(self, mode):
+        return {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                'metadata': {'name': 'keycloak', 'namespace': 'lw-identity', 'generation': 1,
+                             'uid': '11111111-0000-0000-0000-222222222222', 'resourceVersion': '23',
+                             'annotations': {'labweaver.io/managed-by': 'v3-bootstrap',
+                                             'meta.helm.sh/release-namespace': 'lw-identity',
+                                             'meta.helm.sh/release-name': 'identity'}},
+                'spec': copy.deepcopy(self.layouts[mode]),
+                'status': {'observedGeneration': 1, 'replicas': 1, 'updatedReplicas': 1,
+                           'readyReplicas': 1, 'availableReplicas': 1}}
+
+    def test_local_patch_roundtrip_preserves_tls_and_restores_exact_template(self):
+        old = self.deployment('legacy')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'identity.json'
+
+            def patch(obj, changes):
+                path.write_text(json.dumps(obj))
+                return subprocess.run(['kubectl', 'patch', '--local', '-f', path, '--type=json',
+                                       '--patch-file=/dev/stdin', '-o', 'json'], env=self.offline,
+                                      input=json.dumps(changes).encode(), capture_output=True)
+
+            switch = workload.changes(old, self.layouts, 'relay')
+            guarded = json.loads(patch(old, switch).stdout)
+            self.assertEqual(workload.mode(guarded, self.layouts), 'relay')
+            self.assertEqual(guarded['spec']['strategy']['rollingUpdate'], {'maxUnavailable': 0, 'maxSurge': 1})
+            pod = guarded['spec']['template']['spec']
+            before = old['spec']['template']['spec']['containers'][0]
+            keycloak, relay = pod['containers']
+            self.assertEqual(keycloak['envFrom'], before['envFrom'])
+            self.assertEqual(keycloak['volumeMounts'], before['volumeMounts'])
+            self.assertNotIn('envFrom', relay)
+            self.assertEqual([m['name'] for m in relay['volumeMounts']], ['entry-runtime'])
+            self.assertIn('--http-host=127.0.0.1', keycloak['args'])
+            self.assertIn('--http-management-host=127.0.0.1', keycloak['args'])
+            self.assertIn('/health/ready', keycloak['readinessProbe']['exec']['command'][-1])
+            self.assertEqual(guarded['metadata']['annotations'][workload.PREVIOUS], workload.digest(old['spec']['template']))
+            reverse = workload.changes(guarded, self.layouts, 'legacy')
+            restored = json.loads(patch(guarded, reverse).stdout)
+            self.assertEqual(restored['spec']['template'], old['spec']['template'])
+            self.assertNotIn(workload.PREVIOUS, restored['metadata']['annotations'])
+            guarded['metadata']['resourceVersion'] = '24'
+            self.assertNotEqual(patch(guarded, reverse).returncode, 0)
+
+    def test_fresh_install_or_mixed_rollout_is_not_a_legacy_rollback_receipt(self):
+        guarded = self.deployment('relay')
+        with self.assertRaisesRegex(ValueError, 'no approved legacy'):
+            workload.changes(guarded, self.layouts, 'legacy')
+        guarded['status'].update(replicas=2, updatedReplicas=1, readyReplicas=1)
+        self.assertFalse(workload.ready(guarded))
+        guarded['status'].update(replicas=1, updatedReplicas=0)
+        self.assertFalse(workload.ready(guarded))
+
+    def test_untrusted_relay_or_direct_backend_is_neither_recognized_layout(self):
+        for index, args in [(0, ['--http-host=0.0.0.0']), (1, ['listen 8443 proxy_protocol;'])]:
+            obj = self.deployment('relay')
+            obj['spec']['template']['spec']['containers'][index]['args'] = args
+            with self.assertRaises(ValueError):
+                workload.mode(obj, self.layouts)
 
 
 if __name__ == '__main__':

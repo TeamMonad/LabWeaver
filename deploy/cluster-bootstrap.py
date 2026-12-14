@@ -33,6 +33,7 @@ yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.const
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 import cluster_keycloak_entry as identity_entry
+import cluster_keycloak_workload as identity_workload
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, Upgrade as VpnUpgrade
@@ -42,6 +43,7 @@ parser.add_argument('--vpn-approval', type=Path, help='vpn-upgrade only: protect
 parser.add_argument('--artifact-request', type=Path, help='artifact-restore: protected JSON with projectId, key, version and sha256; creates a new isolated output PVC')
 parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
 parser.add_argument('--keycloak-revision', help='approved Keycloak VIP revision from entry-keycloak-check')
+parser.add_argument('--identity-revision', help='approved Keycloak Deployment revision from entry-keycloak-check')
 parser.add_argument('--source-uid', type=uuid.UUID, help='approved current business-db UID')
 parser.add_argument('--source-resource-version', help='approved production business-db resourceVersion for barman-supervise')
 parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
@@ -56,8 +58,10 @@ NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
 if (args.entry_revision is not None) != (args.action in ENTRY_ACTIONS[1:]):
     parser.error('--entry-revision is required for public-entry operations other than entry-inspect')
-if (args.keycloak_revision is not None) != (args.action in ('entry-keycloak-prepare', 'entry-keycloak-rollback')):
-    parser.error('--keycloak-revision is required only for entry-keycloak-prepare and entry-keycloak-rollback')
+if (args.keycloak_revision is not None) != (args.action in identity_entry.ACTIONS and args.action != 'entry-keycloak-check'):
+    parser.error('--keycloak-revision is required only for shared identity changes')
+if (args.identity_revision is not None) != (args.action in identity_workload.ACTIONS):
+    parser.error('--identity-revision is required only for entry-keycloak-upgrade or entry-keycloak-restore')
 if args.action in identity_entry.ACTIONS and (STAGE_ONLY or STAGE != 'prod'):
     parser.error('shared Keycloak entry operations require --stage prod outside stage-only mode')
 if args.action == 'barman-supervise':
@@ -779,8 +783,8 @@ def public_entry():
             raise ValueError('entry identity or configuration changed during preflight')
 
     if keycloak_action:
-        identity_entry.reconcile(args.action, args.keycloak_revision, SITE, vips['keycloak'],
-                                 lock['identity_foundation']['images']['keycloak'], get, kubectl, unchanged)
+        identity_entry.reconcile(args.action, args.keycloak_revision, args.identity_revision, SITE, vips['keycloak'],
+                                 identity_workload.layouts(SITE, lock, run), get, kubectl, unchanged)
         return
     if initial:
         unchanged()
@@ -792,7 +796,7 @@ def public_entry():
         entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
     else:
         if args.action in ('entry-check', 'entry-switch'):
-            identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], lock['identity_foundation']['images']['keycloak'])
+            identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], identity_workload.layouts(SITE, lock, run))
         if STAGE in selected and STAGE not in current:
             entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
         for stage in selected:
@@ -856,9 +860,10 @@ def public_entry():
         raise
     print(entry.revision(confirmed))
 
-# The production apply/promote path starts with s3; full bootstrap starts
-# with prepare. Build and ordinary isolated dev/test stages do not depend on
-# a pending shared cutover. Recovery of a portal must remain independent.
+# Production apply/promote starts with s3, then service-configs: both
+# require the ready relay. Full bootstrap may maintain a recognized, healthy
+# legacy identity without authorizing its release or silently upgrading it.
+# Isolated dev/test stages and portal recovery remain independent.
 if ((STAGE == 'prod' and args.action in ('s3', 'stage', 'service-configs', 'verify'))
         or (args.action in ('prepare', 'ingress', 'identity') and get('deployment', 'keycloak', 'lw-identity'))):
     import cluster_entry as entry
@@ -873,7 +878,8 @@ if ((STAGE == 'prod' and args.action in ('s3', 'stage', 'service-configs', 'veri
     adoptable(daemon, daemon)
     entry.active_pod(daemon, SITE, kubectl)
     entry.current(cm, SITE, vips, SITE.local_node['address'], entry.revision(cm))
-    identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], lock['identity_foundation']['images']['keycloak'])
+    identity_entry.require_ready(get, kubectl, SITE, vips['keycloak'], identity_workload.layouts(SITE, lock, run),
+                                 preserve_legacy=args.action in ('prepare', 'ingress', 'identity', 'stage', 'verify'))
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
@@ -1204,13 +1210,17 @@ elif args.action == 'harbor':
         kubectl('-n', 'kube-system', 'rollout', 'status', 'deployment/coredns', '--timeout=3m')
 
 elif args.action == 'identity':
+    # Reconcile an existing deployment in its current layout. Only an
+    # approved workload transition may change how the public port is bound.
+    previous_identity = get('deployment', 'keycloak', 'lw-identity')
+    mode = identity_workload.mode(previous_identity, identity_workload.layouts(SITE, lock, run)) if previous_identity else 'relay'
     namespace('lw-identity')
     secret('lw-postgres-superuser', 'lw-identity', {'username': 'postgres', 'password': shared['keycloakPostgresSuperuser']})
     secret('lw-postgres-provisioner', 'lw-identity', {'username': 'keycloak', 'password': shared['keycloakDatabase']})
     secret('lw-keycloak', 'lw-identity', {'KC_BOOTSTRAP_ADMIN_USERNAME': 'admin', 'KC_BOOTSTRAP_ADMIN_PASSWORD': shared['keycloakAdmin'], 'KC_DB_URL': 'jdbc:postgresql://business-db-rw.lw-identity.svc:5432/labweaver', 'KC_DB_USERNAME': 'keycloak', 'KC_DB_PASSWORD': shared['keycloakDatabase']})
     public_issuer('lw-identity')
     cert('keycloak', 'lw-identity', [SITE.keycloak], 'public-acme')
-    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': {'enabled': True, 'hostname': SITE.keycloak, 'image': lock['identity_foundation']['images']['keycloak']}, 'registry': {'enabled': False}})
+    helm('identity', ROOT / 'deploy/helm/labweaver-foundation', 'lw-identity', {'stage': 'identity', 'postgres': {'enabled': True, 'owner': 'keycloak', 'instances': 1, 'image': lock['high_availability']['cnpg']['postgres_image']}, 'minio': {'enabled': False}, 'identity': identity_workload.values(SITE, lock, mode), 'registry': {'enabled': False}})
     remove_bootstrap('HTTPRoute', 'keycloak', 'lw-identity')
     remove_bootstrap('BackendTLSPolicy', 'keycloak', 'lw-identity')
     route('keycloak', 'lw-identity', SITE.keycloak, 'keycloak', 8443)
