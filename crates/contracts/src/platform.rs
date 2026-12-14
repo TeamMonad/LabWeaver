@@ -804,6 +804,8 @@ pub struct Site {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SiteSettings {
     pub site_name: String,
+    /// Zero disables classroom idle shutdown. Otherwise 600 through 604800 seconds.
+    pub course_idle_seconds: u32,
     pub footer_contact: String,
     pub teacher_claim_values: Vec<String>,
     pub logo_url: Option<String>,
@@ -825,6 +827,9 @@ pub struct LogoUpload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateSiteSettings {
     pub site_name: String,
+    /// Omit to keep the current value; zero disables classroom idle shutdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course_idle_seconds: Option<u32>,
     pub footer_contact: String,
     pub teacher_claim_values: Vec<String>,
     #[serde(default)]

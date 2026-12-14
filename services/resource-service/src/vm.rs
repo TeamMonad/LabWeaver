@@ -574,12 +574,6 @@ pub async fn authorize_create(
         spec.gpu.map(|g| g.count),
         pin.as_deref(),
     )?;
-    let in_course_window = crate::pools::in_course_window(
-        &s.store.pool,
-        (body.owner.owner_service == OwnerService::Experiment).then_some(body.owner.owner_id),
-        time::OffsetDateTime::now_utc(),
-    )
-    .await?;
     let plan = VmPlan {
         context: ResourceContext {
             resource_id: id,
@@ -590,7 +584,7 @@ pub async fn authorize_create(
                 owner_service: body.owner.owner_service,
                 owner_id: body.owner.owner_id,
             },
-            in_course_window,
+            in_course_window: false,
         },
         spec: VmSpec {
             image_id: spec.image_id,
@@ -904,7 +898,8 @@ pub async fn run_state(
             let mut record: VmRecord = serde_json::from_value(stored)?;
             ensure_credentials(worker, &record.plan).await?;
             let links = crate::networks::link_attachments(worker, id).await?;
-            if links != record.links {
+            let priority = container::priority_class(worker.stage, record.plan.context.in_course_window);
+            if links != record.links || actual.data["spec"]["template"]["spec"]["priorityClassName"] != priority {
                 record.links = links;
                 let mut plan = effective(&record);
                 crate::networks::apply_vm_access(worker, id, &mut plan).await?;

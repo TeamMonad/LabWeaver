@@ -39,6 +39,7 @@ impl Store {
                FROM resource.operations p JOIN resource.resource_locations l ON l.resource_id=p.object_id \
                WHERE l.cluster_id=$1 AND ($3::uuid IS NULL OR l.project_id=$3) \
                  AND p.status IN ('accepted','running') AND p.action<>'piCredentials' \
+                 AND NOT EXISTS (SELECT FROM resource.start_queue q WHERE q.operation_id=p.operation_id AND q.admitted_at IS NULL) \
                  AND NOT EXISTS (SELECT 1 FROM resource.operations earlier \
                    WHERE earlier.object_id=p.object_id AND earlier.status IN ('accepted','running') \
                    AND earlier.action<>'piCredentials' \
@@ -133,7 +134,10 @@ impl Store {
             }
             MutationDecision::Reserved => {}
         }
-        let row=sqlx::query("SELECT object_id,status,action FROM resource.operations WHERE operation_id=$1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
+        let row = sqlx::query(
+            "SELECT object_id,status,CASE WHEN action='start' AND request->>'resumeCreate'='true'
+             THEN 'create' ELSE action END AS action FROM resource.operations WHERE operation_id=$1 FOR UPDATE",
+        ).bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
         if row.try_get::<String, _>("status")? != "failed" {
             return Err(Error::conflict(
                 "Only failed operations may be explicitly retried",
@@ -182,6 +186,7 @@ impl Store {
                 .await?;
             }
         }
+        crate::classroom::enqueue(&mut tx, resource, id, &action).await?;
         let response = MutationResponse {
             status: 202,
             body: json!({"operationId":id,"status":"accepted","statusUrl":format!("/api/v1/resources/operations/{id}")}),
@@ -397,6 +402,9 @@ impl Store {
             }
         } else {
             lock_acceptance_state(&mut tx, resource_id, action, request).await?;
+            if matches!(action, "stop" | "delete") {
+                crate::classroom::cancel_waiting(&mut tx, resource_id).await?;
+            }
         }
         if action == "delete" {
             // The location row is locked. Coalesce caller retries, project purge and
@@ -440,6 +448,7 @@ impl Store {
         let synchronous = matches!(action, "execution" | "cancelExecution" | "piCredentials");
         sqlx::query("INSERT INTO resource.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(operation_id).bind(project_id).bind(&actor.subject).bind(&actor.issuer).bind(&actor.client_id).bind(resource_id).bind(action).bind(if synchronous {"succeeded"}else{"accepted"}).bind(request).execute(&mut *tx).await?;
         persistence::wake::notify_tx(&mut tx, "lw_resource").await;
+        crate::classroom::enqueue(&mut tx, resource_id, operation_id, action).await?;
         sqlx::query("INSERT INTO resource.resource_events(resource_id,event_id,action,actor) VALUES($1,$2,$3,$4)").bind(resource_id).bind(operation_id).bind(action).bind(serde_json::to_value(actor)?).execute(&mut *tx).await?;
         let response = if response.is_null() {
             accepted_operation(operation_id, status)

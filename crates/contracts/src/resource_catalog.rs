@@ -288,8 +288,6 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
         false,
         false
     ),
-    // Gateway activity push for idle auto-stop (at most once per minute per resource).
-    route!("recordResourceActivity", "post", "/internal/v1/resources/{id}/activity", None, "ActivityReceipt", 204, false, false, true),
     // Internal pool creation for Supervisor (organization pools) and Experiment (course pools).
     route!("createPool", "post", "/internal/v1/pools", Some("CreatePool"), "Pool", 201, false, false, true),
     route!("deletePool", "delete", "/internal/v1/pools/{id}", None, "Pool", 200, false, false, true),
@@ -395,7 +393,6 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     schema!("CreditEntryPage", Page<crate::resource::BillingRow>);
     schema!("UsageIntervalPage", Page<crate::resource::BillingRow>);
     schema!("ChargePage", Page<crate::resource::BillingRow>);
-    schema!("ActivityReceipt", crate::resource::ActivityReceipt);
     schema!("PutQueueQuota", crate::resource::PutQueueQuota);
     schema!("QueueOverview", crate::resource::QueueOverview);
     schema!("ContainerProfile", crate::resource::ContainerProfile);

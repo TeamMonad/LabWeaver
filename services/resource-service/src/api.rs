@@ -144,7 +144,6 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/internal/v1/pools/reserve-project", post(crate::pools::reserve_project))
         .route("/internal/v1/pools/{id}", axum::routing::delete(crate::pools::delete_internal))
         .route("/internal/v1/pools/{id}/allocation", get(crate::pools::allocation))
-        .route("/internal/v1/resources/{id}/activity", post(record_activity))
         .route(crate::pi::CREDENTIALS, axum::routing::put(data::pi_credentials))
         .route(crate::pi::COMMAND, post(data::pi))
         .route("/internal/v1/container-profiles/validate", post(crate::profile::validate_internal))
@@ -189,8 +188,7 @@ async fn authenticate(
             return Err(Error::forbidden());
         }
     }
-    let service_only = route == "/internal/v1/resources/{id}/activity"
-        || SERVICE_ONLY.iter().any(|prefix| route.starts_with(prefix));
+    let service_only = SERVICE_ONLY.iter().any(|prefix| route.starts_with(prefix));
     let actor = if service_only {
         s.identity.authenticate_service(request.headers()).await?
     } else {
@@ -607,13 +605,6 @@ async fn create(
             owner_service: body.owner.owner_service,
             owner_id: body.owner.owner_id,
         };
-        let in_course_window = crate::pools::in_course_window(
-            &s.store.pool,
-            (body.owner.owner_service == OwnerService::Experiment)
-                .then_some(body.owner.owner_id),
-            time::OffsetDateTime::now_utc(),
-        )
-        .await?;
         let plan = ContainerPlan {
             resource_id: id,
             cluster_id: body.cluster_id,
@@ -629,7 +620,7 @@ async fn create(
             env_revision: 0,
             interfaces,
             network_annotations: std::collections::BTreeMap::new(),
-            in_course_window,
+            in_course_window: false,
         };
         container::validate_user_spec(&plan.spec)?;
         let storage = json!({"egressPolicy":plan.profile.egress_policy,"egressPolicyRevision":egress_revision});
@@ -687,36 +678,6 @@ async fn create(
         )
         .await?;
     response(accepted)
-}
-/// The Gateway reports interactive use (a connection or terminal input) so idle
-/// auto-stop can tell an abandoned environment from one in use. The caller is a
-/// service; the Gateway throttles to one call per minute per resource.
-async fn record_activity(
-    State(s): State<Arc<ApiState>>,
-    Extension(a): Extension<Actor>,
-    Path(id): Path<Uuid>,
-) -> Result<StatusCode, Error> {
-    if a.service.is_none() {
-        return Err(Error::forbidden());
-    }
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM resource.resource_locations WHERE resource_id=$1)",
-    )
-    .bind(id)
-    .fetch_one(&s.store.pool)
-    .await?;
-    if !exists {
-        return Err(Error::not_found());
-    }
-    sqlx::query(
-        "INSERT INTO resource.activity(resource_id,last_interactive_at) VALUES($1,now()) \
-         ON CONFLICT (resource_id) DO UPDATE SET last_interactive_at=now(),last_activity_at=now(),\
-         sequence=resource.activity.sequence+1",
-    )
-    .bind(id)
-    .execute(&s.store.pool)
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 /// Refuse a create or restart when the paying account has no balance or a meter the
 /// resource will use has no effective rate. A disabled billing configuration admits
@@ -829,6 +790,13 @@ async fn change(
         }
     }
     if action == "start" {
+        // A lost acknowledgement is not a second admission. The queued operation
+        // still has to pass the current Credits gate when capacity opens.
+        if let Some(replay) = s.store.replay(
+            a, key(h)?, method, route, &json!({"id":id}), &body, action,
+        ).await? {
+            return response(replay);
+        }
         // A restart is a new allocation of compute, so it faces the same Credits and
         // rate gate as a create; a running resource is never stopped by a deficit.
         admit_credits(
@@ -852,42 +820,6 @@ async fn change(
             "capability_unavailable",
             "Action not available for this resource kind",
         ));
-    }
-    if action == "start"
-        && r.owner.owner_service == OwnerService::Experiment
-        && matches!(r.kind, ResourceKind::Container | ResourceKind::Vm)
-        && r.status != ResourceStatus::Ready
-        && crate::pools::admit_course_start(&s.store.pool, r.owner.owner_id, id).await?
-            == crate::pools::Admit::Queued
-    {
-        return Ok((
-            StatusCode::ACCEPTED,
-            Json(json!({"queued":true,"reason":"course_pool_full","resourceId":id})),
-        )
-            .into_response());
-    }
-    if action == "start"
-        && r.owner.owner_service == OwnerService::Experiment
-        && matches!(r.kind, ResourceKind::Container | ResourceKind::Vm)
-        && r.status != ResourceStatus::Ready
-    {
-        // Give one held slot back before the environment is created. A missing
-        // hold never blocks the start; the environment still runs normally.
-        if let Err(error) = s.worker.release_reservation_hold(r.owner.owner_id).await {
-            tracing::warn!(
-                event = "resource.reservation.hold_release_failed",
-                resource_id = %id,
-                diagnostic_code = error.code
-            );
-        }
-    }
-    if action == "stop" {
-        // Stopping a queued start cancels it; the worker starts only what is still
-        // queued and not running.
-        sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
-            .bind(id)
-            .execute(&s.store.pool)
-            .await?;
     }
     if r.kind == ResourceKind::Task && action == "delete" {
         crate::tasks::ensure_outputs_settled(&s.store.pool, id).await?;

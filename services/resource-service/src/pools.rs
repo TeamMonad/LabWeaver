@@ -736,7 +736,7 @@ pub async fn list(State(s): State<Arc<ApiState>>, Extension(a): Extension<Actor>
         "SELECT {POOL_COLUMNS} FROM resource.pools WHERE {MAY_READ_POOL} ORDER BY kind,created_at"
     )))
     .bind(a.admin)
-    .bind(a.service.is_some())
+    .bind(a.service.is_some() && a.caller.is_none() && a.continuation.is_none())
     .bind(&a.issuer)
     .bind(&a.subject)
     .bind(a.mapped_project)
@@ -1036,12 +1036,12 @@ pub async fn allocation(
     let mut tx = s.store.pool.begin().await?;
     let allocated = allocated_in(&mut tx, id, owner).await?;
     tx.commit().await?;
-    let (running, waiting, concurrency_cap) = if kind == "course" {
+    let (running, waiting, concurrency_cap, running_environments) = if kind == "course" {
         let running = running_in_course(&s.store.pool, owner).await?;
         let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*)::bigint FROM resource.start_queue q \
-             JOIN resource.resource_locations l ON l.resource_id=q.resource_id \
-             WHERE l.owner_id=$1",
+            "SELECT count(DISTINCT l.owner_id) FROM resource.start_queue q \
+             JOIN resource.resource_locations l USING(resource_id) \
+             WHERE l.course_id=$1 AND q.admitted_at IS NULL",
         )
         .bind(owner)
         .fetch_one(&s.store.pool)
@@ -1055,9 +1055,14 @@ pub async fn allocation(
             }
             None => COURSE_CONCURRENCY_CAP,
         };
-        (Some(running), Some(waiting), Some(cap))
+        let active = sqlx::query_scalar(
+            "SELECT count(DISTINCT l.owner_id) FROM resource.resource_locations l
+             LEFT JOIN resource.start_queue q USING(resource_id)
+             WHERE l.course_id=$1 AND (l.lifecycle IN ('ready','deleting') OR q.admitted_at IS NOT NULL)",
+        ).bind(owner).fetch_one(&s.store.pool).await?;
+        (Some(running), Some(waiting), Some(cap), Some(active))
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     Ok(Json(PoolAllocation {
         pool_id: id,
@@ -1065,6 +1070,7 @@ pub async fn allocation(
         running: running.as_ref().map(quantities_json),
         concurrency_cap,
         waiting,
+        running_environments,
     }))
 }
 
@@ -1082,19 +1088,17 @@ const MAY_READ_POOL: &str = "($1::boolean OR $2::boolean \
                     WHERE oa.organization_id=resource.pools.owner_id \
                       AND oa.issuer=$3 AND oa.subject_id=$4)) \
      OR (resource.pools.kind='course' AND resource.pools.owner_id IS NOT NULL \
-         AND (EXISTS(SELECT 1 FROM resource.pools parent \
+         AND (EXISTS(SELECT FROM experiment.classroom_staff t WHERE t.course_id=resource.pools.owner_id \
+                      AND t.issuer=$3 AND t.subject_id=$4 AND $5::uuid IS NULL) \
+              OR EXISTS(SELECT 1 FROM resource.pools parent \
                      JOIN resource.access_organization_admins oa ON oa.organization_id=parent.owner_id \
                      WHERE parent.id=resource.pools.parent_pool_id AND parent.kind='organization' \
                        AND oa.issuer=$3 AND oa.subject_id=$4) \
               OR EXISTS(SELECT 1 FROM resource.pools c \
                         WHERE c.id=resource.pools.id \
-                          AND (($5::uuid IS NOT NULL \
-                                AND (c.credits_account_project_id=$5 \
-                                     OR EXISTS(SELECT 1 FROM resource.access_members m \
-                                               WHERE m.project_id=c.credits_account_project_id \
-                                                 AND m.issuer=$3 AND m.subject_id=$4))) \
+                          AND (($5::uuid IS NOT NULL AND c.credits_account_project_id=$5) \
                                OR EXISTS(SELECT 1 FROM resource.resource_locations l \
-                                         WHERE l.owner_service='experiment' AND l.owner_id=c.owner_id \
+                                         WHERE l.course_id=c.owner_id AND l.lifecycle<>'deleted' \
                                            AND (($5::uuid IS NOT NULL AND l.project_id=$5) \
                                                 OR EXISTS(SELECT 1 FROM resource.access_members m \
                                                           WHERE m.project_id=l.project_id \
@@ -1107,7 +1111,7 @@ async fn may_read_allocation(s: &ApiState, a: &Actor, id: Uuid) -> Result<bool, 
         "SELECT EXISTS(SELECT 1 FROM resource.pools WHERE id=$6 AND {MAY_READ_POOL})"
     )))
     .bind(a.admin)
-    .bind(a.service.is_some())
+    .bind(a.service.is_some() && a.caller.is_none() && a.continuation.is_none())
     .bind(&a.issuer)
     .bind(&a.subject)
     .bind(a.mapped_project)
@@ -1138,32 +1142,28 @@ pub async fn running_in_course(
     let Some(course) = course else {
         return Ok(Quantities::default());
     };
-    let row = sqlx::query(
-        "SELECT COALESCE(sum(l.cpu_milli),0)::bigint AS cpu, \
-                COALESCE(sum(l.memory_bytes),0)::bigint AS memory, \
-                COALESCE(sum(l.storage_gib),0)::bigint AS storage, \
-                COALESCE(sum(l.gpu),0)::bigint AS gpu, \
-                count(*)::bigint AS machines \
-         FROM resource.resource_locations r \
-         JOIN resource.resource_projection p ON p.resource_id=r.resource_id \
-         JOIN LATERAL (SELECT \
-             COALESCE((r.spec->>'cpu')::numeric,0) * 1000 AS cpu_milli, \
-             COALESCE(pg_size_bytes(COALESCE(r.spec->>'memory','0')),0) AS memory_bytes, \
-             COALESCE((r.spec->>'systemDiskGiB')::bigint, COALESCE((r.spec->>'diskGiB')::bigint,0)) AS storage_gib, \
-             COALESCE((r.spec->'gpu'->>'count')::bigint,0) AS gpu) l ON true \
-         WHERE r.owner_service='experiment' AND r.owner_id=$1 \
-           AND r.kind IN ('container','vm') AND p.status='running'",
-    )
-    .bind(course)
-    .fetch_one(pool)
-    .await?;
-    Ok(Quantities {
-        cpu_milli: row.try_get("cpu")?,
-        memory_bytes: row.try_get("memory")?,
-        storage_gib: row.try_get("storage")?,
-        gpu: row.try_get("gpu")?,
-        vm_count: row.try_get("machines")?,
-    })
+    let rows = sqlx::query(
+        "SELECT kind,plan,spec FROM resource.resource_locations WHERE course_id=$1 AND lifecycle='ready'",
+    ).bind(course).fetch_all(pool).await?;
+    let mut total = Quantities::default();
+    for row in rows {
+        let plan: Value = row.try_get("plan")?;
+        let spec: Value = row.try_get("spec")?;
+        if row.try_get::<&str,_>("kind")? == "vm" {
+            total.vm_count += 1;
+            total.cpu_milli += spec["cpu"].as_i64().unwrap_or_default() * 1000;
+            total.memory_bytes += memory_bytes(spec["memory"].as_str().unwrap_or_default())?;
+            total.storage_gib += spec["systemDiskGiB"].as_i64().unwrap_or_default();
+            total.gpu += spec["gpu"]["count"].as_i64().unwrap_or_default();
+        } else {
+            let profile = &plan["profile"];
+            total.cpu_milli += cpu_milli(profile["cpu"].as_str().unwrap_or_default())?;
+            total.memory_bytes += memory_bytes(profile["memory"].as_str().unwrap_or_default())?;
+            total.storage_gib += profile["disk_gib"].as_i64().unwrap_or_default();
+            total.gpu += profile["gpu"]["count"].as_i64().unwrap_or_default();
+        }
+    }
+    Ok(total)
 }
 
 fn reservation_default_offset() -> UtcOffset {
@@ -1224,19 +1224,19 @@ pub fn window_active(
 
 /// Whether a course-created resource start at `at` falls inside one of the
 /// course's approved reservation windows. A resource with no course never does.
-pub async fn in_course_window(
+pub(crate) async fn in_course_window(
     pool: &PgPool,
-    course_id: Option<Uuid>,
+    course_id: Uuid,
+    workspace: Uuid,
     at: OffsetDateTime,
 ) -> Result<bool, Error> {
-    let Some(course_id) = course_id else {
-        return Ok(false);
-    };
     let rows = sqlx::query(
-        "SELECT weekday_mask,start_time,end_time,timezone FROM resource.reservations \
-         WHERE course_id=$1 AND status='approved'",
+        "SELECT weekday_mask,start_time,end_time,timezone FROM resource.reservations
+         JOIN workspace.classroom_origins USING(template_version_id)
+         WHERE course_id=$1 AND workspace_id=$2 AND status='approved'",
     )
     .bind(course_id)
+    .bind(workspace)
     .fetch_all(pool)
     .await?;
     for row in &rows {
@@ -1255,105 +1255,12 @@ pub async fn in_course_window(
     Ok(false)
 }
 
-/// The result of asking a course's pool whether another environment may start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Admit {
-    Started,
-    Queued,
-}
-
-/// Admit one course start or queue it when the course already has its cap of
-/// running environments. Admission serializes on the course pool row, and the
-/// queue row is written in the same transaction so a refusal is visible to the
-/// worker immediately.
-pub async fn admit_course_start(
-    pool: &PgPool,
-    course_id: Uuid,
-    resource_id: Uuid,
-) -> Result<Admit, Error> {
-    let mut tx = pool.begin().await?;
-    let course_pool: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM resource.pools WHERE kind='course' AND owner_id=$1",
-    )
-    .bind(course_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(course_pool) = course_pool {
-        lock_pools(&mut tx, &[course_pool]).await?;
-    }
-    let running = running_in_course(pool, Some(course_id)).await?;
-    let cap = course_concurrency_cap(&mut tx, course_id).await?;
-    if running.vm_count >= i64::from(cap) {
-        sqlx::query(
-            "INSERT INTO resource.start_queue(resource_id,reason,actor) \
-             VALUES($1,'course_pool_full','{}'::jsonb) ON CONFLICT (resource_id) DO NOTHING",
-        )
-        .bind(resource_id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        return Ok(Admit::Queued);
-    }
-    sqlx::query("DELETE FROM resource.start_queue WHERE resource_id=$1")
-        .bind(resource_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(Admit::Started)
-}
-
-/// The course's concurrency cap. The teaching schema belongs to Experiment; until
-/// it exists (or grants Resource access to the column) the platform default applies.
 async fn course_concurrency_cap(
     tx: &mut Transaction<'_, Postgres>,
     course: Uuid,
 ) -> Result<i32, Error> {
-    // pg_catalog resolution does not depend on USAGE on the teaching schema, so a
-    // missing grant surfaces at the SELECT below instead of looking like no table.
-    let table: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM pg_catalog.pg_class c \
-           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
-           WHERE n.nspname='experiment' AND c.relname='courses' AND c.relkind IN ('r','p'))",
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    if !table {
-        return Ok(COURSE_CONCURRENCY_CAP);
-    }
-    // pg_catalog is visible without a grant on the table, so a missing SELECT
-    // privilege surfaces at the query below instead of silently hiding the column.
-    let column: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM pg_catalog.pg_attribute a \
-           JOIN pg_catalog.pg_class c ON c.oid=a.attrelid \
-           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
-           WHERE n.nspname='experiment' AND c.relname='courses' \
-             AND a.attname='concurrency_cap' AND a.attnum>0 AND NOT a.attisdropped)",
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    if !column {
-        return Ok(COURSE_CONCURRENCY_CAP);
-    }
-    match sqlx::query_scalar::<_, i32>("SELECT concurrency_cap FROM experiment.courses WHERE id=$1")
-        .bind(course)
-        .fetch_optional(&mut **tx)
-        .await
-    {
-        Ok(Some(cap)) if cap >= 0 => Ok(cap),
-        Ok(_) => Ok(COURSE_CONCURRENCY_CAP),
-        Err(error) => {
-            // The table may exist without granting Resource SELECT on it yet; a
-            // missing grant must not block every course start.
-            tracing::warn!(
-                event = "resource.course.cap_unavailable",
-                course_id = %course,
-                detail = %error
-            );
-            Ok(COURSE_CONCURRENCY_CAP)
-        }
-    }
+    Ok(sqlx::query_scalar("SELECT concurrency_cap FROM experiment.courses WHERE id=$1")
+        .bind(course).fetch_one(&mut **tx).await?)
 }
 
 /// Create a pool with a zero ceiling. Supervisor calls this for a new organization

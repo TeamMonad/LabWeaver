@@ -1029,11 +1029,13 @@ async fn bridge_terminal(
     let (mut sink, mut source) = socket.split();
     let mut timer = tokio::time::interval(Duration::from_secs(2));
     let mut buffer = [0u8; 8 * 1024];
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
     let mut forwarded_valid = true;
     let result=async {
         loop {tokio::select!{
             message=source.next()=>{match message{Some(Ok(Message::Binary(bytes)))=>{if !bytes.is_empty(){stdin.write_all(&bytes).await?;s.store.activity(resource.resource_id).await?;input_activity(&s,&resource).await?;}},Some(Ok(Message::Text(text)))=>{let value:Value=serde_json::from_str(&text)?;if value["type"]!="resize"{return Err(Error::invalid("Only resize JSON is accepted"));}let cols=value["cols"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal width"))?;let rows=value["rows"].as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v>0).ok_or_else(||Error::invalid("Invalid terminal height"))?;resize.send(TerminalSize{width:cols,height:rows}).await.map_err(|_|Error::unavailable("Terminal resize channel closed"))?;},Some(Ok(Message::Ping(bytes)))=>sink.send(Message::Pong(bytes)).await.map_err(|_|Error::unavailable("Terminal connection closed"))?,Some(Ok(Message::Pong(_)))=>{},_=>break,}},
             count=stdout.read(&mut buffer)=>{let count=count?;if count==0{break;}sink.send(Message::Binary(Bytes::copy_from_slice(&buffer[..count]))).await.map_err(|_|Error::unavailable("Terminal connection closed"))?;},
+            _=heartbeat.tick()=>crate::classroom::heartbeat(&s.store.pool,resource.resource_id).await?,
             _=timer.tick()=>{
                 let current=if forwarded_valid{
                     match s.identity.authenticate(&headers).await{

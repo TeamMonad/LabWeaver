@@ -430,14 +430,14 @@ pub async fn admin_usage(
                 .map_err(|_| Error::invalid("organizationId must be a UUID"))
         })
         .transpose()?;
-    if a.service.is_none() && !a.admin {
+    if !a.admin && (a.service.is_none() || a.caller.is_some() || a.continuation.is_some()) {
         return Err(Error::forbidden());
     }
     let group_by = query.get("groupBy").map(String::as_str).unwrap_or("project");
     let group_column = match group_by {
         "organization" => "COALESCE(p.organization_id::text,'-')",
         "project" => "u.project_id::text",
-        "course" => "CASE WHEN l.owner_service='experiment' THEN l.owner_id::text ELSE '-' END",
+        "course" => "COALESCE(l.course_id::text,'-')",
         "user" => "COALESCE(l.actor->>'subject','-')",
         _ => return Err(Error::invalid("groupBy must be organization, project, course or user")),
     };

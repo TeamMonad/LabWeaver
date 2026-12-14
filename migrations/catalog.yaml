@@ -114,6 +114,9 @@ domains:
       - id: 22
         file: resource/0022_tailnet_flow_history.sql
         sha256: a7d385f1463ccd82ea4489c58f1c38aac94356a8a7bd890559011f46c84a0fbb
+      - id: 23
+        file: resource/0023_classroom.sql
+        sha256: 52f96f95971318c252fe734d71cc157979c53050357bbfd0678866446d386755
   - name: sandbox
     migrations:
       - id: 1
@@ -148,6 +151,9 @@ domains:
       - id: 4
         file: workspace/0004_template_scope.sql
         sha256: 17a93d325df26ce5775e0264281630212e658c917c2c0b1447050277daf7ea2d
+      - id: 5
+        file: workspace/0005_classroom.sql
+        sha256: 9c928bd4a402be3ee3426d6745169c7de7e90cf7c0a0429f93edb75d41438dc9
   - name: experiment
     migrations:
       - id: 1
@@ -165,6 +171,9 @@ domains:
       - id: 5
         file: experiment/0005_grade_publication.sql
         sha256: 55d11338adc6fab1e359d34df660d1901f39188ec11742034c930d4d992f0883
+      - id: 6
+        file: experiment/0006_classroom.sql
+        sha256: d9cc69f22c137f0ca204cea6d5b1851065ff551060ab592ebabf1d8dbf24f9e1
   - name: access
     migrations:
       - id: 1

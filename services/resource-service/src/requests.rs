@@ -779,6 +779,9 @@ pub async fn create_reservation(
             "weekdayMask must select at least one weekday",
         ));
     }
+    if !body.node_group.is_empty() && !contracts::names::node_group(&body.node_group) {
+        return Err(Error::invalid("Invalid classroom node group"));
+    }
     if body.count < 1 || body.count > 1000 {
         return Err(Error::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -817,6 +820,30 @@ pub async fn create_reservation(
         ));
     }
     // Only a platform administrator approves a classroom reservation.
+    let start = reservation_time(&body.start_time)?;
+    let end = reservation_time(&body.end_time)?;
+    if start >= end || !matches!(body.timezone.as_str(),"UTC"|"Asia/Shanghai") {
+        return Err(Error::unprocessable("reservation_window_invalid", "Expected an increasing UTC or Asia/Shanghai time range"));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,24))")
+        .bind(body.course_id).execute(&mut *tx).await?;
+    let existing = sqlx::query(
+        "SELECT * FROM resource.reservations WHERE course_id=$1 AND weekday_mask=$2 AND start_time=$3
+         AND end_time=$4 AND timezone=$5 AND template_version_id=$6 AND count=$7 AND node_group=$8
+         AND status IN ('pending','approved') ORDER BY created_at LIMIT 1 FOR UPDATE",
+    ).bind(body.course_id).bind(body.weekday_mask).bind(start).bind(end).bind(&body.timezone)
+        .bind(body.template_version_id).bind(body.count).bind(&body.node_group).fetch_optional(&mut *tx).await?;
+    if let Some(row) = existing {
+        let mut reservation = reservation_from(&row)?;
+        if a.admin && reservation.status == "pending" {
+            sqlx::query("UPDATE resource.reservations SET status='approved',revision=revision+1 WHERE id=$1")
+                .bind(reservation.id).execute(&mut *tx).await?;
+            reservation.status = "approved".into();
+            reservation.revision += 1;
+        }
+        tx.commit().await?;
+        return Ok((StatusCode::CREATED,Json(reservation)));
+    }
     let status = if a.admin { "approved" } else { "pending" };
     let id = Uuid::now_v7();
     let row = sqlx::query(
@@ -827,29 +854,33 @@ pub async fn create_reservation(
     .bind(id)
     .bind(body.course_id)
     .bind(body.weekday_mask)
-    .bind(&body.start_time)
-    .bind(&body.end_time)
+    .bind(start)
+    .bind(end)
     .bind(&body.timezone)
     .bind(body.template_version_id)
     .bind(body.count)
     .bind(&body.node_group)
     .bind(status)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| {
-        if error
-            .as_database_error()
-            .is_some_and(|e| e.constraint() == Some("reservations_course_id_weekday_mask_start_time_end_time_key"))
-        {
-            Error::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "reservation_window_invalid",
-                "The window must end after it starts",
-            )
-        } else {
-            Error::from(error)
-        }
-    })?;
+    .fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(reservation_from(&row)?)))
+}
+
+fn reservation_time(value: &str) -> Result<time::Time,Error> {
+    let format = if value.len()==5 { "[hour]:[minute]" } else { "[hour]:[minute]:[second]" };
+    let format = time::format_description::parse_borrowed::<2>(format)
+        .map_err(|_| Error::invalid("Invalid clock format"))?;
+    time::Time::parse(value,&format).map_err(|_| Error::unprocessable("reservation_window_invalid","Expected HH:mm or HH:mm:ss"))
+}
+
+#[cfg(test)]
+#[test]
+fn reservation_time_round_trips_without_dates_or_offsets() -> Result<(), Error> {
+    for value in ["09:05", "09:05:00"] {
+        assert_eq!(clock_time(reservation_time(value)?)?, "09:05:00");
+    }
+    for value in ["24:00", "10:60", "09:05:00Z", "now", "09:05+08:00"] {
+        assert!(reservation_time(value).is_err());
+    }
+    Ok(())
 }

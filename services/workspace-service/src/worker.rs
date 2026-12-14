@@ -233,6 +233,10 @@ impl Worker {
         match operation.status {
             OperationStatus::Accepted | OperationStatus::Running => {
                 self.accept_identity(job, operation.resource_id).await?;
+                let diagnostic = operation.diagnostic_code.map(|code| json!({"diagnosticCode":code}));
+                sqlx::query("UPDATE workspace.operation_steps SET diagnostic=$3
+                    WHERE operation_id=$1 AND ordinal=$2 AND status='running' AND diagnostic IS DISTINCT FROM $3")
+                    .bind(job.operation).bind(job.ordinal).bind(diagnostic).execute(&self.state.store.pool).await?;
                 Ok(Some(Outcome::Pending))
             }
             OperationStatus::Succeeded => {
@@ -959,6 +963,12 @@ impl Worker {
             "create" => {
                 self.verify_shared_placement(job, resource).await?;
                 self.bind(job, resource, false, true).await?;
+            }
+            "start" => {
+                sqlx::query("UPDATE workspace.creation_progress p SET status='succeeded',diagnostic=NULL
+                    FROM workspace.operations o WHERE p.workspace_id=$1 AND p.logical_name=$2
+                    AND p.operation_id=o.operation_id AND o.status='cancelled' AND p.status='running'")
+                    .bind(job.workspace.id).bind(&job.name).execute(&self.state.store.pool).await?;
             }
             "sharedVolume" => {
                 if !self.bind(job, resource, true, true).await? {
