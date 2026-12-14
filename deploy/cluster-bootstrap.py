@@ -35,7 +35,9 @@ sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch')
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'barman-supervise', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup', 'artifact-restore'))
+from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, Upgrade as VpnUpgrade
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'barman-supervise', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', *VPN_ACTIONS, 'backup', 'artifact-restore'))
+parser.add_argument('--vpn-approval', type=Path, help='vpn-upgrade only: protected 0600 copy of vpn-inspect JSON with approved set to true')
 parser.add_argument('--artifact-request', type=Path, help='artifact-restore: protected JSON with projectId, key, version and sha256; creates a new isolated output PVC')
 parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
 parser.add_argument('--source-uid', type=uuid.UUID, help='approved current business-db UID')
@@ -61,7 +63,9 @@ if args.action == 'barman-test' and (STAGE != 'test' or not args.source_uid or n
     parser.error('barman-test requires stage-only mode, --stage test and --source-uid')
 if (args.artifact_request is not None) != (args.action == 'artifact-restore'):
     parser.error('--artifact-request is required only for artifact-restore')
-if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn', 'barman-test', 'artifact-restore'):
+if (args.vpn_approval is not None) != (args.action == 'vpn-upgrade'):
+    parser.error('--vpn-approval is required only for vpn-upgrade')
+if STAGE_ONLY and args.action not in ('prepare-stage', 'stage', 'stage-template', 'verify', 's3', 's3-cors', 'template-open', 'template-seal', 'priorityclasses', 'vpn', *VPN_ACTIONS, 'barman-test', 'artifact-restore'):
     raise ValueError('stage-only bootstrap refuses shared reconciliation actions')
 # Isolated Python deliberately excludes the script directory; only repository
 # helper modules, never a download/cache directory, enter its import path.
@@ -187,10 +191,10 @@ def credentials(name, factory):
     save(path, value)
     return value
 
-if STAGE_ONLY and args.action != 'artifact-restore':
+if STAGE_ONLY and args.action not in ('artifact-restore', *VPN_ACTIONS):
     private_file(private / 'v3-shared.json')
     private_file(private / 'v3-registry-robot.json')
-if args.action not in ENTRY_ACTIONS and args.action not in ('artifact-restore', 'barman-supervise'):
+if args.action not in ENTRY_ACTIONS and args.action not in ('artifact-restore', 'barman-supervise', *VPN_ACTIONS):
     shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
 
 # Check cluster identity on every invocation, including isolated 82/95 entrypoints.
@@ -213,6 +217,8 @@ def apply(obj):
     # stage-only run can prove it would not change them.
     digest = None if stage_owned else hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
     existing = get(obj['kind'], meta['name'], meta.get('namespace'))
+    if args.action == 'vpn':
+        transition.guard_apply(existing, obj)
     if STAGE_ONLY and not stage_owned:
         if existing and (existing['metadata'].get('annotations', {}).get('labweaver.io/desired-sha256') == digest or (obj['kind'] == 'ClusterRole' and existing.get('rules') == obj.get('rules'))):
             return
@@ -231,7 +237,10 @@ def apply(obj):
     meta.setdefault('annotations', {})['labweaver.io/managed-by'] = 'v3-bootstrap'
     if digest:
         meta['annotations']['labweaver.io/desired-sha256'] = digest
-    kubectl('apply', '--server-side', *([] if STAGE_ONLY else ['--force-conflicts']), '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
+    # VPN takes over only reviewed image fields by CAS. Even a full bootstrap
+    # must surface conflicts on other VPN objects instead of stealing ownership.
+    force = not STAGE_ONLY and args.action not in ('vpn', *VPN_ACTIONS)
+    kubectl('apply', '--server-side', *(['--force-conflicts'] if force else []), '--field-manager=lw-v3-bootstrap', '-f', '-', data=json.dumps(obj).encode())
 
 def namespace(name, stage=None, enforce=None, extra_labels=None):
     # Only the shared node exporter (lw-monitoring) and the Rawfile CSI node
@@ -1217,7 +1226,23 @@ elif args.action == 'priorityclasses':
         apply({'apiVersion': 'scheduling.k8s.io/v1', 'kind': 'PriorityClass', 'metadata': {'name': name}, 'value': value, 'preemptionPolicy': 'Never'})
     reservations_namespace()
 
+elif args.action in VPN_ACTIONS:
+    transition = VpnUpgrade(STAGE, receipt['clusterUid'], SITE, lock, ROOT / '.tmp/cluster' / STAGE,
+                            get, kubectl, adoptable, isolated=True)
+    if args.action == 'vpn-inspect':
+        print(json.dumps(transition.inspect(), indent=2))
+    else:
+        approval = private_file(args.vpn_approval)
+        if approval.stat().st_mode & 0o777 != 0o600:
+            raise ValueError('VPN operator approval must be a 0600 file')
+        transition.start(approval=json.loads(approval.read_text()))
+        print('VPN image transition confirmed for ' + NS)
+
 elif args.action == 'vpn':
+    # Refuse foreign ownership and unknown historical rules before mutating
+    # the namespace, listener, secrets or controllers.
+    transition = VpnUpgrade(STAGE, receipt['clusterUid'], SITE, lock, ROOT / '.tmp/cluster' / STAGE,
+                            get, kubectl, adoptable, isolated=False)
     # M10 experiment access network: the Headscale coordination server pinned
     # to the control-plane node, two access-router subnet routers attached to
     # the route subnet, the stage access Vpc (its first /27 is the route
@@ -1272,34 +1297,14 @@ elif args.action == 'vpn':
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     # Stage identity precedes VPN, but the first apply follows bootstrap.
     # No sidecar or credentials are installed until its full release is live.
-    sidecars = cluster_tailnet.images_for_stage(ROOT / '.tmp/cluster' / STAGE, REGISTRY, NS, get)
+    sidecars = transition.sidecars
     sidecar_checksums = {}
     if sidecars:
         path = private / ('tailnet-clients-' + STAGE + '.json')
         if not path.is_file():
             raise ValueError('bootstrap the stage identities before enabling VPN sidecars')
         sidecar_checksums = cluster_tailnet.configure(SITE, STAGE, json.loads(private_file(path).read_text()), get, secret)
-    restic_image = lock['platform_container_images']['restic']
-    # The SQLite copy runs from an image the nodes can actually pull: the
-    # stage's migration image (Harbor) when the release manifest is available,
-    # else the locked upstream python image.
-    sqlite_image = lock['platform_container_images']['pi_base']
-    stage_manifest = ROOT / '.tmp/cluster' / STAGE / 'digests.json'
-    migration_image = None
-    if stage_manifest.exists():
-        migration_image = json.loads(stage_manifest.read_text()).get('images', {}).get('migration')
-    if not migration_image:
-        existing_backup = get('cronjob', 'headscale-backup', vpn_ns)
-        if existing_backup:
-            migration_image = existing_backup['spec']['jobTemplate']['spec']['template']['spec']['initContainers'][0]['image']
-    if migration_image and migration_image != sqlite_image:
-        import re
-        if not re.fullmatch(re.escape(REGISTRY) + r'/labweaver/migration@sha256:[0-9a-f]{64}', migration_image):
-            raise ValueError('untrusted Headscale backup image')
-        sqlite_image = migration_image
-    vpn_fence = cluster_tailnet.image_fence([headscale_image, tailscale_image], [restic_image, sqlite_image], sidecars)
-    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'failurePolicy': 'Fail', 'matchConstraints': {'resourceRules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE', 'UPDATE'], 'resources': ['pods']}]}, 'variables': [{'name': 'containers', 'expression': 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])'}], 'validations': [{'expression': vpn_fence, 'message': 'VPN Pods must use the pinned images authorized for their workload.'}]}})
-    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': NS + '-vpn-pods', 'labels': labels}, 'spec': {'policyName': NS + '-vpn-pods', 'validationActions': ['Deny'], 'matchResources': {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': [vpn_ns]}]}}}})
+    transition.start(apply=apply)
     # Kube-OVN access Vpc for the stage. A divergent existing object is an
     # error, never silently rewritten (the same contract as priorityclasses).
     vpc_name = NS + '-access'
@@ -1464,9 +1469,10 @@ elif args.action == 'vpn':
     # M12 backup: consistent Headscale SQLite copy on the control-plane node,
     # uploaded to the stage object store (the VPN namespace cannot reach
     # the backup node's local-path repository).
-    cluster_backup.headscale_backup(apply, secret, lock, STAGE, vpn_ns, NS, control['name'],
+    cluster_backup.headscale_backup(apply, secret, NS,
                                    credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})['password'],
-                                   get, sqlite_image=sqlite_image)
+                                   get, transition.cron)
+    transition.finish()
 
     # The tailnet loop reads the Headscale API key from the Resource
     # configuration file. Create it once; the loop rotates it every 60 days

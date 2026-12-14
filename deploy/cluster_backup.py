@@ -425,7 +425,7 @@ def backup(apply, namespace, secret, credentials, lock, config, site, private_fi
     ]))
 
 
-def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace, control_node, restic_password, get, sqlite_image=None):
+def headscale_backup(apply, secret, stage_namespace, restic_password, get, cronjob):
     """Pins one daily consistent SQLite backup of the VPN namespace to the
     control-plane node and uploads it to the stage object store.
 
@@ -434,8 +434,8 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
     the namespace image fence. MinIO ingress is opened for exactly this
     namespace.
     """
-    restic = lock['platform_container_images']['restic']
-    sqlite_image = sqlite_image or lock['platform_container_images']['pi_base']
+    vpn_namespace = cronjob['metadata']['namespace']
+    labels = cronjob['metadata']['labels']
     stage_ca = get('secret', 'stage-ca', stage_namespace)
     artifact = get('secret', 'lw-artifact-store', stage_namespace)
     if not stage_ca or not artifact:
@@ -449,13 +449,19 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
         'secret-key': secret_key,
         'ca.crt': ca_pem,
     })
-    repository = 's3:https://minio.' + stage_namespace + '.svc:9000/' + BACKUP_STORE['bucket'] + '/headscale/' + stage
-    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'labweaver.io/stage': stage, 'app': 'lw-headscale-backup'}
     # NetworkPolicies are additive; the chart's stage-services policy only
     # admits the stage namespace and lw-ingress, so the VPN namespace needs its
     # own allowance for the object store.
     apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'metadata': {'name': 'headscale-backup-to-minio', 'namespace': stage_namespace, 'labels': labels}, 'spec': {'podSelector': {'matchLabels': {'app': 'minio'}}, 'policyTypes': ['Ingress'], 'ingress': [{'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': vpn_namespace}}}], 'ports': [{'port': 9000, 'protocol': 'TCP'}]}]}})
-    apply({'apiVersion': 'batch/v1', 'kind': 'CronJob', 'metadata': {'name': 'headscale-backup', 'namespace': vpn_namespace, 'labels': labels}, 'spec': {'schedule': '53 3 * * *', 'concurrencyPolicy': 'Forbid', 'successfulJobsHistoryLimit': 1, 'failedJobsHistoryLimit': 1, 'jobTemplate': {'spec': {'backoffLimit': 1, 'activeDeadlineSeconds': 1800, 'ttlSecondsAfterFinished': 86400, 'template': {'metadata': {'labels': {**labels, 'labweaver.io/backup': 'true'}}, 'spec': {
+    apply(cronjob)
+
+
+def headscale_cronjob(stage, control_node, restic, sqlite_image):
+    stage_namespace = 'lw-' + stage
+    vpn_namespace = stage_namespace + '-vpn'
+    repository = 's3:https://minio.' + stage_namespace + '.svc:9000/' + BACKUP_STORE['bucket'] + '/headscale/' + stage
+    labels = {'app.kubernetes.io/part-of': 'labweaver-infrastructure', 'labweaver.io/stage': stage, 'app': 'lw-headscale-backup'}
+    return {'apiVersion': 'batch/v1', 'kind': 'CronJob', 'metadata': {'name': 'headscale-backup', 'namespace': vpn_namespace, 'labels': labels}, 'spec': {'schedule': '53 3 * * *', 'concurrencyPolicy': 'Forbid', 'successfulJobsHistoryLimit': 1, 'failedJobsHistoryLimit': 1, 'jobTemplate': {'spec': {'backoffLimit': 1, 'activeDeadlineSeconds': 1800, 'ttlSecondsAfterFinished': 86400, 'template': {'metadata': {'labels': {**labels, 'labweaver.io/backup': 'true'}}, 'spec': {
         'nodeSelector': {'kubernetes.io/hostname': control_node},
         'imagePullSecrets': [{'name': 'harbor-pull'}],
         'tolerations': [{'key': 'node-role.kubernetes.io/control-plane', 'operator': 'Exists', 'effect': 'NoSchedule'}],
@@ -477,4 +483,4 @@ def headscale_backup(apply, secret, lock, stage, vpn_namespace, stage_namespace,
             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'}, 'limits': {'cpu': '1', 'memory': '1Gi'}},
             'volumeMounts': [{'name': 'backup', 'mountPath': '/backup', 'readOnly': True}, {'name': 'credentials', 'mountPath': '/etc/labweaver', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'}]}],
         'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': 'headscale-data', 'readOnly': True}}, {'name': 'backup', 'emptyDir': {}}, {'name': 'credentials', 'secret': {'secretName': 'lw-headscale-backup', 'defaultMode': 0o400}}, {'name': 'tmp', 'emptyDir': {}}],
-    }}}}}})
+    }}}}}}
