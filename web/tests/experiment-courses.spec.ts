@@ -19,6 +19,8 @@ const sdk = vi.hoisted(() => ({
   getPoolAllocation: vi.fn(),
   listReservations: vi.fn(),
   createReservation: vi.fn(),
+  approveReservation: vi.fn(),
+  cancelReservation: vi.fn(),
   listTemplates: vi.fn(),
   listNodeGroups: vi.fn(),
   experimentListGroups: vi.fn(),
@@ -444,25 +446,101 @@ describe('CourseDetailView', () => {
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
-  it('approves an existing pending reservation only after confirmation, preserving the requested window', async () => {
+  it('approves the original revision without recreating or rounding a teacher’s requested window', async () => {
     meState.value.data.roles = ['platform_admin']
     const wrapper = await mountDetail()
     const request = { courseId: COURSE, templateVersionId: 'tpl', count: 5, weekdayMask: 20, nodeGroup: 'gpu', startTime: '13:00', endTime: '14:30', timezone: 'UTC' }
-    const pending = { ...request, id: 'pending', status: 'pending', startTime: '13:00:00', endTime: '14:30:00' }
+    const pending = { ...request, id: 'pending', status: 'pending', revision: 9, startTime: '13:00:12', endTime: '14:30:05' }
     sdk.listPools.mockResolvedValue(page([]))
     sdk.listTemplates.mockResolvedValue(page([]))
-    sdk.listReservations.mockResolvedValueOnce(page([pending])).mockResolvedValue(page([{ ...pending, status: 'approved' }]))
-    sdk.createReservation.mockResolvedValue({ data: { ...pending, status: 'approved' } })
+    sdk.listReservations.mockResolvedValue(page([pending]))
+    sdk.approveReservation.mockResolvedValue({ data: { ...pending, status: 'approved', revision: 10 } })
     await wrapper.get('[data-testid="course-tab-capacity"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="approve-pending"]').trigger('click')
     await flushPromises()
-    expect(sdk.createReservation).not.toHaveBeenCalled()
+    expect(sdk.approveReservation).not.toHaveBeenCalled()
+    expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('13:00:12')
     document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
     await flushPromises()
-    expect(sdk.createReservation.mock.calls[0][0].body).toEqual(request)
+    expect(sdk.approveReservation).toHaveBeenCalledWith({
+      path: { reservationId: pending.id },
+      headers: { 'If-Match': '"9"', 'Idempotency-Key': expect.any(String) },
+    })
+    expect(sdk.createReservation).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="approve-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="cancel-pending"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('已批准')
+    wrapper.unmount()
+  })
+
+  const weekly = {
+    courseId: COURSE, templateVersionId: 'tpl', count: 5, weekdayMask: 5, nodeGroup: 'gpu',
+    startTime: '13:00:00', endTime: '14:30:00', timezone: 'UTC', id: 'request', status: 'pending', revision: 7,
+  }
+  async function capacity(rows: typeof weekly[]) {
+    sdk.listPools.mockResolvedValue(page([]))
+    sdk.listTemplates.mockResolvedValue(page([{ id: 'tpl', name: '操作系统', version: 'v2', visibility: 'platform' }]))
+    sdk.listReservations.mockResolvedValue(page(rows))
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="course-tab-capacity"]').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('allows a teacher to withdraw only pending course reservations and keeps the cancellation history', async () => {
+    const wrapper = await capacity([weekly, { ...weekly, id: 'confirmed', status: 'approved' }, { ...weekly, courseId: 'other', id: 'other' }])
+    sdk.cancelReservation.mockResolvedValue({ data: { ...weekly, status: 'cancelled', revision: 8 } })
+    expect(wrapper.find('[data-testid="approve-request"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="withdraw-other"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="cancel-confirmed"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="withdraw-request"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('周一、周三')
+    expect(document.activeElement?.textContent).toBe('返回，不修改')
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .text-button')!.click()
+    await flushPromises()
+    expect(sdk.cancelReservation).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="withdraw-request"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.cancelReservation).toHaveBeenCalledWith({
+      path: { reservationId: weekly.id }, headers: { 'If-Match': '"7"', 'Idempotency-Key': expect.any(String) },
+    })
+    expect(wrapper.find('[data-testid="withdraw-request"]').exists()).toBe(false)
+    expect(wrapper.get('table').text()).toContain('已取消')
+    wrapper.unmount()
+  })
+
+  it('refreshes a stale approval without re-registering a withdrawn reservation', async () => {
+    meState.value.data.roles = ['platform_admin']
+    const wrapper = await capacity([weekly])
+    sdk.approveReservation.mockResolvedValue({ error: problem(409, 'conflict', '版本已变更') })
+    sdk.listReservations.mockResolvedValue(page([{ ...weekly, status: 'cancelled', revision: 8 }]))
+    await wrapper.get('[data-testid="approve-request"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.approveReservation).toHaveBeenCalledTimes(1)
+    expect(sdk.createReservation).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('预留已刷新')
+    expect(wrapper.get('table').text()).toContain('已取消')
+    expect(wrapper.find('[data-testid="approve-request"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('removes capacity actions when the course role is denied during withdrawal', async () => {
+    const wrapper = await capacity([weekly])
+    sdk.cancelReservation.mockResolvedValue({ error: problem(403, 'forbidden', '权限变化') })
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...member, role: 'student' }]))
+    await wrapper.get('[data-testid="withdraw-request"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="course-tab-capacity"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已重新读取课程权限')
+    expect(sdk.cancelReservation).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
