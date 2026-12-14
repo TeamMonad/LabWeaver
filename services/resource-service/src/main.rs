@@ -97,18 +97,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         prometheus: config.prometheus_base.clone(),
     };
     resource_service::keys::bind_cluster(worker.kube.clone(), worker.stage);
+    let public_base = url::Url::parse(&config.access_base_url)?;
+    let primary = resource_service::clusters::Primary::new(
+        config.api_server,
+        config.kubeconfig_secret_ref.to_str().ok_or("Invalid credential locator")?,
+        config.ca_secret_ref.to_str().ok_or("Invalid CA locator")?,
+        config.access_base_url,
+    )?;
     if worker_mode {
-        worker
-            .register_primary(
-                &config.api_server,
-                config
-                    .kubeconfig_secret_ref
-                    .to_str()
-                    .ok_or("Invalid credential locator")?,
-                config.ca_secret_ref.to_str().ok_or("Invalid CA locator")?,
-                &config.access_base_url,
-            )
-            .await?;
+        worker.register_primary(&primary).await?;
         let worker = Box::pin(worker.run());
         return Ok(service_runtime::supervise("resource-service", worker).await?);
     }
@@ -123,6 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth_cache: Default::default(),
     };
     let state = Arc::new(ApiState {
+        primary,
         store,
         identity,
         worker,
@@ -133,10 +131,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ca_pem: ca.clone(),
         experiment_base: config.experiment_base,
     });
-    let public_base = url::Url::parse(&config.access_base_url)?;
-    if public_base.scheme() != "https" {
-        return Err("Resource accessBaseUrl must be HTTPS".into());
-    }
     let mut application = router(Arc::clone(&state), &public_base, &config.issuer);
     if state.platform.access.is_some() {
         application = application.merge(

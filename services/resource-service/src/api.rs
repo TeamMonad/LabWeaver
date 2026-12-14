@@ -29,11 +29,13 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 mod mcp;
+mod cluster;
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
     pub identity: Identity,
     pub worker: Worker,
+    pub primary: crate::clusters::Primary,
     pub platform: crate::settings::Platform,
     pub prometheus: url::Url,
     pub artifact_prefix: String,
@@ -44,8 +46,9 @@ pub struct ApiState {
 }
 pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Router {
     let rest = Router::new()
-        .route("/api/v1/clusters", get(list_clusters))
-        .route("/api/v1/clusters/{id}", get(get_cluster))
+        .route("/api/v1/clusters", get(list_clusters).post(cluster::register))
+        .route("/api/v1/clusters/{id}", get(get_cluster).patch(cluster::update))
+        .route("/api/v1/clusters/{id}/capabilities", get(cluster::capabilities))
         .route("/api/v1/resources", get(list).post(create))
         .route("/api/v1/resources/{id}", get(get_resource).patch(update).delete(delete))
         .route("/api/v1/resources/{id}/start", post(start))
@@ -1347,29 +1350,31 @@ async fn retry_operation(
     )
         .into_response())
 }
-fn cluster_row(row: &sqlx::postgres::PgRow, primary: Uuid) -> Result<Cluster, Error> {
-    let id: Uuid = row.try_get("id")?;
+fn cluster_status(row: &sqlx::postgres::PgRow) -> Result<ClusterStatus, Error> {
     // A killed leader cannot mark itself unavailable. Use the database clock
     // for both timestamps and stop reporting ready after one missed Lease.
     let now: time::OffsetDateTime = row.try_get("observed_now")?;
     let last_seen: Option<time::OffsetDateTime> = row.try_get("last_observed_at")?;
-    let fresh = id != primary
-        || last_seen.is_some_and(|at| {
-            at > now - time::Duration::seconds(i64::from(crate::worker::LEASE_SECONDS))
-        });
+    Ok(cluster::lease_status(row.try_get("status")?, last_seen, now))
+}
+
+fn cluster_row(row: &sqlx::postgres::PgRow, s: &ApiState) -> Result<Cluster, Error> {
+    let id: Uuid = row.try_get("id")?;
+    if id != s.worker.cluster_id || row.try_get::<&str, _>("name")? != "primary" {
+        return Err(Error::not_found());
+    }
+    let (labels, revision) = cluster::decode_labels(row.try_get("labels")?)?;
     Ok(Cluster {
         id,
         name: row.try_get("name")?,
         kube_system_uid: row
             .try_get::<Option<String>, _>("kube_system_uid")?
             .ok_or_else(|| Error::unavailable("Cluster physical identity not verified"))?,
-        api_server: row.try_get("api_server")?,
-        access_base_url: row.try_get("access_base_url")?,
-        labels: serde_json::from_value(row.try_get("labels")?)?,
-        status: match row.try_get::<String, _>("status")?.as_str() {
-            "ready" if fresh => ClusterStatus::Ready,
-            _ => ClusterStatus::Unknown,
-        },
+        api_server: s.primary.api_server.clone(),
+        access_base_url: s.primary.access.clone(),
+        labels,
+        revision,
+        status: cluster_status(row)?,
         created_at: crate::timestamp(row.try_get("created_at")?)?,
     })
 }
@@ -1378,45 +1383,32 @@ async fn get_cluster(
     Extension(_a): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Cluster>, Error> {
-    let row = sqlx::query("SELECT *, now() AS observed_now FROM resource.clusters WHERE id=$1")
+    if id != s.worker.cluster_id {
+        return Err(Error::not_found());
+    }
+    let row = sqlx::query("SELECT id,name,labels,status,last_observed_at,kube_system_uid,created_at,now() AS observed_now FROM resource.clusters WHERE id=$1")
         .bind(id)
         .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
-    Ok(Json(cluster_row(&row, s.worker.cluster_id)?))
+    Ok(Json(cluster_row(&row, &s)?))
 }
 async fn list_clusters(
     State(s): State<Arc<ApiState>>,
     Extension(_a): Extension<Actor>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Cluster>>, Error> {
-    let limit = q.limit().map_err(Error::invalid)?;
+    q.limit().map_err(Error::invalid)?;
     let pos = q
         .cursor
         .as_deref()
         .map(persistence::mutation::decode_position)
         .transpose()?;
-    let rows=sqlx::query("SELECT *, now() AS observed_now FROM resource.clusters WHERE ($1::timestamptz IS NULL OR (created_at,id)<($1,$2)) ORDER BY created_at DESC,id DESC LIMIT $3").bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
-    let more = rows.len() > usize::from(limit);
-    let items = rows
-        .iter()
-        .take(usize::from(limit))
-        .map(|row| cluster_row(row, s.worker.cluster_id))
+    let rows=sqlx::query("SELECT id,name,labels,status,last_observed_at,kube_system_uid,created_at,now() AS observed_now FROM resource.clusters WHERE id=$3 AND name='primary' AND ($1::timestamptz IS NULL OR (created_at,id)<($1,$2))").bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(s.worker.cluster_id).fetch_all(&s.store.pool).await?;
+    let items = rows.iter()
+        .map(|row| cluster_row(row, &s))
         .collect::<Result<Vec<_>, _>>()?;
-    let next_cursor = if more {
-        items
-            .last()
-            .map(|c| {
-                persistence::mutation::encode_position(&contracts::platform::PagePosition {
-                    created_at: c.created_at,
-                    id: c.id,
-                })
-            })
-            .transpose()?
-    } else {
-        None
-    };
-    Ok(Json(Page { items, next_cursor }))
+    Ok(Json(Page { items, next_cursor: None }))
 }
 async fn validate_execution_request(
     store: &Store,

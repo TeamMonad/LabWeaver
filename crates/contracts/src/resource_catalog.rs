@@ -27,6 +27,9 @@ macro_rules! route {
 pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     route!("getCluster", "get", "/api/v1/clusters/{id}", None, "Cluster", 200, false, false, false),
     route!("listClusters", "get", "/api/v1/clusters", None, "ClusterPage", 200, false, true, false),
+    route!("registerCluster", "post", "/api/v1/clusters", Some("RegisterCluster"), "Cluster", 200, false, false, false),
+    route!("updateCluster", "patch", "/api/v1/clusters/{id}", Some("UpdateCluster"), "Cluster", 200, true, false, false),
+    route!("getClusterCapabilities", "get", "/api/v1/clusters/{id}/capabilities", None, "ClusterCapabilities", 200, false, false, false),
     route!("retryResourceOperation", "post", "/api/v1/resources/operations/{id}/retry", None, "AcceptedOperation", 202, false, false, false),
     route!("createResource", "post", "/api/v1/resources", Some("CreateResource"),
         "AcceptedOperation",
@@ -307,6 +310,9 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     }
     schema!("Cluster", Cluster);
     schema!("ClusterPage", Page<Cluster>);
+    schema!("RegisterCluster", crate::resource::RegisterCluster);
+    schema!("UpdateCluster", crate::resource::UpdateCluster);
+    schema!("ClusterCapabilities", crate::resource::ClusterCapabilities);
     schema!("CreateResource", CreateResource);
     schema!("Resource", Resource);
     schema!("ResourcePage", Page<Resource>);

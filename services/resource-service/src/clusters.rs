@@ -1,52 +1,51 @@
-use crate::gpu::{self, GpuAuthorization, GpuCapability};
-use crate::network::api_resource;
-use k8s_openapi::api::core::v1::{Namespace, Node, Secret};
-use kube::api::ListParams;
-use kube::config::AuthInfo;
-use kube::core::DynamicObject;
-use kube::{Api, Client, Config};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use crate::{Error, gpu::{self, GpuAuthorization, GpuMode}, network::api_resource};
+use contracts::resource::{ClusterCapabilities, ClusterGpuCapability, ClusterStatus};
+use k8s_openapi::api::core::v1::{Namespace, Node};
+use kube::{Api, Client, api::ListParams, core::DynamicObject};
+use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
-use std::collections::BTreeMap;
 use uuid::Uuid;
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ClusterRegistration {
-    pub name: String,
-    pub api_server: String,
-    pub credential_secret_ref: String,
-    pub ca_secret_ref: String,
-    pub access_base_url: String,
-    pub labels: BTreeMap<String, String>,
+
+// Only deployment configuration can construct this. Never serialize or log locators.
+#[derive(Clone)]
+pub struct Primary {
+    pub(crate) api_server: String,
+    credential: String,
+    ca: String,
+    pub(crate) access: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RegisteredCluster {
-    pub id: Uuid,
-    #[serde(flatten)]
-    pub registration: ClusterRegistration,
-    pub kube_system_uid: String,
-    pub status: ClusterStatus,
-    pub reason: Option<String>,
-    pub last_observed_at: Option<String>,
+
+impl Primary {
+    pub fn new(api_server: String, credential: &str, ca: &str, access: String) -> Result<Self, ClusterError> {
+        for endpoint in [&api_server, &access] {
+            let url = url::Url::parse(endpoint).map_err(|_| ClusterError::Invalid("Invalid cluster URL"))?;
+            if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+                || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+            {
+                return Err(ClusterError::Invalid("Expected credential-free HTTPS cluster URL"));
+            }
+        }
+        Ok(Self { api_server, credential: credential.into(), ca: ca.into(), access })
+    }
+
+    pub(crate) async fn register(
+        &self, tx: &mut Transaction<'_, Postgres>, id: Uuid, uid: &str,
+    ) -> Result<(), Error> {
+        // The worker and an administrator may race on first registration. Only
+        // an exact identity match counts as success; never refresh the Lease here.
+        sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+            .bind(id).bind(uid).bind(&self.api_server).bind(&self.credential).bind(&self.ca)
+            .bind(&self.access).execute(&mut **tx).await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM resource.clusters WHERE id=$1 AND name='primary' AND kube_system_uid=$2 FOR UPDATE"
+        ).bind(id).bind(uid).fetch_optional(&mut **tx).await?;
+        if found.is_none() {
+            return Err(Error::conflict("Physical cluster registration mismatch"));
+        }
+        Ok(())
+    }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterStatus {
-    Ready,
-    Unknown,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClusterCapabilities {
-    pub cluster_id: Uuid,
-    pub status: ClusterStatus,
-    pub reason: Option<String>,
-    pub attached_networks: bool,
-    pub kubevirt: bool,
-    pub gpu: Vec<GpuCapability>,
-}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
     #[error("not_found: cluster does not exist")]
@@ -61,102 +60,6 @@ pub enum ClusterError {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-}
-impl ClusterRegistration {
-    pub fn validate(&self) -> Result<(), ClusterError> {
-        for endpoint in [&self.api_server, &self.access_base_url] {
-            let url = url::Url::parse(endpoint)
-                .map_err(|_| ClusterError::Invalid("invalid endpoint URL"))?;
-            if url.scheme() != "https"
-                || url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                return Err(ClusterError::Invalid(
-                    "HTTPS endpoints without embedded credentials required",
-                ));
-            }
-        }
-        if self.name.trim().is_empty() {
-            return Err(ClusterError::Invalid("cluster name required"));
-        }
-        for reference in [&self.credential_secret_ref, &self.ca_secret_ref] {
-            secret_ref(reference)?;
-        }
-        Ok(())
-    }
-}
-fn secret_ref(reference: &str) -> Result<(&str, &str), ClusterError> {
-    let (name, key) = reference.split_once('/').ok_or(ClusterError::Invalid(
-        "Secret reference must be name/key in the Resource deployment namespace",
-    ))?;
-    if name.is_empty() || key.is_empty() || key.contains('/') {
-        return Err(ClusterError::Invalid("invalid Secret reference"));
-    }
-    Ok((name, key))
-}
-pub async fn client(
-    bootstrap_client: Client,
-    secret_namespace: &str,
-    registration: &ClusterRegistration,
-) -> Result<Client, ClusterError> {
-    registration.validate()?;
-    let secrets: Api<Secret> = Api::namespaced(bootstrap_client, secret_namespace);
-    let (token_name, token_key) = secret_ref(&registration.credential_secret_ref)?;
-    let (ca_name, ca_key) = secret_ref(&registration.ca_secret_ref)?;
-    let token = secrets
-        .get(token_name)
-        .await
-        .map_err(|_| ClusterError::Unavailable)?;
-    let ca = secrets
-        .get(ca_name)
-        .await
-        .map_err(|_| ClusterError::Unavailable)?;
-    let token = token
-        .data
-        .as_ref()
-        .and_then(|d| d.get(token_key))
-        .ok_or(ClusterError::Unavailable)?;
-    let token = String::from_utf8(token.0.clone()).map_err(|_| ClusterError::Unavailable)?;
-    let ca = ca
-        .data
-        .as_ref()
-        .and_then(|d| d.get(ca_key))
-        .ok_or(ClusterError::Unavailable)?;
-    explicit_client(registration, &token, &ca.0)
-}
-pub fn explicit_client(
-    registration: &ClusterRegistration,
-    token: &str,
-    ca_pem: &[u8],
-) -> Result<Client, ClusterError> {
-    registration.validate()?;
-    if token.trim().is_empty() {
-        return Err(ClusterError::Unavailable);
-    }
-    let certs: Vec<_> = rustls_pemfile::certs(&mut std::io::Cursor::new(ca_pem))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| ClusterError::Unavailable)?;
-    if certs.is_empty() {
-        return Err(ClusterError::Unavailable);
-    }
-    let mut config = Config::new(
-        registration
-            .api_server
-            .parse()
-            .map_err(|_| ClusterError::Invalid("invalid API URI"))?,
-    );
-    config.root_cert = Some(certs.into_iter().map(|c| c.to_vec()).collect());
-    config.accept_invalid_certs = false;
-    config.connect_timeout = Some(std::time::Duration::from_secs(5));
-    config.read_timeout = Some(std::time::Duration::from_secs(15));
-    config.auth_info = AuthInfo {
-        token: Some(token.to_owned().into()),
-        ..AuthInfo::default()
-    };
-    Client::try_from(config).map_err(|_| ClusterError::Unavailable)
 }
 pub async fn physical_uid(client: Client) -> Result<String, ClusterError> {
     Api::<Namespace>::all(client)
@@ -186,24 +89,6 @@ impl ClusterStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-    pub async fn register(
-        tx: &mut Transaction<'_, Postgres>,
-        id: Uuid,
-        registration: &ClusterRegistration,
-        observed_uid: &str,
-    ) -> Result<(), ClusterError> {
-        registration.validate()?;
-        if observed_uid.is_empty() {
-            return Err(ClusterError::Unavailable);
-        }
-        sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url,labels,status,last_observed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ready',now())")
-            .bind(id).bind(&registration.name).bind(observed_uid).bind(&registration.api_server).bind(&registration.credential_secret_ref).bind(&registration.ca_secret_ref).bind(&registration.access_base_url).bind(json!(registration.labels)).execute(&mut **tx).await.map_err(map_database)?;
-        Ok(())
-    }
-    pub async fn get(&self, id: Uuid) -> Result<RegisteredCluster, ClusterError> {
-        let row:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'apiServer',api_server,'credentialSecretRef',credential_secret_ref,'caSecretRef',ca_secret_ref,'accessBaseUrl',access_base_url,'labels',labels,'kubeSystemUid',kube_system_uid,'status',status,'reason',status_reason,'lastObservedAt',to_char(last_observed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) FROM resource.clusters WHERE id=$1").bind(id).fetch_optional(&self.pool).await?;
-        decode_cluster(row)
-    }
     pub async fn mark_observation(
         &self,
         id: Uuid,
@@ -227,82 +112,6 @@ impl ClusterStore {
         tx.commit().await?;
         Ok(())
     }
-    pub async fn update(
-        tx: &mut Transaction<'_, Postgres>,
-        id: Uuid,
-        registration: &ClusterRegistration,
-        observed_uid: &str,
-    ) -> Result<(), ClusterError> {
-        registration.validate()?;
-        let uid: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT kube_system_uid FROM resource.clusters WHERE id=$1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let uid = uid
-            .ok_or(ClusterError::NotFound)?
-            .ok_or(ClusterError::Unavailable)?;
-        check_identity(&uid, observed_uid)?;
-        sqlx::query("UPDATE resource.clusters SET name=$2,api_server=$3,credential_secret_ref=$4,ca_secret_ref=$5,access_base_url=$6,labels=$7,status='ready',status_reason=NULL,last_observed_at=now() WHERE id=$1").bind(id).bind(&registration.name).bind(&registration.api_server).bind(&registration.credential_secret_ref).bind(&registration.ca_secret_ref).bind(&registration.access_base_url).bind(json!(registration.labels)).execute(&mut **tx).await.map_err(map_database)?;
-        Ok(())
-    }
-    pub async fn connect(
-        &self,
-        id: Uuid,
-        secrets_client: Client,
-        namespace: &str,
-    ) -> Result<Client, ClusterError> {
-        let cluster = self.get(id).await?;
-        let result = async {
-            let client = client(secrets_client, namespace, &cluster.registration).await?;
-            let uid = physical_uid(client.clone()).await?;
-            check_identity(&cluster.kube_system_uid, &uid)?;
-            Ok(client)
-        }
-        .await;
-        self.mark_observation(
-            id,
-            result
-                .as_ref()
-                .map(|_| ())
-                .map_err(|_| ClusterError::Unavailable),
-        )
-        .await?;
-        result
-    }
-    pub async fn capabilities(
-        &self,
-        id: Uuid,
-        secrets_client: Client,
-        namespace: &str,
-        authorization: &GpuAuthorization,
-    ) -> Result<ClusterCapabilities, ClusterError> {
-        self.get(id).await?;
-        let result = match self.connect(id, secrets_client, namespace).await {
-            Ok(client) => capabilities(id, client, authorization).await,
-            Err(ClusterError::Unavailable | ClusterError::Duplicate) => unknown_capabilities(id),
-            Err(error) => return Err(error),
-        };
-        if result.status == ClusterStatus::Unknown {
-            self.mark_observation(id, Err(ClusterError::Unavailable))
-                .await?;
-        }
-        Ok(result)
-    }
-}
-fn decode_cluster(row: Option<Value>) -> Result<RegisteredCluster, ClusterError> {
-    serde_json::from_value(row.ok_or(ClusterError::NotFound)?).map_err(Into::into)
-}
-fn map_database(error: sqlx::Error) -> ClusterError {
-    if error
-        .as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
-    {
-        ClusterError::Duplicate
-    } else {
-        ClusterError::Database(error)
-    }
 }
 pub async fn capabilities(
     cluster_id: Uuid,
@@ -314,13 +123,13 @@ pub async fn capabilities(
         Err(_) => unknown_capabilities(cluster_id),
     }
 }
-fn unknown_capabilities(cluster_id: Uuid) -> ClusterCapabilities {
+pub(crate) fn unknown_capabilities(cluster_id: Uuid) -> ClusterCapabilities {
     ClusterCapabilities {
         cluster_id,
         status: ClusterStatus::Unknown,
         reason: Some("selected cluster discovery unavailable".into()),
-        attached_networks: false,
-        kubevirt: false,
+        attached_networks: None,
+        kubevirt: None,
         gpu: vec![],
     }
 }
@@ -392,8 +201,33 @@ async fn discover(
         cluster_id,
         status: ClusterStatus::Ready,
         reason: None,
-        attached_networks,
-        kubevirt: vm_ready,
-        gpu: gpu::catalog(cluster_id, &nodes.items, &kv, authorization),
+        attached_networks: Some(attached_networks),
+        kubevirt: Some(vm_ready),
+        gpu: gpu::catalog(cluster_id, &nodes.items, &kv, authorization)
+            .into_iter()
+            .map(|entry| {
+                let requires_vm = matches!(entry.mode, GpuMode::VmPassthrough | GpuMode::VmVgpu);
+                ClusterGpuCapability {
+                    id: entry.id,
+                    mode: match entry.mode {
+                        GpuMode::Exclusive => "exclusive",
+                        GpuMode::Mig => "mig",
+                        GpuMode::TimeSlice => "time_slice",
+                        GpuMode::VmPassthrough => "vm_passthrough",
+                        GpuMode::VmVgpu => "vm_vgpu",
+                    }.into(),
+                    resource_name: entry.resource_name,
+                    device_model: entry.device_model,
+                    profile: entry.profile,
+                    memory_mib: entry.memory_mib,
+                    sharing_replicas: entry.sharing_replicas,
+                    available: entry.available && (!requires_vm || vm_ready),
+                    reason: if requires_vm && !vm_ready {
+                        Some("KubeVirt unavailable".into())
+                    } else {
+                        entry.reason
+                    },
+                }
+            }).collect(),
     })
 }

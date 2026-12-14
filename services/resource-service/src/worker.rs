@@ -139,35 +139,12 @@ impl Worker {
         }
         Ok(())
     }
-    pub async fn register_primary(
-        &self,
-        api_server: &str,
-        credential: &str,
-        ca: &str,
-        access: &str,
-    ) -> Result<(), Error> {
-        let namespaces: Api<Namespace> = Api::all(self.kube.clone());
-        let uid = namespaces
-            .get("kube-system")
-            .await
-            .map_err(container::CoreError::from)?
-            .uid()
-            .ok_or_else(|| Error::unavailable("kube-system UID missing"))?;
-        let row=sqlx::query("SELECT id,kube_system_uid FROM resource.clusters WHERE id=$1 OR kube_system_uid=$2 OR name='primary'").bind(self.cluster_id).bind(&uid).fetch_optional(&self.store.pool).await?;
-        if let Some(row) = row {
-            if row.try_get::<Uuid, _>("id")? != self.cluster_id
-                || row
-                    .try_get::<Option<String>, _>("kube_system_uid")?
-                    .as_deref()
-                    != Some(&uid)
-            {
-                return Err(Error::conflict(
-                    "Physical cluster is already registered under another identity",
-                ));
-            }
-            return Ok(());
-        }
-        sqlx::query("INSERT INTO resource.clusters(id,name,kube_system_uid,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary',$2,$3,$4,$5,$6)").bind(self.cluster_id).bind(uid).bind(api_server).bind(credential).bind(ca).bind(access).execute(&self.store.pool).await?;
+    pub async fn register_primary(&self, primary: &crate::clusters::Primary) -> Result<(), Error> {
+        let uid = crate::clusters::physical_uid(self.kube.clone()).await
+            .map_err(|_| Error::unavailable("Cluster identity unavailable"))?;
+        let mut tx = self.store.pool.begin().await?;
+        primary.register(&mut tx, self.cluster_id, &uid).await?;
+        tx.commit().await?;
         Ok(())
     }
     async fn renew_inner(&self) -> Result<bool, Error> {

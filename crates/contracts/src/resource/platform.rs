@@ -577,6 +577,7 @@ pub struct ResourceMetrics {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Cluster {
     pub id: Uuid,
+    pub revision: u64,
     pub name: String,
     pub kube_system_uid: String,
     pub api_server: String,
@@ -590,4 +591,48 @@ pub struct Cluster {
 pub enum ClusterStatus {
     Ready,
     Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegisterCluster {
+    pub name: PrimaryCluster,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimaryCluster {
+    Primary,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateCluster {
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClusterCapabilities {
+    pub cluster_id: Uuid,
+    pub status: ClusterStatus,
+    pub reason: Option<String>,
+    pub attached_networks: Option<bool>,
+    pub kubevirt: Option<bool>,
+    pub gpu: Vec<ClusterGpuCapability>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClusterGpuCapability {
+    pub id: String,
+    pub mode: String,
+    pub resource_name: String,
+    pub device_model: String,
+    pub profile: Option<String>,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: Option<u64>,
+    pub sharing_replicas: Option<u32>,
+    pub available: bool,
+    pub reason: Option<String>,
 }
