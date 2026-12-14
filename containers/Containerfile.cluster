@@ -87,26 +87,23 @@ COPY --from=web-build /workspace/web/dist /usr/share/nginx/html
 # One builder and runner stage: exact same Debian userspace/glibc and shared libraries.
 # Only compilation and --list happen here; behavioral tests run in the cluster Job.
 FROM rust-base AS test-build
-ARG PNPM_VERSION
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /workspace
-COPY . .
 RUN apt-get update && apt-get install --yes --no-install-recommends python3 postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
-ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+# Normalize checkout modes at ingestion, never copy up the compiled target tree.
+COPY --chmod=u=rwX,go=rX . .
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=4
+# Persistence integration tests already cause Cargo to build the real migrator.
+# Keep all libtest executables and fixtures in place, with their original paths.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl \
-    && python3 -I containers/cluster-test-inventory.py /tmp/cargo-tests.jsonl
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/workspace/target \
-    find /workspace -path /workspace/target -prune -o -type f -exec touch {} + \
-    && cargo build --release --locked -p persistence --bin lw-migrate \
-    && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate
-# Keep all sources, migrations, fixtures and package directories at their original /workspace paths.
-RUN chmod -R a+rX /workspace && mkdir -p /home/runner && chown 1000:1000 /home/runner
+    umask 022 && cargo test --no-run --message-format=json --locked > /tmp/cargo-tests.jsonl \
+    && python3 -I containers/cluster-test-inventory.py /tmp/cargo-tests.jsonl \
+    && rm /tmp/cargo-tests.jsonl \
+    && test -x /workspace/target/debug/lw-migrate \
+    && ln -s /workspace/target/debug/lw-migrate /usr/local/bin/lw-migrate
 FROM test-build AS test-runner
-ENV HOME=/home/runner
+ENV HOME=/tmp/runner
 USER 1000:1000
 ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py"]
 FROM rust-base AS migration
@@ -137,21 +134,24 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 RUN ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
 WORKDIR /workspace
-COPY packages packages
-COPY web web
-COPY docs/usage docs/usage
-# Explicit modes: the build context keeps operator-local file modes, and this image runs as uid 1000.
-# Create the directory first: COPY --chmod also applies the file mode to directories it creates.
-RUN install -d -m 0755 containers
-COPY --chmod=0644 containers/cluster-tests.py containers/cluster-tests.py
-COPY --chmod=0644 containers/cluster_auth.py containers/cluster_auth.py
-COPY examples examples
+COPY --chmod=u=rwX,go=rX packages packages
+COPY --chmod=u=rwX,go=rX web web
+COPY --chmod=u=rwX,go=rX docs/usage docs/usage
+COPY --chmod=u=rwX,go=rX containers/cluster-tests.py containers/cluster_auth.py containers/
+COPY --chmod=u=rwX,go=rX examples examples
 # Corepack caches pnpm under COREPACK_HOME; keep it in the image (not root's or the
 # runtime user's HOME) so the uid-1000 offline test Job uses the build-time pnpm.
 ENV COREPACK_HOME=/opt/corepack
-RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate && pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build && pnpm --dir web install --frozen-lockfile
-RUN chmod -R a+rX /opt/corepack && mkdir -p /home/runner && chown -R 1000:1000 /workspace/web /home/runner
-# The Job has no registry egress: fail rather than attempt a runtime download.
-ENV HOME=/tmp/runner COREPACK_ENABLE_NETWORK=0
+# Vite 5 loads a temporary ESM sibling of vite.config.ts. The sticky bit lets
+# uid 1000 remove its own temporary file but not replace root-owned inputs.
+RUN umask 022 && corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate \
+    && chmod -R a+rX /opt/corepack \
+    && pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts \
+    && pnpm --dir packages/client-sdk build \
+    && pnpm --dir web install --frozen-lockfile \
+    && install -d -o 1000 -g 1000 -m 0700 web/node_modules/.vite \
+    && chgrp 1000 web && chmod 1775 web
+# Match the Job's two CPUs even when the runtime reports the entire host.
+ENV HOME=/tmp/runner COREPACK_ENABLE_NETWORK=0 VITEST_MIN_FORKS=1 VITEST_MAX_FORKS=2
 USER 1000:1000
 ENTRYPOINT ["python3", "-I", "/workspace/containers/cluster-tests.py", "web"]
