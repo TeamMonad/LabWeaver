@@ -5,18 +5,29 @@
       <p>平台根池、组织池和课程池按“已分配不超过上限”记账：子池上限与池内项目上限之和不能超过本池上限。把上限调到已分配量以下是允许的——该池会被标记为超配，只拒绝新的分配，已经分配的不收回。</p>
     </header>
 
-    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" />
+    <DiagnosticBanner v-if="outcome" :diagnostic="outcome.diagnostic" :severity="outcome.kind === 'success' ? 'info' : 'error'" :retryable="false" />
+    <ConfirmDialog
+      :open="!!pending"
+      :title="pending?.body.creditsAccountProjectId === null ? '解除 Credits 账户绑定？' : '更改 Credits 账户绑定？'"
+      :description="pending?.description ?? ''"
+      :confirm-text="pending?.body.creditsAccountProjectId === null ? '确认解绑并保存' : '确认绑定并保存'"
+      severity="warning"
+      @cancel="pending = null"
+      @confirm="confirmBinding"
+    />
 
     <section class="md-card lw-card" aria-labelledby="pool-list-title">
       <div class="pool-list-header">
         <h2 id="pool-list-title">资源池</h2>
-        <button type="button" class="text-button small" :disabled="loading" @click="load">刷新</button>
+        <button type="button" class="text-button small" :disabled="loading || saving" @click="load">刷新</button>
       </div>
       <AsyncStateView :state="pools" empty-text="还没有资源池。" @retry="load">
         <template #success="{ data }">
           <DataTable :columns="poolColumns" :rows="data" interactive aria-label="资源池" @row-click="select">
             <template #kind="{ row }"><span class="lw-badge">{{ KIND_LABEL[row.kind as PoolKind] }}</span></template>
-            <template #owner="{ row }">{{ ownerLabel(row) }}</template>
+            <template #owner="{ row }">
+              <button type="button" class="text-button small" :disabled="saving" @click.stop="select(row)">{{ ownerLabel(row) }}</button>
+            </template>
             <template #cpu="{ row }">{{ row.cpu }}</template>
             <template #memory="{ row }">{{ row.memory }}</template>
             <template #storageGib="{ row }">{{ row.storageGib }}</template>
@@ -57,7 +68,7 @@
           </template>
         </AsyncStateView>
       </section>
-      <form class="lw-form" novalidate @submit.prevent="save">
+      <form class="lw-form" aria-labelledby="pool-detail-title" :inert="saving" novalidate @submit.prevent="save">
         <div class="lw-form-row">
           <label class="lw-field">
             <span class="lw-field-label">CPU 上限（核，或带 m 的毫核）</span>
@@ -85,19 +96,30 @@
             <span v-if="errors.vmCount" class="lw-form-error">{{ errors.vmCount }}</span>
           </label>
         </div>
-        <div v-if="selected.kind !== 'course'" class="lw-form-row">
-          <label class="lw-field">
+        <template v-if="canBind(selected)">
+          <label class="lw-field" for="pool-credits-project">
             <span class="lw-field-label">Credits 账户项目</span>
-            <AppSelect v-model="creditsProject" aria-label="Credits 账户项目" data-testid="pool-credits-project">
+            <span id="pool-binding-hint" class="lw-hint">当前：{{ accountLabel(selected.creditsAccountProjectId) }}。{{ selected.kind === 'platform' ? '仅可绑定不属于组织的项目。' : '仅可绑定本组织项目。' }}选择“未绑定”并确认保存才会解绑。</span>
+            <AppSelect
+              id="pool-credits-project"
+              :model-value="bindingChange === undefined ? selected.creditsAccountProjectId ?? '' : bindingChange ?? ''"
+              :disabled="loadingProjects || !!projectError || saving"
+              aria-describedby="pool-binding-hint"
+              data-testid="pool-credits-project"
+              @update:model-value="chooseBinding"
+            >
               <option value="">未绑定</option>
-              <option v-for="project in creditsCandidates" :key="project.id" :value="project.id">{{ project.name }}</option>
+              <option v-if="unlistedBinding" :value="unlistedBinding">{{ accountLabel(unlistedBinding) }}（当前绑定）</option>
+              <option v-for="project in creditsCandidates" :key="project.id" :value="project.id">{{ project.name }} · {{ shortId(project.id) }}</option>
             </AppSelect>
-            <span class="lw-hint">该账户的余额用于支付本池内项目与课程的用量。</span>
           </label>
-        </div>
+          <DiagnosticBanner v-if="projectError" :diagnostic="projectError" :retryable="true" @retry="loadProjects" />
+          <p class="lw-hint">计费已开启或已预约开启时，改绑或解绑后仍须至少有一个池绑定余额为正的账户。具体用量按实际付款项目扣款。</p>
+        </template>
+        <p v-else class="lw-hint">课程池的付款账户由课程管理，修改上限不会更改绑定。</p>
         <p class="lw-hint">保存时带上当前版本号；其他管理员先一步修改过这个池时，保存会被拒绝，请刷新后重试。</p>
         <div class="lw-actions">
-          <button type="submit" class="filled-button" :disabled="saving" data-testid="pool-save">保存上限</button>
+          <button type="submit" class="filled-button" :disabled="saving" data-testid="pool-save">{{ bindingChange === undefined ? '保存上限' : '核对并保存' }}</button>
           <button type="button" class="text-button" :disabled="saving" @click="fillForm(selected)">还原</button>
         </div>
       </form>
@@ -105,7 +127,7 @@
 
     <section class="md-card lw-card" aria-labelledby="pool-usage-title">
       <h2 id="pool-usage-title">组织用量</h2>
-      <p class="lw-hint">按组织统计资源小时与 Credits 花费；时间范围为空时统计全部已结算的用量。</p>
+      <p class="lw-hint">按浏览器本地日期查询，从开始日零点到结束日次日零点，最长 366 天。仅统计完全落在范围内的计量区间，Credits 花费以已入账金额为准。</p>
       <form class="lw-form-row" novalidate @submit.prevent="loadUsage">
         <label class="lw-field">
           <span class="lw-field-label">组织</span>
@@ -143,11 +165,11 @@
     </section>
 
     <section class="md-card lw-card" aria-labelledby="pool-credits-title">
-      <h2 id="pool-credits-title">组织 Credits 账户</h2>
-      <p class="lw-hint">每个组织池可以绑定一个 Credits 账户项目；该账户的余额用于支付本组织项目的用量。账户余额在“计费”页发放、转移和冲正。</p>
+      <h2 id="pool-credits-title">资源池 Credits 账户</h2>
+      <p class="lw-hint">这里列出各池已绑定项目的余额。改绑或解绑不会转移余额或撤销历史流水。账户余额在“计费”页发放、转移和冲正。</p>
       <AsyncStateView :state="accounts" empty-text="没有绑定 Credits 账户的资源池。" @retry="loadAccounts">
         <template #success="{ data }">
-          <DataTable :columns="accountColumns" :rows="data" aria-label="组织 Credits 账户">
+          <DataTable :columns="accountColumns" :rows="data" aria-label="资源池 Credits 账户">
             <template #pool="{ row }">{{ row.poolLabel }}</template>
             <template #projectId="{ row }"><code class="lw-mono">{{ row.projectId }}</code></template>
             <template #balance="{ row }">{{ row.balance }}</template>
@@ -160,10 +182,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import { getOrganizationUsage, getPoolAllocation, getProjectCreditAccount, listOrganizations, listPlatformProjects, listPools, updatePool } from '@labweaver/client-sdk'
 import type { CreditAccount, Organization, PlatformProject, Pool, PoolAllocation, PoolKind, RequestedResources, UpdatePool, UsageExportRow } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
@@ -200,7 +223,11 @@ const organizations = ref<Organization[]>([])
 const accounts = ref<AsyncState<AccountRow[]>>({ kind: 'idle' })
 const selectedId = ref<string | null>(null)
 const form = reactive<PoolForm>({ cpu: '', memory: '', storageGib: '', gpu: '', vmCount: '' })
-const creditsProject = ref('')
+// Only the picker can request a change. A missing catalog entry is not an unbind.
+const bindingChange = ref<string | null>()
+const pending = shallowRef<{ pool: Pool; body: UpdatePool; description: string } | null>(null)
+const loadingProjects = ref(false)
+const projectError = ref<DiagnosticViewModel | null>(null)
 const projects = ref<PlatformProject[]>([])
 const errors = ref<PoolErrors>({})
 const loading = ref(false)
@@ -249,6 +276,26 @@ const creditsCandidates = computed<PlatformProject[]>(() => {
   return []
 })
 
+const unlistedBinding = computed(() => {
+  const current = selected.value?.creditsAccountProjectId
+  return current && !creditsCandidates.value.some((project) => project.id === current) ? current : null
+})
+function canBind(pool: Pool) {
+  return pool.kind === 'organization' || pool.kind === 'platform'
+}
+function accountLabel(id?: string | null) {
+  if (!id) return '未绑定'
+  const project = projects.value.find((item) => item.id === id)
+  return project ? `${project.name}（${id}）` : id
+}
+function chooseBinding(value: unknown) {
+  const pool = selected.value
+  if (!pool || !canBind(pool) || typeof value !== 'string' || loadingProjects.value || projectError.value) return
+  if (value === (pool.creditsAccountProjectId ?? '')) bindingChange.value = undefined
+  else if (value === '') bindingChange.value = null
+  else if (creditsCandidates.value.some((item) => item.id === value)) bindingChange.value = value
+}
+
 function boundedCount(value: string, max: number): number | null {
   if (!/^\d+$/.test(value)) return null
   const parsed = Number(value)
@@ -288,13 +335,13 @@ async function loadAllocation() {
   }
   const id = pool.id
   allocation.value = { kind: 'loading', message: '加载分配情况…' }
-  const result = await getPoolAllocation({ path: { id } })
-  if (id !== selectedId.value) return
-  if (result.error) {
-    allocation.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'POOL_ALLOCATION_LOAD_FAILED', '加载分配情况失败。') }
-    return
+  try {
+    const result = await getPoolAllocation({ path: { id } })
+    if (result.error) throw result.error
+    if (pool === selected.value) allocation.value = { kind: 'success', data: result.data }
+  } catch (error) {
+    if (pool === selected.value) allocation.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOL_ALLOCATION_LOAD_FAILED', '加载分配情况失败。') }
   }
-  allocation.value = { kind: 'success', data: result.data }
 }
 
 function ownerLabel(pool: Pool): string {
@@ -309,18 +356,21 @@ function fillForm(pool: Pool) {
   form.storageGib = String(pool.storageGib)
   form.gpu = pool.gpu
   form.vmCount = String(pool.vmCount)
-  creditsProject.value = pool.creditsAccountProjectId ?? ''
+  bindingChange.value = undefined
+  pending.value = null
   errors.value = {}
 }
 
 function select(row: unknown) {
+  if (saving.value || pending.value) return
   const pool = row as Pool
+  outcome.value = null
   selectedId.value = pool.id
   fillForm(pool)
   void loadAllocation()
 }
 
-function validate(): { body: UpdatePool } | { errors: PoolErrors } {
+function validate(pool: Pool): { body: UpdatePool } | { errors: PoolErrors } {
   const next: PoolErrors = {}
   if (!validCpuQuantity(form.cpu)) next.cpu = 'CPU 上限为正整数核或毫核，例如 16 或 500m。'
   if (!validMemoryQuantity(form.memory)) next.memory = '内存上限为正整数，可带 Ki/Mi/Gi/Ti，例如 64Gi。'
@@ -337,12 +387,13 @@ function validate(): { body: UpdatePool } | { errors: PoolErrors } {
       storageGib,
       gpu: form.gpu,
       vmCount,
-      ...(creditsProject.value ? { creditsAccountProjectId: creditsProject.value } : {}),
+      ...(canBind(pool) && bindingChange.value !== undefined ? { creditsAccountProjectId: bindingChange.value } : {}),
     },
   }
 }
 
 async function load() {
+  if (loading.value || saving.value || pending.value) return
   loading.value = true
   outcome.value = null
   pools.value = { kind: 'loading', message: '加载资源池…' }
@@ -350,7 +401,8 @@ async function load() {
     const page = await collectCursorPages((cursor) => listPools({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
     pools.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
     if (!page.items.some((pool) => pool.id === selectedId.value)) selectedId.value = page.items[0]?.id ?? null
-    await loadAllocation()
+    if (selected.value) fillForm(selected.value)
+    await Promise.all([loadAllocation(), loadAccounts()])
   } catch (error) {
     pools.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOLS_LOAD_FAILED', '加载资源池失败。') }
   } finally {
@@ -369,12 +421,15 @@ async function loadOrganizations() {
 }
 
 async function loadProjects() {
+  loadingProjects.value = true
+  projectError.value = null
   try {
     const page = await collectCursorPages((cursor) => listPlatformProjects({ query: { limit: 100, ...(cursor ? { cursor } : {}) } }))
     projects.value = page.items
-  } catch {
-    // The picker is optional decoration; a failure leaves the current binding untouched.
-    projects.value = []
+  } catch (error) {
+    projectError.value = diagnosticFromError(error, 'POOL_PROJECTS_FAILED', '读取账户项目失败。仍可保存上限，不会修改绑定。')
+  } finally {
+    loadingProjects.value = false
   }
 }
 
@@ -419,61 +474,79 @@ async function loadAccounts() {
   }
   accounts.value = { kind: 'loading', message: '加载 Credits 账户…' }
   try {
-    const rows = await Promise.all(bound.map(async (pool): Promise<AccountRow | null> => {
+    const rows = await Promise.all(bound.map(async (pool): Promise<AccountRow> => {
       const projectId = pool.creditsAccountProjectId as string
       const result = await getProjectCreditAccount({ path: { projectId } })
-      if (result.error) return null
+      if (result.error) throw result.error
       const account: CreditAccount = result.data
       return { id: pool.id, poolLabel: `${KIND_LABEL[pool.kind]} · ${ownerLabel(pool)}`, projectId, balance: account.balance, spent: account.spent }
     }))
-    const found = rows.filter((row): row is AccountRow => row !== null)
-    accounts.value = found.length ? { kind: 'success', data: found } : { kind: 'empty' }
+    accounts.value = { kind: 'success', data: rows }
   } catch (error) {
     accounts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'POOL_ACCOUNTS_LOAD_FAILED', '加载 Credits 账户失败。') }
   }
 }
 
-async function save() {
+function save() {
   const pool = selected.value
-  if (!pool) return
-  const checked = validate()
+  if (!pool || saving.value || pending.value) return
+  const checked = validate(pool)
   if ('errors' in checked) {
     errors.value = checked.errors
     return
   }
   errors.value = {}
+  const { body } = checked
+  if (body.creditsAccountProjectId !== undefined) {
+    pending.value = {
+      pool, body,
+      description: `${KIND_LABEL[pool.kind]}「${ownerLabel(pool)}」版本 ${pool.revision}：${accountLabel(pool.creditsAccountProjectId)} → ${accountLabel(body.creditsAccountProjectId)}。同时保存表单中的上限。绑定影响计费资格，不会转移余额，不能撤销已入账的费用。`,
+    }
+    return
+  }
+  void persist(pool, body)
+}
+
+function confirmBinding() {
+  const request = pending.value
+  pending.value = null
+  if (request && request.pool === selected.value) void persist(request.pool, request.body)
+}
+
+async function persist(pool: Pool, body: UpdatePool) {
   saving.value = true
   outcome.value = null
   try {
     const result = await updatePool({
       path: { id: pool.id },
       headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(pool.revision) },
-      body: checked.body,
+      body,
     })
-    if (result.error) {
-      outcome.value = { kind: 'error', diagnostic: adminFailure(result.error, 'POOL_UPDATE_FAILED', '保存上限失败；表单内容已保留。').diagnostic }
-      return
+    if (result.error) throw result.error
+    const updated = result.data
+    if (pools.value.kind !== 'success') return
+    pools.value.data[pools.value.data.indexOf(pool)] = updated
+    fillForm(updated)
+    if (body.creditsAccountProjectId !== undefined && (updated.creditsAccountProjectId ?? null) !== body.creditsAccountProjectId) {
+      outcome.value = { kind: 'error', diagnostic: makeDiagnostic('POOL_BINDING_UNCHANGED', '服务端返回的账户绑定与请求不一致。请核对当前绑定及上限，联系管理员检查服务版本。') }
+    } else {
+      outcome.value = { kind: 'success', diagnostic: makeDiagnostic('POOL_UPDATED', `${KIND_LABEL[updated.kind]}已保存，版本 ${updated.revision}。`) }
     }
-    outcome.value = { kind: 'success', diagnostic: makeDiagnostic('POOL_UPDATED', `${KIND_LABEL[result.data.kind]}已保存。`) }
-    await load()
-    fillForm(result.data)
-    await loadAllocation()
-    await loadAccounts()
+    await Promise.all([loadAllocation(), loadAccounts()])
+  } catch (error) {
+    const diagnostic = adminFailure(error, 'POOL_UPDATE_FAILED', '无法确认保存结果，请刷新核对；表单内容已保留。').diagnostic
+    if (diagnostic.code === 'billing_account_required') diagnostic.nextStep = '计费已开启或预约开启。请先让其他池绑定余额为正的账户，或改绑至有余额的项目。'
+    else if (diagnostic.code === 'conflict' || diagnostic.status === 412) diagnostic.nextStep = '版本冲突。请先记下改动，刷新并核对最新绑定和上限，再决定是否提交。'
+    outcome.value = { kind: 'error', diagnostic }
   } finally {
     saving.value = false
   }
 }
 
-watch(selected, (pool) => {
-  if (pool) {
-    fillForm(pool)
-    void loadAllocation()
-  }
-})
-
-onMounted(async () => {
-  await Promise.all([load(), loadOrganizations(), loadProjects()])
-  await loadAccounts()
+onMounted(() => {
+  void loadOrganizations()
+  void loadProjects()
+  void load()
 })
 </script>
 
