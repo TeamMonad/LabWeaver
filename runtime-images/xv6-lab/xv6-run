@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" = 1000 ] || { echo 'xv6 requires UID 1000' >&2; exit 70; }
+base=/opt/xv6-lab
+build=$2
+cd "$build"
+case "$1" in
+    build)
+        ulimit -c 0
+        ulimit -v 1048576
+        export MAKEFLAGS='-s -j2'
+        exec /bin/sh "$base/scripts/build-xv6.sh" /workspace/student.c "$build/program" /workspace "$base"
+        ;;
+    run)
+        # lw-runtime closes stdin. Supply the case as data, not shell source.
+        printf '%s' "$3" | python3 -I -B "$base/scripts/run-xv6.py" "$build/program" /workspace "$base"
+        ;;
+    *) exit 64 ;;
+esac

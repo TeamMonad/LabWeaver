@@ -25,7 +25,7 @@ pub(crate) enum SeedCommand {
         #[arg(long)]
         vm_image: Option<Uuid>,
     },
-    /// Publish a dedicated sample project, course and C/C++ exercises. Does not enroll students.
+    /// Publish a sample project and course with C/C++ and available xv6 exercises. Does not enroll students.
     #[command(after_help = AUTH)]
     Samples(Options),
 }

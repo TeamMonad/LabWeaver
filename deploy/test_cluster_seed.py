@@ -12,7 +12,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_seed as seed
 from cluster_site import ROOT, Site
-from cluster_service_configs import _builtin_images
+from cluster_service_configs import _builtin_images, _routing_sample
 
 
 class SeedTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class SeedTests(unittest.TestCase):
         registry = 'registry.example.org'
         desktop = 'ubuntu-24.04-desktop'
         names = ('toolbox', 'task-io', 'buildkit', 'ubuntu-24.04', 'ubuntu-24.04-docker',
-                 'cuda-check', 'pi', 'grader-reference', 'grader-templates')
+                 'cuda-check', 'pi', 'grader-reference', 'grader-templates', 'xv6-lab', 'grader-xv6')
         images = {name: f'{registry}/labweaver/{name}@sha256:' + 'a' * 64 for name in names}
         with self.assertRaisesRegex(ValueError, desktop):
             _builtin_images(images, registry, 'full')
@@ -62,9 +62,26 @@ class SeedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, desktop):
             _builtin_images(images, registry, 'full')
         images[desktop] = f'{registry}/labweaver/{desktop}@sha256:' + 'b' * 64
-        self.assertNotIn(desktop, {i['name'] for i in _builtin_images(images, registry, 'sandbox')})
+        sandbox = {i['name'] for i in _builtin_images(images, registry, 'sandbox')}
         catalog = {i['name']: i['reference'] for i in _builtin_images(images, registry, 'full')}
-        self.assertEqual(catalog[desktop], images[desktop])
+        for name in [desktop, 'xv6-lab', 'grader-xv6']:
+            self.assertNotIn(name, sandbox)
+            self.assertEqual(catalog[name], images[name])
+
+    def test_routing_grant_is_stage_and_release_bound_and_errors_do_not_disclose_inputs(self):
+        grader = 'registry.example.org/labweaver/grader-templates@sha256:' + 'a' * 64
+        grant = {'imageSha256': 'b' * 64, 'templateVersionId': '019640db-5387-7f24-83d4-c0c984192638',
+                 'graderDigest': grader}
+        source = {'routingSample': {'dev': grant}}
+        self.assertIsNone(_routing_sample({}, 'dev', grader))
+        self.assertIsNone(_routing_sample(source, 'test', grader))
+        self.assertEqual(_routing_sample(source, 'dev', grader)['templateVersionId'], grant['templateVersionId'])
+        for change in ({'imageSha256': 'B' * 64}, {'templateVersionId': '00000000-0000-0000-0000-000000000000'},
+                       {'graderDigest': grader[:-1] + 'c'}, {'unexpected': 'not allowed'}):
+            with self.assertRaises(ValueError) as error:
+                _routing_sample({'routingSample': {'dev': {**grant, **change}}}, 'dev', grader)
+            for value in [*grant.values(), *change.values()]:
+                self.assertNotIn(value, str(error.exception))
 
     def test_desktop_requires_positive_selftest_and_does_not_charge_memory_twice(self):
         ubuntu = {'imageId': '019640db-5387-7f24-83d4-c0c984192638', 'capabilities': {'sudo': 'ok'},

@@ -1,0 +1,20 @@
+#!/bin/sh
+set -euC
+cd /workspace
+if [ -e student.c ] || [ -L student.c ]; then
+    echo '已保留 /workspace/student.c。'
+else
+    cat > student.c <<'SOURCE'
+#include "kernel/types.h"
+#include "user/user.h"
+
+int
+main(void)
+{
+  printf("xv6-student: welcome\n");
+  exit(0);
+}
+SOURCE
+fi
+echo '在 /workspace/student.c 中使用 xv6 的 printf 或 write 输出一行 xv6-student: hello 并 exit(0)。'
+echo '运行 xv6-test 启动 QEMU 自测。可在 /opt/xv6-lab/xv6 查阅源码与 MIT 许可证。'

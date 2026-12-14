@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import selectors
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ from pathlib import Path
 
 READY_MARKER = b"init: starting sh"
 READY_PROMPT = b"$ "
-DONE_MARKER = b"__LABWEAVER_XV6_DONE__"
+DONE_MARKER = b"__LW_DONE_" + secrets.token_hex(12).encode("ascii")
 MAX_OUTPUT_BYTES = 1_048_576
 RUN_DEADLINE_SECONDS = 20.0
 TERMINATE_GRACE_SECONDS = 1.0
@@ -141,6 +142,8 @@ def run(arguments: list[str]) -> int:
         "-nographic",
         "-monitor",
         "none",
+        "-nic",
+        "none",
         "-global",
         "virtio-mmio.force-legacy=false",
         "-drive",
@@ -148,10 +151,9 @@ def run(arguments: list[str]) -> int:
         "-device",
         "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
     ]
-    input_data = sys.stdin.buffer.read()
-    if not input_data.endswith(b"\n"):
-        input_data += b"\n"
-    input_data += b"echo " + DONE_MARKER + b"\n"
+    # xv6 sh parses the entire last line before exec. A separate pending echo
+    # would let the student's stdin consume and replay the completion nonce.
+    input_data = sys.stdin.buffer.read().rstrip(b"\n") + b"; echo " + DONE_MARKER + b"\n"
 
     output = bytearray()
     sent = False
@@ -193,7 +195,7 @@ def run(arguments: list[str]) -> int:
                     break
             if completed:
                 break
-    except (OSError, RuntimeError, selectors.error) as error:
+    except (OSError, RuntimeError) as error:
         return fail(str(error), bytes(output))
     finally:
         selector.close()
@@ -212,6 +214,8 @@ def run(arguments: list[str]) -> int:
                 f"QEMU exited with status {early_exit_code} before evaluator input completed",
                 raw_bytes,
             )
+        if not sent:
+            return fail("xv6 shell did not boot before the deadline", raw_bytes)
         return fail("shell did not process the evaluator input before the deadline", raw_bytes, 68)
     if process is not None and process.returncode not in (0, -15, -9):
         return fail(f"QEMU exited with status {process.returncode}", raw_bytes)

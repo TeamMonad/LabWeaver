@@ -7,6 +7,13 @@ cleanupReceipt: /srv/labweaver-inputs/v3-cleanup-receipt.json
 cloudflareTokenFile: /srv/labweaver-inputs/cloudflare.env
 acmeEmail: ops@example.edu
 labweaver_node_admin_stage: dev                       # optional; default dev
+# Optional full-only routing probe authorization, disabled when omitted. In the
+# protected site file only, routingSample.<stage> must contain exactly:
+# imageSha256 (64 lowercase hex digits of the reviewed probe-enabled disk),
+# templateVersionId (non-nil UUID of the approved immutable topology), and
+# graderDigest (full registry/labweaver/grader-templates@sha256:... reference
+# matching that stage's release). Ordinary Ubuntu disks and new CLI uploads
+# are NOT probe-ready. Never copy a grant across stages or infer one on import.
 gatewayVip: 198.51.100.140                            # MetalLB address of the shared public Gateway
 # M12 public entry (4.3): fixed MetalLB addresses inside the same pool as
 # gatewayVip. The haproxy public entry SNI-dispatches the three portal

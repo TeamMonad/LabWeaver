@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+[ -f /workspace/student.c ] || { echo '请先运行 xv6-start 创建 /workspace/student.c。' >&2; exit 1; }
+work=$(mktemp -d /work/build/selftest.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+echo 'Building xv6 for RISC-V...'
+/opt/xv6-lab/xv6-run build "$work"
+echo 'Booting xv6 in QEMU TCG...'
+actual=$(/opt/xv6-lab/xv6-run run "$work" student)
+printf '%s\n' "$actual"
+[ "$actual" = 'xv6-student: hello' ] || { echo '预期输出：xv6-student: hello' >&2; exit 1; }
+echo '自测通过。请仅提交 student.c。'
