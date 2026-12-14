@@ -67,6 +67,9 @@ pub struct SetCourseMember {
     pub role: CourseRole,
     /// A student may join the course themselves with an enabled invite code.
     pub invite_code: Option<String>,
+    /// Replace section assignments. An omitted list preserves them only if the role is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_ids: Option<Vec<Uuid>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -347,6 +350,10 @@ pub struct CourseMember {
     pub subject_id: String,
     pub role: CourseRole,
     pub created_at: UtcTimestamp,
+    #[serde(default)]
+    pub section_ids: Vec<Uuid>,
+    pub student_number: Option<String>,
+    pub display_name: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

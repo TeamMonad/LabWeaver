@@ -322,9 +322,9 @@ pub async fn balance_notifications(
     // Owners of the project itself plus the owners of the project that pays for it
     // (the course's billing project), so a teacher sees a student's exhaustion.
     let recipients: Vec<(String, String)> = sqlx::query_as(
-        "SELECT DISTINCT m.issuer,m.subject_id FROM platform.memberships m \
+        concat!("SELECT DISTINCT m.issuer,m.subject_id FROM ", crate::store::effective_memberships!(), " m \
          JOIN platform.projects p ON p.id=m.project_id \
-         WHERE m.role='owner' AND (p.id=$1 OR p.id=(SELECT billing_project_id FROM platform.projects WHERE id=$1))",
+         WHERE m.role='owner' AND (p.id=$1 OR p.id=(SELECT billing_project_id FROM platform.projects WHERE id=$1))"),
     )
     .bind(project)
     .fetch_all(pool)

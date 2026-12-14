@@ -293,20 +293,11 @@ pub struct DirectoryUser {
 pub struct DirectoryQuery {
     pub query: String,
 }
-/// The membership a course student project is created with. `owner` may
-/// administer the project; `editor` may start and stop its resources.
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+/// Reconcile the access feed from current enrollment, never caller-supplied grants.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CourseProjectMember {
-    pub issuer: String,
-    pub subject_id: String,
-    pub role: CourseProjectRole,
-}
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CourseProjectRole {
-    Owner,
-    Editor,
+pub struct CourseProjectSync {
+    pub project_ids: Vec<uuid::Uuid>,
 }
 /// `POST /internal/v1/courses/payer-project` — the hidden project that pays for
 /// one course, placed in the teacher's organization. The caller's idempotency
@@ -330,7 +321,6 @@ pub struct CreateCourseStudentProject {
     pub billing_project_id: ProjectId,
     pub name: String,
     pub dns_label: String,
-    pub members: Vec<CourseProjectMember>,
 }
 /// The hidden project a course operation created or replayed.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]

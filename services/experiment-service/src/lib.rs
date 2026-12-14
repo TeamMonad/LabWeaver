@@ -1,5 +1,6 @@
 pub mod api;
 pub mod client;
+mod enrollment;
 pub mod store;
 pub mod validation;
 pub mod worker;

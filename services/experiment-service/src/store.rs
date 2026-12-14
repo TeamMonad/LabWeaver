@@ -1,4 +1,4 @@
-use crate::{Error, validation};
+use crate::{Error, enrollment, validation};
 use contracts::{
     experiment::{
         AdjustGrade, AssignmentMode, CopyCourse, CourseRole, CreateAppeal, CreateAssignment,
@@ -100,7 +100,10 @@ pub(crate) fn wire(value: Value) -> Value {
 }
 const COURSE_VISIBLE: &str = "($1 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3))";
 const LAB_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND l.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3))";
-const ASSIGNMENT_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND a.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3 AND (m.role IN ('teacher','assistant') OR (NOT a.preview AND a.project_id=ANY($4) AND ((a.subject_issuer=$2 AND a.subject_id=$3) OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=a.group_id AND gm.issuer=$2 AND gm.subject_id=$3))))))";
+const ASSIGNMENT_VISIBLE: &str = "($1 OR (l.course_id IS NULL AND a.project_id=ANY($4))
+    OR experiment.teaches(l.course_id,$2,$3,a.subject_issuer,a.subject_id,a.group_id,a.preview)
+    OR (NOT a.preview AND a.project_id=ANY($4)
+        AND experiment.owns_submission(l.course_id,$2,$3,a.subject_issuer,a.subject_id,a.group_id)))";
 /// A student sees an attempt's score when grading is immediate, when the teacher
 /// has released the experiment's grades, or when the viewer is course staff.
 #[must_use]
@@ -147,12 +150,13 @@ impl Store {
                 COURSE_VISIBLE,
             ),
             "members" => (
-                "experiment.course_memberships t JOIN experiment.courses c ON c.id=t.course_id",
-                "to_jsonb(t)",
+                "experiment.course_memberships t LEFT JOIN experiment.roster ro USING(course_id,issuer,subject_id)
+                 JOIN experiment.courses c ON c.id=t.course_id",
+                enrollment::MEMBER_BODY,
                 "t.id",
                 "t.created_at",
                 "c.id",
-                "($1 OR (t.issuer=$2 AND t.subject_id=$3) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3 AND m.role IN ('teacher','assistant')))",
+                "($1 OR (t.issuer=$2 AND t.subject_id=$3) OR experiment.teaches(c.id,$2,$3,t.issuer,t.subject_id,NULL,false))",
             ),
             "groups" => (
                 "experiment.groups t JOIN experiment.courses c ON c.id=t.course_id",
@@ -160,7 +164,8 @@ impl Store {
                 "t.id",
                 "t.created_at",
                 "c.id",
-                "($1 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3 AND (m.role IN ('teacher','assistant') OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=t.id AND gm.issuer=$2 AND gm.subject_id=$3))))",
+                "($1 OR experiment.teaches(c.id,$2,$3,NULL,NULL,t.id,false)
+                    OR experiment.owns_submission(c.id,$2,$3,NULL,NULL,t.id))",
             ),
             "experiments" => (
                 "experiment.labs l",
@@ -234,7 +239,8 @@ impl Store {
                 "t.id",
                 "t.created_at",
                 "c.id",
-                COURSE_VISIBLE,
+                "($1 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id
+                  AND m.issuer=$2 AND m.subject_id=$3 AND (m.role='teacher' OR t.id=ANY(experiment.member_sections(c.id,$2,$3)))))",
             ),
             "extensions" => (
                 "experiment.extensions t JOIN experiment.releases r ON r.id=t.release_id JOIN experiment.labs l ON l.id=r.lab_id",
@@ -242,17 +248,19 @@ impl Store {
                 "t.id",
                 "t.created_at",
                 "l.id",
-                "($1 OR (l.course_id IS NULL AND l.project_id=ANY($4)) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=l.course_id AND m.issuer=$2 AND m.subject_id=$3 AND (m.role IN ('teacher','assistant') OR (t.subject_id IS NOT NULL AND t.issuer=$2 AND t.subject_id=$3) OR (t.group_id IS NOT NULL AND EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=t.group_id AND gm.issuer=$2 AND gm.subject_id=$3)))))",
+                "($1 OR (l.course_id IS NULL AND l.project_id=ANY($4))
+                   OR experiment.teaches(l.course_id,$2,$3,t.issuer,t.subject_id,t.group_id,false)
+                   OR experiment.owns_submission(l.course_id,$2,$3,t.issuer,t.subject_id,t.group_id))",
             ),
             _ => return Err(Error::invalid("Unknown collection")),
         };
         // Read the policy in the same snapshot as the data, including single
         // evaluation reads. A publication only covers the attempts it marked.
         let graded = matches!(kind, "grades" | "evaluations");
-        let staff = if graded || kind == "releases" {
-            ", ($1 OR l.course_id IS NULL OR EXISTS(SELECT 1 FROM experiment.course_memberships cm
-                WHERE cm.course_id=l.course_id AND cm.issuer=$2 AND cm.subject_id=$3
-                AND cm.role IN ('teacher','assistant'))) AS staff"
+        let staff = if graded {
+            ", ($1 OR l.course_id IS NULL OR experiment.teaches(l.course_id,$2,$3,a.subject_issuer,a.subject_id,a.group_id,a.preview)) AS staff"
+        } else if kind == "releases" {
+            ", ($1 OR l.course_id IS NULL OR experiment.teaches(l.course_id,$2,$3,NULL,NULL,NULL,true)) AS staff"
         } else {
             ""
         };
@@ -319,7 +327,7 @@ impl Store {
     }
     pub async fn invite_state(&self, actor: &Actor, course: Uuid) -> Result<InviteState, Error> {
         let row = sqlx::query(
-            "SELECT c.invite_enabled,c.invite_code_sha256 FROM experiment.courses c WHERE c.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$3 AND m.subject_id=$4 AND m.role IN ('teacher','assistant')))",
+            "SELECT c.invite_enabled,c.invite_code_sha256 FROM experiment.courses c WHERE c.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=c.id AND m.issuer=$3 AND m.subject_id=$4 AND m.role='teacher'))",
         )
         .bind(course)
         .bind(actor.admin)
@@ -339,7 +347,29 @@ impl Store {
     pub async fn operation(&self, actor: Option<&Actor>, id: Uuid) -> Result<Value, Error> {
         let row=sqlx::query("SELECT to_jsonb(o)||jsonb_build_object('intent',c.payload) AS body FROM experiment.operations o LEFT JOIN experiment.commands c ON c.operation_id=o.operation_id WHERE o.operation_id=$1 AND ($2 OR (o.actor_issuer=$3 AND o.actor=$4))").bind(id).bind(actor.is_none_or(|a|a.admin)).bind(actor.map_or("",|a|a.issuer.as_str())).bind(actor.map_or("",|a|a.subject.as_str())).fetch_optional(&self.pool).await?.ok_or_else(Error::not_found)?;
         let mut operation = wire(row.try_get("body")?);
-        if actor.is_some() {
+        if let Some(actor) = actor {
+            if !actor.admin {
+                // A previous operation is not a durable grant to the student
+                // data it once referenced, including manually awarded scores.
+                let assignment: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT a.id FROM experiment.operations o
+                     LEFT JOIN experiment.grade_adjustments adj ON o.action='experimentAdjustGrade' AND adj.id=o.object_id
+                     LEFT JOIN experiment.evaluation_attempts e ON e.id=COALESCE(adj.attempt_id,o.object_id)
+                     LEFT JOIN experiment.appeals ap ON ap.id=o.object_id
+                     LEFT JOIN experiment.submissions s ON s.id=COALESCE(e.submission_id,ap.submission_id,o.object_id)
+                     JOIN experiment.assignments a ON a.id=COALESCE(s.assignment_id,o.object_id)
+                     WHERE o.operation_id=$1",
+                ).bind(id).fetch_optional(&self.pool).await?;
+                if let Some(assignment) = assignment {
+                    self.read(actor, "assignments", Some(assignment), None, &ListQuery::default()).await?;
+                }
+                if matches!(operation["action"].as_str(), Some("experimentAdjustGrade" | "experimentSetRubricScores"
+                    | "experimentGrantExtension" | "experimentResolveAppeal" | "experimentPublishRelease"
+                    | "experimentRemoveMember" | "experimentSetMember" | "experimentCreateGroup"))
+                {
+                    operation["result"] = Value::Null;
+                }
+            }
             // Only verified continuation services need the command body.
             // Results are available via the policy-checked Evaluation endpoint.
             operation["intent"] = Value::Null;
@@ -359,7 +389,12 @@ impl Store {
         body: &Value,
     ) -> Result<MutationResponse, Error> {
         let mut tx = self.pool.begin().await?;
-        authorize_route(&mut tx, actor, route.id, id, body).await?;
+        let enrollment_change = matches!(route.id, "experimentSetMember" | "experimentRemoveMember" | "experimentImportRoster");
+        if enrollment_change {
+            sqlx::query("SELECT id FROM experiment.courses WHERE id=$1 AND archived_at IS NULL FOR UPDATE")
+                .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::not_found)?;
+        }
+        authorize_route(&mut tx, actor, route.id, id, attempt, body).await?;
         let params = json!({"id":id,"attemptId":attempt});
         let digest = MutationRequest {
             method: "POST",
@@ -391,6 +426,18 @@ impl Store {
         }
         let op = Uuid::now_v7();
         let result = apply(&mut tx, actor, route.id, id, attempt, body, op).await?;
+        if enrollment_change {
+            let course = id.ok_or_else(Error::not_found)?;
+            let has_teacher: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND role='teacher')",
+            ).bind(course).fetch_one(&mut *tx).await?;
+            if !has_teacher {
+                return Err(Error::conflict("Cannot remove the last course teacher"));
+            }
+            enrollment::queue_course(&mut tx, course).await?;
+        } else if route.id == "experimentArchiveCourse" {
+            enrollment::queue_course(&mut tx, id.ok_or_else(Error::not_found)?).await?;
+        }
         let accepted = result.command.is_some();
         let billing = result
             .command
@@ -453,7 +500,7 @@ async fn course(
     allow_archived: bool,
 ) -> Result<(), Error> {
     let archived: Option<Option<time::OffsetDateTime>> =
-        sqlx::query_scalar("SELECT archived_at FROM experiment.courses WHERE id=$1")
+        sqlx::query_scalar("SELECT archived_at FROM experiment.courses WHERE id=$1 FOR SHARE")
             .bind(id)
             .fetch_optional(&mut **tx)
             .await?;
@@ -507,7 +554,9 @@ async fn assignment(
     let lab_id = row.try_get("lab_id")?;
     let (c, _) = lab(tx, actor, lab_id, false, false).await?;
     let is_staff = if let Some(c) = c {
-        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3 AND role IN ('teacher','assistant'))").bind(c).bind(&actor.issuer).bind(&actor.subject).fetch_one(&mut **tx).await?
+        sqlx::query_scalar::<_,bool>("SELECT experiment.teaches($1,$2,$3,subject_issuer,subject_id,group_id,preview)
+            FROM experiment.assignments WHERE id=$4")
+            .bind(c).bind(&actor.issuer).bind(&actor.subject).bind(id).fetch_one(&mut **tx).await?
     } else {
         actor
             .writable_projects
@@ -519,7 +568,9 @@ async fn assignment(
     if staff {
         return Err(Error::forbidden());
     }
-    let own:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.assignments a WHERE a.id=$1 AND NOT a.preview AND ((a.subject_issuer=$2 AND a.subject_id=$3) OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=a.group_id AND gm.issuer=$2 AND gm.subject_id=$3)))").bind(id).bind(&actor.issuer).bind(&actor.subject).fetch_one(&mut **tx).await?;
+    let own: bool = sqlx::query_scalar("SELECT NOT preview AND experiment.owns_submission($4,$2,$3,subject_issuer,subject_id,group_id)
+        FROM experiment.assignments WHERE id=$1")
+        .bind(id).bind(&actor.issuer).bind(&actor.subject).bind(c).fetch_one(&mut **tx).await?;
     if !own {
         return Err(Error::not_found());
     }
@@ -540,11 +591,56 @@ async fn submission_assignment(
             .ok_or_else(Error::not_found)?;
     assignment(tx, actor, assignment_id, staff).await
 }
+async fn require_submitter(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    assignment: &sqlx::postgres::PgRow,
+) -> Result<(), Error> {
+    let personal: bool = sqlx::query_scalar(
+        "SELECT l.course_id IS NULL OR (NOT a.preview AND
+            experiment.owns_submission(l.course_id,$2,$3,a.subject_issuer,a.subject_id,a.group_id))
+         FROM experiment.assignments a JOIN experiment.releases r ON r.id=a.release_id
+         JOIN experiment.labs l ON l.id=r.lab_id WHERE a.id=$1",
+    ).bind(assignment.try_get::<Uuid,_>("id")?).bind(&actor.issuer).bind(&actor.subject)
+        .fetch_one(&mut **tx).await?;
+    if !personal {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+async fn assignment_target<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
+    actor: &Actor,
+    course: Uuid,
+    subject: Option<&Subject>,
+    group: Option<Uuid>,
+) -> Result<(), Error> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT ($1 OR experiment.teaches($2,$3,$4,$5,$6,$7,false)
+            OR experiment.owns_submission($2,$3,$4,$5,$6,$7))
+         AND CASE WHEN $7::uuid IS NULL THEN EXISTS(
+             SELECT 1 FROM experiment.course_memberships WHERE course_id=$2 AND role='student'
+             AND issuer=$5 AND subject_id=$6)
+         ELSE EXISTS(SELECT 1 FROM experiment.groups g JOIN experiment.group_members gm ON gm.group_id=g.id
+             JOIN experiment.course_memberships m ON m.course_id=g.course_id AND m.issuer=gm.issuer
+               AND m.subject_id=gm.subject_id AND m.role='student'
+             WHERE g.id=$7 AND g.course_id=$2) END",
+    )
+    .bind(actor.admin).bind(course).bind(&actor.issuer).bind(&actor.subject)
+    .bind(subject.map_or(actor.issuer.as_str(), |s| s.issuer.as_str()))
+    .bind(subject.map_or(actor.subject.as_str(), |s| s.subject_id.as_str()))
+    .bind(group).fetch_one(db).await?;
+    if !allowed {
+        return Err(Error::not_found());
+    }
+    Ok(())
+}
 async fn authorize_route(
     tx: &mut Transaction<'_, Postgres>,
     a: &Actor,
     route: &str,
     id: Option<Uuid>,
+    attempt: Option<Uuid>,
     b: &Value,
 ) -> Result<(), Error> {
     let id = id.unwrap_or(Uuid::nil());
@@ -562,14 +658,15 @@ async fn authorize_route(
                 }
             }
         }
-        "experimentCreateGroup" => course(tx, a, id, true, true, false).await?,
+        "experimentCreateGroup" | "experimentRemoveMember" => course(tx, a, id, true, true, false).await?,
         "experimentSetMember" => {
             let b: SetCourseMember = parse(b)?;
-            let self_join = b.role == CourseRole::Student
-                && b.issuer == a.issuer
-                && b.subject_id == a.subject;
-            if self_join {
-                let code = b.invite_code.as_deref().ok_or_else(Error::forbidden)?;
+            if let Some(code) = b.invite_code.as_deref() {
+                if b.role != CourseRole::Student || b.issuer != a.issuer
+                    || b.subject_id != a.subject || b.section_ids.is_some()
+                {
+                    return Err(Error::forbidden());
+                }
                 let hash = persistence::Sha256Digest::of_bytes(code.as_bytes()).to_string();
                 let enabled: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM experiment.courses WHERE id=$1 AND invite_enabled AND invite_code_sha256=$2 AND archived_at IS NULL)",
@@ -595,11 +692,15 @@ async fn authorize_route(
         "experimentPublishRelease" => {
             lab(tx, a, id, true, true).await?;
         }
-        "experimentPreview" | "experimentAdjustGrade" => {
-            lab(tx, a, id, true, false).await?;
+        "experimentPreview" => {
+            lab(tx, a, id, true, true).await?;
         }
         "experimentCreateAssignment" => {
-            lab(tx, a, id, false, false).await?;
+            let (course, _) = lab(tx, a, id, false, false).await?;
+            if let Some(course) = course {
+                let request: CreateAssignment = parse(b)?;
+                assignment_target(&mut **tx, a, course, request.subject.as_ref(), request.group_id).await?;
+            }
         }
         "experimentCopyCourse" | "experimentArchiveCourse" => {
             course(tx, a, id, true, true, true).await?;
@@ -611,8 +712,18 @@ async fn authorize_route(
         "experimentReleaseGrades" | "experimentGrantExtension" => {
             lab(tx, a, id, true, true).await?;
         }
-        "experimentSetRubricScores" => {
-            lab(tx, a, id, true, false).await?;
+        "experimentSetRubricScores" | "experimentAdjustGrade" => {
+            let target = if route == "experimentSetRubricScores" {
+                parse::<SetRubricScores>(b)?.attempt_id
+            } else {
+                attempt.ok_or_else(|| Error::invalid("attemptId required"))?
+            };
+            let submission = sqlx::query_scalar("SELECT submission_id FROM experiment.evaluation_attempts WHERE id=$1")
+                .bind(target).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
+            let assignment = submission_assignment(tx, a, submission, true).await?;
+            if assignment.try_get::<Uuid,_>("lab_id")? != id {
+                return Err(Error::not_found());
+            }
         }
         "experimentResetAssignment" => {
             let row = assignment(tx, a, id, false).await?;
@@ -628,10 +739,12 @@ async fn authorize_route(
             if row.try_get::<Uuid, _>("lab_id")? != id {
                 return Err(Error::not_found());
             }
+            require_submitter(tx, a, &row).await?;
         }
         "experimentEvaluate" => {
-            submission_assignment(tx, a, parse::<CreateEvaluation>(b)?.submission_id, false)
+            let row = submission_assignment(tx, a, parse::<CreateEvaluation>(b)?.submission_id, false)
                 .await?;
+            require_submitter(tx, a, &row).await?;
         }
         "experimentCancelEvaluation" | "experimentRegrade" => {
             let s: Uuid = sqlx::query_scalar(
@@ -644,7 +757,8 @@ async fn authorize_route(
             submission_assignment(tx, a, s, route == "experimentRegrade").await?;
         }
         "experimentAppeal" => {
-            submission_assignment(tx, a, id, false).await?;
+            let row = submission_assignment(tx, a, id, false).await?;
+            require_submitter(tx, a, &row).await?;
         }
         "experimentResolveAppeal" => {
             let s: Uuid =
@@ -740,30 +854,13 @@ async fn apply(
                 inserted(tx, "courses", id).await?,
             ))
         }
-        "experimentSetMember" => {
-            let b: SetCourseMember = parse(b)?;
-            validation::text(&b.issuer, 2000)?;
-            validation::text(&b.subject_id, 200)?;
-            sqlx::query("SELECT id FROM experiment.courses WHERE id=$1 FOR UPDATE")
-                .bind(parent)
-                .execute(&mut **tx)
-                .await?;
-            if b.role != CourseRole::Teacher {
-                let teachers:i64=sqlx::query_scalar("SELECT count(*) FROM experiment.course_memberships WHERE course_id=$1 AND role='teacher' AND NOT(issuer=$2 AND subject_id=$3)").bind(parent).bind(&b.issuer).bind(&b.subject_id).fetch_one(&mut **tx).await?;
-                if teachers == 0 {
-                    return Err(Error::conflict("Cannot remove the last course teacher"));
-                }
-            }
-            let role = serde_json::to_value(b.role)?
-                .as_str()
-                .ok_or_else(crate::downstream)?
-                .to_owned();
-            let member_id:Uuid=sqlx::query_scalar("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,$5) ON CONFLICT(course_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role RETURNING id").bind(id).bind(parent).bind(b.issuer).bind(b.subject_id).bind(role).fetch_one(&mut **tx).await?;
-            Ok(immediate(
-                member_id,
-                None,
-                inserted(tx, "course_memberships", member_id).await?,
-            ))
+        "experimentSetMember" | "experimentRemoveMember" => {
+            let (member, value) = if action == "experimentSetMember" {
+                enrollment::set_member(tx, parent, parse(b)?).await?
+            } else {
+                enrollment::remove_member(tx, parent, parse(b)?).await?
+            };
+            Ok(immediate(member, None, value))
         }
         "experimentCreateGroup" => {
             let b: CreateGroup = parse(b)?;
@@ -901,10 +998,6 @@ async fn apply(
             let release: PublishRelease = parse(&row.try_get::<Value, _>("snapshot")?)?;
             let c: Option<Uuid> = row.try_get("course_id")?;
             if !preview {
-                a.project(project_id, false)?;
-                if let Some(c) = c {
-                    course(tx, a, c, false, false, false).await?;
-                }
                 match release.assignment_mode {
                     AssignmentMode::Individual => {
                         if b.group_id.is_some() {
@@ -919,14 +1012,6 @@ async fn apply(
                         if subject.issuer != a.issuer || subject.subject_id != a.subject {
                             lab(tx, a, parent, true, false).await?;
                         }
-                        if let Some(c) = c {
-                            let enrolled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3 AND role='student')").bind(c).bind(&subject.issuer).bind(&subject.subject_id).fetch_one(&mut **tx).await?;
-                            if !enrolled {
-                                return Err(Error::invalid(
-                                    "Assignment subject must be a course student",
-                                ));
-                            }
-                        }
                     }
                     AssignmentMode::Group => {
                         if b.subject.is_some() {
@@ -934,30 +1019,28 @@ async fn apply(
                                 "Group assignment cannot have a personal subject",
                             ));
                         }
-                        let group = b
-                            .group_id
-                            .ok_or_else(|| Error::invalid("groupId is required"))?;
-                        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.groups g WHERE g.id=$1 AND g.course_id=$2 AND g.project_id=$3 AND ($4 OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=g.id AND gm.issuer=$5 AND gm.subject_id=$6) OR EXISTS(SELECT 1 FROM experiment.course_memberships m WHERE m.course_id=g.course_id AND m.issuer=$5 AND m.subject_id=$6 AND m.role IN ('teacher','assistant'))))").bind(group).bind(c).bind(project_id).bind(a.admin).bind(&a.issuer).bind(&a.subject).fetch_one(&mut **tx).await?;
-                        if !valid {
-                            return Err(Error::not_found());
+                        if b.group_id.is_none() || c.is_none() {
+                            return Err(Error::invalid("A group assignment requires a course group"));
                         }
                     }
                 }
             }
-            if preview {
+            let project_billing = if c.is_some() && !preview {
+                // The public API rejects course project IDs and reserves one
+                // through Supervisor. Membership follows the assignment, not
+                // the other way around. The lab's payer is authoritative.
+                let payer = row.try_get::<Uuid,_>("billing_project_id")?;
+                if project_id == payer {
+                    return Err(Error::conflict("A student project cannot be the course payer"));
+                }
+                sqlx::query("INSERT INTO experiment.project_sync(project_id) VALUES($1)
+                    ON CONFLICT(project_id) DO UPDATE SET generation=experiment.project_sync.generation+1")
+                    .bind(project_id).execute(&mut **tx).await?;
+                payer
+            } else {
                 a.project(project_id, false)?;
-            }
-            let billing: Option<Uuid> = row.try_get("billing_project_id")?;
-            let project_billing = a
-                .project_billings
-                .get(&project_id)
-                .copied()
-                .ok_or_else(Error::not_found)?;
-            if !preview && billing.is_some_and(|billing| billing != project_billing) {
-                return Err(Error::conflict(
-                    "Assignment project must have an authorized course billing binding before Workspace creation",
-                ));
-            }
+                a.project_billings.get(&project_id).copied().ok_or_else(Error::not_found)?
+            };
             let subject = b.subject.as_ref();
             let workspace = contracts::workspace::CreateWorkspace {
                 project_id,
@@ -1252,8 +1335,6 @@ async fn apply(
         "experimentImportRoster" => {
             let payload: RosterPayload = parse(b)?;
             let rows = roster_rows(&payload.csv)?;
-            sqlx::query("SELECT id FROM experiment.courses WHERE id=$1 FOR UPDATE")
-                .bind(parent).execute(&mut **tx).await?;
             let mut directory = std::collections::BTreeMap::new();
             for entry in payload.directory {
                 directory.insert(entry.username.to_lowercase(), entry);
@@ -1279,34 +1360,9 @@ async fn apply(
                         .bind(&row.role)
                         .execute(&mut **tx)
                         .await?;
+                    let section_id = enrollment::section_for(tx, parent, row.section.as_deref()).await?;
+                    enrollment::replace_sections(tx, parent, &entry.issuer, &entry.subject_id, &row.role, section_id.as_slice()).await?;
                     if let Some(section) = &row.section {
-                        let section_id: Uuid = sqlx::query_scalar(
-                            "INSERT INTO experiment.sections(id,course_id,name) VALUES($1,$2,$3) ON CONFLICT(course_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id",
-                        )
-                        .bind(Uuid::now_v7())
-                        .bind(parent)
-                        .bind(section)
-                        .fetch_one(&mut **tx)
-                        .await?;
-                        match row.role.as_str() {
-                            "assistant" => {
-                                sqlx::query("INSERT INTO experiment.section_assistants(section_id,issuer,subject_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-                                    .bind(section_id)
-                                    .bind(&entry.issuer)
-                                    .bind(&entry.subject_id)
-                                    .execute(&mut **tx)
-                                    .await?;
-                            }
-                            "teacher" => {}
-                            _ => {
-                                sqlx::query("INSERT INTO experiment.section_members(section_id,issuer,subject_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-                                    .bind(section_id)
-                                    .bind(&entry.issuer)
-                                    .bind(&entry.subject_id)
-                                    .execute(&mut **tx)
-                                    .await?;
-                            }
-                        }
                         section_names.insert(section.clone());
                     }
                     imported += 1;
@@ -1322,12 +1378,6 @@ async fn apply(
                         .await?;
                     pending += 1;
                 }
-            }
-            let has_teacher: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND role='teacher')",
-            ).bind(parent).fetch_one(&mut **tx).await?;
-            if !has_teacher {
-                return Err(Error::conflict("Cannot remove the last course teacher"));
             }
             Ok(immediate(
                 parent,
@@ -1971,6 +2021,9 @@ pub fn roster_rows(csv: &str) -> Result<Vec<RosterRow>, Error> {
             "teacher" | "教师" => "teacher",
             _ => return Err(invalid("Role must be student, assistant or teacher")),
         };
+        if role == "teacher" && section.is_some() {
+            return Err(invalid("Teachers manage the whole course; leave section empty"));
+        }
         if !seen.insert(student_number.to_lowercase()) {
             return Err(invalid("Duplicate student number"));
         }
@@ -2093,90 +2146,11 @@ impl Store {
             return Err(Error::invalid("Assignment must match the release's individual or group mode"));
         }
         let course: Uuid = row.try_get("course_id")?;
-        let staff: bool = actor.admin
-            || sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3 AND role IN ('teacher','assistant'))",
-            )
-            .bind(course)
-            .bind(&actor.issuer)
-            .bind(&actor.subject)
-            .fetch_one(&self.pool)
-            .await?;
-        let mut members: Vec<Value> = Vec::new();
-        let mut keys = std::collections::BTreeSet::new();
-        let teachers = sqlx::query(
-            "SELECT issuer,subject_id FROM experiment.course_memberships WHERE course_id=$1 AND role='teacher' ORDER BY created_at,id",
-        )
-        .bind(course)
-        .fetch_all(&self.pool)
-        .await?;
-        for (index, teacher) in teachers.iter().enumerate() {
-            let issuer: String = teacher.try_get("issuer")?;
-            let id: String = teacher.try_get("subject_id")?;
-            if keys.insert((issuer.clone(), id.clone())) {
-                members.push(json!({"issuer":issuer,"subjectId":id,"role":if index==0{"owner"}else{"editor"}}));
-            }
-        }
-        let assistants = sqlx::query(
-            "SELECT issuer,subject_id FROM experiment.course_memberships WHERE course_id=$1 AND role='assistant'",
-        )
-        .bind(course)
-        .fetch_all(&self.pool)
-        .await?;
-        for assistant in assistants {
-            let issuer: String = assistant.try_get("issuer")?;
-            let id: String = assistant.try_get("subject_id")?;
-            if keys.insert((issuer.clone(), id.clone())) {
-                members.push(json!({"issuer":issuer,"subjectId":id,"role":"editor"}));
-            }
-        }
+        assignment_target(&self.pool, actor, course, subject, group).await?;
         let key = if let Some(group) = group {
-            let valid: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM experiment.groups g WHERE g.id=$1 AND g.course_id=$2 AND ($5 OR EXISTS(SELECT 1 FROM experiment.group_members gm WHERE gm.group_id=g.id AND gm.issuer=$3 AND gm.subject_id=$4)))",
-                )
-                .bind(group)
-                .bind(course)
-                .bind(&actor.issuer)
-                .bind(&actor.subject)
-                .bind(staff)
-                .fetch_one(&self.pool)
-                .await?;
-            if !valid {
-                return Err(Error::not_found());
-            }
-            let group_members = sqlx::query(
-                "SELECT issuer,subject_id FROM experiment.group_members WHERE group_id=$1 ORDER BY issuer,subject_id",
-            )
-            .bind(group)
-            .fetch_all(&self.pool)
-            .await?;
-            for member in group_members {
-                let issuer: String = member.try_get("issuer")?;
-                let id: String = member.try_get("subject_id")?;
-                if keys.insert((issuer.clone(), id.clone())) {
-                    members.push(json!({"issuer":issuer,"subjectId":id,"role":"editor"}));
-                }
-            }
             group.to_string()
         } else {
             let subject = subject.ok_or_else(|| Error::invalid("subjectId is required"))?;
-            let own = subject.issuer == actor.issuer && subject.subject_id == actor.subject;
-            let enrolled: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3 AND role='student')",
-            )
-            .bind(course)
-            .bind(&subject.issuer)
-            .bind(&subject.subject_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if (!own && !staff) || !enrolled {
-                return Err(Error::not_found());
-            }
-            if keys.insert((subject.issuer.clone(), subject.subject_id.clone())) {
-                members.push(
-                    json!({"issuer":subject.issuer,"subjectId":subject.subject_id,"role":"editor"}),
-                );
-            }
             persistence::Sha256Digest::of_canonical(&(course, &subject.issuer, &subject.subject_id))
                 .map_err(|_| Error::invalid("Invalid course subject"))?.to_string()
         };
@@ -2187,7 +2161,6 @@ impl Store {
             "billingProjectId": row.try_get::<Uuid, _>("billing_project_id")?,
             "name": format!("Course {course} - {key}"),
             "dnsLabel": dns_label(&course_name, &key),
-            "members": members,
         }))
     }
     /// UTF-8 (with BOM) gradebook for one experiment of a course: the roster with
@@ -2203,7 +2176,8 @@ impl Store {
             .try_get::<Option<Uuid>, _>("course_id")?
             .ok_or_else(|| Error::conflict("The gradebook export requires a course experiment"))?;
         let staff: bool = actor.admin
-            || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3 AND role IN ('teacher','assistant'))")
+            || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment.course_memberships WHERE course_id=$1 AND issuer=$2 AND subject_id=$3
+                  AND (role='teacher' OR (role='assistant' AND cardinality(experiment.member_sections($1,$2,$3))>0)))")
                 .bind(course)
                 .bind(&actor.issuer)
                 .bind(&actor.subject)
@@ -2241,6 +2215,7 @@ impl Store {
                 FROM experiment.course_memberships m
                 LEFT JOIN experiment.roster ro USING(course_id,issuer,subject_id)
                 WHERE m.course_id=$1 AND m.role='student'
+                  AND ($3 OR experiment.teaches($1,$4,$5,m.issuer,m.subject_id,NULL,false))
              ), latest AS (
                 SELECT DISTINCT ON (m.issuer,m.subject_id,l.id) m.issuer,m.subject_id,l.id AS lab_id,
                        trim_scale((g.score->>'earned')::numeric)::text AS earned,g.attempt_id,s.late,x.due_at
@@ -2255,6 +2230,7 @@ impl Store {
                 LEFT JOIN experiment.extensions x ON x.release_id=r.id AND
                     ((x.issuer=m.issuer AND x.subject_id=m.subject_id) OR x.group_id=a.group_id)
                 WHERE l.course_id=$1
+                  AND ($3 OR experiment.teaches($1,$4,$5,a.subject_issuer,a.subject_id,a.group_id,a.preview))
                 ORDER BY m.issuer,m.subject_id,l.id,r.version DESC,a.created_at DESC,a.id DESC
              )
              SELECT m.student_number,m.student_name,m.section,
@@ -2269,6 +2245,9 @@ impl Store {
         )
         .bind(course)
         .bind(experiment)
+        .bind(actor.admin)
+        .bind(&actor.issuer)
+        .bind(&actor.subject)
         .fetch_all(&self.pool)
         .await?;
         let mut csv = String::from('\u{feff}');

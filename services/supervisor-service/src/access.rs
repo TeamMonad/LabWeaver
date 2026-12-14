@@ -50,7 +50,7 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
             },
         );
     }
-    for row in sqlx::query("SELECT id,organization_id,dns_label,deleted_at IS NOT NULL AS deleted FROM platform.projects WHERE id=ANY($1)")
+    for row in sqlx::query("SELECT id,CASE WHEN NOT hidden THEN organization_id END AS organization_id,dns_label,deleted_at IS NOT NULL AS deleted FROM platform.projects WHERE id=ANY($1)")
         .bind(&projects).fetch_all(&mut *tx).await?
     {
         if let Some(state) = project_states.get_mut(&row.try_get::<Uuid, _>("id")?) {
@@ -59,7 +59,7 @@ pub async fn snapshot(pool: &PgPool, since: u64) -> Result<AccessSnapshot, Error
             state.dns_label = row.try_get("dns_label")?;
         }
     }
-    for row in sqlx::query("SELECT project_id,issuer,subject_id,role FROM platform.memberships WHERE project_id=ANY($1) ORDER BY project_id,issuer,subject_id")
+    for row in sqlx::query(concat!("SELECT project_id,issuer,subject_id,role FROM ", crate::store::effective_memberships!(), " m WHERE project_id=ANY($1) ORDER BY project_id,issuer,subject_id"))
         .bind(&projects).fetch_all(&mut *tx).await?
     {
         if let Some(state) = project_states.get_mut(&row.try_get::<Uuid, _>("project_id")?)

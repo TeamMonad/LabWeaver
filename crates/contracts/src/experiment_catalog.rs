@@ -45,6 +45,7 @@ pub const EXPERIMENT_ROUTES: &[Route] = &[
         200,
         false
     ),
+    r!("experimentRemoveMember", "post", "/api/v1/courses/{id}/members/remove", Some("ExperimentRemoveMember"), "ExperimentMember", 200, false),
     r!("experimentListGroups", "get", "/api/v1/courses/{id}/groups", None, "ExperimentGroupPage", 200, true),
     r!("experimentCreateGroup", "post", "/api/v1/courses/{id}/groups", Some("ExperimentCreateGroup"),
         "ExperimentGroup",
@@ -189,6 +190,7 @@ pub fn apply(doc: &mut Value, internal: bool) -> Result<(), serde_json::Error> {
     reg!("ExperimentCourse", Course);
     reg!("ExperimentCreateCourse", CreateCourse);
     reg!("ExperimentSetMember", SetCourseMember);
+    reg!("ExperimentRemoveMember", crate::experiment::Subject);
     reg!("ExperimentCreateGroup", CreateGroup);
     reg!("Experiment", Experiment);
     reg!("ExperimentCreate", CreateExperiment);

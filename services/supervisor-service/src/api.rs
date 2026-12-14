@@ -107,6 +107,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
                     post(crate::courses::create_student_project),
                 )
                 .route(
+                    "/internal/v1/courses/sync-projects",
+                    post(crate::courses::sync_projects),
+                )
+                .route(
                     "/internal/v1/directory/resolve",
                     post(crate::courses::resolve_directory),
                 )
@@ -343,7 +347,7 @@ async fn get_member(
 ) -> Result<Json<ProjectMember>, Error> {
     s.store.get_project(&a, id(value)?).await?;
     let row = sqlx::query(
-        "SELECT * FROM platform.memberships WHERE project_id=$1 AND issuer=$2 AND subject_id=$3",
+        concat!("SELECT * FROM ", crate::store::effective_memberships!(), " m WHERE project_id=$1 AND issuer=$2 AND subject_id=$3"),
     )
     .bind(value)
     .bind(q.issuer)

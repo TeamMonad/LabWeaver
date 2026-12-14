@@ -230,6 +230,10 @@ async fn invite_rotation_and_enrollment_bind_the_actual_student_and_course() -> 
             "subjectId":learner.subject,"inviteCode":invite["code"]});
         assert!(f.store.change(&learner, member, Some(f.course), None, "stale", &join(&first.body,"student")).await.is_err());
         assert!(f.store.change(&learner, member, Some(f.course), None, "staff", &join(&second.body,"teacher")).await.is_err());
+        let mut forged = join(&second.body, "student");
+        forged["sectionIds"] = json!([Uuid::now_v7()]);
+        assert_eq!(f.store.change(&learner, member, Some(f.course), None, "choose-class", &forged)
+            .await.unwrap_err().status, http::StatusCode::FORBIDDEN);
         let q = ListQuery::default();
         assert!(f.store.read(&learner, "experiments", Some(f.experiment), None, &q).await.is_err());
         f.store.change(&learner, member, Some(f.course), None, "enroll", &join(&second.body,"student")).await?;
@@ -242,8 +246,12 @@ async fn invite_rotation_and_enrollment_bind_the_actual_student_and_course() -> 
         assert!(f.store.student_project_request(&learner, Uuid::now_v7(), f.release, Some(&subject), None).await.is_err());
         let project = f.store.student_project_request(&learner, f.experiment, f.release, Some(&subject), None).await?;
         assert_eq!(project["billingProjectId"], json!(f.project));
-        assert!(project["members"].as_array().unwrap().iter().any(|m|
-            m["issuer"] == learner.issuer && m["subjectId"] == learner.subject && m["role"] == "editor"));
+        assert!(project.get("members").is_none());
+        let stranger = contracts::experiment::Subject {
+            issuer: teacher.issuer.clone(),
+            subject_id: teacher.subject.clone(),
+        };
+        assert!(f.store.student_project_request(&learner, f.experiment, f.release, Some(&stranger), None).await.is_err());
         Ok(())
     }).await
 }
@@ -372,6 +380,100 @@ fn reference_tasks_require_the_published_nonempty_source() -> TestResult {
     assert!(validation::release(&r).is_err());
     Ok(())
 }
+#[tokio::test]
+async fn section_transfer_revokes_assistant_history_and_privileged_replays() -> TestResult {
+    postgres::run(|pool| async move {
+        let learner = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let mut assistant = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+        let teacher = Actor {
+            admin: caller.platform_admin(),
+            client_id: caller.client_id().to_owned(),
+            issuer: caller.issuer,
+            subject: caller.claims.sub,
+            visible_projects: vec![],
+            writable_projects: vec![],
+            owned_projects: vec![],
+            project_billings: BTreeMap::new(),
+        };
+        let f = fixture(pool, &learner, &assistant).await?;
+        sqlx::query("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,'teacher')")
+            .bind(Uuid::now_v7()).bind(f.course).bind(&teacher.issuer).bind(&teacher.subject)
+            .execute(&f.store.pool).await?;
+        let project = Uuid::now_v7();
+        sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id,hidden) VALUES($1,'isolated course exercise',$2,true)")
+            .bind(project).bind(f.project).execute(&f.store.pool).await?;
+        sqlx::query("UPDATE experiment.assignments SET project_id=$1 WHERE id=$2")
+            .bind(project).bind(f.assignment).execute(&f.store.pool).await?;
+        // Keep the previous project snapshot deliberately: it must never
+        // substitute for the current teaching relationship.
+        assistant.visible_projects.push(project);
+        assistant.writable_projects.push(project);
+        let first = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        sqlx::query("INSERT INTO experiment.sections(id,course_id,name) VALUES($1,$2,'first'),($3,$2,'other')")
+            .bind(first).bind(f.course).bind(other).execute(&f.store.pool).await?;
+        let student = |section: Uuid| json!({"issuer":learner.issuer,"subjectId":learner.subject,
+            "role":"student","sectionIds":[section]});
+        let member = route("experimentSetMember");
+        f.store.change(&teacher, member, Some(f.course), None, "assign-student", &student(first)).await?;
+        let ta = json!({"issuer":assistant.issuer,"subjectId":assistant.subject,"role":"assistant","sectionIds":[first]});
+        f.store.change(&teacher, member, Some(f.course), None, "assign-assistant", &ta).await?;
+        let q = ListQuery::default();
+        let submission = submission(&f, 1000, false).await?;
+        let attempt = attempt(&f, submission, Some("60"), 1001).await?;
+        let adjustment = route("experimentAdjustGrade");
+        let body = json!({"earned":"70","reason":"Reviewed by assigned assistant"});
+        f.store.change(&assistant, adjustment, Some(f.experiment), Some(attempt), "review", &body).await?;
+        let appeal = route("experimentAppeal");
+        assert_eq!(f.store.change(&assistant, appeal, Some(submission), None, "not-a-learner",
+            &json!({"request":"not permitted"})).await.unwrap_err().status, http::StatusCode::FORBIDDEN);
+        let learner_appeal = Uuid::now_v7();
+        sqlx::query("INSERT INTO experiment.appeals(id,submission_id,actor,actor_issuer,status,request)
+                     VALUES($1,$2,$3,$4,'open','Please review')")
+            .bind(learner_appeal).bind(submission).bind(&learner.subject).bind(&learner.issuer)
+            .execute(&f.store.pool).await?;
+        let appeals = f.store.read(&assistant,"appeals",None,Some(submission),&q).await?;
+        assert_eq!(appeals["items"][0]["id"], json!(learner_appeal));
+        let visible = f.store.read(&assistant, "evaluations", Some(attempt), None, &q).await?;
+        assert_eq!(visible["result"]["score"]["earned"], "60");
+        assert!(f.store.gradebook_csv(&assistant, f.experiment).await?.contains(",70,70,false,"));
+        let access = || sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM experiment.course_project_access WHERE project_id=$1 AND issuer=$2 AND subject_id=$3 AND role='assistant')"
+        ).bind(project).bind(&assistant.issuer).bind(&assistant.subject).fetch_one(&f.store.pool);
+        assert!(access().await?);
+        let preview = json!({"releaseId":f.release,"clusterId":Uuid::now_v7()});
+        assert!(f.store.change(&assistant, route("experimentPreview"), Some(f.experiment), None, "preview", &preview).await.is_err());
+        let transfer = f.store.change(&teacher, member, Some(f.course), None, "transfer", &student(other)).await?;
+        assert_eq!(transfer.body["sectionIds"], json!([other]));
+        assert!(!access().await?);
+        let appeals = f.store.read(&assistant,"appeals",None,Some(submission),&q).await?;
+        assert_eq!(appeals["items"], json!([]));
+        assert!(f.store.change(&assistant, route("experimentResolveAppeal"), Some(learner_appeal),
+            None, "cannot-resolve", &json!({"response":"Reviewed","regrade":false})).await.is_err());
+        for (kind, id) in [("assignments",f.assignment),("submissions",submission),("evaluations",attempt)] {
+            assert!(f.store.read(&assistant, kind, Some(id), None, &q).await.is_err());
+        }
+        for kind in ["assignments","submissions","evaluations","grades"] {
+            let page = f.store.read(&assistant, kind, None, Some(f.experiment), &q).await?;
+            assert_eq!(page["items"], json!([]));
+        }
+        assert!(!f.store.gradebook_csv(&assistant, f.experiment).await?.contains(",70,70,false,"));
+        assert!(f.store.change(&assistant, adjustment, Some(f.experiment), Some(attempt), "review", &body).await.is_err());
+        assert!(f.store.change(&assistant, route("experimentRegrade"), Some(attempt), None, "regrade", &json!({})).await.is_err());
+        assert!(f.store.change(&assistant, route("experimentResetAssignment"), Some(f.assignment), None, "reset", &json!({"confirm":true})).await.is_err());
+        let remove = route("experimentRemoveMember");
+        let subject = json!({"issuer":assistant.issuer,"subjectId":assistant.subject});
+        f.store.change(&teacher, remove, Some(f.course), None, "remove", &subject).await?;
+        assert!(f.store.gradebook_csv(&assistant, f.experiment).await.is_err());
+        assert!(f.store.read(&assistant, "experiments", Some(f.experiment), None, &q).await.is_err());
+        let last = json!({"issuer":teacher.issuer,"subjectId":teacher.subject});
+        assert_eq!(f.store.change(&teacher, remove, Some(f.course), None, "remove-last", &last).await.unwrap_err().status,
+            http::StatusCode::CONFLICT);
+        Ok(())
+    }).await
+}
+
 #[tokio::test]
 async fn concurrent_evaluation_admission_replays_one_durable_attempt() -> TestResult {
     postgres::run(|pool| async move {

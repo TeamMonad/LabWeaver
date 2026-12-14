@@ -410,7 +410,8 @@ impl Identity {
                 .supervisor_get(actor, &format!("/api/v1/projects/{project}"))
                 .await?;
             let pair = (visible.billing_project_id.as_uuid(), visible.access.role);
-            if cacheable {
+            // Course transfers and removals revoke hidden-project access immediately.
+            if cacheable && !visible.hidden {
                 self.auth_cache.put(cache_key, pair.0, pair.1);
             }
             pair
