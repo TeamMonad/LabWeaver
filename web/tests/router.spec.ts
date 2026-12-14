@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { setActivePinia, createPinia } from 'pinia'
 import router from '@/router'
 import { clearAccountDisabled, reportAccountDisabled } from '@/api/accountDisabled'
 import { NAVIGATION_SCENARIOS } from '@/utils/navigation'
+// Pre-warm lazy route target used in the disabled-account navigation test so
+// cold Vue SFC transform happens during collection rather than inside the 5s timeout.
+import '@/views/sandbox/SandboxDetailView.vue'
 
 vi.mock('@/config', () => ({
   OIDC_ENABLED: true,
@@ -39,7 +41,6 @@ vi.mock('@/config/runtime', () => ({ runtimeConfig: { value: { kind: 'ready', fe
 
 describe('router', () => {
   beforeEach(async () => {
-    setActivePinia(createPinia())
     await router.push('/')
     await router.isReady()
   })

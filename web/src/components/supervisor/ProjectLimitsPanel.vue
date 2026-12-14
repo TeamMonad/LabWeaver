@@ -175,9 +175,6 @@ watch(() => props.projectId, () => void load(), { immediate: true })
 .project-limits-panel, .limits-form { display: grid; gap: var(--space-3); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .checkbox, .actions {
   display: flex;
   flex-wrap: wrap;
@@ -185,5 +182,4 @@ watch(() => props.projectId, () => void load(), { immediate: true })
   gap: var(--space-2);
 }
 .checkbox.disabled { color: var(--md-sys-color-on-surface-variant); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

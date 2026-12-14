@@ -189,7 +189,7 @@
           </p>
           <WorkspacePiSessions
             v-else
-            :key="`${data.id}:${canWrite}:${data.status}`"
+            :key="`${data.id}:${canWrite}`"
             :workspace-id="data.id"
             :project-id="data.projectId"
             :writable="canWrite"
@@ -312,7 +312,14 @@
       </template>
     </FormDialog>
 
-    <FormDialog v-if="terminalMember?.resource && canWrite" open :title="`终端 · ${terminalMember.binding.logicalName}`" @close="terminalMember = null">
+    <FormDialog
+      v-if="terminalMember?.resource && canWrite"
+      open
+      size="wide"
+      persistent
+      :title="`终端 · ${terminalMember.binding.logicalName}`"
+      @close="terminalMember = null"
+    >
       <WorkspaceTerminal :resource-id="terminalMember.resource.resourceId" />
       <template #actions>
         <button type="button" class="text-button" @click="terminalMember = null">断开并关闭</button>
@@ -321,6 +328,8 @@
     <FormDialog
       v-if="desktopMember?.resource"
       open
+      size="wide"
+      persistent
       :title="`桌面 · ${desktopMember.binding.logicalName}`"
       data-testid="ws-desktop-dialog"
       @close="desktopId = null"
@@ -758,7 +767,7 @@ function onDone(snapshot: StatusSnapshot) {
     void router.push({ path: '/workspaces', query: { projectId: queryProjectId.value ?? undefined } })
     return
   }
-  void load()
+  void load(true)
 }
 function diagnosticTextOf(diagnostic: ResourceResult['diagnostic']): string {
   if (typeof diagnostic === 'string') return diagnostic
@@ -811,6 +820,5 @@ watch([workspaceId, activeProject, sessionEpoch], () => {
 .ws-form-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .ws-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .ws-preview { display: grid; gap: var(--space-2); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .back { font: var(--md-sys-body-small); }
 </style>

@@ -337,9 +337,7 @@ watch([projectId, canWrite, () => route.query.templateVersionId], ([project, wri
 .lw-page { display: grid; gap: var(--space-5); }
 .list-header-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .list-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.list-header h2 { font: var(--md-sys-title-medium); }
 .list-actions { display: flex; gap: var(--space-2); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .ws-form { display: grid; min-inline-size: 0; gap: var(--space-3); overflow-wrap: anywhere; }
 fieldset { padding: var(--space-2); border: 1px solid var(--md-sys-color-outline-variant); }
 .ws-field { display: grid; min-inline-size: 0; gap: var(--space-1); font: var(--md-sys-label-large); }

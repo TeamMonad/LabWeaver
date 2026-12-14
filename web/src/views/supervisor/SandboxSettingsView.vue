@@ -360,7 +360,6 @@ void loadOptions()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
 .page-header p, .field-hint, .profile-item span {
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-body-small);
@@ -395,8 +394,6 @@ void loadOptions()
 .profile-form { display: grid; gap: var(--space-3); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .checks, .checkbox, .badges {
   display: flex;
   flex-wrap: wrap;
@@ -412,7 +409,6 @@ void loadOptions()
   font: var(--md-sys-label-small);
 }
 .badge--off { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 .form-actions { display: flex; gap: var(--space-2); }
 .form-actions .danger-button { margin-left: auto; }
 .delete-failure { display: grid; gap: var(--space-2); }

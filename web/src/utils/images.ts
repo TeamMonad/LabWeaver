@@ -1,6 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import type { CapabilityState, Image, ImageKind, ImageSource, LxcCatalogEntry, UploadFormat } from '@labweaver/client-sdk'
+import type { CapabilityState, Image, ImageKind, ImageSource, LxcCatalogEntry, UploadFormat, UploadTarget } from '@labweaver/client-sdk'
+import { makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
+import { adminFailure } from '@/utils/adminDiagnostics'
+import { putFileWithProgress } from '@/utils/upload'
 export type ImageSourceKind = 'harbor' | 'upload' | 'lxc'
 export const KIND_LABEL: Record<ImageKind, string> = { container: '容器镜像', vm_disk: 'VM 磁盘' }
 export const UPLOAD_FORMATS: Record<ImageKind, { value: UploadFormat; label: string }[]> = {
@@ -75,7 +78,7 @@ export function validateImageWizard(form: ImageWizardForm): ImageWizardErrors {
   return errors
 }
 const HASH_CHUNK_BYTES = 8 * 1024 * 1024
-export async function sha256File(file: Blob, onProgress: (percent: number) => void, signal?: AbortSignal): Promise<string> {
+async function sha256FileMainThread(file: Blob, onProgress: (percent: number) => void, signal?: AbortSignal): Promise<string> {
   const hasher = sha256.create()
   for (let offset = 0; offset < file.size; offset += HASH_CHUNK_BYTES) {
     if (signal?.aborted) throw new Error('上传已取消。')
@@ -84,4 +87,70 @@ export async function sha256File(file: Blob, onProgress: (percent: number) => vo
     onProgress(Math.round((Math.min(offset + HASH_CHUNK_BYTES, file.size) / file.size) * 100))
   }
   return bytesToHex(hasher.digest())
+}
+export async function sha256File(file: Blob, onProgress: (percent: number) => void, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error('上传已取消。')
+  if (typeof Worker === 'undefined') return sha256FileMainThread(file, onProgress, signal)
+  return new Promise<string>((resolve, reject) => {
+    const worker = new Worker(new URL('../workers/sha256.worker.ts', import.meta.url), { type: 'module' })
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort)
+      worker.terminate()
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(new Error('上传已取消。'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    worker.onmessage = (event: MessageEvent<{ type: 'progress'; percent: number } | { type: 'done'; digest: string } | { type: 'error'; message: string }>) => {
+      const data = event.data
+      if (data.type === 'progress') {
+        onProgress(data.percent)
+      } else if (data.type === 'done') {
+        cleanup()
+        resolve(data.digest)
+      } else {
+        cleanup()
+        reject(new Error(data.message))
+      }
+    }
+    worker.onerror = () => {
+      cleanup()
+      // Fallback to main thread if worker module fails to load in restricted environments.
+      void sha256FileMainThread(file, onProgress, signal).then(resolve, reject)
+    }
+    worker.postMessage({ file })
+  })
+}
+export interface UploadProgress {
+  label: string
+  percent: number
+}
+export function isUploadCancelled(error: unknown): boolean {
+  return error instanceof Error && error.message === '上传已取消。'
+}
+export async function completePresignedImageUpload(options: {
+  file: Blob
+  target: UploadTarget | null | undefined
+  imageId: string
+  complete: (imageId: string) => Promise<{ error?: unknown }>
+  onProgress: (progress: UploadProgress) => void
+  signal?: AbortSignal
+}): Promise<DiagnosticViewModel | null> {
+  if (!options.target) {
+    return makeDiagnostic('IMAGE_UPLOAD_TARGET_MISSING', '平台没有返回上传地址，镜像停留在等待上传状态；可删除后重试。')
+  }
+  options.onProgress({ label: '上传', percent: 0 })
+  await putFileWithProgress(
+    options.file,
+    options.target.url,
+    options.target.requiredHeaders,
+    (percent) => options.onProgress({ label: '上传', percent }),
+    options.signal,
+  )
+  const completed = await options.complete(options.imageId)
+  if (completed.error) {
+    return adminFailure(completed.error, 'IMAGE_COMPLETE_FAILED', '文件已上传，但通知平台开始导入失败。').diagnostic
+  }
+  return null
 }

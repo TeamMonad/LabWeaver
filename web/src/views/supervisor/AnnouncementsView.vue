@@ -63,7 +63,7 @@
             </template>
           </DataTable>
           <div v-if="nextCursor" class="lw-load-more">
-            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+            <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
           </div>
         </template>
       </AsyncStateView>
@@ -88,9 +88,9 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { useCurrentAnnouncements } from '@/composables/useAccount'
-import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { useCursorList } from '@/composables/useCursorList'
+import { makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 const DAY_MS = 24 * 60 * 60 * 1000
 const columns: DataTableColumn[] = [
@@ -104,11 +104,16 @@ const form = reactive({ title: '', body: '', startsAt: '', endsAt: '', disruptiv
 const formError = ref('')
 const sending = ref(false)
 const outcome = ref<{ kind: 'success' | 'error'; diagnostic: DiagnosticViewModel } | null>(null)
-const items = ref<AsyncState<Announcement[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const pendingWithdraw = shallowRef<Announcement | null>(null)
 const { refresh: refreshBanner } = useCurrentAnnouncements()
-let seen = new Set<string>()
+const { state: items, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => listAnnouncements({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadErrorCode: 'ANNOUNCEMENTS_LOAD_FAILED',
+  loadErrorMessage: '加载公告失败。',
+  moreErrorCode: 'ANNOUNCEMENTS_MORE_FAILED',
+  moreErrorMessage: '加载更多公告失败。',
+  onMoreError: (diagnostic) => { outcome.value = { kind: 'error', diagnostic } },
+})
 const needsReason = computed(() => {
   if (!form.disruptive) return false
   const start = Date.parse(form.startsAt)
@@ -119,31 +124,6 @@ function stateLabel(announcement: Announcement): string {
   const now = Date.now()
   if (Date.parse(announcement.endsAt) <= now) return '已结束'
   return Date.parse(announcement.startsAt) > now ? '未开始' : '生效中'
-}
-function readPage(cursor: string | undefined) {
-  return readCursorPage((next) => listAnnouncements({ query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
-}
-async function load() {
-  seen = new Set<string>()
-  items.value = { kind: 'loading' }
-  try {
-    const page = await readPage(undefined)
-    nextCursor.value = page.nextCursor
-    items.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    items.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ANNOUNCEMENTS_LOAD_FAILED', '加载公告失败。') }
-  }
-}
-async function loadMore() {
-  const loaded = items.value
-  if (!nextCursor.value || loaded.kind !== 'success') return
-  try {
-    const page = await readPage(nextCursor.value)
-    nextCursor.value = page.nextCursor
-    items.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    outcome.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ANNOUNCEMENTS_MORE_FAILED', '加载更多公告失败。') }
-  }
 }
 async function create() {
   formError.value = ''

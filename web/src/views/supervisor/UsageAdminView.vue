@@ -125,8 +125,6 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .form-card h2, .list-title { font: var(--md-sys-title-medium); margin-bottom: var(--space-2); }
 .query {
@@ -136,7 +134,5 @@ void load()
   gap: var(--space-3);
 }
 .field { display: grid; gap: var(--space-1); min-width: 180px; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .actions { display: flex; gap: var(--space-2); }
 </style>

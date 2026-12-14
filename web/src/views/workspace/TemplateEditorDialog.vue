@@ -261,7 +261,6 @@ async function submit() {
 .editor, label { display: grid; gap: var(--space-3); min-inline-size: 0; border: 0; padding: 0; overflow-wrap: anywhere; }
 legend { font: var(--md-sys-title-small); margin-block-end: var(--space-2); }
 label { gap: var(--space-1); font: var(--md-sys-label-large); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .code { font-family: var(--md-sys-font-family-mono); min-block-size: 16rem; }
 .scope-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: var(--space-3); }
 .error { position: sticky; inset-block-end: 0; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-error); padding-block: var(--space-2); }

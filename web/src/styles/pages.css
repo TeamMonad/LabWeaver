@@ -135,3 +135,23 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Zero-specificity defaults shared across views so scoped styles stay minimal
+ * while component-specific overrides always win cleanly. */
+:where(.page-header) h1 { font: var(--md-sys-headline-small); }
+:where(.page-header p, .hint, .field-hint) {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-body-small);
+}
+:where(.form-card h2, .list-header h2) { font: var(--md-sys-title-medium); }
+:where(.field-label) { font: var(--md-sys-label-medium); }
+:where(.field-error) {
+  color: var(--md-sys-color-error);
+  font: var(--md-sys-body-small);
+}
+:where(.mono) { font-family: var(--md-sys-font-family-mono); }
+:where(.load-more) {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-3);
+}

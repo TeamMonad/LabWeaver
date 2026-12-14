@@ -17,7 +17,7 @@ export interface ConsoleSocket {
 export interface ConsoleSocketFactory {
   (locator: string, subprotocol: string | undefined, handlers: ConsoleSocketHandlers): ConsoleSocket
 }
-function toWebSocketUrl(locator: string): string {
+export function toWebSocketUrl(locator: string): string {
   const base = new URL(locator, window.location.origin)
   base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
   return base.toString()

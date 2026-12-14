@@ -122,7 +122,7 @@
             </template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
-            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+            <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
           </div>
         </template>
       </AsyncStateView>
@@ -153,10 +153,11 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useProjects } from '@/composables/useProjects'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
+import { collectCursorPages } from '@/utils/cursorPagination'
 import { idempotencyKey, ifMatch, shortId } from '@/utils/format'
 import { consumerCredentialOf } from '@/utils/consumerCredential'
 import type { StatusSnapshot } from '@/utils/statusUrl'
@@ -174,8 +175,6 @@ function emptyForm(): ClientForm {
   return { clientId: '', billingProjectId: '', defaultClusterId: '', maxActiveSandboxes: '20', allowedTenants: '', allowedProfiles: [], canDelegateSubject: false, enabled: true }
 }
 const projects = useProjects()
-const clients = ref<AsyncState<Consumer[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const profileNames = ref<string[] | null>(null)
 const clusters = ref<Cluster[] | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
@@ -190,7 +189,15 @@ const operations = reactive<Record<string, { statusUrl: string; label: string; c
 const credential = ref<{ clientId: string; secret: string | null; file: string | null } | null>(null)
 const pending = shallowRef<{ action: 'rotate' | 'disable'; consumer: Consumer } | null>(null)
 const creating = ref<{ clientId: string; statusUrl: string } | null>(null)
-let seen = new Set<string>()
+const { state: clients, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => listConsumers({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载应用…',
+  loadErrorCode: 'CLIENTS_LIST_FAILED',
+  loadErrorMessage: '加载应用失败。',
+  moreErrorCode: 'CLIENTS_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多应用失败。',
+  onMoreError: (diagnostic) => { actionDiagnostic.value = diagnostic },
+})
 const columns: DataTableColumn[] = [
   { key: 'clientId', title: '客户端 ID' },
   { key: 'enabled', title: '状态' },
@@ -200,8 +207,9 @@ const columns: DataTableColumn[] = [
   { key: 'actions', title: '操作' },
 ]
 const projectOptions = computed(() => (projects.projects.kind === 'success' ? projects.projects.data : []))
+const projectNameMap = computed(() => new Map(projectOptions.value.map((project) => [project.id, project.name])))
 function projectName(id: string) {
-  return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
+  return projectNameMap.value.get(id) ?? shortId(id)
 }
 const profileChoices = computed(() => {
   const names = profileNames.value ?? []
@@ -211,29 +219,6 @@ function profileLabel(name: string): string {
   return profileNames.value && !profileNames.value.includes(name) ? `${name}（已删除）` : name
 }
 const unregisteredCluster = computed(() => clusters.value !== null && Boolean(form.value.defaultClusterId) && !clusters.value.some((cluster) => cluster.id === form.value.defaultClusterId))
-async function load() {
-  seen = new Set<string>()
-  clients.value = { kind: 'loading', message: '加载应用…' }
-  try {
-    const page = await readCursorPage((cursor) => listConsumers({ query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seen)
-    nextCursor.value = page.nextCursor
-    clients.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    clients.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'CLIENTS_LIST_FAILED', '加载应用失败。') }
-  }
-}
-async function loadMore() {
-  const cursor = nextCursor.value
-  const loaded = clients.value
-  if (!cursor || loaded.kind !== 'success') return
-  try {
-    const page = await readCursorPage((next) => listConsumers({ query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
-    nextCursor.value = page.nextCursor
-    clients.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    actionDiagnostic.value = diagnosticFromError(error, 'CLIENTS_LIST_MORE_FAILED', '加载更多应用失败。')
-  }
-}
 async function loadProfiles(): Promise<unknown> {
   try {
     const page = await collectCursorPages((cursor) => listSandboxProfiles({ query: { limit: 200, ...(cursor ? { cursor } : {}) } }))
@@ -375,8 +360,6 @@ void loadOptions()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card, .credential-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .form-card h2, .credential-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .credential-card { border-color: var(--md-sys-color-tertiary); }
@@ -395,7 +378,6 @@ void loadOptions()
 .client-form { display: grid; gap: var(--space-3); max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
 .checks, .checkbox, .actions, .row-actions, .list-header {
   display: flex;
   flex-wrap: wrap;
@@ -403,7 +385,5 @@ void loadOptions()
   gap: var(--space-2);
 }
 .list-header { justify-content: space-between; margin-bottom: var(--space-3); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 .form-error { color: var(--md-sys-color-error); }
-.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

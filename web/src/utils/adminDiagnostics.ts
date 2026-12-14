@@ -12,18 +12,10 @@ const REASONS: Record<string, string> = {
   image_capability_missing: '所选镜像的自检没有报告这项能力。',
   egress_unavailable: '所选节点分组中没有可以直连出网的节点，不能使用这个出网策略。',
   quota_exceeded: '超出配额（项目配额或节点分组的队列配额）。',
-  placement_conflict: '所选条件在同一个节点上无法同时满足。',
   execution_unsupported: '这种资源不支持该操作。',
   network_in_use: '仍有容器或 VM 在使用这个网络，不能删除。',
   profile_in_use: '仍有未删除的会话（含失败或删除中）使用该运行规格，不能删除。',
   cluster_not_found: '所选集群未在平台登记。',
-  last_owner_required: '项目至少需要保留一名 owner。',
-  consent_required: '需要先阅读并同意最新的使用规范和个人信息说明，这次操作没有执行。',
-  account_disabled: '该账号已被平台管理员停用。',
-  token_expired: '个人访问令牌已过期。',
-  organization_pool_exhausted: '所选组织的资源池余量不足，项目没有创建。',
-  csv_invalid: 'CSV 内容无法处理：格式、列数或行数不符合要求。',
-  ssh_key_invalid: 'SSH 公钥无效或类型不受支持。',
 }
 export interface AdminFailure {
   diagnostic: DiagnosticViewModel

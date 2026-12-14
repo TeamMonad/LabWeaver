@@ -268,15 +268,10 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint, .field-hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .policy-form { display: grid; gap: var(--space-3); max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .rule-row {
   display: grid;
   grid-template-columns: 120px minmax(200px, 2fr) minmax(120px, 1fr) auto;
@@ -299,5 +294,4 @@ void load()
 .summary { font: var(--md-sys-body-small); word-break: break-all; }
 .failure, .references { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
 .references { padding-left: var(--space-4); font: var(--md-sys-body-small); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

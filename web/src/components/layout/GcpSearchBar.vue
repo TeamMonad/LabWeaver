@@ -160,7 +160,14 @@ function selectCurrent() {
     selectItem(item)
   }
 }
+function isInteractiveConsoleTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(
+    target.closest('.xterm, .xterm-console, .novnc-console') || target.tagName === 'CANVAS',
+  )
+}
 function handleGlobalKeydown(e: KeyboardEvent) {
+  if (isInteractiveConsoleTarget(e.target)) return
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     inputRef.value?.focus()
@@ -168,11 +175,12 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key === '/' && !isFocused.value) {
-    const target = e.target as HTMLElement
+    const target = e.target as HTMLElement | null
     const isEditing =
-      target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.isContentEditable
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'SELECT' ||
+      Boolean(target?.isContentEditable)
     if (!isEditing) {
       e.preventDefault()
       inputRef.value?.focus()

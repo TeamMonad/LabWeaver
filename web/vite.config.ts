@@ -56,7 +56,7 @@ export default defineConfig(() => {
             if (id.includes('@novnc')) return 'vendor-novnc'
             if (id.includes('@vue-flow')) return 'vendor-flow'
             if (id.includes('reka-ui')) return 'vendor-ui'
-            if (id.includes('vue') || id.includes('pinia')) return 'vendor-vue'
+            if (id.includes('vue')) return 'vendor-vue'
           },
         },
       },
@@ -69,6 +69,7 @@ export default defineConfig(() => {
     test: {
       environment: 'jsdom',
       globals: true,
+      pool: process.env.VITEST_MAX_FORKS ? 'forks' : 'threads',
       setupFiles: ['./tests/setup.ts'],
       exclude: ['node_modules', 'dist', 'e2e'],
     },

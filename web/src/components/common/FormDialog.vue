@@ -3,7 +3,13 @@
     <!-- Mount the portal in opening order, not the order of the closed dialogs. -->
     <DialogPortal v-if="open">
       <DialogOverlay class="form-dialog__scrim" />
-      <DialogContent class="form-dialog" :aria-describedby="undefined" @escape-key-down="guardDismiss" @interact-outside="guardDismiss">
+      <DialogContent
+        class="form-dialog"
+        :class="{ 'form-dialog--wide': size === 'wide' }"
+        :aria-describedby="undefined"
+        @escape-key-down="guardDismiss"
+        @interact-outside="guardDismiss"
+      >
         <DialogTitle as="h2" class="form-dialog__title">{{ title }}</DialogTitle>
         <div class="form-dialog__body">
           <slot />
@@ -17,13 +23,22 @@
 </template>
 <script setup lang="ts">
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-const props = withDefaults(defineProps<{ open: boolean; title: string; busy?: boolean }>(), { busy: false })
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    title: string
+    busy?: boolean
+    persistent?: boolean
+    size?: 'default' | 'wide'
+  }>(),
+  { busy: false, persistent: false, size: 'default' },
+)
 const emit = defineEmits<{ close: [] }>()
 function onOpenChange(next: boolean) {
-  if (!next && !props.busy) emit('close')
+  if (!next && !props.busy && !props.persistent) emit('close')
 }
 function guardDismiss(event: Event) {
-  if (props.busy) event.preventDefault()
+  if (props.busy || props.persistent) event.preventDefault()
 }
 </script>
 <style scoped>
@@ -49,6 +64,9 @@ function guardDismiss(event: Event) {
   color: var(--md-sys-color-on-surface);
   transform: translate(-50%, -50%);
   box-shadow: var(--md-sys-elevation-3);
+}
+.form-dialog--wide {
+  width: min(1180px, calc(100vw - 32px));
 }
 .form-dialog__title { font: var(--md-sys-headline-small); }
 .form-dialog__body { display: grid; gap: var(--space-3); font: var(--md-sys-body-medium); }

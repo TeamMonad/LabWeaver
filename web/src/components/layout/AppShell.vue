@@ -112,7 +112,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, onMounted, nextTick, watch } from 'vue'
+import { computed, ref, onMounted, onScopeDispose, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import TopAppBar from './TopAppBar.vue'
 import NavigationDrawer from './NavigationDrawer.vue'
@@ -179,8 +179,13 @@ watch(
     }
   },
 )
+let stopThemeListener: (() => void) | undefined
 onMounted(() => {
-  themeStore.listenToSystemTheme()
+  stopThemeListener = themeStore.listenToSystemTheme()
+})
+onScopeDispose(() => {
+  stopThemeListener?.()
+  stopThemeListener = undefined
 })
 </script>
 <style scoped>

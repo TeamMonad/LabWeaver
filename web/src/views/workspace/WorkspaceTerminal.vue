@@ -46,7 +46,7 @@ const labels = {
   expired: '登录已过期，请重新登录。', denied: '当前账号无权连接。', disabled: '账号已停用。', gone: '终端已关闭，请重新打开。',
 }
 const session = useConsoleSession()
-const consoleRef = ref<InstanceType<typeof XtermConsole>>()
+const consoleRef = ref<{ handleData: (data: string | ArrayBuffer) => void }>()
 const busy = ref(false)
 const error = ref<DiagnosticViewModel | null>(null)
 const failure = computed(() => accountDisabled.value ?? error.value ?? session.diagnostic)

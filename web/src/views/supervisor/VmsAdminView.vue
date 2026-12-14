@@ -32,7 +32,7 @@
           </template>
         </DataTable>
         <div v-if="nextCursor" class="load-more">
-          <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
         </div>
       </template>
     </AsyncStateView>
@@ -59,20 +59,26 @@ import DataTable, { type DataTableColumn } from '@/components/common/DataTable.v
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useProjects } from '@/composables/useProjects'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { readCursorPage } from '@/utils/cursorPagination'
 import { idempotencyKey, shortId } from '@/utils/format'
 import type { StatusSnapshot } from '@/utils/statusUrl'
 import { vmGpuLabel, vmStateLabel } from '@/utils/vms'
 const projects = useProjects()
-const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const operations = reactive<Record<string, { statusUrl: string; label: string }>>({})
-let seen = new Set<string>()
+const { state: vms, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => listResources({ query: { kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载 VM…',
+  loadErrorCode: 'ADMIN_VM_LIST_FAILED',
+  loadErrorMessage: '加载 VM 失败。',
+  moreErrorCode: 'ADMIN_VM_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多 VM 失败。',
+  onMoreError: (diagnostic) => { actionDiagnostic.value = diagnostic },
+})
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: 'VM' },
   { key: 'status', title: '状态' },
@@ -87,32 +93,6 @@ function projectName(id: string) {
 }
 function consoleLink(vm: Resource) {
   return { path: `/resources/vms/${vm.resourceId}`, query: { projectId: vm.projectId, tab: 'vnc' } }
-}
-function page(cursor: string | undefined) {
-  return listResources({ query: { kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } })
-}
-async function load() {
-  seen = new Set<string>()
-  vms.value = { kind: 'loading', message: '加载 VM…' }
-  try {
-    const result = await readCursorPage(page, undefined, seen)
-    nextCursor.value = result.nextCursor
-    vms.value = result.items.length > 0 ? { kind: 'success', data: result.items } : { kind: 'empty' }
-  } catch (error) {
-    vms.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ADMIN_VM_LIST_FAILED', '加载 VM 失败。') }
-  }
-}
-async function loadMore() {
-  const cursor = nextCursor.value
-  const loaded = vms.value
-  if (!cursor || loaded.kind !== 'success') return
-  try {
-    const result = await readCursorPage(page, cursor, seen)
-    nextCursor.value = result.nextCursor
-    vms.value = { kind: 'success', data: [...loaded.data, ...result.items] }
-  } catch (error) {
-    actionDiagnostic.value = diagnosticFromError(error, 'ADMIN_VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
-  }
 }
 async function stop(vm: Resource) {
   actionDiagnostic.value = null
@@ -157,8 +137,6 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .list-header, .row-actions {
   display: flex;
   flex-wrap: wrap;
@@ -166,6 +144,4 @@ void load()
   gap: var(--space-2);
 }
 .list-header { justify-content: space-between; }
-.list-header h2 { font: var(--md-sys-title-medium); }
-.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

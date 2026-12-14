@@ -136,7 +136,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { createResource, deleteResource, listClusters, listResources } from '@labweaver/client-sdk'
 import type { Resource, ResourceKind } from '@labweaver/client-sdk'
@@ -147,7 +147,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
-import NetworkTopology from '@/components/resources/NetworkTopology.vue'
+const NetworkTopology = defineAsyncComponent(() => import('@/components/resources/NetworkTopology.vue'))
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
@@ -399,15 +399,11 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadClust
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .subnet-form, .dialog-form, .diff { display: grid; gap: var(--space-3); }
 .subnet-form { max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
 .field-error, .warning-text { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .row-editor {
   display: grid;
@@ -427,5 +423,4 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadClust
 .selected h3 { font: var(--md-sys-title-small); }
 .in-use { border: 1px solid var(--md-sys-color-error); }
 .in-use-list, .diff ul { display: grid; gap: var(--space-1); padding-left: var(--space-4); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

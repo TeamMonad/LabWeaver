@@ -243,8 +243,6 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 section { display: grid; gap: var(--space-3); }
 .list-header, .row-actions {
   display: flex;
@@ -253,12 +251,8 @@ section { display: grid; gap: var(--space-3); }
   gap: var(--space-2);
 }
 .list-header { justify-content: space-between; }
-.list-header h2 { font: var(--md-sys-title-medium); }
 .quota-cell { display: grid; }
 .dialog-form { display: grid; gap: var(--space-3); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

@@ -31,7 +31,7 @@
           </template>
         </DataTable>
         <div v-if="nextCursor" class="lw-load-more">
-          <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
         </div>
       </template>
     </AsyncStateView>
@@ -52,10 +52,10 @@ import type { DirectoryUser, OrganizationSubject } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useDirectoryUsers } from '@/composables/useProjects'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import type { DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 const props = defineProps<{ organizationId: string; kind: 'members' | 'admins' }>()
 const columns: DataTableColumn[] = [
@@ -67,37 +67,19 @@ const columns: DataTableColumn[] = [
 ]
 const directory = useDirectoryUsers()
 const searchText = ref('')
-const subjects = ref<AsyncState<OrganizationSubject[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const acting = ref(false)
 const failure = ref<DiagnosticViewModel | null>(null)
-let seen = new Set<string>()
-function readPage(cursor: string | undefined) {
-  const list = props.kind === 'admins' ? listOrganizationAdmins : listOrganizationMembers
-  return readCursorPage((next) => list({ path: { id: props.organizationId }, query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
-}
-async function load() {
-  seen = new Set<string>()
-  subjects.value = { kind: 'loading' }
-  try {
-    const page = await readPage(undefined)
-    nextCursor.value = page.nextCursor
-    subjects.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    subjects.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'ORG_SUBJECTS_LOAD_FAILED', '加载列表失败。') }
-  }
-}
-async function loadMore() {
-  const loaded = subjects.value
-  if (!nextCursor.value || loaded.kind !== 'success') return
-  try {
-    const page = await readPage(nextCursor.value)
-    nextCursor.value = page.nextCursor
-    subjects.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    failure.value = diagnosticFromError(error, 'ORG_SUBJECTS_MORE_FAILED', '加载更多失败。')
-  }
-}
+const { state: subjects, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => {
+    const list = props.kind === 'admins' ? listOrganizationAdmins : listOrganizationMembers
+    return list({ path: { id: props.organizationId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } })
+  },
+  loadErrorCode: 'ORG_SUBJECTS_LOAD_FAILED',
+  loadErrorMessage: '加载列表失败。',
+  moreErrorCode: 'ORG_SUBJECTS_MORE_FAILED',
+  moreErrorMessage: '加载更多失败。',
+  onMoreError: (diagnostic) => { failure.value = diagnostic },
+})
 function listed(user: DirectoryUser): boolean {
   return subjects.value.kind === 'success' && subjects.value.data.some((subject) => subject.issuer === user.issuer && subject.subjectId === user.subjectId)
 }

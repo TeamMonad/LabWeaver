@@ -93,7 +93,6 @@ void load()
 .flow-panel { display: grid; gap: var(--space-3); grid-template-columns: minmax(0, 1fr); min-inline-size: 0; padding: var(--space-5); }
 .flow-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .flow-header h2 { font: var(--md-sys-title-medium); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .flow-table { max-block-size: min(30rem, 65dvh); overflow: auto; white-space: nowrap; margin-block-end: var(--space-2); }
 .more { justify-self: start; }
 </style>

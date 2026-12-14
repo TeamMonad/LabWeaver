@@ -283,7 +283,6 @@ watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') 
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
 .page-header p, .form-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-medium); }
 .create-card { display: grid; gap: var(--space-4); padding: var(--space-5); }
 .create-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
@@ -311,5 +310,4 @@ watch(canWrite, (writable) => { if (writable && profiles.value.kind === 'idle') 
 .env-error { grid-column: 1 / -1; }
 .add-env { justify-self: start; }
 .checkbox { display: flex; align-items: center; gap: var(--space-1); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

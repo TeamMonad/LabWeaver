@@ -50,7 +50,7 @@
           <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
         </DataTable>
         <div v-if="nextCursor" class="load-more">
-          <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
         </div>
       </template>
     </AsyncStateView>
@@ -75,9 +75,9 @@ import DataTable, { type DataTableColumn } from '@/components/common/DataTable.v
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import SandboxExecutionDetail from '@/components/sandbox/SandboxExecutionDetail.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
-import { readCursorPage } from '@/utils/cursorPagination'
+import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, shortId } from '@/utils/format'
 import { EXECUTION_STATE_LABEL, executionFinished } from '@/utils/sandbox'
 import { prepareSandboxExecution, settleSandboxExecution } from '@/utils/sandboxCommands'
@@ -96,8 +96,6 @@ const timeoutText = ref('120')
 const formError = ref('')
 const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
-const executions = ref<AsyncState<SandboxExecution[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const selected = shallowRef<SandboxExecution | null>(null)
 // Only executions seen live (or just submitted) can invalidate the directory.
 // A stale list response must not re-arm an execution already finished by SSE.
@@ -112,8 +110,16 @@ function observe(execution: SandboxExecution) {
   if (executionFinished(execution.state)) finish(id)
   else if (!tracked.has(id)) tracked.set(id, 'active')
 }
-let seen = new Set<string>()
-let generation = 0
+const { state: executions, nextCursor, loadingMore, load, loadMore, reset } = useCursorList({
+  fetchPage: (cursor) => listSandboxExecutions({ path: { id: props.sandboxId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载执行记录…',
+  loadErrorCode: 'SANDBOX_EXECUTIONS_LIST_FAILED',
+  loadErrorMessage: '加载执行记录失败。',
+  moreErrorCode: 'SANDBOX_EXECUTIONS_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多执行记录失败。',
+  onPage: (items) => { items.forEach(observe) },
+  onMoreError: (diagnostic) => { submitDiagnostic.value = diagnostic },
+})
 const columns: DataTableColumn[] = [
   { key: 'executionId', title: '执行' },
   { key: 'command', title: '命令', truncate: true },
@@ -125,36 +131,6 @@ const timeoutSeconds = computed(() => Number(timeoutText.value))
 function commandText(execution: SandboxExecution): string {
   if (execution.shell) return `bash -lc ${execution.shell}`
   return (execution.argv ?? []).join(' ')
-}
-async function load() {
-  const current = ++generation
-  seen = new Set<string>()
-  executions.value = { kind: 'loading', message: '加载执行记录…' }
-  try {
-    const page = await readCursorPage((cursor) => listSandboxExecutions({ path: { id: props.sandboxId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seen)
-    if (current !== generation) return
-    page.items.forEach(observe)
-    nextCursor.value = page.nextCursor
-    executions.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    if (current !== generation) return
-    executions.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_EXECUTIONS_LIST_FAILED', '加载执行记录失败。') }
-  }
-}
-async function loadMore() {
-  const cursor = nextCursor.value
-  const loaded = executions.value
-  if (!cursor || loaded.kind !== 'success') return
-  const current = generation
-  try {
-    const page = await readCursorPage((next) => listSandboxExecutions({ path: { id: props.sandboxId }, query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
-    if (current !== generation) return
-    page.items.forEach(observe)
-    nextCursor.value = page.nextCursor
-    executions.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    if (current === generation) submitDiagnostic.value = diagnosticFromError(error, 'SANDBOX_EXECUTIONS_LIST_MORE_FAILED', '加载更多执行记录失败。')
-  }
 }
 function select(execution: SandboxExecution) {
   selected.value = execution
@@ -242,7 +218,7 @@ watch(() => props.sandboxId, () => {
   void load()
 }, { immediate: true })
 onBeforeUnmount(() => {
-  generation++
+  reset()
   tracked.clear()
 })
 </script>

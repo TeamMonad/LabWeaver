@@ -40,7 +40,7 @@
           </template>
         </DataTable>
         <div v-if="nextCursor" class="load-more">
-          <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
         </div>
       </template>
     </AsyncStateView>
@@ -65,8 +65,8 @@ import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ArtifactDeleteDialog from '@/components/common/ArtifactDeleteDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
-import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
-import { readCursorPage } from '@/utils/cursorPagination'
+import { useCursorList } from '@/composables/useCursorList'
+import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { formatBytes, formatTimestamp, idempotencyKey, truncateSha256 } from '@/utils/format'
 import { downloadBlob } from '@/utils/sandbox'
 const props = defineProps<{
@@ -87,12 +87,17 @@ const formError = ref('')
 const publishing = ref(false)
 const publishDiagnostic = ref<DiagnosticViewModel | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
-const artifacts = ref<AsyncState<Artifact[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const preview = ref<Preview | null>(null)
 const artifactDelete = ref<InstanceType<typeof ArtifactDeleteDialog> | null>(null)
-let seen = new Set<string>()
-let generation = 0
+const { state: artifacts, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => listSandboxArtifacts({ path: { id: props.sandboxId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载产物…',
+  loadErrorCode: 'SANDBOX_ARTIFACTS_LIST_FAILED',
+  loadErrorMessage: '加载产物失败。',
+  moreErrorCode: 'SANDBOX_ARTIFACTS_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多产物失败。',
+  onMoreError: (diagnostic) => { actionDiagnostic.value = diagnostic },
+})
 const columns: DataTableColumn[] = [
   { key: 'name', title: '名称' },
   { key: 'mediaType', title: '类型' },
@@ -107,34 +112,6 @@ function isExpired(artifact: Artifact) {
 function previewable(artifact: Artifact) {
   if (artifact.mediaType.startsWith('image/')) return artifact.size <= PREVIEW_IMAGE_BYTES
   return artifact.mediaType.startsWith('text/') || ['application/json', 'text/csv', 'text/markdown'].includes(artifact.mediaType)
-}
-async function load() {
-  const current = ++generation
-  seen = new Set<string>()
-  artifacts.value = { kind: 'loading', message: '加载产物…' }
-  try {
-    const page = await readCursorPage((cursor) => listSandboxArtifacts({ path: { id: props.sandboxId }, query: { limit: 50, ...(cursor ? { cursor } : {}) } }), undefined, seen)
-    if (current !== generation) return
-    nextCursor.value = page.nextCursor
-    artifacts.value = page.items.length > 0 ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    if (current !== generation) return
-    artifacts.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_ARTIFACTS_LIST_FAILED', '加载产物失败。') }
-  }
-}
-async function loadMore() {
-  const cursor = nextCursor.value
-  const loaded = artifacts.value
-  if (!cursor || loaded.kind !== 'success') return
-  const current = generation
-  try {
-    const page = await readCursorPage((next) => listSandboxArtifacts({ path: { id: props.sandboxId }, query: { limit: 50, ...(next ? { cursor: next } : {}) } }), cursor, seen)
-    if (current !== generation) return
-    nextCursor.value = page.nextCursor
-    artifacts.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    if (current === generation) actionDiagnostic.value = diagnosticFromError(error, 'SANDBOX_ARTIFACTS_LIST_MORE_FAILED', '加载更多产物失败。')
-  }
 }
 function addPath(path: string) {
   const lines = pathsText.value.split('\n').map((line) => line.trim()).filter(Boolean)
@@ -223,7 +200,6 @@ defineExpose({ addPath })
 .field { display: grid; gap: var(--space-1); }
 .field-label { font: var(--md-sys-label-large); }
 .retention { max-width: 280px; }
-.mono { font-family: var(--md-sys-font-family-mono); }
 .form-error { color: var(--md-sys-color-error); }
 .row-actions { display: flex; gap: var(--space-1); }
 .expired { color: var(--md-sys-color-on-surface-variant); }

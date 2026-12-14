@@ -48,3 +48,33 @@ Object.defineProperty(window, 'localStorage', {
     }),
   },
 })
+
+// jsdom lacks 2D canvas; stub the minimal subset @xterm/xterm probes on import/mount
+// so unit tests do not emit multi-line Not implemented stack traces to stderr.
+if (typeof HTMLCanvasElement !== 'undefined') {
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => ({
+      fillRect: vi.fn(),
+      clearRect: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4) })),
+      putImageData: vi.fn(),
+      createImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4) })),
+      setTransform: vi.fn(),
+      drawImage: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      stroke: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn(() => ({ width: 8 })),
+      fillStyle: '',
+      strokeStyle: '',
+      font: '',
+    })),
+  })
+}

@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { client } from '@labweaver/client-sdk/client.gen'
@@ -75,7 +74,7 @@ async function open(path: string) {
   await router.isReady()
   await useAuth().loadUser()
   const wrapper = mount(AppShell, { attachTo: document.body, global: {
-    plugins: [router, createPinia()],
+    plugins: [router],
     stubs: { TopAppBar: true, NavigationDrawer: true, AnnouncementBanner: true, AppFooter: true },
   } })
   await flushPromises()

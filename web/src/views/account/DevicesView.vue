@@ -132,13 +132,11 @@ void load()
 .lw-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
 .list-header-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-5); }
 .list-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.list-header h2 { font: var(--md-sys-title-medium); }
 .client-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .client-card h2 { font: var(--md-sys-title-medium); }
 .client-steps { display: grid; gap: var(--space-3); padding-inline-start: var(--space-5); font: var(--md-sys-body-medium); }
 .command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-1); }
 .client-card, .client-steps, .client-steps li { min-inline-size: 0; overflow-wrap: anywhere; }
 .command code { padding: var(--space-1) var(--space-2); border-radius: var(--md-sys-shape-small); background: var(--md-sys-color-surface-container-low); font-family: var(--md-sys-font-family-mono); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .danger-text { color: var(--md-sys-color-error); }
 </style>

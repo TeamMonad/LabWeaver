@@ -65,7 +65,7 @@
           </template>
         </DataTable>
         <div v-if="nextCursor" class="load-more">
-          <button type="button" class="outlined-button small" @click="loadMore">加载更多会话</button>
+          <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多会话' }}</button>
         </div>
       </template>
     </AsyncStateView>
@@ -82,7 +82,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef } from 'vue'
+import { computed, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { deleteSandbox, getSandbox, listSandboxes } from '@labweaver/client-sdk'
 import type { Sandbox, SandboxStatus } from '@labweaver/client-sdk'
@@ -93,24 +93,25 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useProjects } from '@/composables/useProjects'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
-import { readCursorPage } from '@/utils/cursorPagination'
+import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { METRIC_UNAVAILABLE, SANDBOX_STATUS_LABEL, metricsView, readSandboxMetrics, type MetricsView } from '@/utils/sandbox'
 interface AdminRow {
   sandbox: Sandbox
   metrics: MetricsView
 }
+const METRICS_CONCURRENCY = 6
 const projects = useProjects()
-const rows = ref<AsyncState<AdminRow[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const filters = reactive<{ subjectId: string; projectId: string; status: '' | SandboxStatus }>({ subjectId: '', projectId: '', status: '' })
 const deletions = reactive<Record<string, string>>({})
 const pendingDelete = shallowRef<Sandbox | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
-let seen = new Set<string>()
-let generation = 0
+let metricsGeneration = 0
+let metricsQueue: { row: AdminRow; gen: number }[] = []
+let activeMetrics = 0
+let unmounted = false
 const columns: DataTableColumn[] = [
   { key: 'sandboxId', title: '会话' },
   { key: 'owner', title: '用户' },
@@ -122,51 +123,59 @@ const columns: DataTableColumn[] = [
   { key: 'actions', title: '操作' },
 ]
 const projectOptions = computed(() => (projects.projects.kind === 'success' ? projects.projects.data : []))
+const projectNameMap = computed(() => new Map(projectOptions.value.map((project) => [project.id, project.name])))
 function projectName(id: string) {
-  return projectOptions.value.find((project) => project.id === id)?.name ?? shortId(id)
+  return projectNameMap.value.get(id) ?? shortId(id)
+}
+function drainMetricsQueue() {
+  while (!unmounted && activeMetrics < METRICS_CONCURRENCY && metricsQueue.length > 0) {
+    const task = metricsQueue.shift()!
+    if (task.gen !== metricsGeneration) continue
+    activeMetrics += 1
+    void readSandboxMetrics(task.row.sandbox)
+      .then((metrics) => {
+        if (!unmounted && task.gen === metricsGeneration) task.row.metrics = metrics
+      })
+      .finally(() => {
+        activeMetrics -= 1
+        drainMetricsQueue()
+      })
+  }
 }
 function enrich(sandbox: Sandbox): AdminRow {
   const row = reactive<AdminRow>({ sandbox, metrics: metricsView(null) })
-  void readSandboxMetrics(sandbox).then((metrics) => { row.metrics = metrics })
+  metricsQueue.push({ row, gen: metricsGeneration })
+  drainMetricsQueue()
   return row
 }
-async function readPage(cursor: string | undefined) {
-  const query = {
-    limit: 50,
-    ...(filters.projectId ? { projectId: filters.projectId } : {}),
-    ...(filters.status ? { status: filters.status } : {}),
-    ...(filters.subjectId ? { subjectId: filters.subjectId } : {}),
-  }
-  return readCursorPage((next) => listSandboxes({ query: { ...query, ...(next ? { cursor: next } : {}) } }), cursor, seen)
+const { state: rows, nextCursor, loadingMore, load: loadList, loadMore } = useCursorList<Sandbox, AdminRow>({
+  fetchPage: (cursor) => listSandboxes({
+    query: {
+      limit: 50,
+      ...(filters.projectId ? { projectId: filters.projectId } : {}),
+      ...(filters.status ? { status: filters.status } : {}),
+      ...(filters.subjectId ? { subjectId: filters.subjectId } : {}),
+      ...(cursor ? { cursor } : {}),
+    },
+  }),
+  loadingMessage: '加载会话…',
+  loadErrorCode: 'SANDBOX_ADMIN_LIST_FAILED',
+  loadErrorMessage: '加载会话失败。',
+  moreErrorCode: 'SANDBOX_ADMIN_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多会话失败。',
+  transform: (items) => items.map(enrich),
+  onMoreError: (diagnostic) => { actionDiagnostic.value = diagnostic },
+})
+function load() {
+  metricsGeneration += 1
+  metricsQueue = []
+  return loadList()
 }
-async function load() {
-  const current = ++generation
-  seen = new Set<string>()
-  rows.value = { kind: 'loading', message: '加载会话…' }
-  try {
-    const page = await readPage(undefined)
-    if (current !== generation) return
-    nextCursor.value = page.nextCursor
-    rows.value = page.items.length > 0 ? { kind: 'success', data: page.items.map(enrich) } : { kind: 'empty' }
-  } catch (error) {
-    if (current !== generation) return
-    rows.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'SANDBOX_ADMIN_LIST_FAILED', '加载会话失败。') }
-  }
-}
-async function loadMore() {
-  const cursor = nextCursor.value
-  const loaded = rows.value
-  if (!cursor || loaded.kind !== 'success') return
-  const current = generation
-  try {
-    const page = await readPage(cursor)
-    if (current !== generation) return
-    nextCursor.value = page.nextCursor
-    rows.value = { kind: 'success', data: [...loaded.data, ...page.items.map(enrich)] }
-  } catch (error) {
-    if (current === generation) actionDiagnostic.value = diagnosticFromError(error, 'SANDBOX_ADMIN_LIST_MORE_FAILED', '加载更多会话失败。')
-  }
-}
+onUnmounted(() => {
+  unmounted = true
+  metricsGeneration += 1
+  metricsQueue = []
+})
 async function reloadRow(sandboxId: string) {
   const result = await getSandbox({ path: { id: sandboxId } })
   if (result.error || rows.value.kind !== 'success') return
@@ -194,7 +203,6 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
 .page-header p, .muted { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .filters {
   display: flex;
@@ -203,9 +211,6 @@ void load()
   gap: var(--space-3);
 }
 .field { display: grid; gap: var(--space-1); min-width: 200px; }
-.field-label { font: var(--md-sys-label-medium); }
 .owner { display: grid; gap: 2px; word-break: break-all; }
-.mono { font-family: var(--md-sys-font-family-mono); }
 .expiry { font: var(--md-sys-body-small); }
-.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
 </style>

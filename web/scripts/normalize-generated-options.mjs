@@ -129,3 +129,20 @@ for (const operation of binaryOperations) {
   if (!found) throw new Error(`Binary SDK request missing: ${operation.id}`)
 }
 await writeFile(sdkPath, applyEdits(sdkText, sdkEdits))
+
+// Expand single-line generated barrel exports so diffs, editors, and grep never hit a 28KB+ line.
+const indexPath = join(outputRoot, 'index.ts')
+if (existsSync(indexPath)) {
+  const indexText = await readFile(indexPath, 'utf8')
+  const formattedIndex = indexText.replace(
+    /^(export(?:\s+type)?\s*)\{([^}\n]+)\}(\s*from\s+['"][^'"]+['"];?)$/gm,
+    (_m, prefix, names, suffix) => {
+      const items = names
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+      return `${prefix}{\n  ${items.join(',\n  ')},\n}${suffix}`
+    },
+  )
+  if (formattedIndex !== indexText) await writeFile(indexPath, formattedIndex)
+}

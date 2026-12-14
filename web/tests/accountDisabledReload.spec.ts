@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import type * as Navigation from '@/utils/navigation'
 // Loading the shell's graph once here moves the cold transform into file
 // collection; each test re-imports it after vi.resetModules().
@@ -30,7 +29,6 @@ enableAutoUnmount(afterEach)
 
 describe('a protected page reloaded while the account is disabled', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
     sessionStorage.clear()
     navigate.mockReset()
     listProjects.mockReset()

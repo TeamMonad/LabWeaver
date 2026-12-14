@@ -149,7 +149,7 @@
             </template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
-            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+            <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
           </div>
         </template>
       </AsyncStateView>
@@ -179,11 +179,11 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { diagnosticFromError, extractProblemDetails, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { readCursorPage } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
@@ -197,8 +197,6 @@ const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
 const canWrite = computed(() => canMutate(role.value))
-const tasks = ref<AsyncState<Resource[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const listDiagnostic = ref<DiagnosticViewModel | null>(null)
 const form = ref<TaskForm>(emptyTaskForm())
 const errors = ref<TaskErrors>({})
@@ -213,7 +211,6 @@ const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
 const deleting = ref<{ statusUrl: string; resourceId: string } | null>(null)
 const pendingDelete = shallowRef<Resource | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
-let seen = new Set<string>()
 const columns: DataTableColumn[] = [
   { key: 'resourceId', title: '任务' },
   { key: 'class', title: '类型' },
@@ -222,37 +219,20 @@ const columns: DataTableColumn[] = [
   { key: 'createdAt', title: '提交时间' },
   { key: 'actions', title: '操作' },
 ]
+const { state: tasks, nextCursor, loadingMore, load: loadList, loadMore } = useCursorList({
+  fetchPage: (cursor) => listResources({ query: { projectId: projectId.value!, kind: 'task', limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载任务…',
+  loadErrorCode: 'TASK_LIST_FAILED',
+  loadErrorMessage: '加载任务失败。',
+  moreErrorCode: 'TASK_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多任务失败。',
+  onMoreError: (diagnostic) => { listDiagnostic.value = diagnostic },
+})
 const transitional = computed(() => tasks.value.kind === 'success' && tasks.value.data.some((task) => ['creating', 'ready', 'deleting'].includes(task.status)))
 useVisiblePolling(() => load(true), transitional)
-function page(project: string, cursor: string | undefined) {
-  return listResources({ query: { projectId: project, kind: 'task', limit: 50, ...(cursor ? { cursor } : {}) } })
-}
 async function load(quiet = false) {
-  const project = projectId.value
-  if (!project) return
-  seen = new Set<string>()
-  if (!quiet) tasks.value = { kind: 'loading', message: '加载任务…' }
-  try {
-    const result = await readCursorPage((cursor) => page(project, cursor), undefined, seen)
-    if (project !== projectId.value) return
-    nextCursor.value = result.nextCursor
-    tasks.value = result.items.length > 0 ? { kind: 'success', data: result.items } : { kind: 'empty' }
-  } catch (error) {
-    if (!quiet) tasks.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'TASK_LIST_FAILED', '加载任务失败。') }
-  }
-}
-async function loadMore() {
-  const project = projectId.value
-  const cursor = nextCursor.value
-  const loaded = tasks.value
-  if (!project || !cursor || loaded.kind !== 'success') return
-  try {
-    const result = await readCursorPage((next) => page(project, next), cursor, seen)
-    nextCursor.value = result.nextCursor
-    tasks.value = { kind: 'success', data: [...loaded.data, ...result.items] }
-  } catch (error) {
-    listDiagnostic.value = diagnosticFromError(error, 'TASK_LIST_MORE_FAILED', '加载更多任务失败。')
-  }
+  if (!projectId.value) return
+  await loadList(quiet)
 }
 async function loadOptions() {
   const project = projectId.value
@@ -355,15 +335,10 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .task-form { display: grid; gap: var(--space-3); max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .row, .checkbox, .actions, .list-header {
   display: flex;
   flex-wrap: wrap;
@@ -379,6 +354,4 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadOptio
 }
 .row-error { grid-column: 1 / -1; }
 .list-header { justify-content: space-between; margin-bottom: var(--space-3); }
-.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

@@ -276,7 +276,6 @@ void load()
   gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
 .subtitle, .fact-note, .status-note { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .header-actions, .renew {
   display: flex;
@@ -308,7 +307,6 @@ void load()
   white-space: pre-wrap;
 }
 .field { display: grid; gap: var(--space-1); }
-.field-label { font: var(--md-sys-label-medium); }
 .renew .text-input { width: 160px; }
 .form-error { color: var(--md-sys-color-error); }
 .env-fact { display: inline-block; margin: 0 var(--space-2) var(--space-1) 0; word-break: break-all; }

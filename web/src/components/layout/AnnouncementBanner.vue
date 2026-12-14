@@ -27,14 +27,12 @@
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import { ACCOUNT_POLL_MS, useCurrentAnnouncements } from '@/composables/useAccount'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { formatTimestamp } from '@/utils/format'
 const DISMISSED_KEY = 'labweaver_dismissed_announcements'
 const { announcements, refresh } = useCurrentAnnouncements()
-const route = useRoute()
 const dismissed = ref<string[]>(readDismissed())
 const now = ref(Date.now())
 const MAX_TIMER_MS = 2_147_483_647
@@ -65,7 +63,6 @@ function dismiss(id: string) {
   sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
 }
 watch([announcements, now], scheduleNextStart, { immediate: true })
-watch(() => route.path, () => void reload())
 useVisiblePolling(reload, ref(true), ACCOUNT_POLL_MS, ACCOUNT_POLL_MS)
 onScopeDispose(() => clearTimeout(startTimer))
 onMounted(reload)

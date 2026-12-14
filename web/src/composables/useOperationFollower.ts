@@ -12,10 +12,38 @@ export function useOperationFollower(onDone?: (snapshot: StatusSnapshot) => void
   const state = ref<FollowState>({ kind: 'idle' })
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+  let pausedPoll: { statusUrl: string; current: number; delay: number } | undefined
   function stop() {
     generation += 1
     clearTimeout(timer)
     timer = undefined
+    pausedPoll = undefined
+  }
+  function scheduleNext(statusUrl: string, current: number, delay: number) {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pausedPoll = { statusUrl, current, delay }
+      return
+    }
+    pausedPoll = undefined
+    timer = setTimeout(() => { void poll(statusUrl, current, Math.min(delay * 2, MAX_DELAY_MS)) }, delay)
+  }
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') {
+      if (timer && state.value.kind === 'following') {
+        clearTimeout(timer)
+        timer = undefined
+        pausedPoll = { statusUrl: state.value.statusUrl, current: generation, delay: INITIAL_DELAY_MS }
+      }
+      return
+    }
+    const pending = pausedPoll
+    if (pending && pending.current === generation) {
+      pausedPoll = undefined
+      void poll(pending.statusUrl, pending.current, INITIAL_DELAY_MS)
+    }
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
   }
   async function poll(statusUrl: string, current: number, delay: number) {
     const target = parseStatusUrl(statusUrl)
@@ -38,7 +66,7 @@ export function useOperationFollower(onDone?: (snapshot: StatusSnapshot) => void
       return
     }
     state.value = { kind: 'following', statusUrl, snapshot }
-    timer = setTimeout(() => { void poll(statusUrl, current, Math.min(delay * 2, MAX_DELAY_MS)) }, delay)
+    scheduleNext(statusUrl, current, delay)
   }
   function follow(statusUrl: string) {
     stop()
@@ -53,6 +81,11 @@ export function useOperationFollower(onDone?: (snapshot: StatusSnapshot) => void
     stop()
     state.value = { kind: 'idle' }
   }
-  onScopeDispose(stop)
+  onScopeDispose(() => {
+    stop()
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  })
   return reactive({ state, follow, retry, reset })
 }

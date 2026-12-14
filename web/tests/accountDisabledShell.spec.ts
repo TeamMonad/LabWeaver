@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import type * as Navigation from '@/utils/navigation'
@@ -45,7 +44,6 @@ describe('AppShell for an account disabled while signed in', () => {
   })
 
   async function mountSignedIn(sessionAnswers?: () => Response) {
-    setActivePinia(createPinia())
     sessionStorage.clear()
     vi.resetModules()
     vi.stubEnv('VITE_API_AUTH_MODE', 'bff')

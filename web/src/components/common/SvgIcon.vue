@@ -14,7 +14,7 @@ import { computed, type Component } from 'vue'
 import {
   Activity, ArrowLeft, ArrowLeftRight, BadgeCheck, Bell, Calendar, CalendarClock, Check,
   ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp,
-  CirclePlay, ClipboardCheck, ClipboardList, Clock, Coins, Construction, Contrast, Copy, Cpu, Database, FileText,
+  CirclePlay, ClipboardCheck, ClipboardList, Clock, Coins, Construction, Contrast, Copy, Cpu, Database, Download, FileText,
   Folder, FolderKanban, FolderOpen, Gavel, GitBranch, Globe, Inbox, Info,
   Key, KeyRound, Layers, LayoutGrid, LogIn, LogOut, Megaphone, Menu,
   MessageSquare, Monitor, Moon, Network, RefreshCw, Search, Server, Settings,
@@ -44,6 +44,7 @@ const ICONS: Record<string, Component> = {
   database: Database,
   description: FileText,
   dns: Server,
+  download: Download,
   error: CircleAlert,
   expand_more: ChevronDown,
   fact_check: ClipboardCheck,

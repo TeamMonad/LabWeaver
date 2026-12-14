@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type RouteRecordRaw, type Router } from 'vue-router'
 import type * as Contracts from '@labweaver/client-sdk'
@@ -64,7 +63,13 @@ const routes: RouteRecordRaw[] = [
 
 enableAutoUnmount(afterEach)
 
-const SHELL_STUBS = { TopAppBar: true, NavigationDrawer: true }
+const SHELL_STUBS = {
+  TopAppBar: true,
+  NavigationDrawer: true,
+  AnnouncementBanner: true,
+  AppFooter: true,
+  ConsentDialog: true,
+}
 
 /** Mounts the shell the way App.vue does: the session is read, then the shell renders. */
 async function mountShell(path: string, { signedIn = true, awaitList = true, routeTable = routes } = {}) {
@@ -136,7 +141,6 @@ const problem = (status: number, diagnosticCode: string) => ({
 
 describe('AppShell project context', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
     localStorage.clear()
     sessionStorage.clear()
     navigateTopLevel.mockReset()

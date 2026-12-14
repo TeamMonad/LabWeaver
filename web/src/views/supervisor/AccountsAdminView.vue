@@ -304,7 +304,7 @@ async function load() {
 async function loadMore() {
   const cursor = nextCursor.value
   const loaded = accounts.value
-  if (!cursor || loaded.kind !== 'success') return
+  if (!cursor || loadingMore.value || loaded.kind !== 'success') return
   const current = generation
   loadingMore.value = true
   try {

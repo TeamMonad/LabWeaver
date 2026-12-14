@@ -128,7 +128,7 @@
             <template #createdAt="{ row }">{{ formatTimestamp(row.createdAt) }}</template>
           </DataTable>
           <div v-if="nextCursor" class="load-more">
-            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+            <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
           </div>
         </template>
       </AsyncStateView>
@@ -148,11 +148,12 @@ import OperationTracker from '@/components/common/OperationTracker.vue'
 import VmQuotaReason from '@/components/resources/VmQuotaReason.vue'
 import VmSshAccess from '@/components/resources/VmSshAccess.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
+import { useCursorList } from '@/composables/useCursorList'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, extractProblemDetails, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { collectCursorPages, readCursorPage } from '@/utils/cursorPagination'
+import { collectCursorPages } from '@/utils/cursorPagination'
 import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
@@ -164,8 +165,6 @@ const projects = useProjects()
 const projectId = computed(() => projects.selectedProjectId)
 const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
 const canWrite = computed(() => canMutate(role.value))
-const vms = ref<AsyncState<Resource[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const form = ref<VmForm>(emptyVmForm())
 const errors = ref<VmErrors>({})
 const submitting = ref(false)
@@ -184,7 +183,6 @@ const egressPolicies = ref<EgressPolicySummary[]>([])
 const networks = ref<Resource[]>([])
 const clusterId = ref<string | null>(null)
 const optionsDiagnostic = ref<DiagnosticViewModel | null>(null)
-let seen = new Set<string>()
 const passthroughAvailable = computed(() => passthroughGroups(nodeGroups.value, form.value.nodeGroup))
 watch(passthroughAvailable, (groups) => { if (groups.length === 0) form.value.gpuPassthrough = false })
 const columns: DataTableColumn[] = [
@@ -196,41 +194,24 @@ const columns: DataTableColumn[] = [
   { key: 'gpu', title: 'GPU' },
   { key: 'createdAt', title: '创建时间' },
 ]
+const { state: vms, nextCursor, loadingMore, load: loadList, loadMore } = useCursorList({
+  fetchPage: (cursor) => listResources({ query: { projectId: projectId.value!, kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } }),
+  loadingMessage: '加载 VM…',
+  loadErrorCode: 'VM_LIST_FAILED',
+  loadErrorMessage: '加载 VM 失败。',
+  moreErrorCode: 'VM_LIST_MORE_FAILED',
+  moreErrorMessage: '加载更多 VM 失败。',
+  onMoreError: (diagnostic) => { submitDiagnostic.value = diagnostic },
+})
 const transitional = computed(() => vms.value.kind === 'success' && vms.value.data.some((vm) => vm.status === 'creating' || vm.status === 'deleting'))
 useVisiblePolling(() => load(true), transitional)
 function specLabel(vm: Resource): string {
   const spec = vmSpecOf(vm)
   return spec ? `${spec.cpu} vCPU · ${spec.memory} · ${spec.systemDiskGiB} GiB` : '—'
 }
-function page(project: string, cursor: string | undefined) {
-  return listResources({ query: { projectId: project, kind: 'vm', limit: 50, ...(cursor ? { cursor } : {}) } })
-}
 async function load(quiet = false) {
-  const project = projectId.value
-  if (!project) return
-  seen = new Set<string>()
-  if (!quiet) vms.value = { kind: 'loading', message: '加载 VM…' }
-  try {
-    const result = await readCursorPage((cursor) => page(project, cursor), undefined, seen)
-    if (project !== projectId.value) return
-    nextCursor.value = result.nextCursor
-    vms.value = result.items.length > 0 ? { kind: 'success', data: result.items } : { kind: 'empty' }
-  } catch (error) {
-    if (!quiet) vms.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'VM_LIST_FAILED', '加载 VM 失败。') }
-  }
-}
-async function loadMore() {
-  const project = projectId.value
-  const cursor = nextCursor.value
-  const loaded = vms.value
-  if (!project || !cursor || loaded.kind !== 'success') return
-  try {
-    const result = await readCursorPage((next) => page(project, next), cursor, seen)
-    nextCursor.value = result.nextCursor
-    vms.value = { kind: 'success', data: [...loaded.data, ...result.items] }
-  } catch (error) {
-    submitDiagnostic.value = diagnosticFromError(error, 'VM_LIST_MORE_FAILED', '加载更多 VM 失败。')
-  }
+  if (!projectId.value) return
+  await loadList(quiet)
 }
 async function loadKeys() {
   keys.value = { kind: 'loading' }
@@ -331,19 +312,14 @@ watch(canWrite, (writable) => { if (writable) void loadKeys() }, { immediate: tr
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .state-cell { display: grid; gap: var(--space-1); justify-items: start; }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .vm-form { display: grid; gap: var(--space-3); max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
 .ssh-settings { min-inline-size: 0; overflow-wrap: anywhere; }
 .ssh-settings summary { cursor: pointer; font: var(--md-sys-body-medium); padding-block: var(--space-1); }
 .ssh-settings .checkbox { padding-block: var(--space-2); font: var(--md-sys-body-small); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .checkbox, .actions, .list-header {
   display: flex;
   flex-wrap: wrap;
@@ -351,6 +327,4 @@ watch(canWrite, (writable) => { if (writable) void loadKeys() }, { immediate: tr
   gap: var(--space-2);
 }
 .list-header { justify-content: space-between; margin-bottom: var(--space-3); }
-.load-more { display: flex; justify-content: center; margin-top: var(--space-3); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

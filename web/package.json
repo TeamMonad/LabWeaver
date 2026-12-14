@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "vitest run",
+    "test:quiet": "vitest run --reporter=dot",
     "test:watch": "vitest",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "contracts:generate": "openapi-ts && node scripts/normalize-generated-options.mjs",
@@ -17,7 +18,7 @@
   },
   "dependencies": {
     "@internationalized/date": "^3.12.4",
-    "@labweaver/client-sdk": "file:../packages/client-sdk",
+    "@labweaver/client-sdk": "link:../packages/client-sdk",
     "@lucide/vue": "^1.88.0",
     "@noble/hashes": "2.4.0",
     "@novnc/novnc": "1.5.0",
@@ -26,7 +27,6 @@
     "@xterm/xterm": "5.5.0",
     "axios": "^1.18.1",
     "oidc-client-ts": "^3.5.0",
-    "pinia": "^2.1.7",
     "reka-ui": "^2.11.0",
     "vue": "^3.4.31",
     "vue-router": "^4.4.0"

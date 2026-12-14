@@ -8,25 +8,9 @@ import { DIAGNOSTIC_HELP } from '@/types/async'
 import { clearAccountDisabled, reportAccountDisabled } from '@/api/accountDisabled'
 import { FakeWebSocket } from './fakeWebSocket'
 
-const rfb = vi.hoisted(() => {
-  class FakeRfb {
-    static instances: FakeRfb[] = []
-    listeners = new Map<string, (event: CustomEvent) => void>()
-    disconnect = vi.fn()
-    constructor(readonly target: Element, readonly channel: FakeWebSocket) {
-      FakeRfb.instances.push(this)
-    }
-    addEventListener(name: string, listener: (event: CustomEvent) => void) {
-      this.listeners.set(name, listener)
-    }
-    dispatch(name: string, detail: object = {}) {
-      this.listeners.get(name)?.(new CustomEvent(name, { detail }))
-    }
-  }
-  return { FakeRfb }
-})
+const { FakeRfb } = await vi.hoisted(async () => import('./fakeRfb'))
 
-vi.mock('@novnc/novnc/lib/rfb', () => ({ default: rfb.FakeRfb }))
+vi.mock('@novnc/novnc/lib/rfb', () => ({ default: FakeRfb }))
 
 /** Node 20 in this repo has no Promise.withResolvers. */
 function delay(ms: number): Promise<void> {
@@ -47,7 +31,7 @@ const CLOSE_CASES: Array<[{ code: number; reason: string }, string | undefined]>
 
 beforeEach(() => {
   FakeWebSocket.instances.length = 0
-  rfb.FakeRfb.instances.length = 0
+  FakeRfb.instances.length = 0
   vi.stubGlobal('WebSocket', FakeWebSocket)
   sessionStorage.clear()
 })
@@ -92,7 +76,8 @@ describe('NoVncConsole when the socket ends without a close frame', () => {
         props: { target: { connectUrl: '/connect/consoles/c-1' } },
         attrs: { onStateChange: (state: string, code?: string) => states.push([state, code]) },
       })
-      rfb.FakeRfb.instances[0].dispatch('connect')
+      await flushPromises()
+      FakeRfb.instances[0].dispatch('connect')
       expect(states).toEqual([['connecting', undefined], ['open', undefined]])
 
       FakeWebSocket.instances[0].serverClose(1005, '')
@@ -111,7 +96,8 @@ describe('NoVncConsole when the socket ends without a close frame', () => {
       props: { target: { connectUrl: '/connect/consoles/c-2' } },
       attrs: { onStateChange: (state: string, code?: string) => states.push([state, code]) },
     })
-    const instance = rfb.FakeRfb.instances[0]
+    await flushPromises()
+    const instance = FakeRfb.instances[0]
     instance.dispatch('connect')
 
     instance.channel.serverClose(4401, 'account_disabled')

@@ -297,12 +297,10 @@ watch(sessionEpoch, (_, previous) => {
 .lw-page { display: grid; gap: var(--space-5); }
 .list-header-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .list-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3); }
-.list-header h2 { font: var(--md-sys-title-medium); }
 .published { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-4); overflow-wrap: anywhere; }
 .tpl-resources, .tpl-resources ul, .tpl-resources li, .facts dd, .tpl-field { min-inline-size: 0; overflow-wrap: anywhere; }
 .list-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .filter-field { display: grid; gap: var(--space-1); }
-.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .link-button { border: none; background: none; padding: 0; color: var(--md-sys-color-primary); font: inherit; cursor: pointer; text-align: start; }
 .tpl-field { display: grid; gap: var(--space-1); }
 .tpl-field-label { font: var(--md-sys-label-medium); }

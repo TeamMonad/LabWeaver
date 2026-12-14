@@ -11,14 +11,15 @@
       fit-view-on-init
       @connect="onConnect"
       @node-click="onNodeClick"
+      @node-drag-stop="onNodeDragStop"
       @edge-click="onEdgeClick"
     />
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { ConnectionMode, VueFlow } from '@vue-flow/core'
-import type { Connection, Edge, EdgeMouseEvent, Node, NodeMouseEvent } from '@vue-flow/core'
+import type { Connection, Edge, EdgeMouseEvent, Node, NodeDragEvent, NodeMouseEvent } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import type { Topology } from '@/utils/networks'
@@ -27,14 +28,24 @@ const emit = defineEmits<{
   connect: [source: string, target: string]
   select: [networkId: string]
 }>()
+const userPositions = reactive<Record<string, { x: number; y: number }>>({})
+watch(() => props.topology.nodes, (nodes) => {
+  const ids = new Set(nodes.map((node) => node.id))
+  for (const id of Object.keys(userPositions)) {
+    if (!ids.has(id)) delete userPositions[id]
+  }
+})
 const flowNodes = computed<Node[]>(() => props.topology.nodes.map((node) => ({
   id: node.id,
   type: node.kind === 'subnet' ? 'output' : 'default',
   label: node.label,
-  position: node.position,
+  position: userPositions[node.id] ?? node.position,
   connectable: node.kind !== 'subnet' && props.editable,
   class: `topology-node topology-node--${node.kind} topology-node--${node.status}`,
 })))
+function onNodeDragStop({ node }: NodeDragEvent) {
+  userPositions[node.id] = { x: node.position.x, y: node.position.y }
+}
 const flowEdges = computed<Edge[]>(() => props.topology.edges.map((edge) => ({
   id: edge.id,
   source: edge.source,

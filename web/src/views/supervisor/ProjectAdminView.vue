@@ -241,7 +241,6 @@ async function addMember(user: DirectoryUser) {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
 .page-header p, .hint, .project-item span { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .layout {
   display: grid;
@@ -299,7 +298,6 @@ async function addMember(user: DirectoryUser) {
   background: var(--md-sys-color-surface-container-low);
 }
 .field { display: grid; gap: var(--space-1); }
-.field-label { font: var(--md-sys-label-medium); }
 .actions { display: flex; gap: var(--space-2); }
 .mono, .issuer { font-family: var(--md-sys-font-family-mono); }
 .project-item .via-org {

@@ -118,11 +118,13 @@ import { formatBytes, idempotencyKey, shortId } from '@/utils/format'
 import {
   STATUS_LABEL,
   UPLOAD_FORMATS,
+  completePresignedImageUpload,
+  isUploadCancelled,
   sha256File,
   sourceLabel,
   statusTone,
+  type UploadProgress,
 } from '@/utils/images'
-import { putFileWithProgress } from '@/utils/upload'
 
 const MAX_UPLOAD_SIZE = 50 * 1024 * 1024 * 1024 // 50 GiB
 
@@ -146,7 +148,7 @@ const form = ref<UploadForm>(emptyForm('container'))
 const errors = ref<UploadErrors>({})
 const submitting = ref(false)
 const submitFailure = ref<DiagnosticViewModel | null>(null)
-const progress = ref<{ label: string; percent: number } | null>(null)
+const progress = ref<UploadProgress | null>(null)
 const images = ref<AsyncState<Image[]>>({ kind: 'idle' })
 const pendingDelete = shallowRef<Image | null>(null)
 const deleteFailure = ref<DiagnosticViewModel | null>(null)
@@ -236,25 +238,23 @@ async function submit() {
       return
     }
 
-    const target = created.data.upload
-    if (!target) {
-      submitFailure.value = makeDiagnostic('IMAGE_UPLOAD_TARGET_MISSING', '平台没有返回上传地址，镜像停留在等待上传状态；可删除后重试。')
-      return
-    }
-
-    progress.value = { label: '上传', percent: 0 }
-    await putFileWithProgress(file, target.url, target.requiredHeaders, (percent) => { progress.value = { label: '上传', percent } }, signal)
-
-    const completed = await completeProjectImageUpload({ path: { id: created.data.image.imageId } })
-    if (completed.error) {
-      submitFailure.value = adminFailure(completed.error, 'IMAGE_COMPLETE_FAILED', '文件已上传，但通知平台开始导入失败。').diagnostic
+    const uploadError = await completePresignedImageUpload({
+      file,
+      target: created.data.upload,
+      imageId: created.data.image.imageId,
+      complete: (id) => completeProjectImageUpload({ path: { id } }),
+      onProgress: (p) => { progress.value = p },
+      signal,
+    })
+    if (uploadError) {
+      submitFailure.value = uploadError
       return
     }
 
     form.value = emptyForm(value.kind)
-    await load()
+    await load(true)
   } catch (error) {
-    if (error instanceof Error && error.message === '上传已取消。') {
+    if (isUploadCancelled(error)) {
       return
     }
     submitFailure.value = makeDiagnostic('IMAGE_UPLOAD_FAILED', error instanceof Error ? error.message : '上传失败。', true)
@@ -292,14 +292,9 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint, .field-hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .wizard { display: grid; gap: var(--space-3); max-width: 880px; }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .checks, .checkbox, .actions, .progress {
   display: flex;
   flex-wrap: wrap;
@@ -314,5 +309,4 @@ void load()
   margin-bottom: var(--space-3);
 }
 .failure { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

@@ -5,9 +5,8 @@
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
+import type { Terminal } from '@xterm/xterm'
+import type { FitAddon } from '@xterm/addon-fit'
 interface Props {
   send: (data: string | ArrayBuffer) => void
   sendResize?: (cols: number, rows: number) => void
@@ -18,9 +17,15 @@ const terminalEl = ref<HTMLDivElement | null>(null)
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let resizeObserver: ResizeObserver | null = null
+let resizeFrame: number | null = null
+let lastCols = 0
+let lastRows = 0
+let disposed = false
+const pendingWrites: (string | Uint8Array)[] = []
 function handleData(data: string | ArrayBuffer) {
-  if (typeof data === 'string') terminal?.write(data)
-  else terminal?.write(new Uint8Array(data))
+  const payload = typeof data === 'string' ? data : new Uint8Array(data)
+  if (terminal) terminal.write(payload)
+  else pendingWrites.push(payload)
 }
 defineExpose({ handleData })
 function fitAndNotify() {
@@ -39,11 +44,31 @@ function fitAndNotify() {
     emit('diagnostic', 'CONSOLE_RESIZE_INVALID')
     return
   }
+  if (terminal.cols === lastCols && terminal.rows === lastRows) return
+  lastCols = terminal.cols
+  lastRows = terminal.rows
   props.sendResize?.(terminal.cols, terminal.rows)
 }
-onMounted(() => {
+function scheduleFit() {
+  if (typeof requestAnimationFrame === 'undefined') {
+    fitAndNotify()
+    return
+  }
+  if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = null
+    fitAndNotify()
+  })
+}
+onMounted(async () => {
   if (!terminalEl.value) return
-  terminal = new Terminal({
+  const [{ Terminal: TerminalCtor }, { FitAddon: FitAddonCtor }] = await Promise.all([
+    import('@xterm/xterm'),
+    import('@xterm/addon-fit'),
+    import('@xterm/xterm/css/xterm.css'),
+  ])
+  if (disposed || !terminalEl.value) return
+  terminal = new TerminalCtor({
     cursorBlink: true,
     fontSize: 13,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -69,15 +94,21 @@ onMounted(() => {
       cursor: '#d4d4d4',
     },
   })
-  fitAddon = new FitAddon()
+  fitAddon = new FitAddonCtor()
   terminal.loadAddon(fitAddon)
   terminal.open(terminalEl.value)
+  for (const chunk of pendingWrites.splice(0)) terminal.write(chunk)
   terminal.onData((data) => props.send(data))
+  terminal.focus()
   fitAndNotify()
-  resizeObserver = new ResizeObserver(() => fitAndNotify())
+  resizeObserver = new ResizeObserver(() => scheduleFit())
   resizeObserver.observe(terminalEl.value)
 })
 onBeforeUnmount(() => {
+  disposed = true
+  pendingWrites.length = 0
+  if (resizeFrame !== null && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(resizeFrame)
+  resizeFrame = null
   resizeObserver?.disconnect()
   terminal?.dispose()
   terminal = null
@@ -87,7 +118,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .xterm-console {
   width: 100%;
-  height: 400px;
+  height: 460px;
+  min-height: 280px;
+  max-height: 80vh;
+  resize: vertical;
   border-radius: var(--md-sys-shape-medium);
   overflow: hidden;
   background: #1e1e1e;

@@ -27,7 +27,7 @@
         <div class="tabs" role="tablist" aria-label="VM">
           <button v-for="item in TABS" :key="item.id" type="button" role="tab" class="tab" :class="{ active: tab === item.id }" :aria-selected="tab === item.id" :data-testid="`vm-tab-${item.id}`" @click="tab = item.id">{{ item.label }}</button>
         </div>
-        <section v-if="tab === 'overview'" class="md-card section-card" aria-label="概况">
+        <section v-show="tab === 'overview'" class="md-card section-card" aria-label="概况">
           <dl class="facts">
             <div><dt>资源 ID</dt><dd><code>{{ data.resourceId }}</code></dd></div>
             <div><dt>规格</dt><dd>{{ spec ? `${spec.cpu} vCPU · ${spec.memory} · 系统盘 ${spec.systemDiskGiB} GiB` : '—' }}</dd></div>
@@ -62,11 +62,18 @@
             <p class="hint"><code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。能建立隧道不代表拥有机内公钥；viewer 不能建立隧道。</p>
           </div>
         </section>
-        <section v-else class="md-card section-card">
+        <section v-if="mountedTabs.vnc" v-show="tab === 'vnc'" class="md-card section-card">
           <VmConsolePanel
-            :key="tab"
             :resource-id="data.resourceId"
-            :kind="tab"
+            kind="vnc"
+            :can-open="operable && data.status === 'ready'"
+            :disabled-reason="!operable ? 'viewer 不能打开控制台。' : 'VM 运行后才能打开控制台。'"
+          />
+        </section>
+        <section v-if="mountedTabs.serial" v-show="tab === 'serial'" class="md-card section-card">
+          <VmConsolePanel
+            :resource-id="data.resourceId"
+            kind="serial"
             :can-open="operable && data.status === 'ready'"
             :disabled-reason="!operable ? 'viewer 不能打开控制台。' : 'VM 运行后才能打开控制台。'"
           />
@@ -85,7 +92,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { deleteResource, getResource, startResource, stopResource } from '@labweaver/client-sdk'
 import type { Resource } from '@labweaver/client-sdk'
@@ -121,6 +128,11 @@ const mutable = computed(() => canMutate(role.value))
 const resourceId = computed(() => String(route.params.resourceId ?? ''))
 const initialTab = String(route.query.tab ?? '')
 const tab = ref<Tab>(initialTab === 'vnc' || initialTab === 'serial' ? initialTab : 'overview')
+const mountedTabs = reactive({ vnc: tab.value === 'vnc', serial: tab.value === 'serial' })
+watch(tab, (next) => {
+  if (next === 'vnc') mountedTabs.vnc = true
+  else if (next === 'serial') mountedTabs.serial = true
+})
 const vm = ref<AsyncState<Resource>>({ kind: 'idle' })
 const busy = ref(false)
 const confirmDelete = ref(false)

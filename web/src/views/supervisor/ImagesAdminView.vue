@@ -199,14 +199,16 @@ import {
   STATUS_LABEL,
   UPLOAD_FORMATS,
   capabilityBadges,
+  completePresignedImageUpload,
+  isUploadCancelled,
   sha256File,
   sourceLabel,
   statusTone,
   validateImageWizard,
   type ImageWizardErrors,
   type ImageWizardForm,
+  type UploadProgress,
 } from '@/utils/images'
-import { putFileWithProgress } from '@/utils/upload'
 import { lxcVmDisk, LXC_VM_DISK_REASON } from '@/utils/vms'
 const KINDS: ImageKind[] = ['container', 'vm_disk']
 const LXC_VM_DISK_WARNING = makeDiagnostic('LXC_VM_DISK_UNUSABLE', `${LXC_VM_DISK_REASON}。从这里导入的 VM 磁盘不能用来创建 VM。`, false)
@@ -228,7 +230,7 @@ const saveFailure = ref<DiagnosticViewModel | null>(null)
 const errors = ref<ImageWizardErrors>({})
 const submitting = ref(false)
 const submitFailure = ref<DiagnosticViewModel | null>(null)
-const progress = ref<{ label: string; percent: number } | null>(null)
+const progress = ref<UploadProgress | null>(null)
 const catalog = ref<AsyncState<LxcCatalogEntry[]>>({ kind: 'idle' })
 const catalogFilter = ref('')
 const pendingDelete = shallowRef<Image | null>(null)
@@ -360,24 +362,25 @@ async function submit() {
       return
     }
     if (value.source === 'upload') {
-      const target = created.data.upload
-      if (!target) {
-        submitFailure.value = makeDiagnostic('IMAGE_UPLOAD_TARGET_MISSING', '平台没有返回上传地址，镜像停留在等待上传状态；可删除后重试。')
-        return
-      }
-      progress.value = { label: '上传', percent: 0 }
-      await putFileWithProgress(value.file as Blob, target.url, target.requiredHeaders, (percent) => { progress.value = { label: '上传', percent } }, signal)
-      const completed = await completeImageUpload({ path: { id: created.data.image.imageId } })
-      if (completed.error) {
-        submitFailure.value = adminFailure(completed.error, 'IMAGE_COMPLETE_FAILED', '文件已上传，但通知平台开始导入失败。').diagnostic
+      const uploadError = await completePresignedImageUpload({
+        file: value.file as Blob,
+        target: created.data.upload,
+        imageId: created.data.image.imageId,
+        complete: (id) => completeImageUpload({ path: { id } }),
+        onProgress: (p) => { progress.value = p },
+        signal,
+      })
+      if (uploadError) {
+        submitFailure.value = uploadError
         return
       }
     }
     form.value = emptyForm(value.kind)
     createCaps.value = null
     if (fileInput.value) fileInput.value.value = ''
-    await load()
+    await load(true)
   } catch (error) {
+    if (isUploadCancelled(error)) return
     submitFailure.value = makeDiagnostic('IMAGE_UPLOAD_FAILED', error instanceof Error ? error.message : '上传失败。', true)
   } finally {
     submitting.value = false
@@ -405,8 +408,6 @@ async function runDelete() {
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint, .field-hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .tab {
   padding: var(--space-2) var(--space-4);
@@ -419,11 +420,8 @@ async function runDelete() {
 }
 .tab.active { border-bottom-color: var(--md-sys-color-primary); color: var(--md-sys-color-primary); }
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
-.form-card h2, .list-header h2 { font: var(--md-sys-title-medium); }
 .wizard { display: grid; gap: var(--space-3); max-width: 880px; }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .checks, .checkbox, .actions, .progress {
   display: flex;
   flex-wrap: wrap;
@@ -460,5 +458,4 @@ async function runDelete() {
 .badge--off { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
 .failure, .references { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
 .references { padding-left: var(--space-4); font: var(--md-sys-body-small); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

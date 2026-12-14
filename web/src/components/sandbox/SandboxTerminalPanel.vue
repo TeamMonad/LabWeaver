@@ -58,7 +58,7 @@
       v-if="terminal"
       ref="consoleRef"
       :send="session.send"
-      :send-resize="session.sendResize"
+      :send-resize="forwardResize"
     />
   </section>
 </template>
@@ -84,7 +84,12 @@ const goneNotice = ref(false)
 const terminal = shallowRef<Terminal | null>(null)
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
-const consoleRef = ref<InstanceType<typeof XtermConsole> | null>(null)
+const consoleRef = ref<{ handleData: (data: string | ArrayBuffer) => void } | null>(null)
+let lastSize: { cols: number; rows: number } | null = null
+function forwardResize(cols: number, rows: number) {
+  lastSize = { cols, rows }
+  if (session.status === 'open') session.sendResize(cols, rows)
+}
 session.onData((data) => consoleRef.value?.handleData(data))
 const STATUS_LABEL: Record<string, string> = {
   idle: '未连接',
@@ -177,7 +182,10 @@ watch(() => session.status, (status) => {
     rememberTerminal(null)
     goneNotice.value = true
   }
-  if (status === 'open') goneNotice.value = false
+  if (status === 'open') {
+    goneNotice.value = false
+    if (lastSize) session.sendResize(lastSize.cols, lastSize.rows)
+  }
 })
 void restoreTerminal()
 onBeforeUnmount(() => session.disconnect())

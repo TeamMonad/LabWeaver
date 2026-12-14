@@ -8,7 +8,9 @@ import AppShell from '@/components/layout/AppShell.vue'
 import { useAuth } from '@/composables/useAuth'
 const auth = useAuth()
 onMounted(() => {
-  auth.loadUser()
+  if (!auth.isLoading.value && !auth.user.value) {
+    void auth.loadUser()
+  }
 })
 </script>
 <style src="./styles/index.css">

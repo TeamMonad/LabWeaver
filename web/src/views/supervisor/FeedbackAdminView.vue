@@ -48,7 +48,7 @@
             </li>
           </ul>
           <div v-if="nextCursor" class="lw-load-more">
-            <button type="button" class="outlined-button small" @click="loadMore">加载更多</button>
+            <button type="button" class="outlined-button small" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '加载中…' : '加载更多' }}</button>
           </div>
         </template>
       </AsyncStateView>
@@ -63,44 +63,26 @@ import type { Feedback, FeedbackCategory, FeedbackStatus } from '@labweaver/clie
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
-import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { useCursorList } from '@/composables/useCursorList'
+import type { DiagnosticViewModel } from '@/types/async'
 import { adminFailure } from '@/utils/adminDiagnostics'
-import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 const CATEGORY_LABEL: Record<FeedbackCategory, string> = { feedback: '意见反馈', report: '违规举报', personal_info: '个人信息问题' }
 const status = ref<FeedbackStatus | ''>('open')
-const items = ref<AsyncState<Feedback[]>>({ kind: 'idle' })
-const nextCursor = ref<string | null>(null)
 const resolutions = reactive<Record<string, string>>({})
 const acting = ref<string | null>(null)
 const failure = ref<DiagnosticViewModel | null>(null)
-let seen = new Set<string>()
-function readPage(cursor: string | undefined) {
-  const query = { limit: 50, ...(status.value ? { status: status.value } : {}) }
-  return readCursorPage((next) => listFeedback({ query: next ? { ...query, cursor: next } : query }), cursor, seen)
-}
-async function load() {
-  seen = new Set<string>()
-  items.value = { kind: 'loading' }
-  try {
-    const page = await readPage(undefined)
-    nextCursor.value = page.nextCursor
-    items.value = page.items.length ? { kind: 'success', data: page.items } : { kind: 'empty' }
-  } catch (error) {
-    items.value = { kind: 'error', diagnostic: diagnosticFromError(error, 'FEEDBACK_LOAD_FAILED', '加载反馈失败。') }
-  }
-}
-async function loadMore() {
-  const loaded = items.value
-  if (!nextCursor.value || loaded.kind !== 'success') return
-  try {
-    const page = await readPage(nextCursor.value)
-    nextCursor.value = page.nextCursor
-    items.value = { kind: 'success', data: [...loaded.data, ...page.items] }
-  } catch (error) {
-    failure.value = diagnosticFromError(error, 'FEEDBACK_MORE_FAILED', '加载更多反馈失败。')
-  }
-}
+const { state: items, nextCursor, loadingMore, load, loadMore } = useCursorList({
+  fetchPage: (cursor) => {
+    const query = { limit: 50, ...(status.value ? { status: status.value } : {}) }
+    return listFeedback({ query: cursor ? { ...query, cursor } : query })
+  },
+  loadErrorCode: 'FEEDBACK_LOAD_FAILED',
+  loadErrorMessage: '加载反馈失败。',
+  moreErrorCode: 'FEEDBACK_MORE_FAILED',
+  moreErrorMessage: '加载更多反馈失败。',
+  onMoreError: (diagnostic) => { failure.value = diagnostic },
+})
 async function resolve(item: Feedback) {
   acting.value = item.id
   failure.value = null

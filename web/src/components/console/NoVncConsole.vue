@@ -8,9 +8,9 @@
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import RFB from '@novnc/novnc/lib/rfb'
+import type RFB from '@novnc/novnc/lib/rfb'
 import type { ConsoleTarget } from '@/composables/useConsoleSession'
-import { gatewayCloseCode, ABNORMAL_CLOSE_CODE } from '@/console/socket'
+import { gatewayCloseCode, ABNORMAL_CLOSE_CODE, toWebSocketUrl } from '@/console/socket'
 interface Props {
   target: ConsoleTarget
 }
@@ -27,6 +27,7 @@ const accessibleState = computed(() => ({
   error: '图形控制台连接失败',
 }[state.value]))
 let rfb: RFB | null = null
+let disposed = false
 let connected = false
 let connectTimer: ReturnType<typeof setTimeout> | null = null
 let closeTimer: ReturnType<typeof setTimeout> | null = null
@@ -35,11 +36,6 @@ const CONNECT_TIMEOUT_MS = 5000
 // not (a socket disposed before the close frame arrives), classify it here instead
 // of leaving the panel on a reasonless "已断开".
 const CLOSE_FALLBACK_MS = 250
-function toWebSocketUrl(locator: string): string {
-  const base = new URL(locator, window.location.origin)
-  base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
-  return base.toString()
-}
 function clearConnectTimer() {
   if (connectTimer) clearTimeout(connectTimer)
   connectTimer = null
@@ -48,7 +44,7 @@ function clearCloseTimer() {
   if (closeTimer) clearTimeout(closeTimer)
   closeTimer = null
 }
-onMounted(() => {
+onMounted(async () => {
   if (!rfbEl.value) return
   emit('stateChange', 'connecting')
   connectTimer = setTimeout(() => {
@@ -58,6 +54,8 @@ onMounted(() => {
     }
   }, CONNECT_TIMEOUT_MS)
   try {
+    const { default: RfbCtor } = await import('@novnc/novnc/lib/rfb')
+    if (disposed || !rfbEl.value) return
     const url = toWebSocketUrl(props.target.connectUrl)
     const socket = props.target.subprotocol ? new WebSocket(url, props.target.subprotocol) : new WebSocket(url)
     let closeCode: string | undefined
@@ -69,7 +67,9 @@ onMounted(() => {
         emit('stateChange', 'closed', closeCode ?? ABNORMAL_CLOSE_CODE)
       }, CLOSE_FALLBACK_MS)
     })
-    rfb = new RFB(rfbEl.value, socket)
+    rfb = new RfbCtor(rfbEl.value, socket)
+    if ('scaleViewport' in rfb) rfb.scaleViewport = true
+    if ('resizeSession' in rfb) rfb.resizeSession = true
     rfb.addEventListener('connect', () => {
       connected = true
       state.value = 'open'
@@ -97,6 +97,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  disposed = true
   clearConnectTimer()
   clearCloseTimer()
   rfb?.disconnect()
@@ -106,10 +107,11 @@ onBeforeUnmount(() => {
 <style scoped>
 .novnc-console {
   width: 100%;
-  min-height: 320px;
+  min-height: 480px;
+  height: min(65vh, 720px);
   border-radius: var(--md-sys-shape-medium);
   overflow: hidden;
   background: #000;
 }
-.novnc-host { width: 100%; height: 100%; min-height: 320px; }
+.novnc-host { width: 100%; height: 100%; min-height: 480px; }
 </style>

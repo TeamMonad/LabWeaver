@@ -1,5 +1,5 @@
 import axios, { AxiosError, type AxiosInstance } from 'axios'
-import { API_AUTH_MODE, API_BASE_URL } from '@/config'
+import { API_AUTH_MODE } from '@/config'
 import { getOidcAccessToken } from '@/composables/useAuth'
 import type { ProblemDetails } from '@labweaver/client-sdk'
 import { createClient, type Client } from '@labweaver/client-sdk/client'
@@ -499,13 +499,6 @@ function guardStreams(client: Client, accessToken?: AccessTokenProvider): void {
     }
   }
 }
-export const apiClient = createLabWeaverApiClient({
-  baseUrl: API_BASE_URL,
-  authentication:
-    API_AUTH_MODE === 'bff'
-      ? { mode: 'bff' }
-      : { mode: 'bearer', accessToken: getOidcAccessToken },
-})
 const sdkTransport: AxiosInstance = axios.create({
   baseURL: '',
   timeout: 30_000,

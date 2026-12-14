@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import { h } from 'vue'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import type * as Sdk from '@labweaver/client-sdk'
 import type * as Navigation from '@/utils/navigation'
 import { FakeWebSocket } from './fakeWebSocket'
+// Pre-warm cold Vue/xterm/noVNC transforms during file collection rather than inside per-test timeouts.
+import '@/components/layout/AppShell.vue'
+import '@/components/sandbox/SandboxTerminalPanel.vue'
+import '@/components/resources/VmConsolePanel.vue'
 
 const sdk = vi.hoisted(() => ({
   createSandboxTerminal: vi.fn(),
@@ -17,27 +20,11 @@ const sdk = vi.hoisted(() => ({
   getPlatformProject: vi.fn(),
 }))
 const navigate = vi.hoisted(() => vi.fn())
-const rfb = vi.hoisted(() => {
-  class FakeRfb {
-    static instances: FakeRfb[] = []
-    listeners = new Map<string, (event: CustomEvent) => void>()
-    disconnect = vi.fn()
-    constructor(_target: Element, readonly channel: FakeWebSocket) {
-      FakeRfb.instances.push(this)
-    }
-    addEventListener(name: string, listener: (event: CustomEvent) => void) {
-      this.listeners.set(name, listener)
-    }
-    dispatch(name: string, detail: object = {}) {
-      this.listeners.get(name)?.(new CustomEvent(name, { detail }))
-    }
-  }
-  return { FakeRfb }
-})
+const { FakeRfb } = await vi.hoisted(async () => import('./fakeRfb'))
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => ({ ...(await importOriginal<typeof Sdk>()), ...sdk }))
 vi.mock('@/utils/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof Navigation>()), navigateTopLevel: navigate }))
-vi.mock('@novnc/novnc/lib/rfb', () => ({ default: rfb.FakeRfb }))
+vi.mock('@novnc/novnc/lib/rfb', () => ({ default: FakeRfb }))
 
 const ok = <T>(data: T) => ({ data, error: undefined })
 const SANDBOX = '0198f3a4-0000-7000-8000-0000000000c1'
@@ -94,9 +81,8 @@ async function mountShell(path: '/terminal' | '/console') {
 }
 
 beforeEach(() => {
-  setActivePinia(createPinia())
   FakeWebSocket.instances.length = 0
-  rfb.FakeRfb.instances.length = 0
+  FakeRfb.instances.length = 0
   vi.stubGlobal('WebSocket', FakeWebSocket)
   sessionStorage.clear()
   navigate.mockReset()
@@ -146,7 +132,7 @@ describe('an open VNC console when the account is disabled', () => {
 
     await wrapper.get('[data-testid="console-open-vnc"]').trigger('click')
     await flushPromises()
-    const instance = rfb.FakeRfb.instances[0]
+    const instance = FakeRfb.instances[0]
     instance.dispatch('connect')
 
     instance.channel.serverClose(4401, 'account_disabled')

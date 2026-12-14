@@ -271,10 +271,7 @@ void load()
   max-width: var(--content-max-width);
   margin: 0 auto;
 }
-.page-header h1 { font: var(--md-sys-headline-small); }
-.page-header p, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .list-header { display: flex; align-items: center; justify-content: space-between; }
-.list-header h2 { font: var(--md-sys-title-medium); }
 .readonly-note { padding: var(--space-3) var(--space-4); margin-bottom: var(--space-3); font: var(--md-sys-body-medium); }
 .node-grid {
   display: grid;
@@ -331,7 +328,4 @@ void load()
 .holders-block { display: grid; gap: var(--space-1); color: var(--md-sys-color-error); }
 .warning-text { color: var(--md-sys-color-error); }
 .field { display: grid; gap: var(--space-1); border: none; }
-.field-label { font: var(--md-sys-label-medium); }
-.field-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
-.mono { font-family: var(--md-sys-font-family-mono); }
 </style>

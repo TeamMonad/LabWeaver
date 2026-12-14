@@ -1,5 +1,5 @@
 import { ref, computed, watch } from 'vue'
-import { UserManager, type User, WebStorageStateStore } from 'oidc-client-ts'
+import type { User, UserManager } from 'oidc-client-ts'
 import type { AuthSession, CsrfTokenResponseSchema, LogoutBrowserSessionResponse } from '@labweaver/client-sdk'
 import { API_AUTH_MODE, DIRECT_OIDC_ENABLED, OIDC_CONFIG } from '@/config'
 import { accountDisabled, isAccountDisabledRefusal, reportAccountDisabled } from '@/api/accountDisabled'
@@ -27,12 +27,19 @@ interface BffUser {
   }
 }
 type CurrentUser = User | BffUser
-const userManager = API_AUTH_MODE === 'bearer' && DIRECT_OIDC_ENABLED
-  ? new UserManager({
-      ...OIDC_CONFIG,
-      userStore: new WebStorageStateStore({ store: window.localStorage }),
-    })
-  : null
+let userManagerPromise: Promise<UserManager | null> | null = null
+function getUserManager(): Promise<UserManager | null> {
+  if (!(API_AUTH_MODE === 'bearer' && DIRECT_OIDC_ENABLED)) return Promise.resolve(null)
+  if (!userManagerPromise) {
+    userManagerPromise = import('oidc-client-ts').then(({ UserManager, WebStorageStateStore }) =>
+      new UserManager({
+        ...OIDC_CONFIG,
+        userStore: new WebStorageStateStore({ store: window.localStorage }),
+      }),
+    )
+  }
+  return userManagerPromise
+}
 const user = ref<CurrentUser | null>(null)
 const isLoading = ref(false)
 const error = ref<Error | null>(null)
@@ -184,8 +191,9 @@ async function signOutInitiatingActor(requireConfirmedSession: boolean): Promise
   return logout.logoutUrl
 }
 export async function getOidcAccessToken(): Promise<string | undefined> {
-  if (!userManager) return undefined
-  const current = user.value && 'access_token' in user.value ? user.value : await userManager.getUser()
+  const manager = await getUserManager()
+  if (!manager) return undefined
+  const current = user.value && 'access_token' in user.value ? user.value : await manager.getUser()
   if (!current || current.expired || !current.access_token) return undefined
   user.value = current
   return current.access_token
@@ -199,14 +207,15 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
       navigate(`/auth/login?return_to=${encodeURIComponent(returnTo)}`)
       return
     }
-    if (!userManager) {
+    const manager = await getUserManager()
+    if (!manager) {
       error.value = new Error('OIDC is not configured')
       return
     }
     isLoading.value = true
     error.value = null
     try {
-      await userManager.signinRedirect()
+      await manager.signinRedirect()
     } catch (err) {
       error.value = err instanceof Error ? err : new Error(String(err))
     } finally {
@@ -218,7 +227,10 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
     error.value = null
     try {
       if (API_AUTH_MODE === 'bff') await loadBffSession()
-      else if (userManager) user.value = await userManager.signinRedirectCallback()
+      else {
+        const manager = await getUserManager()
+        if (manager) user.value = await manager.signinRedirectCallback()
+      }
     } catch (err) {
       error.value = err instanceof Error ? err : new Error(String(err))
     } finally {
@@ -232,9 +244,12 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
     try {
       if (API_AUTH_MODE === 'bff') {
         navigate(await signOutInitiatingActor(requireConfirmedSession))
-      } else if (userManager) {
-        await userManager.signoutRedirect()
-        confirmSignedOut()
+      } else {
+        const manager = await getUserManager()
+        if (manager) {
+          await manager.signoutRedirect()
+          confirmSignedOut()
+        }
       }
     } catch (err) {
       error.value = err instanceof Error ? err : new Error(String(err))
@@ -247,10 +262,13 @@ export function useAuth(navigate: TopLevelNavigate = navigateTopLevel) {
     error.value = null
     try {
       if (API_AUTH_MODE === 'bff') await loadBffSession()
-      else if (userManager) {
-        const current = await userManager.getUser()
-        if (current) user.value = current
-        else confirmSignedOut()
+      else {
+        const manager = await getUserManager()
+        if (manager) {
+          const current = await manager.getUser()
+          if (current) user.value = current
+          else confirmSignedOut()
+        }
       }
     } catch (err) {
       user.value = null

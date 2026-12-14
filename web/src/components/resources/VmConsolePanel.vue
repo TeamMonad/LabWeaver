@@ -53,7 +53,7 @@ const target = ref<ConsoleTarget | null>(null)
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const vncState = ref<'idle' | 'connecting' | 'open' | 'closed' | 'error' | 'disabled'>('idle')
-const serialRef = ref<InstanceType<typeof XtermConsole> | null>(null)
+const serialRef = ref<{ handleData: (data: string | ArrayBuffer) => void } | null>(null)
 session.onData((data) => serialRef.value?.handleData(data))
 const STATUS_LABEL: Record<string, string> = {
   idle: '未连接',

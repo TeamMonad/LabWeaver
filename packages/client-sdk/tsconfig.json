@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "declaration": true,
+    "incremental": true,
     "skipLibCheck": true,
     "rootDir": "src",
     "outDir": "dist"

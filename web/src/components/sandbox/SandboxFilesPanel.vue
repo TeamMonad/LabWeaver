@@ -88,6 +88,7 @@
           :readonly="!writable"
           aria-label="文件内容"
           data-testid="sandbox-editor-text"
+          @keydown="onEditorKeydown"
         />
         <div v-if="editor.state.kind === 'conflict'" class="editor-conflict" role="alert" data-testid="sandbox-editor-conflict">
           <p>文件在打开后已被修改（可能来自命令或终端），这次保存没有写入。你的草稿仍保留在上面。</p>
@@ -105,6 +106,15 @@
         </div>
       </template>
     </section>
+    <ConfirmDialog
+      :open="confirmClose"
+      title="关闭编辑器？"
+      description="草稿尚未保存，关闭将丢弃未保存的修改。"
+      confirm-text="丢弃并关闭"
+      severity="warning"
+      @confirm="discardAndClose"
+      @cancel="confirmClose = false"
+    />
   </section>
 </template>
 <script setup lang="ts">
@@ -112,6 +122,7 @@ import { computed, ref, watch } from 'vue'
 import { getSandboxFiles, putSandboxFile } from '@labweaver/client-sdk'
 import type { FileEntry, FileList as SandboxFileList } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import SvgIcon from '@/components/common/SvgIcon.vue'
@@ -141,6 +152,7 @@ const loadingMore = ref(false)
 const upload = ref<UploadState>({ kind: 'idle' })
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const newFileName = ref('')
+const confirmClose = ref(false)
 let uploadAbort: AbortController | null = null
 let listGeneration = 0
 const editor = useSandboxTextFile(() => props.sandboxId)
@@ -238,7 +250,7 @@ async function onFileChosen(event: Event) {
   }
   upload.value = { kind: 'done', path: result.data.path, size: result.data.size, sha256: result.data.sha256 }
   emit('activity')
-  void load()
+  void load(true)
 }
 function cancelUpload() {
   uploadAbort?.abort()
@@ -264,7 +276,7 @@ function openNewFile() {
 function afterWrite(saved: boolean) {
   if (!saved) return
   emit('activity')
-  void load()
+  void load(true)
 }
 async function saveEditor() {
   afterWrite(await editor.save())
@@ -273,8 +285,34 @@ async function overwriteEditor() {
   afterWrite(await editor.overwrite())
 }
 function closeEditor() {
-  if (editor.dirty && !window.confirm('草稿尚未保存，确定关闭？')) return
+  if (editor.dirty) {
+    confirmClose.value = true
+    return
+  }
   editor.close()
+}
+function discardAndClose() {
+  confirmClose.value = false
+  editor.close()
+}
+function onEditorKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    if (props.writable && editor.state.kind !== 'saving' && editor.state.kind !== 'conflict') {
+      void saveEditor()
+    }
+    return
+  }
+  if (event.key === 'Tab' && props.writable) {
+    event.preventDefault()
+    const target = event.target as HTMLTextAreaElement
+    const start = target.selectionStart
+    const end = target.selectionEnd
+    editor.draft = `${editor.draft.slice(0, start)}  ${editor.draft.slice(end)}`
+    requestAnimationFrame(() => {
+      target.selectionStart = target.selectionEnd = start + 2
+    })
+  }
 }
 watch([() => props.sandboxId, directory, () => props.revision], ([id, path], [oldId, oldPath]) => {
   void load(id === oldId && path === oldPath)
