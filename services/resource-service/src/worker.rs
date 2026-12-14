@@ -538,6 +538,14 @@ impl Worker {
         if action == "export" {
             return crate::tasks::export::advance(self, operation, &resource, request).await;
         }
+        if action == "stop" && resource.status == contracts::resource::ResourceStatus::Stopped
+            && resource.references.is_empty()
+        {
+            let mut tx = self.store.pool.begin().await?;
+            finish(&mut tx, operation, &json!({"resourceId":id,"stopped":true})).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
         if matches!(action, "stop" | "delete") && resource.kind != ResourceKind::Network {
             crate::billing::before_release(self, id).await;
         }

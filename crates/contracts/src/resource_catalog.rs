@@ -300,8 +300,6 @@ pub const RESOURCE_ROUTES: &[PlatformRoute] = &[
     ),
     route!("listBackupArtifacts", "get", ARTIFACT_BACKUP_LIST, None, "BackupArtifactPage", 200, false, true, true),
     route!("getBackupArtifact", "get", ARTIFACT_BACKUP_ITEM, None, "BackupArtifact", 200, false, false, true),
-    // Gateway activity push for idle auto-stop (at most once per minute per resource).
-    route!("recordResourceActivity", "post", "/internal/v1/resources/{id}/activity", None, "ActivityReceipt", 204, false, false, true),
     // Internal pool creation for Supervisor (organization pools) and Experiment (course pools).
     route!("createPool", "post", "/internal/v1/pools", Some("CreatePool"), "Pool", 201, false, false, true),
     route!("deletePool", "delete", "/internal/v1/pools/{id}", None, "Pool", 200, false, false, true),
