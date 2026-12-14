@@ -520,6 +520,21 @@ pub struct RequestedResources {
     pub credits: Option<String>,
 }
 
+/// Immutable object identity for the stage's backup service. No download grant.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupArtifact {
+    pub artifact_id: uuid::Uuid,
+    pub project_id: uuid::Uuid,
+    pub key: String,
+    #[schemars(extend("minLength" = 1))]
+    pub version: String,
+    #[schemars(extend("pattern" = "^[0-9a-f]{64}$"))]
+    pub sha256: String,
+    pub size: u64,
+    pub expires_at: crate::UtcTimestamp,
+}
+
 /// A device registered on the stage tailnet. `id` is Headscale's node id.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

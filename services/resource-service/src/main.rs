@@ -137,12 +137,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if public_base.scheme() != "https" {
         return Err("Resource accessBaseUrl must be HTTPS".into());
     }
-    let mut application = router(Arc::clone(&state), &public_base, &config.issuer);
-    if state.platform.access.is_some() {
-        application = application.merge(
-            sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?,
-        );
-    }
+    let application = router(Arc::clone(&state), &public_base, &config.issuer)
+        .merge(sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?);
     let application = with_readiness(application, pool, expected);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     let tls = http_transport::load_server_config(
@@ -204,9 +200,10 @@ async fn load_authentication(
     if config
         .allowed_service_client_ids
         .iter()
-        .any(|id| sidecar::is_sidecar(id))
+        .chain(&config.allowed_client_ids)
+        .any(|id| sidecar::is_restricted_client(id))
     {
-        return Err("VPN sidecar clients cannot be general Resource callers".into());
+        return Err("Restricted clients cannot be general Resource callers".into());
     }
     let service_config = ServiceAuthConfig::new(
         &config.issuer,

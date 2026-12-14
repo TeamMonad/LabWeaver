@@ -6,6 +6,36 @@ use test_support::TestResult;
 use uuid::Uuid;
 const READY: Duration = Duration::from_mins(6);
 #[tokio::test]
+async fn artifact_backup_denies_students_admins_and_forwarded_service_callers() -> TestResult {
+    let http = test_support::http()?;
+    let base = test_support::https("LABWEAVER_TEST_RESOURCE_BASE_URL")?;
+    let admin = test_support::secret("LABWEAVER_TEST_ADMIN_TOKEN_FILE")?;
+    let user = test_support::secret("LABWEAVER_TEST_USER_A_TOKEN_FILE")?;
+    let sandbox = test_support::secret("LABWEAVER_TEST_SANDBOX_SERVICE_TOKEN_FILE")?;
+    let item = format!(
+        "/internal/v1/artifact-backup/projects/{}/artifacts/{}",
+        Uuid::now_v7(),
+        Uuid::now_v7()
+    );
+    for path in ["/internal/v1/artifact-backup/artifacts", &item] {
+        let url = base.join(path)?;
+        for request in [
+            http.get(url.clone()),
+            http.get(url.clone()).bearer_auth(&user),
+            http.get(url.clone()).bearer_auth(&admin),
+            http.get(url.clone()).bearer_auth(&sandbox),
+            http.get(url).bearer_auth(&sandbox).header(auth::caller::CALLER_TOKEN, &admin),
+        ] {
+            let response = request.send().await?;
+            assert_eq!(response.status(), 401);
+            let problem: Value = response.json().await?;
+            assert_eq!(problem["diagnosticCode"], "unauthenticated");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn tailnet_sinks_refuse_users_and_flow_history_requires_an_admin() -> TestResult {
     let http = test_support::http()?;
     let base = test_support::https("LABWEAVER_TEST_RESOURCE_BASE_URL")?;

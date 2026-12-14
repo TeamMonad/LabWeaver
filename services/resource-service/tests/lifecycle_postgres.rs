@@ -64,6 +64,71 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn artifact_backup_pages_only_contain_current_bound_publications() -> TestResult {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use contracts::resource::ListQuery;
+    use resource_service::secret::SecretKeys;
+    postgres::run(|pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let material = format!("test:{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let ring = auth::KeyRing::parse("test".into(), &material)?;
+        let keys = SecretKeys::new(ring, rand::random());
+        let container = Uuid::now_v7();
+        let task = Uuid::now_v7();
+        f.accept(container, OwnerService::Project, ResourceKind::Container).await?;
+        f.accept(task, OwnerService::Project, ResourceKind::Task).await?;
+        let mut visible = Vec::new();
+        for (source, key, state, version, lifetime, eligible) in [
+            (container, "resources/{id}".to_owned(), "ready", Some("v1"), 3600, true),
+            (task, format!("resources/tasks/{}/0", task.simple()), "ready", Some("v2"), 3600, true),
+            (container, "resources/{id}".into(), "ready", Some("v3"), 3600, true),
+            (container, "resources/{id}".into(), "ready", Some("v1"), -1, false),
+            (container, "resources/{id}".into(), "deleted", Some("v1"), 3600, false),
+            (container, "resources/{id}".into(), "staging", Some("v1"), 3600, false),
+            (container, "resources/{id}".into(), "ready", None, 3600, false),
+            (container, "resources/{id}".into(), "ready", Some(" "), 3600, false),
+            (container, "resources/staging/{id}".into(), "ready", Some("v1"), 3600, false),
+            (container, "resources/images/{id}".into(), "ready", Some("v1"), 3600, false),
+            (task, format!("resources/tasks/{}/1", container.simple()), "ready", Some("v1"), 3600, false),
+            (task, format!("resources/tasks/{}/../0", task.simple()), "ready", Some("v1"), 3600, false),
+        ] {
+            let id = Uuid::now_v7();
+            let key = key.replace("{id}", &id.to_string());
+            sqlx::query(
+                "INSERT INTO resource.artifacts
+                 (id,project_id,source_resource_id,name,media_type,size,sha256,object_key,expires_at,state,object_version)
+                 VALUES ($1,$2,$3,'private filename','text/plain',42,repeat('a',64),$4,
+                         now()+$5::integer*interval '1 second',$6,$7)",
+            )
+            .bind(id).bind(f.project).bind(source).bind(&key).bind(lifetime).bind(state).bind(version)
+            .execute(&pool).await?;
+            let lookup = f.store.backup_artifact("resources/", f.project, id).await;
+            if eligible {
+                visible.push(id);
+                let record = lookup?;
+                assert_eq!(record.key, key);
+                assert_eq!(record.version, version.unwrap());
+                assert_eq!(record.size, 42);
+                let wrong = f.store.backup_artifact("resources/", Uuid::now_v7(), id).await.unwrap_err();
+                assert_eq!(wrong.status, http::StatusCode::NOT_FOUND);
+            } else {
+                assert_eq!(lookup.unwrap_err().status, http::StatusCode::NOT_FOUND);
+            }
+        }
+        visible.sort_unstable_by(|a, b| b.cmp(a));
+        let mut query = ListQuery { limit: Some(1), cursor: None };
+        for id in visible {
+            let page = f.store.backup_artifacts("resources/", &keys, &query).await?;
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].artifact_id, id);
+            query.cursor = page.next_cursor;
+        }
+        assert!(query.cursor.is_none());
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn sessions_bypass_full_machine_subnet_and_machine_retries_keep_the_address() -> TestResult {
     postgres::run(|pool| async move {
         let f = Fixture::new(&pool).await?;
