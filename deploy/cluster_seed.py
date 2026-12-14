@@ -1,7 +1,9 @@
 #!/usr/bin/env -S python3 -I -B
 """Publish reusable Workspace and teaching content via the stage's public portal only."""
 import argparse
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from functools import partial
 import hashlib
 import http.client
@@ -19,7 +21,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cluster_site import ROOT, STAGES, Site, load_config
-from cluster_service_configs import PROJECT_DEFAULTS, PYTORCH, _routing_sample, pytorch_p40
+from cluster_service_configs import PYTORCH, _routing_sample, pytorch_p40
 
 
 class SeedError(Exception):
@@ -414,57 +416,182 @@ def quantity(value, *, memory=False):
     return int(match[1]) * scales[match[2]]
 
 
-def routing_capacity(limits, resources=()):
-    cpu = quantity(limits['cpu'])
-    memory = quantity(limits['memory'], memory=True)
-    slots, storage = limits['vmCount'], limits['storageGiB']
+MIB, GIB = 1 << 20, 1 << 30
+
+
+def quota(limits, *, pool=False):
+    # RequestedResources (pool) and ProjectLimits use different spellings.
+    return Counter(cpu=quantity(limits['cpu']), memory=quantity(limits['memory'], memory=True),
+                   storage=limits['storageGib' if pool else 'storageGiB'] * GIB, vm=limits['vmCount'])
+
+
+def vm_cost(spec, *, managed, running=True):
+    # CDI 1.65 GetRequiredSpace: Filesystem PVC requests the aligned disk + 6%.
+    # Sum bytes before comparing with the project's integer GiB ceiling.
+    result = Counter(vm=1, storage=(spec['systemDiskGiB'] * GIB * 106 + 99) // 100)
+    if not running:
+        return result
+    # KubeVirt 1.8.4 KVM, amd64, Guaranteed QoS: launcher processes (220 MiB),
+    # CPU tables, IO thread, Guaranteed overhead, then page tables (1/512).
+    memory = quantity(spec['memory'], memory=True)
+    pages = ((memory + 999) // 1000 * 1000) // 512
+    result['cpu'] = spec['cpu'] * 1000
+    result['memory'] = memory + (220 + 8 * spec['cpu'] + 8 + 100) * MIB + pages
+    if not managed:
+        # Ordinary guests attach graphics and serial logging; the routing image does not.
+        shares = len(spec.get('sharedDirectories', []))
+        result['cpu'] += 15 + shares * 100
+        result['memory'] += 32 * MIB + 60_000_000 + shares * 80_000_000
+        if spec.get('gpu'):
+            result['memory'] += GIB
+    return result
+
+
+def routing_demand():
+    vm = vm_cost({'cpu': 1, 'memory': '2Gi', 'systemDiskGiB': 20}, managed=True)
+    # Workspace creates VMs serially. At most two launchers overlap the last
+    # CDI clone helper (750m/600M); the temporary clone PVC is in the source
+    # namespace. The report container and the one-container vm_probe job run
+    # with all three launchers. vm_probe has no ordinary task upload sidecar.
+    imports = vm + vm + Counter(cpu=750, memory=600_000_000, storage=vm['storage'], vm=1)
+    grading = vm + vm + vm + Counter(cpu=2000, memory=2 * GIB, storage=10 * GIB)
+    return imports | grading
+
+
+ROUTING_DEMAND = routing_demand()
+
+
+def describe_quota(amount):
+    return (f"{amount['vm']} 台 VM、{(amount['storage'] + GIB - 1) // GIB} GiB 存储、"
+            f"{amount['cpu']}m CPU、{(amount['memory'] + MIB - 1) // MIB} MiB 内存")
+
+
+def routing_capacity(limits, resources=(), *, routing_image=None, assigned=()):
+    needed = ROUTING_DEMAND.copy()
+    shared = False
     for row in resources:
         kind, status, spec = row['kind'], row['status'], row['spec']
         if status == 'deleted' or kind == 'network':
             continue
-        if kind == 'volume':
-            storage -= spec['diskGiB']
+        # A rerun checks the original assignment, not a second set of machines.
+        # Keep its shared volume in the calculation, as it may be larger than 5 GiB.
+        if assigned and kind in ('vm', 'container') and row['resourceId'] in assigned:
             continue
-        if kind == 'vm':
-            slots -= 1
-            storage -= spec['systemDiskGiB']
-        elif kind == 'container':
-            spec = spec['profile']
-            storage -= spec['diskGiB']
-        if status != 'stopped':
-            cpu -= quantity(spec['cpu'])
-            memory -= quantity(spec['memory'], memory=True)
-            if kind == 'task':
-                cpu -= 1000
-                memory -= 256 << 20
-    # Three 1C/2Gi VM disks, 1C/1Gi report container and 5Gi shared volume.
-    # Namespace quota also caps limits.cpu/memory for the grader and results sidecar.
-    return slots >= 3 and storage >= 70 and cpu >= 6000 and memory >= (8 << 30) + (256 << 20)
+        if kind == 'volume':
+            needed['storage'] += spec['diskGiB'] * GIB
+            # Workspace reuses the retained per-project shared directory.
+            if spec.get('shared') and row['owner']['ownerService'] == 'workspace':
+                if shared or status != 'ready' or spec.get('backing', 'local') != 'local' or spec['diskGiB'] < 5:
+                    raise SeedError('请检查已有的项目共享目录：路由实验需要已就绪的本地目录，至少 5 GiB。')
+                shared = True
+                needed['storage'] -= 5 * GIB
+        elif kind == 'vm':
+            managed = routing_image is not None and spec['imageId'] == routing_image
+            needed.update(vm_cost(spec, managed=managed, running=status != 'stopped'))
+        else:
+            if kind == 'container':
+                spec = spec['profile']
+                needed['storage'] += spec['diskGiB'] * GIB
+            if status != 'stopped':
+                needed['cpu'] += quantity(spec['cpu'])
+                needed['memory'] += quantity(spec['memory'], memory=True)
+                if kind == 'task':
+                    needed.update(cpu=1000, memory=256 * MIB)
+    return needed <= quota(limits)
 
 
-def routing_ready(api, pid, hidden_projects):
-    # First enrollment gets an independent hidden project. Raising the course
-    # pool or payer limits does not increase that project's default ceiling.
-    if not routing_capacity(PROJECT_DEFAULTS):
-        raise SeedError('未发布三节点实验：新学生独立项目默认额度不足。每个项目需至少 3 台 VM、70 GiB 存储、'
-                        '6 CPU、8448 MiB 内存（含评分与结果容器）；仅给付款项目提额无效。')
+def routing_reservations(course, approval):
+    """Budget full persistent project ceilings, not just simultaneous VMs."""
+    payer = course['billingProjectId']
+    limits = approval['limits']
+    if (approval['courseId'] != course['id'] or approval['payerProjectId'] != payer
+            or limits['projectId'] != payer or not approval['coursePoolId']
+            or approval['concurrencyCap'] != course['concurrencyCap']):
+        raise SeedError('课程、付款项目、并发上限或课程池绑定已变化，请重新检查后再发布。')
+    if approval['approved'] is not True or not routing_capacity(limits):
+        raise SeedError(f'请平台管理员先 GET /api/v1/admin/project-limits/{payer}，再向同一地址 PUT，'
+                        '用 If-Match 携带 revision，明确批准课程独立项目上限。'
+                        f'每个空项目至少 {describe_quota(ROUTING_DEMAND)}；另需为已有资源留量。')
+    if approval['overcommitted']:
+        raise SeedError('课程池或上级池已超配，请管理员在 Supervisor → 资源池核实课程、组织及平台各级额度。')
+    missing = approval['missingIndividualProjects']
+    if missing < 0:
+        raise SeedError('无法核对课程中尚未分配个人项目的学生数。')
+    # The API counts active individual projects only. Group reservations have
+    # already reduced available; concurrencyCap counts workspaces, not machines
+    # or persistent reservations. Only an empty roster needs a prospective seat.
+    if not approval['students']:
+        missing = max(1, missing)
+    per_student = quota(limits)
+    required = Counter({key: value * missing for key, value in per_student.items()})
+    projects = {payer: limits}
+    for student in approval['students']:
+        pid, ceiling = student['projectId'], student['limits']
+        if pid in projects or ceiling['projectId'] != pid:
+            raise SeedError('学生独立项目绑定重复或与生效额度不一致。')
+        if not routing_capacity(ceiling):
+            raise SeedError(f'学生项目 {pid} 的独立上限不足；请管理员核实该项目审批，至少需要 {describe_quota(ROUTING_DEMAND)}。')
+        projects[pid] = ceiling
+        if not student['reserved']:
+            required.update(quota(ceiling))
+    available = quota(approval['available'], pool=True)
+    if not required <= available:
+        raise SeedError(f"课程池 {approval['coursePoolId']} 余量不足：待预留 {describe_quota(required)}，"
+                        f"当前可用 {describe_quota(available)}。"
+                        '请管理员在 Supervisor → 资源池检查组织和平台池余量，再批准课程池上限；'
+                        '停止机器不会释放独立项目预留。')
+    if not required + per_student <= available:
+        print('课程池仅够本次目标学生（空班按首位学生计）；继续增员前请审批额外项目额度，'
+              '否则新增学生首次启动会被拒绝。', file=sys.stderr)
+    return projects
+
+
+def routing_ready(api, course, template, labs):
+    cid, payer = identifier(course), identifier(course, 'billingProjectId')
+    if course['archivedAt'] or not course['organizationId'] or course['concurrencyCap'] <= 0:
+        raise SeedError('请选择未归档、有组织且并发上限大于 0 的课程。不能使用普通样例课程。')
+    try:
+        approval = api.request(f'admin/course-limits/{cid}')
+    except SeedError as error:
+        raise SeedError(f'{error}；请确认该组织课程已有专用隐藏付款项目、课程池，且已部署课程额度预检接口。') from error
+    projects = routing_reservations(course, approval)
+    project = api.request(f'projects/{payer}')
+    check_content(project, {'id': payer, 'hidden': True, 'organizationId': course['organizationId'],
+                            'billingProjectId': payer}, '课程专用隐藏付款项目')
+    if api.request('admin/billing-settings')['billingEnabled']:
+        account = api.request(f'billing/projects/{payer}/account')
+        if account['projectId'] != payer or Decimal(account['balance']) <= 0:
+            raise SeedError('计费已开启，请管理员先向课程专用付款项目发放 Credits。')
     primary = unique(api.pages('clusters'), '教学集群')
     if (not primary or primary['status'] != 'ready' or primary['name'] != 'primary'
             or primary['accessBaseUrl'].rstrip('/') != api.base):
         raise SeedError('未发布三节点实验：本站 primary 集群未就绪。')
-    cid = identifier(primary)
-    caps = api.request(f'clusters/{cid}/capabilities')
-    if (caps['clusterId'] != cid or caps['status'] != 'ready'
+    cluster = identifier(primary)
+    caps = api.request(f'clusters/{cluster}/capabilities')
+    if (caps['clusterId'] != cluster or caps['status'] != 'ready'
             or caps['attachedNetworks'] is not True or caps['kubevirt'] is not True):
         raise SeedError('未发布三节点实验：集群的附加网络和 KubeVirt 必须均已就绪。')
-    for project in [pid, *hidden_projects]:
-        limits = api.request(f'project-limits/{project}')
-        if limits['projectId'] != project or not routing_capacity(limits, api.pages('resources', projectId=project)):
-            raise SeedError('未发布三节点实验：样例项目或已有学生项目的剩余额度不足。')
+    assigned = {}
+    for lab in labs:
+        check_content(lab, {'projectId': payer}, '三节点实验所属项目')
+        for item in api.pages(f"experiments/{identifier(lab)}/assignments"):
+            pid = item['projectId']
+            if pid not in projects or pid in assigned or item['status'] != 'ready' or not item['workspaceId']:
+                continue
+            workspace = api.request(f"workspaces/{identifier(item, 'workspaceId')}")
+            if workspace['projectId'] == pid and workspace['templateVersionId'] == template['id']:
+                assigned[pid] = {r['resourceId'] for r in workspace['resources']
+                                 if r['logicalName'] in ('client', 'router', 'server', 'report')}
+    disk = next(r['spec']['imageId'] for r in template['resources'] if r['kind'] == 'vm')
+    for pid, limits in projects.items():
+        if not routing_capacity(limits, api.pages('resources', projectId=pid), routing_image=disk,
+                                assigned=assigned.get(pid)):
+            raise SeedError(f'项目 {pid} 的可用额度不足。请先释放其他资源或由管理员审批该项目的额度；'
+                            f'空项目至少需要 {describe_quota(ROUTING_DEMAND)}。')
 
 
-def publish_lesson(api, pid, cid, labs, title, make_release):
-    lab = api.ensure('experiments', title, {'title': title, 'projectId': pid, 'courseId': cid},
+def publish_lesson(api, pid, cid, labs, title, make_release, *, label=None):
+    lab = api.ensure('experiments', label or title, {'title': title, 'projectId': pid, 'courseId': cid},
                      unique((item for item in labs if item['title'] == title), title))
     lid = identifier(lab)
     path = f'experiments/{lid}/releases'
@@ -475,7 +602,7 @@ def publish_lesson(api, pid, cid, labs, title, make_release):
     print(f'实验：{api.base}/experiments/experiments/{lid}')
 
 
-def samples(api, ubuntu, images, config):
+def samples(api, ubuntu, images):
     grader = builtin(images, 'grader-reference', api.registry)
     xv6 = builtin(images, 'xv6-lab', api.registry, required=False)
     xv6_grader = builtin(images, 'grader-xv6', api.registry, required=False)
@@ -515,28 +642,35 @@ def samples(api, ubuntu, images, config):
         version = identifier(versions[environment['name']])
         publish_lesson(api, pid, cid, labs, exercise_title(language),
                        partial(exercise, language, version, grading_image['digest']))
-    if config.get('routingSample'):
-        probe = builtin(images, 'grader-templates', api.registry, required=False)
-        try:
-            grant = _routing_sample(config, api.stage, probe and probe['digest'])
-        except ValueError as error:
-            raise SeedError('未发布三节点实验：教学盘、模板版本或评分镜像不满足本阶段受保护授权。') from error
-    else:
-        grant = None
-    if grant:
-        from cluster_network_sample import EXERCISE_TITLE, network_release
-
-        body = routing_template(images, grant['imageSha256'], ubuntu)
-        version = grant['templateVersionId']
-        # A sample run may use an approved immutable version, never create or replace one.
-        actual = api.request(f"templates/{version}/versions/{body['version']}")
-        check_content(actual, {**body, 'id': version}, body['name'])
-        hidden = (identifier(p) for p in api.pages('projects') if p['hidden'] and p['billingProjectId'] == pid)
-        routing_ready(api, pid, hidden)
-        publish_lesson(api, pid, cid, labs, EXERCISE_TITLE, partial(network_release, version, grant['graderDigest']))
-    else:
-        print('未发布三节点实验：本阶段未配置受保护的 routingSample 授权。', file=sys.stderr)
     print('下一步：确认付款项目配额与 Credits，教师预览实验，再从课程页邀请学生；学生提交源码后在成绩册发布成绩。')
+    print('路由实验需单独创建组织课程，由管理员批准专用隐藏付款项目与课程池额度后，'
+          '使用 seed samples --stage <stage> --routing-course <课程 UUID>。')
+
+
+def routing_sample(api, course_id, ubuntu, images, config):
+    from cluster_network_sample import EXERCISE_TITLE, network_release
+
+    probe = builtin(images, 'grader-templates', api.registry, required=False)
+    try:
+        grant = _routing_sample(config, api.stage, probe and probe['digest'])
+    except ValueError as error:
+        raise SeedError('未发布三节点实验：教学盘、模板版本或评分镜像不满足本阶段受保护授权。') from error
+    if not grant:
+        raise SeedError('请先申领教学专用模板，再由管理员配置并部署本阶段 routingSample 三元授权。')
+    body = routing_template(images, grant['imageSha256'], ubuntu)
+    version = grant['templateVersionId']
+    actual = api.request(f"templates/{version}/versions/{body['version']}")
+    check_content(actual, {**body, 'id': version}, body['name'])
+    course = api.request(f'courses/{course_id}')
+    if identifier(course) != course_id:
+        raise SeedError('课程标识不匹配，未发布。')
+    labs = [lab for lab in api.pages('experiments')
+            if lab['courseId'] == course_id and lab['title'] == EXERCISE_TITLE]
+    routing_ready(api, course, actual, labs)
+    # Scope the create receipt by course: two approved courses may use the same exercise.
+    publish_lesson(api, course['billingProjectId'], course_id, labs, EXERCISE_TITLE,
+                   partial(network_release, version, grant['graderDigest']), label=f'{EXERCISE_TITLE} · {course_id}')
+    print(f'课程：{api.base}/experiments/courses/{course_id}。实际启动仍需通过实时集群准入和额度检查。')
 
 
 def main():
@@ -546,8 +680,11 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--vm-image', type=UUID)
     selection.add_argument('--routing-image-sha256')
+    selection.add_argument('--routing-course', type=UUID)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.routing_course is not None and (args.kind != 'samples' or args.routing_course.version != 7):
+        raise SeedError('--routing-course 仅用于 seed samples，请提供已获批准的组织课程 UUIDv7。')
     if args.kind != 'builtin' and (args.vm_image or args.routing_image_sha256 is not None):
         raise SeedError('VM 镜像选择参数仅供 seed builtin 使用。')
     if args.routing_image_sha256 is not None and not re.fullmatch('[a-f0-9]{64}', args.routing_image_sha256):
@@ -566,8 +703,11 @@ def main():
         publish_templates(api, [routing_template(images, args.routing_image_sha256, ubuntu)])
         print('仅申领路由教学模板版本，未开启探测或发布实验。')
         return
+    if args.routing_course is not None:
+        routing_sample(api, str(args.routing_course), ubuntu, images, config)
+        return
     if args.kind == 'samples':
-        samples(api, ubuntu, images, config)
+        samples(api, ubuntu, images)
     else:
         if policies.get('public-web') != 'public':
             raise SeedError('单机开发环境要求 public-web 出网策略。')

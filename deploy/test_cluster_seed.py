@@ -69,15 +69,67 @@ class SeedTests(unittest.TestCase):
             self.assertNotIn(name, sandbox)
             self.assertEqual(catalog[name], images[name])
 
-    def test_routing_needs_three_machines_disks_and_simultaneous_grading_capacity(self):
-        limits = {'vmCount': 3, 'storageGiB': 70, 'cpu': '6000m', 'memory': '8448Mi'}
+    def test_routing_accounts_for_virt_launcher_and_cdi_without_rounding_each_disk_to_gib(self):
+        limits = {'vmCount': 3, 'storageGiB': 74, 'cpu': '5000m', 'memory': '9212Mi'}
         self.assertTrue(seed.routing_capacity(limits))
-        for change in ({'vmCount': 2}, {'cpu': '5999m'}, {'memory': '8Gi'}, {'storageGiB': 69}):
+        for change in ({'vmCount': 2}, {'cpu': '4999m'}, {'memory': '9211Mi'}, {'storageGiB': 73}):
             self.assertFalse(seed.routing_capacity({**limits, **change}))
-        retained = {'kind': 'vm', 'status': 'stopped', 'spec': {'systemDiskGiB': 20}}
-        self.assertFalse(seed.routing_capacity({**limits, 'storageGiB': 90}, [retained]))
+        # Ordinary 1C/2Gi VMI: match the quota admission captured from a real launcher.
+        vm = {'systemDiskGiB': 20, 'cpu': 1, 'memory': '2Gi'}
+        self.assertEqual(seed.vm_cost(vm, managed=False)['memory'], 2597553920)
+        retained = {'kind': 'vm', 'status': 'stopped', 'spec': vm}
+        self.assertFalse(seed.routing_capacity({**limits, 'storageGiB': 96}, [retained]))
+        self.assertFalse(seed.routing_capacity({**limits, 'vmCount': 4, 'storageGiB': 94}, [retained]))
+        self.assertTrue(seed.routing_capacity({**limits, 'vmCount': 4, 'storageGiB': 95}, [retained]))
         self.assertTrue(seed.routing_capacity(limits, [{**retained, 'status': 'deleted'}]))
-        self.assertFalse(seed.routing_capacity(limits, [{'kind': 'volume', 'status': 'ready', 'spec': {'diskGiB': 5}}]))
+        assigned = {**retained, 'resourceId': 'client'}
+        self.assertTrue(seed.routing_capacity(limits, [assigned], assigned={'client'}))
+        self.assertFalse(seed.routing_capacity(limits, [assigned], assigned={'other'}))
+
+    def test_routing_reuses_only_the_existing_local_workspace_volume(self):
+        limits = {'vmCount': 3, 'storageGiB': 74, 'cpu': '5', 'memory': '10Gi'}
+        volume = {'kind': 'volume', 'status': 'ready', 'owner': {'ownerService': 'workspace'},
+                  'spec': {'diskGiB': 5, 'shared': True, 'backing': 'local'}}
+        self.assertTrue(seed.routing_capacity(limits, [volume]))
+        self.assertFalse(seed.routing_capacity(limits, [{**volume, 'spec': {'diskGiB': 5, 'shared': False}}]))
+        with self.assertRaises(seed.SeedError):
+            seed.routing_capacity(limits, [{**volume, 'spec': {**volume['spec'], 'backing': 'network'}}])
+        busy = {'kind': 'container', 'status': 'ready', 'spec': {'profile': {'cpu': '1', 'memory': '1Gi', 'diskGiB': 5}}}
+        self.assertFalse(seed.routing_capacity({**limits, 'storageGiB': 90}, [busy]))
+
+    def test_routing_checks_individual_approvals_and_does_not_charge_reserved_projects_twice(self):
+        course = {'id': 'class', 'billingProjectId': 'payer', 'concurrencyCap': 1}
+        payer = {'projectId': 'payer', 'cpu': '6', 'memory': '10Gi', 'storageGiB': 80, 'vmCount': 3}
+        personal = {**payer, 'projectId': 'active'}
+        approval = {'courseId': 'class', 'coursePoolId': 'pool', 'payerProjectId': 'payer',
+                    'approved': True, 'overcommitted': False, 'concurrencyCap': 1, 'limits': payer,
+                    'missingIndividualProjects': 0,
+                    'students': [{'projectId': 'active', 'limits': personal, 'reserved': True}],
+                    'available': {'cpu': '0m', 'memory': '0', 'storageGib': 0, 'vmCount': 0}}
+        warning = StringIO()
+        with redirect_stderr(warning):
+            self.assertEqual(seed.routing_reservations(course, approval), {'payer': payer, 'active': personal})
+        self.assertIn('增员', warning.getvalue())
+        for change in ({'payerProjectId': 'other'}, {'overcommitted': True}, {'approved': False},
+                       {'students': []}, {'missingIndividualProjects': 1}, {'courseId': 'other'},
+                       {'students': [{'projectId': 'active', 'limits': {**personal, 'vmCount': 1}, 'reserved': True}]}):
+            with self.assertRaises(seed.SeedError):
+                seed.routing_reservations(course, {**approval, **change})
+
+    def test_routing_pool_budgets_missing_and_unreserved_students_at_full_distinct_ceilings(self):
+        course = {'id': 'class', 'billingProjectId': 'payer', 'concurrencyCap': 1}
+        payer = {'projectId': 'payer', 'cpu': '6', 'memory': '10Gi', 'storageGiB': 80, 'vmCount': 3}
+        special = {**payer, 'projectId': 'special', 'cpu': '8', 'memory': '12Gi', 'storageGiB': 90, 'vmCount': 4}
+        available = {'cpu': '20000m', 'memory': str(32 << 30), 'storageGib': 250, 'vmCount': 10}
+        approval = {'courseId': 'class', 'coursePoolId': 'pool', 'payerProjectId': 'payer',
+                    'approved': True, 'overcommitted': False, 'concurrencyCap': 1, 'limits': payer,
+                    'missingIndividualProjects': 2, 'available': available,
+                    'students': [{'projectId': 'special', 'limits': special, 'reserved': False}]}
+        with redirect_stderr(StringIO()):
+            self.assertEqual(seed.routing_reservations(course, approval)['special'], special)
+        for change in ({'cpu': '19999m'}, {'memory': '31Gi'}, {'storageGib': 249}, {'vmCount': 9}):
+            with self.assertRaisesRegex(seed.SeedError, '课程池'):
+                seed.routing_reservations(course, {**approval, 'available': {**available, **change}})
 
     def test_p40_proof_must_match_the_execution_and_immutable_import_even_after_stop(self):
         digest = 'registry.example.org/labweaver/pytorch-cu126@sha256:' + 'f' * 64
