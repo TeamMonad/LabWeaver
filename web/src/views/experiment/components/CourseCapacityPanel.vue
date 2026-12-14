@@ -2,7 +2,7 @@
   <section class="md-card lw-card" aria-labelledby="capacity-title">
     <div class="lw-actions">
       <h2 id="capacity-title">课堂并发</h2>
-      <button class="text-button small" type="button" :disabled="refreshing" data-testid="capacity-refresh" @click="refresh">刷新用量和预留</button>
+      <button class="text-button small" type="button" :disabled="refreshing || busy" data-testid="capacity-refresh" @click="refresh">刷新用量和预留</button>
     </div>
     <AsyncStateView :state="pool" empty-text="未找到本课程的资源池，请联系管理员检查课程付款项目和资源池。" @retry="refresh">
       <template #success="{ data }">
@@ -19,9 +19,10 @@
   <section class="md-card lw-card" aria-labelledby="reservations-title">
     <div class="lw-actions">
       <h2 id="reservations-title">课堂预留</h2>
-      <button v-if="manage" type="button" class="filled-button small" data-testid="reservation-open" @click="start">{{ admin ? '登记预留' : '申请预留' }}</button>
+      <button v-if="editable" type="button" class="filled-button small" :disabled="busy || refreshing" data-testid="reservation-open" @click="start">{{ admin ? '登记预留' : '申请预留' }}</button>
     </div>
-    <p class="lw-hint">批准后按每周时段生效。「当前时段」按预留时区计算，不代表环境已经启动。</p>
+    <p class="lw-hint">批准后按每周时段生效。「当前时段」按预留时区计算，不代表环境已经启动。已取消的记录仅供查询。</p>
+    <p v-if="editable" class="lw-hint">待审批申请可撤回。{{ admin ? '取消已批准或生效中的预留会停止后续每周占位，不会停止已有学生环境。' : '已批准或生效中的预留须由平台管理员取消。' }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <DiagnosticBanner v-if="actionError && !open" :diagnostic="actionError" :retryable="false" />
     <DiagnosticBanner v-if="templateState.kind === 'error'" :diagnostic="templateState.diagnostic" @retry="loadTemplates" />
@@ -33,13 +34,17 @@
           <template #nodeGroup="{ row }">{{ row.nodeGroup || '不限' }}</template>
           <template #status="{ row }">{{ activeIds.has(row.id) ? '已批准 · 当前时段' : statuses[row.status] ?? row.status }}</template>
           <template #actions="{ row }">
-            <button v-if="row.status === 'pending'" type="button" class="text-button" :disabled="busy" :aria-label="`批准 ${days(row.weekdayMask)} ${row.startTime} 的预留`" :data-testid="`approve-${row.id}`" @click="approval = row">批准</button>
+            <div class="lw-actions">
+              <button v-if="allowed(row, 'approve')" type="button" class="text-button small" :disabled="busy || refreshing" :aria-label="`批准预留：${reservationSummary(row)}`" :data-testid="`approve-${row.id}`" @click="ask(row, 'approve')">批准预留</button>
+              <button v-if="allowed(row, 'withdraw')" type="button" class="text-button small" :disabled="busy || refreshing" :aria-label="`撤回申请：${reservationSummary(row)}`" :data-testid="`withdraw-${row.id}`" @click="ask(row, 'withdraw')">撤回申请</button>
+              <button v-if="allowed(row, 'cancel')" type="button" class="text-button small" :disabled="busy || refreshing" :aria-label="`取消预留：${reservationSummary(row)}`" :data-testid="`cancel-${row.id}`" @click="ask(row, 'cancel')">取消预留</button>
+            </div>
           </template>
         </DataTable>
       </template>
     </AsyncStateView>
   </section>
-  <FormDialog v-if="manage" :open="open" :title="admin ? '登记课堂预留' : '申请课堂预留'" :busy="busy" @close="open = false">
+  <FormDialog v-if="editable" :open="open" :title="admin ? '登记课堂预留' : '申请课堂预留'" :busy="busy" @close="open = false">
     <form :id="id" class="lw-form" method="post" @submit.prevent="submit" @input="actionError = null">
       <label class="lw-field" :for="`${id}-template`">
         <span class="lw-field-label">工作区模板版本（必选）</span>
@@ -72,7 +77,7 @@
       <button type="submit" :form="id" class="filled-button" :disabled="busy || !choices.length" data-testid="reservation-submit">{{ admin ? '登记并批准' : '提交申请' }}</button>
     </template>
   </FormDialog>
-  <ConfirmDialog :open="!!approval" title="批准课堂预留？" :description="approvalDescription" confirm-text="批准预留" @cancel="approval = null" @confirm="approve" />
+  <ConfirmDialog v-bind="confirmation" @cancel="dismiss" @confirm="confirm" />
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, useId } from 'vue'
@@ -83,6 +88,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
+import { reservationDays as weekdays, reservationStatuses as statuses, reservationSummary, reservationWeekdays as days, useReservationActions } from '@/composables/useReservationActions'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
@@ -92,11 +98,11 @@ import { useCollection } from '../teaching'
 const props = defineProps<{ courseId: string; manage: boolean; admin: boolean; archived: boolean }>()
 const emit = defineEmits<{ denied: [diagnostic: DiagnosticViewModel] }>()
 const id = useId()
-const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-const statuses: Record<string, string> = { approved: '已批准', pending: '待审批', rejected: '已拒绝', cancelled: '已取消', completed: '已结束' }
+const denied = ref(false)
+const editable = computed(() => props.manage && !props.archived && !denied.value)
 const columns = computed(() => [
   { key: 'templateVersionId', title: '模板' }, { key: 'window', title: '预留时段' }, { key: 'nodeGroup', title: '节点组' }, { key: 'count', title: '数量' }, { key: 'status', title: '状态' },
-  ...(props.admin && props.manage ? [{ key: 'actions', title: '审批' }] : []),
+  ...(editable.value ? [{ key: 'actions', title: '操作' }] : []),
 ])
 const pool = shallowRef<AsyncState<PoolAllocation>>({ kind: 'loading' })
 const reservations = shallowRef<AsyncState<Reservation[]>>({ kind: 'loading' })
@@ -105,20 +111,21 @@ const choices = computed(() => templates.value.filter(t => t.visibility === 'pla
 const names = computed(() => new Map(choices.value.map(t => [t.id, templateVersionLabel(t)])))
 const groups = shallowRef<NodeGroup[]>([])
 const groupError = ref<DiagnosticViewModel | null>(null)
-const actionError = ref<DiagnosticViewModel | null>(null)
-const notice = ref('')
+const { allowed, ask, dismiss, confirm, confirmation, busy, actionError, notice } = useReservationActions({
+  reservations,
+  role: row => editable.value && row.courseId === props.courseId ? (props.admin ? 'admin' : 'teacher') : null,
+  identify: row => names.value.get(row.templateVersionId) ?? shortId(row.templateVersionId),
+  refresh: loadReservations,
+  denied: handleDenied,
+})
 const open = ref(false)
-const busy = ref(false)
-const approval = shallowRef<Reservation | null>(null)
 const refreshing = ref(false)
 const now = shallowRef(new Date())
 const polling = ref(!props.archived)
 let poolId: string | undefined
 let disposed = false
-let denied = false
 onScopeDispose(() => { disposed = true; polling.value = false })
 useVisiblePolling(refresh, polling, 15000, 30000)
-function days(mask: number) { return weekdays.filter((_, i) => mask & (1 << i)).join('、') }
 const activeIds = computed(() => {
   const active = new Set<string>()
   if (props.archived || reservations.value.kind !== 'success') return active
@@ -130,13 +137,15 @@ const activeIds = computed(() => {
   }
   return active
 })
+function handleDenied(diagnostic: DiagnosticViewModel) {
+  if (disposed || denied.value) return
+  denied.value = true
+  polling.value = false
+  emit('denied', diagnostic)
+}
 function failure(error: unknown, code: string, message: string) {
   const diagnostic = diagnosticFromError(error, code, message)
-  if (!disposed && !denied && (diagnostic.status === 403 || diagnostic.status === 404)) {
-    denied = true
-    polling.value = false
-    emit('denied', diagnostic)
-  }
+  if (diagnostic.status === 403 || diagnostic.status === 404) handleDenied(diagnostic)
   return diagnostic
 }
 async function loadPool() {
@@ -161,18 +170,16 @@ async function loadReservations() {
     if (disposed) return
     const rows = page.items.filter(r => r.courseId === props.courseId)
     reservations.value = rows.length ? { kind: 'success', data: rows } : { kind: 'empty' }
-    if (approval.value && !rows.some(r => r.id === approval.value?.id && r.status === 'pending')) approval.value = null
   } catch (error) {
-    approval.value = null
     reservations.value = { kind: 'error', diagnostic: failure(error, 'COURSE_RESERVATIONS_FAILED', '无法读取课堂预留。') }
   }
 }
 async function refresh() {
-  if (refreshing.value || disposed || busy.value) return
+  if (refreshing.value || disposed || busy.value || confirmation.value.open || open.value) return
   refreshing.value = true
   now.value = new Date()
   await Promise.all([loadPool(), loadReservations()])
-  polling.value = !disposed && !denied && !props.archived && pool.value.kind !== 'error' && reservations.value.kind !== 'error'
+  polling.value = !disposed && !denied.value && !props.archived && pool.value.kind !== 'error' && reservations.value.kind !== 'error'
   refreshing.value = false
 }
 async function loadGroups() {
@@ -198,18 +205,8 @@ function submit() {
   }
   void save({ courseId: props.courseId, ...fields, weekdayMask: days.reduce((mask, day) => mask | (1 << day), 0) })
 }
-const approvalDescription = computed(() => {
-  const row = approval.value
-  return row ? `${names.value.get(row.templateVersionId) ?? shortId(row.templateVersionId)} · ${days(row.weekdayMask)} ${row.startTime} – ${row.endTime}（${row.timezone}）· ${row.nodeGroup || '不限节点组'} · ${row.count} 个环境。` : ''
-})
-function approve() {
-  if (!props.admin || !approval.value) return
-  const { courseId, templateVersionId, weekdayMask, startTime, endTime, timezone, nodeGroup, count } = approval.value
-  approval.value = null
-  void save({ courseId, templateVersionId, weekdayMask, startTime: startTime.slice(0, 5), endTime: endTime.slice(0, 5), timezone, nodeGroup, count })
-}
 async function save(body: CreateReservation) {
-  if (!props.manage || busy.value || denied) return
+  if (!editable.value || busy.value) return
   busy.value = true
   actionError.value = null
   notice.value = ''
@@ -217,7 +214,12 @@ async function save(body: CreateReservation) {
     const result = await createReservation({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
     if (disposed) return
     if (result.error) {
-      actionError.value = failure(result.error, 'COURSE_RESERVATION_FAILED', '预留未能提交，请核对时段后重试。')
+      const diagnostic = failure(result.error, 'COURSE_RESERVATION_FAILED', '预留未能提交，请核对时段后重试。')
+      if (diagnostic.status === 409) {
+        diagnostic.nextStep = '请关闭登记窗口，核对已有记录。重复登记不会批准待审批申请，请平台管理员在原记录上操作。'
+        await loadReservations()
+      }
+      actionError.value = diagnostic
       return
     }
     open.value = false
