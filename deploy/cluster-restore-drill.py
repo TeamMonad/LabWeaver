@@ -190,7 +190,7 @@ class Drill:
             if self.args.scope in ('all', 'platform'):
                 self.platform()
             if self.args.scope in ('all', 'headscale'):
-                self.headscale()
+                self.headscale(cron)
             if self.args.project:
                 self.volume()
 
@@ -396,12 +396,9 @@ COMMIT;
         require(result['files'] > 0, 'platform snapshot has no files')
         print('platform restic verified ' + json.dumps(result))
 
-    def headscale(self):
-        result = self.restore_files('lw-headscale', '/backup', 'scope=headscale', HEADSCALE_CHECK,
-                                    repository=restic_repository('headscale/test'))
-        require(result['integrity'] == 'ok' and result['tables'] > 0, 'invalid Headscale SQLite snapshot')
-        print('Headscale SQLite and key manifest verified ' + json.dumps(result))
-        print('MANUAL: verify device reconnection against a separately isolated restored test Headscale server.')
+    def headscale(self, cron):
+        from cluster_headscale_drill import HeadscaleDrill
+        HeadscaleDrill(self, cron).run()
 
     def volume(self):
         project, resource = self.args.project, self.args.resource
@@ -464,24 +461,6 @@ print('LW_RESULT ' + json.dumps(result))
 '''
 
 
-HEADSCALE_CHECK = HASH_FILE + '''
-import json, pathlib, sqlite3
-root = pathlib.Path('/restore/backup')
-manifest = json.loads((root / 'manifest.json').read_text())
-for name in ('db.sqlite', 'noise_private.key', 'derp_server_private.key'):
-    path = root / name
-    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-        raise RuntimeError('missing restored Headscale state')
-    if file_digest(path).hexdigest() != manifest[name]:
-        raise RuntimeError('Headscale manifest mismatch')
-db = sqlite3.connect('file:/restore/backup/db.sqlite?mode=ro&immutable=1', uri=True)
-tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-if not {'nodes', 'users'}.issubset(tables) or db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
-    raise RuntimeError('invalid Headscale database')
-print('LW_RESULT ' + json.dumps({'integrity': 'ok', 'tables': len(tables), 'sha256': manifest['db.sqlite']}))
-'''
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage', required=True, choices=['test'])
@@ -508,9 +487,6 @@ def main():
             drill.cleanup()
     except (RuntimeError, ValueError, KeyError, KeyboardInterrupt) as error:
         print('FAIL: ' + (str(error) if isinstance(error, RuntimeError) else type(error).__name__), file=sys.stderr)
-        return 1
-    if args.scope in ('all', 'headscale'):
-        print('Automated restore checks completed; device reconnection remains unverified.', file=sys.stderr)
         return 1
     print('Verified backup restore scope=' + args.scope + '; temporary objects removed.')
     return 0
