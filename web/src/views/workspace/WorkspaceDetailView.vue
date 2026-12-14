@@ -11,7 +11,17 @@
               <span class="hint">版本 {{ data.revision }} · 成员 {{ data.resources.filter((binding) => !binding.shared).length }}</span>
             </p>
           </div>
-          <div v-if="canWrite" class="actions">
+          <button
+            v-if="data.status === 'deleted'"
+            type="button"
+            class="outlined-button small"
+            :disabled="releaseBusy || !!operation"
+            data-testid="ws-refresh"
+            @click="refreshDeleted"
+          >
+            刷新状态
+          </button>
+          <div v-else-if="canWrite" class="actions">
             <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'stopped'" data-testid="ws-start" @click="act('start')">启动</button>
             <button type="button" class="tonal-button small" :disabled="busy || data.status !== 'ready'" data-testid="ws-stop" @click="act('stop')">停止</button>
             <button type="button" class="tonal-button small" :disabled="busy || data.status === 'deleted' || data.status === 'creating'" data-testid="ws-upgrade-open" @click="openUpgrade">升级模板…</button>
@@ -30,9 +40,67 @@
           </ul>
         </section>
 
+        <section
+          v-if="data.status === 'deleted'"
+          class="md-card section-card"
+          aria-labelledby="ws-retained-title"
+        >
+          <h2 id="ws-retained-title">
+            项目共享卷
+          </h2>
+          <p
+            v-if="releasedId"
+            role="status"
+          >
+            共享卷 <code>{{ releasedId }}</code> 的释放操作已完成。
+          </p>
+          <template v-if="retainedBinding">
+            <p>
+              删除工作区不会自动释放 <code>project-work</code>，存储可能继续计费。
+              此卷的 <code>/workspace</code> 由同项目、同集群的工作区共享。请先备份并与项目成员确认；其他工作区仍在使用时不能释放。
+            </p>
+            <p>
+              共享卷 ID：<code>{{ retainedBinding.resourceId }}</code>
+              <span v-if="retainedVolume"> · 状态：{{ resourceStateLabel(retainedVolume) }}</span>
+            </p>
+            <p
+              v-if="!canWrite"
+              class="hint"
+            >
+              仅有项目写权限的成员可以释放共享卷。
+            </p>
+            <div
+              v-else-if="releasableId"
+              class="actions"
+            >
+              <button
+                type="button"
+                class="outlined-button danger-button"
+                :disabled="releaseBusy || !!operation"
+                data-testid="ws-release-open"
+                @click="openRelease"
+              >
+                释放共享卷…
+              </button>
+            </div>
+            <p
+              v-else
+              class="hint"
+            >
+              仅可释放已核实且状态为运行中或失败的共享卷。请查看下方资源状态，稍后点「刷新状态」。
+            </p>
+          </template>
+          <p v-else-if="!releasedId">
+            此工作区已无保留的项目共享卷绑定。
+          </p>
+        </section>
+
         <section class="md-card section-card" aria-labelledby="ws-members-title">
           <h2 id="ws-members-title">成员机器</h2>
-          <p class="hint">容器就绪后可打开终端。/workspace 由同一项目和集群共享，project-work 是共享卷，不是额外的机器。</p>
+          <p class="hint">
+            {{ data.status === 'deleted' ? '下方显示历史绑定和资源状态。' : '容器就绪后可打开终端。' }}
+            /workspace 由同一项目和集群共享，project-work 是共享卷，不是额外的机器。
+          </p>
           <AsyncStateView :state="members" empty-text="这个工作区还没有成员机器。" @retry="loadMembers">
             <template #success="{ data: rows }">
               <DataTable :columns="memberColumns" :rows="rows" aria-label="成员机器">
@@ -52,7 +120,7 @@
                 <template #deletePolicy="{ row }">{{ row.binding.deletePolicy === 'delete' ? '随工作区删除' : '保留' }}</template>
                 <template #actions="{ row }">
                   <span class="row-actions">
-                    <template v-if="canWrite">
+                    <template v-if="canWrite && data.status !== 'deleted'">
                       <template v-if="row.resource?.kind === 'container' || row.resource?.kind === 'vm'">
                         <button v-if="row.resource.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
                         <button v-if="row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
@@ -61,7 +129,10 @@
                       <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
                       <button v-if="row.resource?.kind === 'container' && row.resource?.status === 'ready'" type="button" class="text-button small" :data-testid="`ws-member-desktop-${row.binding.logicalName}`" @click="desktopMember = row">桌面</button>
                     </template>
-                    <span v-else class="hint">viewer 不能操作</span>
+                    <span
+                      v-else
+                      class="hint"
+                    >{{ canWrite ? '工作区已删除' : 'viewer 不能操作' }}</span>
                   </span>
                 </template>
               </DataTable>
@@ -70,6 +141,7 @@
         </section>
 
         <section
+          v-if="data.status !== 'deleted'"
           class="md-card section-card pi-section"
           aria-labelledby="ws-pi-title"
         >
@@ -96,6 +168,7 @@
             v-else
             :key="`${data.id}:${canWrite}:${data.status}`"
             :workspace-id="data.id"
+            :project-id="data.projectId"
             :writable="canWrite"
             :ready="data.status === 'ready'"
             :workspace-busy="busy || !!operation"
@@ -150,7 +223,7 @@
     </FormDialog>
 
     <FormDialog :open="deleteOpen" title="删除工作区" :busy="deleteBusy" data-testid="ws-delete-dialog" @close="deleteOpen = false">
-      <p>删除会停止并释放工作区的全部成员机器（按模板的删除策略处理数据卷），工作区本身不可恢复。</p>
+      <p>删除工作区不可恢复。按模板策略保留的资源和项目共享卷不会自动删除，仍可能计费。请先备份，再确认删除。</p>
       <label class="ws-field">
         <span class="ws-field-label">输入工作区名称以确认</span>
         <input v-model.trim="deleteConfirmName" class="text-input" :placeholder="workspaceName ?? ''" data-testid="ws-delete-name" />
@@ -161,6 +234,59 @@
         <button type="button" class="text-button" @click="deleteOpen = false">取消</button>
         <button type="button" class="filled-button danger-button" :disabled="deleteBusy || !!deleteMismatch || !workspaceName" data-testid="ws-delete-confirm" @click="runDelete">删除</button>
       </div>
+    </FormDialog>
+
+    <FormDialog
+      v-if="releaseTarget && releaseTarget === releasableId"
+      open
+      title="永久释放项目共享卷？"
+      :busy="releaseBusy"
+      @close="releaseTarget = null"
+    >
+      <p>
+        此操作会永久删除项目共享的 <code>/workspace</code> 中所有文件，<strong>数据不可恢复</strong>。
+        请先备份，并确认其他成员和工作区不再需要这些数据。
+      </p>
+      <label :for="releaseField">
+        输入共享卷 ID 以确认：<code>{{ releaseTarget }}</code>
+      </label>
+      <input
+        :id="releaseField"
+        v-model.trim="releaseConfirm"
+        type="text"
+        class="text-input"
+        :disabled="releaseBusy"
+        :aria-invalid="!!releaseConfirm && releaseConfirm !== releaseTarget"
+        :aria-describedby="releaseConfirm && releaseConfirm !== releaseTarget ? `${releaseField}-error` : undefined"
+        data-testid="ws-release-id"
+      >
+      <p
+        v-if="releaseConfirm && releaseConfirm !== releaseTarget"
+        :id="`${releaseField}-error`"
+        class="ws-form-error"
+        role="alert"
+      >
+        共享卷 ID 不一致，请核对后重新输入。
+      </p>
+      <template #actions>
+        <button
+          type="button"
+          class="text-button"
+          :disabled="releaseBusy"
+          @click="releaseTarget = null"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="filled-button danger-button"
+          :disabled="releaseBusy || releaseConfirm !== releaseTarget"
+          data-testid="ws-release-confirm"
+          @click="releaseVolume"
+        >
+          {{ releaseBusy ? '正在提交…' : '确认永久释放' }}
+        </button>
+      </template>
     </FormDialog>
 
     <FormDialog v-if="terminalMember?.resource && canWrite" open :title="`终端 · ${terminalMember.binding.logicalName}`" @close="terminalMember = null">
@@ -176,11 +302,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   cancelWorkspaceTask,
   deleteWorkspace,
+  deleteWorkspaceResource,
   getResource,
   getWorkspace,
   listTemplates,
@@ -210,7 +337,7 @@ import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 import { canOperate } from '@/utils/projectAccess'
-import type { StatusSnapshot } from '@/utils/statusUrl'
+import { parseStatusUrl, type StatusSnapshot } from '@/utils/statusUrl'
 import {
   availableToProject,
   groupTemplates,
@@ -250,7 +377,7 @@ const workspace = ref<AsyncState<Workspace>>({ kind: 'idle' })
 const members = ref<AsyncState<MemberRow[]>>({ kind: 'idle' })
 const templateVersions = ref<TemplateVersion[]>([])
 const busy = ref(false)
-const operation = ref<{ statusUrl: string; label: string } | null>(null)
+const operation = ref<{ statusUrl: string; label: string; release?: { resourceId: string; operationId: string } } | null>(null)
 const actionDiagnostic = ref<DiagnosticViewModel | null>(null)
 const failedResults = ref<FailedResult[]>([])
 const upgradeOpen = ref(false)
@@ -262,6 +389,36 @@ const deleteOpen = ref(false)
 const deleteBusy = ref(false)
 const deleteConfirmName = ref('')
 const deleteDiagnostic = ref<DiagnosticViewModel | null>(null)
+const releaseField = useId()
+const releaseTarget = ref<string | null>(null)
+const releaseConfirm = ref('')
+const releaseBusy = ref(false)
+const releasedId = ref<string | null>(null)
+const retainedBinding = computed(() => workspace.value.kind === 'success'
+  ? workspace.value.data.resources.find((binding) => binding.shared && binding.deletePolicy === 'retain' && binding.logicalName === 'project-work')
+  : undefined)
+const retainedVolume = computed(() => {
+  const binding = retainedBinding.value
+  if (!binding || workspace.value.kind !== 'success' || members.value.kind !== 'success') return null
+  const current = workspace.value.data
+  if (current.status !== 'deleted' || current.projectId !== activeProject.value || current.id !== workspaceId.value) return null
+  const resource = members.value.data.find((row) => row.binding.resourceId === binding.resourceId)?.resource
+  // The original owner may be another historical workspace sharing this project directory.
+  if (!resource || resource.kind !== 'volume' || resource.resourceId !== binding.resourceId
+    || resource.projectId !== current.projectId || resource.clusterId !== current.clusterId
+    || resource.owner.ownerService !== 'workspace' || resource.owner.projectId !== current.projectId) return null
+  const spec = resource.spec
+  return spec && typeof spec === 'object' && !Array.isArray(spec) && spec.shared === true && spec.private === false
+    ? resource : null
+})
+const releasableId = computed(() => {
+  const volume = retainedVolume.value
+  if (!canWrite.value || !volume || volume.resourceId === releasedId.value) return null
+  return volume.status === 'ready' || volume.status === 'failed' ? volume.resourceId : null
+})
+watch(releasableId, (id) => {
+  if (id !== releaseTarget.value) releaseTarget.value = null
+})
 const terminalMember = ref<MemberRow | null>(null)
 const desktopMember = ref<MemberRow | null>(null)
 const workspaceName = computed(() => (workspace.value.kind === 'success' ? workspace.value.data.name : null))
@@ -295,7 +452,10 @@ async function load(quiet = false) {
   const project = activeProject.value
   const current = scope
   if (!id || !project) return
-  if (workspace.value.kind !== 'success' || !quiet) workspace.value = { kind: 'loading', message: '加载工作区…' }
+  if (workspace.value.kind !== 'success' || !quiet) {
+    workspace.value = { kind: 'loading', message: '加载工作区…' }
+    members.value = { kind: 'loading', message: '加载成员机器…' }
+  }
   const result = await getWorkspace({ path: { id } })
   if (current !== scope) return
   if (result.error) {
@@ -463,9 +623,66 @@ async function runDelete() {
     deleteBusy.value = false
   }
 }
+function refreshDeleted() {
+  actionDiagnostic.value = null
+  failedResults.value = []
+  void load()
+}
+function openRelease() {
+  releaseConfirm.value = ''
+  releaseTarget.value = releasableId.value
+}
+async function releaseVolume() {
+  const resourceId = releaseTarget.value
+  if (!resourceId || resourceId !== releasableId.value || releaseConfirm.value !== resourceId || releaseBusy.value || operation.value) return
+  const current = scope
+  const id = workspaceId.value
+  releaseBusy.value = true
+  actionDiagnostic.value = null
+  failedResults.value = []
+  try {
+    const result = await deleteWorkspaceResource({
+      path: { id, resourceId },
+      headers: { 'Idempotency-Key': idempotencyKey() },
+    })
+    if (current !== scope) return
+    if (result.error) throw result.error
+    const { statusUrl, workspaceId: acceptedId, operationId } = result.data
+    const target = parseStatusUrl(statusUrl)
+    if (acceptedId !== id || target?.kind !== 'workspace-operation' || target.id !== operationId) {
+      actionDiagnostic.value = makeDiagnostic('WORKSPACE_RELEASE_UNCONFIRMED', '无法核对释放操作。请刷新状态，不要重复提交。')
+      return
+    }
+    operation.value = { label: '释放共享卷', statusUrl, release: { resourceId, operationId } }
+  } catch (cause) {
+    if (current !== scope) return
+    const problem = extractProblemDetails(cause)
+    const diagnostic = diagnosticFromError(cause, 'WORKSPACE_VOLUME_RELEASE_FAILED', '无法确认共享卷释放结果，请先刷新状态。', false)
+    if (problem?.status === 409) {
+      diagnostic.message = '共享卷可能仍被其他工作区占用，或正在释放。请核对项目中其他工作区的状态。'
+      diagnostic.nextStep = '请与项目成员确认，待不再占用后刷新状态，再决定是否释放。'
+    }
+    diagnostic.retryable = false
+    actionDiagnostic.value = diagnostic
+  } finally {
+    if (current === scope) {
+      releaseBusy.value = false
+      releaseTarget.value = null
+    }
+  }
+}
 function onDone(snapshot: StatusSnapshot) {
   const label = operation.value?.label ?? '操作'
+  const release = operation.value?.release
   operation.value = null
+  if (release) {
+    const result = snapshot.result as { workspaceId: string; operationId: string }
+    if (result.workspaceId !== workspaceId.value || result.operationId !== release.operationId) {
+      actionDiagnostic.value = makeDiagnostic('WORKSPACE_RELEASE_UNCONFIRMED', '释放操作结果与当前工作区不匹配。请刷新状态，不要重复提交。')
+      return
+    }
+    if (snapshot.succeeded) releasedId.value = release.resourceId
+  }
   if (!snapshot.succeeded) {
     actionDiagnostic.value = diagnosticFromError(snapshot.result, 'WORKSPACE_OPERATION_FAILED', `${label}未完成。`, false)
     const results = (snapshot.result as { results?: ResourceResult[] } | null | undefined)?.results ?? []
@@ -473,7 +690,7 @@ function onDone(snapshot: StatusSnapshot) {
       .filter((item) => item.status === 'failed')
       .map((item) => ({ logicalName: item.logicalName, status: item.status, diagnosticText: diagnosticTextOf(item.diagnostic) }))
   }
-  if (label === '删除' && snapshot.succeeded) {
+  if (label === '删除' && snapshot.succeeded && !retainedBinding.value) {
     void router.push({ path: '/workspaces', query: { projectId: queryProjectId.value ?? undefined } })
     return
   }
@@ -490,6 +707,9 @@ function diagnosticTextOf(diagnostic: ResourceResult['diagnostic']): string {
 }
 watch([workspaceId, activeProject, sessionEpoch], () => {
   scope += 1
+  releaseTarget.value = null
+  releaseBusy.value = false
+  releasedId.value = null
   workspace.value = { kind: 'idle' }
   upgradeOpen.value = false
   deleteOpen.value = false
@@ -506,6 +726,7 @@ watch([workspaceId, activeProject, sessionEpoch], () => {
 <style scoped>
 .ws-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 .pi-section { grid-template-columns: minmax(0, 1fr); }
+.section-card code, label code { overflow-wrap: anywhere; }
 .detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .detail-header h1 { font: var(--md-sys-headline-small); }
 .subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

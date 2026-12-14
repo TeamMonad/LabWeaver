@@ -1,9 +1,11 @@
+// @vitest-environment-options {"url":"https://portal.example.edu:9443/workspaces?redirect=untrusted#private"}
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import type * as Sdk from '@labweaver/client-sdk'
 import type * as Router from 'vue-router'
 import WorkspaceDetailView from '@/views/workspace/WorkspaceDetailView.vue'
+import { downloadBlob } from '@/utils/sandbox'
 import { FakeWebSocket } from './fakeWebSocket'
 
 const sdk = vi.hoisted(() => ({
@@ -12,6 +14,7 @@ const sdk = vi.hoisted(() => ({
   deletePiSession: vi.fn(), resumePiSession: vi.fn(), createResourceTerminal: vi.fn(), connectTerminal: vi.fn(),
 }))
 vi.mock('@labweaver/client-sdk', async (original) => ({ ...await original<typeof Sdk>(), ...sdk }))
+vi.mock('@/utils/sandbox', () => ({ downloadBlob: vi.fn() }))
 vi.mock('@/composables/useProjects', () => ({ useProjects: () => projects }))
 vi.mock('vue-router', async (original) => ({
   ...await original<typeof Router>(),
@@ -21,7 +24,7 @@ vi.mock('@/components/console/XtermConsole.vue', () => ({
   default: { props: ['sendResize'], template: '<div />', mounted(this: { sendResize: (cols: number, rows: number) => void }) { this.sendResize(97, 33) } },
 }))
 const workspace: Sdk.Workspace = {
-  id: '0198f3a4-0000-7000-8000-000000000001', projectId: 'project', clusterId: 'cluster',
+  id: '0198f3a4-0000-7000-8000-000000000001', projectId: '0198f3a4-0000-7000-8000-000000000002', clusterId: 'cluster',
   name: '研究环境', piEnabled: true, parameters: {}, status: 'ready', revision: 1,
   createdAt: '2026-12-01T08:00:00Z', resources: [], sshEndpoints: [],
 }
@@ -77,6 +80,25 @@ afterEach(() => {
 })
 
 describe('native pi workspace sessions', () => {
+  it('downloads a credential-free local binding even if the managed service is unavailable', async () => {
+    sdk.getWorkspace.mockResolvedValue(ok({ ...workspace, parameters: { tokenFile: '/remote', modelKey: 'never-copy' } }))
+    sdk.listWorkspacePiSessions.mockResolvedValue(error)
+    const view = await mountDetail()
+    expect(view.text()).toContain('单独授权')
+    expect(view.text()).toContain('可能回显')
+    await click('下载 workspace.json')
+    const [blob, name] = vi.mocked(downloadBlob).mock.calls[0]
+    expect(name).toBe('workspace.json')
+    const reader = new FileReader()
+    const { promise, resolve } = Promise.withResolvers<string>()
+    reader.onload = () => resolve(String(reader.result))
+    reader.readAsText(blob)
+    expect(JSON.parse(await promise)).toEqual({
+      baseUrl: 'https://portal.example.edu:9443', projectId: workspace.projectId, workspaceId: workspace.id, tokenFile: '',
+    })
+    expect(sdk.createWorkspacePiSession).not.toHaveBeenCalled()
+  })
+
   it('waits for the accepted operation and connects using only the interactive session handoff', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     sdk.listWorkspacePiSessions.mockResolvedValue(ok({ items: [], nextCursor: null }))
@@ -223,6 +245,7 @@ describe('native pi workspace sessions', () => {
     expect(view.text()).toMatch(/已禁用原生 pi|未提供此工作区的 pi 使用策略/)
     expect(sdk.listWorkspacePiSessions).not.toHaveBeenCalled()
     expect(buttons('新建交互会话')).toHaveLength(0)
+    expect(buttons('下载 workspace.json')).toHaveLength(0)
   })
 
   it('closes the live connection on permission loss, leaving only metadata for the viewer', async () => {
@@ -236,6 +259,7 @@ describe('native pi workspace sessions', () => {
     expect(view.text()).toContain('运行中')
     expect(view.text()).not.toContain(session.terminalId)
     expect(view.text()).not.toMatch(/新建交互会话|停止会话|恢复会话|重新连接/)
+    expect(buttons('下载 workspace.json')).toHaveLength(0)
     expect(buttons('连接')).toHaveLength(0)
     expect(sdk.connectTerminal).toHaveBeenCalledTimes(1)
   })
@@ -249,6 +273,7 @@ describe('native pi workspace sessions', () => {
     expect(socket.readyState).toBe(3)
     expect(view.text()).not.toContain('private output')
     expect(view.text()).not.toContain(session.id)
+    expect(buttons('下载 workspace.json')).toHaveLength(0)
     expect(buttons('新建交互会话')[0].disabled).toBe(true)
     expect(buttons('重新连接')).toHaveLength(0)
     await click('重试')
@@ -261,6 +286,7 @@ describe('native pi workspace sessions', () => {
     sdk.listWorkspacePiSessions.mockResolvedValue(ok({ items: [stopped], nextCursor: null }))
     const view = await mountDetail()
     expect(view.text()).toContain('请先启动工作区')
+    expect(buttons('下载 workspace.json')).toHaveLength(0)
     expect(buttons('新建交互会话')[0].disabled).toBe(true)
     expect(buttons('恢复会话')).toHaveLength(0)
   })
@@ -275,6 +301,7 @@ describe('native pi workspace sessions', () => {
     pending.resolve(ok(session))
     await flushPromises()
     expect(view.text()).toContain('工作区与当前项目不匹配')
+    expect(buttons('下载 workspace.json')).toHaveLength(0)
     expect(view.text()).not.toContain(session.id)
     expect(sdk.connectTerminal).not.toHaveBeenCalled()
   })

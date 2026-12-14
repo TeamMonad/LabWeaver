@@ -1,4 +1,43 @@
 <template>
+  <div
+    v-if="localAllowed"
+    class="local-pi"
+  >
+    <h3>在自己的电脑上使用 pi（推荐）</h3>
+    <p>
+      自带模型密钥（BYOK）只在本机原生 pi 的私有配置中设置。使用 qengine · qwen4-35b-a3b，不把模型密钥交给工作区。
+    </p>
+    <div class="pi-actions">
+      <button
+        v-if="portalOrigin"
+        type="button"
+        class="filled-button small"
+        data-testid="pi-download-config"
+        @click="downloadConfig"
+      >
+        下载 workspace.json
+      </button>
+      <span
+        v-else
+        class="hint"
+      >请从 HTTPS 门户下载配置。</span>
+      <a
+        href="/help/research#workspace-pi"
+        target="_blank"
+        rel="noopener"
+      >本机配置步骤</a>
+      <a
+        href="/downloads"
+        target="_blank"
+        rel="noopener"
+      >CLI 下载</a>
+    </div>
+    <p class="hint">
+      文件不含凭据。在本机将 <code>tokenFile</code> 填为个人访问令牌文件的绝对路径，两份文件均设为 <code>0600</code>。
+      运行 <code>lw pi --config /绝对路径/workspace.json</code>。
+    </p>
+  </div>
+  <h3>浏览器托管会话</h3>
   <div class="pi-header">
     <p
       v-if="!writable"
@@ -22,12 +61,8 @@
       v-else
       class="hint"
     >
-      本地模型 qengine · qwen4-35b-a3b。只使用 pi 原生私有配置，请勿在终端、模板或 /workspace 中填写密钥。
-      <a
-        href="/help/research#workspace-pi"
-        target="_blank"
-        rel="noopener"
-      >使用与排障</a>
+      项目编辑者可共享会话。连接终端不代表已获得模型授权，只有单独授权后才能调用模型。
+      <strong>不要在此粘贴密钥或令牌，原生 pi 的 <code>/login</code> 可能回显输入。</strong>
     </p>
     <div class="pi-actions">
       <button
@@ -42,7 +77,7 @@
       <button
         v-if="writable"
         type="button"
-        class="filled-button small"
+        class="outlined-button small"
         :disabled="!canAct || busy"
         data-testid="pi-create"
         @click="submit({ action: 'create' })"
@@ -99,7 +134,7 @@
       </button>
     </div>
     <p class="hint">
-      断开不会停止 pi 或正在执行的任务。/workspace 由项目共享，请先确认要修改的目录。
+      断开不会停止任务。<code>/workspace</code> 由项目共享。请勿在终端、模板或共享目录中填写密钥。
     </p>
     <WorkspaceTerminal
       :key="terminal.terminalId"
@@ -220,10 +255,19 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { extractProblemDetails, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
+import { downloadBlob } from '@/utils/sandbox'
 import { parseStatusUrl, type StatusSnapshot } from '@/utils/statusUrl'
 import WorkspaceTerminal from './WorkspaceTerminal.vue'
 
-const props = defineProps<{ workspaceId: string; writable: boolean; ready: boolean; workspaceBusy: boolean }>()
+const props = defineProps<{ workspaceId: string; projectId: string; writable: boolean; ready: boolean; workspaceBusy: boolean }>()
+const portalOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:' ? window.location.origin : null
+const accessDenied = ref(false)
+const localAllowed = computed(() => props.writable && props.ready && !props.workspaceBusy && !accessDenied.value)
+function downloadConfig() {
+  if (!portalOrigin || !localAllowed.value) return
+  const config = { baseUrl: portalOrigin, projectId: props.projectId, workspaceId: props.workspaceId, tokenFile: '' }
+  downloadBlob(new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' }), 'workspace.json')
+}
 const columns = [
   { key: 'id', title: '会话' }, { key: 'status', title: '状态' },
   { key: 'createdAt', title: '创建时间' }, { key: 'actions', title: '操作' },
@@ -253,7 +297,7 @@ const terminal = shallowRef<{ id: string; terminalId: string } | null>(null)
 const lastTerminal = ref('')
 const refreshButton = ref<HTMLButtonElement>()
 const disconnectButton = ref<HTMLButtonElement>()
-const canAct = computed(() => props.writable && props.ready && !props.workspaceBusy && !!sessions.value)
+const canAct = computed(() => localAllowed.value && !!sessions.value)
 const busy = computed(() => !!request.value || !!operation.value)
 const transitional = computed(() => !busy.value && !failure.value && !stopId.value
   && !!sessions.value?.some(({ status }) => status === 'creating' || status === 'stopping'))
@@ -284,6 +328,7 @@ function report(cause: unknown, message: string, retry?: () => void) {
   // Do not echo runtime output or credential-related details into the copyable banner.
   const problem = extractProblemDetails(cause)
   if (problem?.status === 401 || problem?.status === 403) {
+    accessDenied.value = true
     sessions.value = null
     terminal.value = null
   }
@@ -306,6 +351,7 @@ async function load(quiet = false) {
       report(null, '会话列表与当前工作区不匹配，未加载。请重新选择工作区。')
       return
     }
+    accessDenied.value = false
     sessions.value = items
     if (terminal.value && !sessions.value.some((item) => item.id === terminal.value?.id && item.status === 'running')) terminal.value = null
   } catch (cause) {
@@ -414,7 +460,8 @@ function onDone(snapshot: StatusSnapshot) {
 <style scoped>
 .pi-header, .pi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .pi-header { justify-content: space-between; }
-.pi-header h3 { font: var(--md-sys-title-small); }
+h3 { font: var(--md-sys-title-small); }
+.local-pi { display: grid; gap: var(--space-2); padding-block-end: var(--space-3); border-bottom: 1px solid var(--md-sys-color-outline-variant); overflow-wrap: anywhere; }
 .hint, .session-id { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 .session-id { display: block; font-family: var(--md-sys-font-family-mono); overflow-wrap: anywhere; }
 .pi-terminal { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
