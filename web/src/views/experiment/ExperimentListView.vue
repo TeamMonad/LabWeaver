@@ -4,9 +4,18 @@
       <h1>{{ courseFilter ? `${courseName(courseFilter)} · 实验` : '实验' }}</h1>
       <p>打开实验，查看已发布的版本、开始作业或查询成绩。</p>
     </header>
-    <DiagnosticBanner v-if="me.kind === 'error'" :diagnostic="me.diagnostic" @retry="loadMe()" />
-    <DiagnosticBanner v-if="courses.kind === 'error'" :diagnostic="courses.diagnostic" @retry="loadCourses" />
-    <DiagnosticBanner v-if="roleState.kind === 'error'" :diagnostic="roleState.diagnostic" @retry="loadRole" />
+    <DiagnosticBanner
+      v-if="courseError"
+      :diagnostic="courseError"
+      @retry="refreshCourses()"
+    />
+    <p
+      v-if="checkingCourses"
+      role="status"
+      class="lw-hint"
+    >
+      正在核实任课权限…
+    </p>
     <section v-if="canCreate" class="md-card lw-card" aria-labelledby="experiment-create-title">
       <h2 id="experiment-create-title">新建实验</h2>
       <form class="lw-form" aria-labelledby="experiment-create-title" method="post" @submit.prevent="submit">
@@ -19,7 +28,20 @@
             <span class="lw-field-label">所属课程</span>
             <select id="experiment-course" v-model="courseId" :disabled="!!courseFilter" class="text-input" name="courseId" data-testid="experiment-course">
               <option value="">独立实验（不属于课程）</option>
-              <option v-for="course in activeCourses" :key="course.id" :value="course.id">{{ course.name }} {{ course.term }}</option>
+              <option
+                v-if="courseId && !selectedCourse"
+                :value="courseId"
+                disabled
+              >
+                课程不可用，请重新选择
+              </option>
+              <option
+                v-for="course in writableCourses"
+                :key="course.id"
+                :value="course.id"
+              >
+                {{ course.name }} {{ course.term }}
+              </option>
             </select>
           </label>
           <ProjectPicker v-model="projectId" label="实验项目（必填）" test-id="experiment-project" />
@@ -27,7 +49,14 @@
         <p class="lw-hint">选择你已有的可写项目。课程付款项目不等于实验项目；独立实验发布时需要项目所有者权限。</p>
         <DiagnosticBanner v-if="createDiagnostic" :diagnostic="createDiagnostic" :retryable="false" />
         <div class="lw-actions">
-          <button type="submit" class="filled-button" :disabled="submitting" data-testid="experiment-submit">创建实验</button>
+          <button
+            type="submit"
+            class="filled-button"
+            :disabled="submitting || (!!courseId && checkingCourses)"
+            data-testid="experiment-submit"
+          >
+            {{ submitting ? '正在核实并创建…' : '创建实验' }}
+          </button>
         </div>
       </form>
     </section>
@@ -35,7 +64,14 @@
       <div class="lw-actions">
         <h2 id="experiment-list-title">实验列表</h2>
         <RouterLink v-if="courseFilter" to="/experiments/experiments" data-testid="experiment-course-filter">查看全部实验</RouterLink>
-        <button type="button" class="text-button small" :disabled="experiments.kind === 'loading'" @click="load">刷新</button>
+        <button
+          type="button"
+          class="text-button small"
+          :disabled="experiments.kind === 'loading'"
+          @click="refresh"
+        >
+          刷新
+        </button>
       </div>
       <AsyncStateView :state="experiments" empty-text="还没有实验。" @retry="load">
         <template #success>
@@ -51,35 +87,35 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { experimentCreate, experimentList, experimentListCourses, type Experiment } from '@labweaver/client-sdk'
+import { experimentCreate, experimentList, type Experiment } from '@labweaver/client-sdk'
+import { sessionEpoch } from '@/api/session'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
-import { useMe } from '@/composables/useAccount'
+import { useTeachingCourses } from '@/composables/useTeachingCourses'
 import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
 import ProjectPicker from './components/ProjectPicker.vue'
 import { useCollection } from './teaching'
-import { useCourseRole } from './useCourseRole'
 
 const route = useRoute()
 const router = useRouter()
-const { me, load: loadMe } = useMe()
+const {
+  platformTeacher, courses: courseList, writableCourses, busy: checkingCourses,
+  error: courseError, refresh: refreshCourses, verify, revoke,
+} = useTeachingCourses()
 const { state: experiments, items, load } = useCollection(cursor => experimentList({ query: { limit: 50, cursor } }), 'EXPERIMENT_LIST_FAILED', '实验')
-const { state: courses, items: courseList, load: loadCourses } = useCollection(cursor => experimentListCourses({ query: { limit: 100, cursor } }), 'COURSE_LIST_FAILED', '课程')
 const courseFilter = computed(() => typeof route.query.courseId === 'string' ? route.query.courseId : '')
-const activeCourses = computed(() => courseList.value.filter(course => !course.archivedAt))
 const filtered = computed(() => courseFilter.value ? items.value.filter(item => item.courseId === courseFilter.value) : items.value)
 const title = ref('')
 const projectId = ref('')
 const courseId = ref('')
 const submitting = ref(false)
 const createDiagnostic = ref<DiagnosticViewModel | null>(null)
-const { roleState, isTeacher, load: loadRole, onScopeChanged } = useCourseRole(() => courseId.value || null)
-const platformTeacher = computed(() => me.value.kind === 'success' && me.value.data.roles.some(r => r === 'teacher' || r === 'platform_admin'))
-const canCreate = computed(() => courseFilter.value ? isTeacher.value && activeCourses.value.some(c => c.id === courseFilter.value) : platformTeacher.value)
+const selectedCourse = computed(() => writableCourses.value.find(course => course.id === courseId.value))
+const canCreate = computed(() => courseFilter.value ? !!selectedCourse.value : platformTeacher.value)
 const columns = [{ key: 'title', title: '实验' }, { key: 'courseId', title: '课程' }, { key: 'createdAt', title: '创建时间' }]
 
 function courseName(id?: string | null) {
@@ -92,23 +128,31 @@ function open(experiment: Experiment) {
   void router.push(detailLink(experiment))
 }
 async function submit() {
-  if (submitting.value) return
+  if (submitting.value || !canCreate.value) return
   createDiagnostic.value = null
   if (!title.value || !projectId.value) {
     createDiagnostic.value = makeDiagnostic('EXPERIMENT_FORM_INVALID', '请填写实验标题并选择可写项目。')
     return
   }
-  if (courseId.value && !isTeacher.value) {
+  if (courseId.value && !selectedCourse.value) {
     createDiagnostic.value = makeDiagnostic('COURSE_TEACHER_REQUIRED', '只有本课程的教师可以创建实验。请选择任教的课程。')
     return
   }
   submitting.value = true
+  const epoch = sessionEpoch.value
+  const body = { title: title.value, projectId: projectId.value, courseId: courseId.value || null }
   try {
-    const result = await experimentCreate({
-      headers: { 'Idempotency-Key': idempotencyKey() },
-      body: { title: title.value, projectId: projectId.value, courseId: courseId.value || null },
-    })
+    if (body.courseId && !await verify(body.courseId)) {
+      if (epoch === sessionEpoch.value && !courseError.value) {
+        createDiagnostic.value = makeDiagnostic('COURSE_TEACHER_REQUIRED', '未能核实任课权限。请重新确认课程后再提交。')
+      }
+      return
+    }
+    if (sessionEpoch.value !== epoch || courseId.value !== (body.courseId ?? '')) return
+    const result = await experimentCreate({ headers: { 'Idempotency-Key': idempotencyKey() }, body })
+    if (sessionEpoch.value !== epoch) return
     if (result.error) {
+      if (body.courseId && [403, 404].includes(result.error.status)) revoke(body.courseId)
       createDiagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_CREATE_FAILED', '创建实验失败；表单内容已保留。')
       return
     }
@@ -117,14 +161,16 @@ async function submit() {
     submitting.value = false
   }
 }
-onScopeChanged(() => { void loadCourses(); void load() })
-watch(courseFilter, id => {
+function refresh() {
+  void refreshCourses()
+  void load()
+}
+watch([courseFilter, sessionEpoch], ([id]) => {
   title.value = projectId.value = ''
   createDiagnostic.value = null
   courseId.value = id
 }, { immediate: true })
-watch(courseId, () => { void loadRole() }, { immediate: true })
-onMounted(() => { void loadCourses(); void load() })
+watch(sessionEpoch, load, { immediate: true })
 </script>
 
 <style scoped>

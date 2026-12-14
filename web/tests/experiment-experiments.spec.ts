@@ -102,7 +102,7 @@ const member = { id: '0198f3a4-0000-7000-8000-0000000000m1', courseId: COURSE, i
 const problem = (status: number, diagnosticCode: string, detail: string) =>
   ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-t', retryable: false, diagnosticCode, detail, violations: [] })
 
-const course = { id: COURSE, name: '系统课', term: '春季', archivedAt: null }
+const course = { id: COURSE, name: '系统课', term: '春季', archivedAt: null, viewerRole: 'teacher' }
 const profile = { name: '开发环境', imageId: 'dev-image', cpu: '1', memory: '1Gi', diskGiB: 5, egressPolicy: 'offline', maxTimeoutSeconds: 3600 }
 const template = { id: 'tpl-1', name: '教学容器', version: 'v1', resources: [{ name: 'dev', kind: 'container', spec: { profile } }] }
 const devImage = { imageId: 'dev-image', kind: 'container', source: { builtin: { name: 'ubuntu' } }, status: 'ready', projectId: null }
@@ -111,7 +111,7 @@ const image = { imageId: 'image-1', kind: 'container', source: { builtin: { name
 function page(items: unknown[]) { return { data: { items, nextCursor: null } } }
 function mockExperimentList() {
   sdk.experimentListCourses.mockResolvedValue(page([course]))
-  sdk.experimentListMembers.mockResolvedValue(page([member]))
+  sdk.experimentGetCourse.mockResolvedValue({ data: course })
   sdk.listPlatformProjects.mockResolvedValue(page([{ id: PROJECT, name: '教学项目', effectiveRole: 'editor' }, { id: 'view', name: '只读项目', effectiveRole: 'viewer' }]))
   sdk.experimentList.mockResolvedValue({ data: { items: [experiment], nextCursor: null }, error: undefined })
 }
@@ -175,6 +175,73 @@ describe('ExperimentListView', () => {
     await flushPromises()
     expect(sdk.experimentCreate).toHaveBeenCalledWith(expect.objectContaining({ body: { title: '进程调度', projectId: PROJECT, courseId: COURSE } }))
     wrapper.unmount()
+  })
+
+  it('keeps readable course names but restricts creation choices to active teaching assignments', async () => {
+    mockExperimentList()
+    const attending = { ...course, id: 'attending', name: '旁听课程', viewerRole: 'student' }
+    const assisting = { ...course, id: 'assisting', name: '助教课程', viewerRole: 'assistant' }
+    sdk.experimentListCourses.mockResolvedValue(page([
+      course, attending, assisting, { ...course, id: 'old', archivedAt: '2026-12-12' }, { id: 'unspecified', name: '角色未知' },
+    ]))
+    sdk.experimentList.mockResolvedValue(page([{ ...experiment, courseId: attending.id }]))
+    const view = mount(ExperimentListView, { attachTo: document.body })
+    await flushPromises()
+    expect(view.text()).toContain(attending.name)
+    const options = view.get('[data-testid="experiment-course"]').findAll('option')
+    expect(options.map(option => option.attributes('value'))).toEqual(['', COURSE])
+    expect(sdk.experimentListMembers).not.toHaveBeenCalled()
+    expect(sdk.experimentGetCourse).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('does not replay a failed course check or switch to a standalone experiment on retry', async () => {
+    mockExperimentList()
+    const view = mount(ExperimentListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="experiment-title"]').setValue('实验一')
+    await view.get('[data-testid="experiment-project"]').setValue(PROJECT)
+    const selection = view.get('[data-testid="experiment-course"]')
+    await selection.setValue(COURSE)
+    sdk.experimentGetCourse.mockResolvedValueOnce({ error: problem(503, 'unavailable', '课程状态暂不可用') })
+    await view.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('课程状态暂不可用')
+    expect((selection.element as HTMLSelectElement).value).toBe(COURSE)
+    await view.get('.diagnostic-retry').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentCreate).not.toHaveBeenCalled()
+    expect((selection.element as HTMLSelectElement).value).toBe(COURSE)
+    sdk.experimentCreate.mockResolvedValue({ data: experiment })
+    await view.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentCreate).toHaveBeenCalledTimes(1)
+    expect(sdk.experimentCreate.mock.calls[0][0].body.courseId).toBe(COURSE)
+    expect(sdk.experimentListMembers).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('blocks a revoked course create without falling back to an independent experiment', async () => {
+    mockExperimentList()
+    const view = mount(ExperimentListView, { attachTo: document.body })
+    await flushPromises()
+    await view.get('[data-testid="experiment-title"]').setValue('进程调度')
+    await view.get('[data-testid="experiment-project"]').setValue(PROJECT)
+    await view.get('[data-testid="experiment-course"]').setValue(COURSE)
+    sdk.experimentGetCourse.mockResolvedValue({ data: { ...course, viewerRole: 'student' } })
+    await view.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('任课权限已变化')
+    expect(sdk.experimentCreate).not.toHaveBeenCalled()
+    await view.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentCreate).not.toHaveBeenCalled()
+    sdk.experimentCreate.mockResolvedValue({ data: { ...experiment, courseId: null } })
+    await view.get('[data-testid="experiment-course"]').setValue('')
+    await view.get('[data-testid="experiment-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentCreate).toHaveBeenCalledWith(expect.objectContaining({ body: { title: '进程调度', projectId: PROJECT, courseId: null } }))
+    view.unmount()
   })
 
   it('hides the create form from non-teachers', async () => {

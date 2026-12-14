@@ -6,10 +6,25 @@
         <div class="scope-fields">
           <label :for="`${id}-scope`">
             可见性
-            <select :id="`${id}-scope`" v-model="visibility" class="text-input" name="scope" :disabled="!!family" data-testid="tpl-scope">
+            <select
+              :id="`${id}-scope`"
+              v-model="visibility"
+              class="text-input"
+              name="scope"
+              :disabled="!!family"
+              :aria-invalid="invalid === 'scope'"
+              :aria-describedby="invalid === 'scope' ? `${id}-error` : undefined"
+              data-testid="tpl-scope"
+            >
               <option v-if="projects.length" value="project">项目私有 · 仅本项目使用</option>
               <option v-if="admin" value="platform">平台 · 跨项目使用</option>
-              <option v-if="canTeach" value="course">课程 · 供实验使用</option>
+              <option
+                v-if="courses.length || visibility === 'course'"
+                value="course"
+                :disabled="!courses.length"
+              >
+                {{ courses.length ? '课程 · 供实验使用' : '课程不可用，请重试或重新选择范围' }}
+              </option>
             </select>
           </label>
           <label v-if="visibility === 'project'" :for="`${id}-project`">
@@ -18,16 +33,52 @@
               <option v-for="item in projects" :key="item.id" :value="item.id">{{ item.name }}</option>
             </select>
           </label>
-          <label v-if="visibility === 'course'" :for="`${id}-course`">
+          <label
+            v-if="visibility === 'course' && courses.length"
+            :for="`${id}-course`"
+          >
             所属课程（限任课教师或平台管理员）
-            <select :id="`${id}-course`" v-model="course" name="course" class="text-input" required :disabled="!!family" data-testid="tpl-course">
-              <option value="" disabled>请选择未归档的课程</option>
-              <option v-for="item in courses" :key="item.id" :value="item.id" :disabled="!!item.archivedAt">{{ item.name }} {{ item.term }}</option>
+            <select
+              :id="`${id}-course`"
+              v-model="course"
+              name="course"
+              class="text-input"
+              required
+              :disabled="!!family || checkingCourses"
+              :aria-invalid="invalid === 'course'"
+              :aria-describedby="invalid === 'course' ? `${id}-error` : undefined"
+              data-testid="tpl-course"
+            >
+              <option
+                value=""
+                disabled
+              >
+                请选择可发布的课程
+              </option>
+              <option
+                v-for="item in courses"
+                :key="item.id"
+                :value="item.id"
+              >
+                {{ item.name }} {{ item.term }}
+              </option>
             </select>
           </label>
         </div>
         <button v-if="!family && moreProjects" type="button" class="text-button small" :disabled="loadingMore" @click="emit('more')">加载更多项目</button>
         <DiagnosticBanner v-if="moreError" :diagnostic="moreError" @retry="emit('more')" />
+        <p
+          v-if="checkingCourses"
+          role="status"
+          class="hint"
+        >
+          正在核实任课权限…
+        </p>
+        <DiagnosticBanner
+          v-else-if="courseError"
+          :diagnostic="courseError"
+          @retry="emit('reloadCourses')"
+        />
         <p v-if="visibility !== 'project'" class="hint">为避免引用其他项目的私有资源，表单只列出平台镜像。</p>
         <p v-if="family" class="hint">由 {{ family.version }} 复制。名称和归属不可变；请使用未发布过的版本号。已有工作区不会自动升级。</p>
         <div class="modes" role="group" aria-label="编辑模式">
@@ -63,7 +114,7 @@
   </FormDialog>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, ref, useId } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
 import { createTemplate, createTemplateVersion, type Course, type PlatformProject, type TemplateVersion, type TemplateVisibility } from '@labweaver/client-sdk'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
@@ -83,9 +134,13 @@ const props = defineProps<{
   moreError: DiagnosticViewModel | null
   courses: Course[]
   admin: boolean
-  canTeach: boolean
+  checkingCourses: boolean
+  courseError: DiagnosticViewModel | null
+  verifyCourse: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ close: []; more: []; published: [version: TemplateVersion] }>()
+const emit = defineEmits<{ close: []; more: []; published: [version: TemplateVersion]; reloadCourses: []; denied: [id: string] }>()
+let disposed = false
+onScopeDispose(() => { disposed = true })
 const id = useId()
 const form = ref<HTMLFormElement>()
 const machines = ref<InstanceType<typeof TemplateMachineForm>>()
@@ -146,16 +201,30 @@ function showForm() {
 }
 function reportFailure(error: unknown) {
   const failure = adminFailure(error, 'TEMPLATE_PUBLISH_FAILED', '暂时无法确认发布结果，内容已保留。请先核对模板列表再重试。')
+  if (visibility.value === 'course' && course.value && [403, 404].includes(failure.diagnostic.status ?? 0)) {
+    emit('denied', course.value)
+    return
+  }
   if (failure.references.length) failure.diagnostic.nextStep = failure.references.map(referenceLabel).join('；')
   else if (failure.diagnostic.status === 409) failure.diagnostic.nextStep = '请检查同一范围内是否已有同名模板和版本，改用新的版本号。'
   else if (failure.diagnostic.status === 403) failure.diagnostic.nextStep = '请确认你有权在所选项目、课程或平台发布。输入已保留。'
   diagnostic.value = failure.diagnostic
 }
+watch(() => props.courses, () => {
+  if (visibility.value === 'course' && course.value && !props.courses.some(item => item.id === course.value)) {
+    course.value = ''
+    void fail('无法确认原课程的发布权限。请重试并重新选择课程，或明确更改发布范围。', props.courses.length ? 'course' : 'scope')
+  }
+})
 async function submit() {
   if (submitting.value) return
   clearError()
+  if (visibility.value === 'platform' && !props.admin) return fail('只有平台管理员可以发布平台模板。', 'scope')
+  if (visibility.value !== 'project' && props.checkingCourses) return fail('请等待发布权限核实完成。', 'scope')
   if (visibility.value === 'project' && !props.projects.some((item) => item.id === project.value)) return fail('请选择你有编辑权限的项目。', 'project')
-  if (visibility.value === 'course' && !props.courses.some((item) => item.id === course.value && !item.archivedAt)) return fail('请选择可发布的未归档课程。', 'course')
+  if (visibility.value === 'course' && !props.courses.some(item => item.id === course.value)) {
+    return fail('请选择可发布的未归档课程。', props.courses.length ? 'course' : 'scope')
+  }
   const issue = machines.value?.validate()
   if (issue) return fail(issue.message, issue.field)
   const result = advanced.value ? validateTemplateInput(text.value) : validateTemplateDefinition(templateFromDraft(draft.value))
@@ -172,7 +241,13 @@ async function submit() {
   const headers = { 'Idempotency-Key': idempotencyKey() }
   submitting.value = true
   try {
+    if (body.visibility === 'course' && (!body.ownerId || !await props.verifyCourse(body.ownerId))) {
+      if (!disposed && !props.courseError) await fail('未能核实任课权限。请重新确认课程后再提交。', 'course')
+      return
+    }
+    if (disposed) return
     const response = props.family ? await createTemplateVersion({ path: { id: props.family.id }, headers, body }) : await createTemplate({ headers, body })
+    if (disposed) return
     if (response.error) return reportFailure(response.error)
     emit('published', response.data)
   } catch (error) {
