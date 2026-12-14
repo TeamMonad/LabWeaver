@@ -165,6 +165,9 @@ domains:
       - id: 5
         file: experiment/0005_grade_publication.sql
         sha256: 55d11338adc6fab1e359d34df660d1901f39188ec11742034c930d4d992f0883
+      - id: 7
+        file: experiment/0007_section_access.sql
+        sha256: 92abaa006f44241bae399922bf88f26ce4f6cfb6d05c77d387f47dec41001455
   - name: access
     migrations:
       - id: 1

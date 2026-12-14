@@ -311,23 +311,16 @@ async fn create_course_student_project(
         .bind(&dns_label)
         .execute(&mut **tx)
         .await?;
-    for member in &body.members {
-        sqlx::query("INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,$3,$4,$5) ON CONFLICT (project_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role")
-            .bind(Uuid::now_v7())
-            .bind(id)
-            .bind(&member.issuer)
-            .bind(&member.subject_id)
-            .bind(course_role(member.role))
-            .execute(&mut **tx)
-            .await?;
-    }
+    // No user has access until Experiment commits a real assignment.
     Ok(project_result(id, json!({"projectId": id}), 201))
 }
-fn course_role(role: contracts::platform::CourseProjectRole) -> &'static str {
-    match role {
-        contracts::platform::CourseProjectRole::Owner => "owner",
-        contracts::platform::CourseProjectRole::Editor => "editor",
+async fn ordinary_project(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), Error> {
+    if sqlx::query_scalar::<_, bool>("SELECT hidden FROM platform.projects WHERE id=$1")
+        .bind(id).fetch_one(&mut **tx).await?
+    {
+        return Err(Error::forbidden());
     }
+    Ok(())
 }
 async fn update_project(
     tx: &mut Transaction<'_, Postgres>,
@@ -337,6 +330,7 @@ async fn update_project(
     body: UpdateProject,
 ) -> Result<ChangeResult, Error> {
     store::authorize(tx, actor, id, true).await?;
+    ordinary_project(tx, id).await?;
     store::validate_project(&body.name, body.description.as_deref())?;
     let row=sqlx::query("UPDATE platform.projects SET name=$2,description=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$4 RETURNING *").bind(id).bind(body.name).bind(body.description).bind(store::revision_i64(revision)?).fetch_optional(&mut **tx).await?.ok_or_else(||Error::conflict("Project revision changed"))?;
     Ok(project_result(
@@ -352,6 +346,7 @@ async fn delete_project(
     revision: u64,
 ) -> Result<ChangeResult, Error> {
     store::authorize(tx, actor, id, true).await?;
+    ordinary_project(tx, id).await?;
     let observed: i64 = sqlx::query_scalar("SELECT revision FROM platform.projects WHERE id=$1")
         .bind(id)
         .fetch_one(&mut **tx)
@@ -393,6 +388,7 @@ async fn set_member(
     update: bool,
 ) -> Result<ChangeResult, Error> {
     store::authorize(tx, actor, id, true).await?;
+    ordinary_project(tx, id).await?;
     store::valid_subject(&body.issuer)?;
     store::valid_subject(&body.subject_id)?;
     store::protect_last_owner(
@@ -418,6 +414,7 @@ async fn remove_member(
     issuer: &str,
 ) -> Result<ChangeResult, Error> {
     store::authorize(tx, actor, id, true).await?;
+    ordinary_project(tx, id).await?;
     store::protect_last_owner(tx, id, issuer, subject, false).await?;
     if sqlx::query(
         "DELETE FROM platform.memberships WHERE project_id=$1 AND issuer=$2 AND subject_id=$3",
@@ -445,6 +442,7 @@ async fn set_billing(
     accounts.sort_unstable();
     for account in accounts {
         store::authorize(tx, actor, account, true).await?;
+        ordinary_project(tx, account).await?;
     }
     store::validate_billing(tx, billing.as_uuid()).await?;
     if id!=billing.as_uuid() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM platform.projects WHERE billing_project_id=$1 AND id<>$1 AND deleted_at IS NULL) OR EXISTS(SELECT 1 FROM platform.service_clients WHERE billing_project_id=$1) OR EXISTS(SELECT 1 FROM experiment.project_references WHERE project_id=$1 AND kind='course')").bind(id).fetch_one(&mut **tx).await?{return Err(Error::conflict("Billing bindings must remain one hop"))}

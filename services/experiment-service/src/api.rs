@@ -102,6 +102,9 @@ async fn authenticate(
     };
     auth::caller::delegation_headers(req.headers(), false).map_err(|_| Error::forbidden())?;
     let actor = s.clients.actor(&caller).await?;
+    if let Some(username) = caller.claims.claims.get("preferred_username").and_then(Value::as_str) {
+        s.store.claim_pending(&actor, username, &s.clients).await?;
+    }
     req.extensions_mut().insert(Identity {
         actor: Some(actor),
         caller: Some(caller),
@@ -121,7 +124,7 @@ async fn authenticate(
 async fn dispatch(
     State(s): State<Arc<ApiState>>,
     Extension(route): Extension<&'static Route>,
-    Extension(mut identity): Extension<Identity>,
+    Extension(identity): Extension<Identity>,
     Query(q): Query<ListQuery>,
     req: Request,
 ) -> Result<Response, Error> {
@@ -144,7 +147,7 @@ async fn dispatch(
         )
         .into_response());
     }
-    let actor = identity.actor.as_mut().ok_or_else(Error::forbidden)?;
+    let actor = identity.actor.as_ref().ok_or_else(Error::forbidden)?;
     if route.method == "get" {
         let (kind, object, parent) = match route.id {
             "experimentListCourses" => ("courses", None, None),
@@ -266,14 +269,13 @@ async fn dispatch(
                 .student_project_request(actor, id.ok_or_else(Error::not_found)?, b.release_id, subject.as_ref(), b.group_id)
                 .await?;
             b.project_id = Some(s.clients.student_project(&request).await?);
-            // Provisioning reconciles the actual memberships. Refresh the
-            // authenticated caller's view; never manufacture a project grant.
-            *actor = s.clients.actor(caller).await?;
+            // No grant exists before the assignment commits. Bind the trusted
+            // response to this mutation; the store rechecks its target in-lock.
             body = serde_json::to_value(&b)?;
-        } else if b.group_id.is_none() {
+        } else {
             let lab = s.store.read(actor, "experiments", id, None, &ListQuery::default()).await?;
             if !lab["courseId"].is_null() {
-                return Err(Error::invalid("Omit projectId for an individual course assignment"));
+                return Err(Error::invalid("Omit projectId for course assignments"));
             }
         }
     }
@@ -345,6 +347,11 @@ async fn dispatch(
     if route.id == "experimentCreateCourse" {
         ensure_course_pool(&s, &response.body).await?;
     }
+    if matches!(route.id, "experimentSetMember" | "experimentRemoveMember" | "experimentImportRoster"
+        | "experimentArchiveCourse" | "experimentCreateAssignment")
+    {
+        s.store.sync_projects(&s.clients, None).await?;
+    }
     Ok((
         StatusCode::from_u16(response.status).map_err(|_| crate::downstream())?,
         Json(response.body),
@@ -364,15 +371,20 @@ async fn template_courses(
         return Err(Error::forbidden());
     }
     auth::caller::delegation_headers(&headers, false).map_err(|_| Error::forbidden())?;
+    // Verify current account state; a signed token can outlive disablement.
+    let policy = s.clients.request(&s.clients.supervisor, "labweaver-supervisor", http::Method::GET,
+        "/internal/v1/authorization", Some(&caller), None).await?
+        .send().await.map_err(|_| crate::downstream())?;
+    let policy: contracts::platform::CallerAuthorization = Clients::decode(policy).await?;
     let (readable, writable) = sqlx::query_as(
         "SELECT COALESCE(array_agg(c.id ORDER BY c.id), '{}'),
                 COALESCE(array_agg(c.id ORDER BY c.id) FILTER (
                     WHERE c.archived_at IS NULL AND ($1 OR m.role='teacher')), '{}')
          FROM experiment.courses c LEFT JOIN experiment.course_memberships m
             ON m.course_id=c.id AND m.issuer=$2 AND m.subject_id=$3
-         WHERE $1 OR m.role IN ('teacher','assistant')",
+         WHERE $1 OR m.role='teacher'",
     )
-    .bind(caller.platform_admin())
+    .bind(policy.platform_admin)
     .bind(&caller.issuer)
     .bind(&caller.claims.sub)
     .fetch_one(&s.store.pool)

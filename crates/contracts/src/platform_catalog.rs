@@ -1,5 +1,5 @@
 use crate::platform::{
-    AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CourseProjectMember,
+    AcceptedOperation, CallerAuthorization, Consumer, ConsumerSettings, CourseProjectSync,
     CreateConsumer, CreateCoursePayerProject, CreateCourseStudentProject, CreateProject,
     InternalProject, NodeImpact, OpNodeRequest, OpNodeResult, OrganizationMembership, Page,
     Project, ProjectAuthorization, ProjectMember, ResolveDirectoryUsers, ResolvedDirectoryUsers,
@@ -307,6 +307,7 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
         false,
         true
     ),
+    route!("syncCourseProjects", "post", "/internal/v1/courses/sync-projects", Some("CourseProjectSync"), "CourseProjectSync", 200, false, false, true),
     route!("resolveDirectoryUsers", "post", "/internal/v1/directory/resolve", Some("DirectoryResolveRequest"),
         "DirectoryResolveResult",
         200,
@@ -356,7 +357,7 @@ pub fn apply(document: &mut Value, internal: bool) -> Result<(), serde_json::Err
     register!("DirectoryUserList", Vec<crate::platform::DirectoryUser>);
     register!("CoursePayerProjectRequest", CreateCoursePayerProject);
     register!("CourseStudentProjectRequest", CreateCourseStudentProject);
-    register!("CourseProjectMember", CourseProjectMember);
+    register!("CourseProjectSync", CourseProjectSync);
     register!("InternalProject", InternalProject);
     register!("OrganizationMembership", OrganizationMembership);
     register!("DirectoryResolveRequest", ResolveDirectoryUsers);
@@ -442,6 +443,7 @@ fn service_only(id: &str) -> bool {
             | "getOrganizationMember"
             | "createCoursePayerProject"
             | "createCourseStudentProject"
+            | "syncCourseProjects"
             | "resolveDirectoryUsers"
             | "purgeInternalProject"
     )

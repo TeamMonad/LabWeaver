@@ -80,6 +80,9 @@ impl Store {
                 diagnostic_code = e.code
             );
         }
+        if let Err(error) = self.sync_projects(c, None).await {
+            tracing::error!(event = "experiment.membership_sync.pending", diagnostic_code = error.code);
+        }
         self.expire_previews().await?;
         let lease = Uuid::now_v7();
         let row=sqlx::query("UPDATE experiment.commands SET lease_token=$1,lease_until=now()+interval '90 seconds' WHERE operation_id=(SELECT operation_id FROM experiment.commands WHERE completed_at IS NULL AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_attempt_at,operation_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *").bind(lease).fetch_optional(&self.pool).await?;
@@ -169,10 +172,25 @@ impl Store {
         tx.commit().await?;
         Ok(())
     }
+    async fn ensure_enrollment(&self, c: &Clients, w: &Claimed, project: Uuid) -> Result<(), Error> {
+        if w.payload["courseId"].is_null() || w.payload["preview"] == true {
+            return Ok(());
+        }
+        self.sync_projects(c, Some(project)).await?;
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM experiment.course_project_access ca
+             WHERE ca.project_id=$1 AND ca.course_id=$2 AND ca.role='student')",
+        ).bind(project).bind(uuid(&w.payload["courseId"])?).fetch_one(&self.pool).await?;
+        if !live {
+            return Err(Error::conflict("Assignment no longer has an enrolled student"));
+        }
+        Ok(())
+    }
     async fn workspace_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
         if w.payload["workspaceId"].is_null() {
             let request: contracts::workspace::CreateWorkspace =
                 serde_json::from_value(w.payload["workspaceRequest"].clone())?;
+            self.ensure_enrollment(c, w, request.project_id).await?;
             let response = c
                 .workspace(
                     Method::POST,
@@ -558,6 +576,7 @@ impl Store {
         if w.payload["workspaceId"].is_null() {
             let request: contracts::workspace::CreateWorkspace =
                 serde_json::from_value(w.payload["workspaceRequest"].clone())?;
+            self.ensure_enrollment(c, w, request.project_id).await?;
             let response = c
                 .workspace(
                     Method::POST,

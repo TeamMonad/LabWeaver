@@ -24,7 +24,7 @@ use axum::{
 use contracts::{
     OperationId,
     platform::{
-        CourseProjectMember, CreateCoursePayerProject, CreateCourseStudentProject, DirectoryUser,
+        CourseProjectSync, CreateCoursePayerProject, CreateCourseStudentProject, DirectoryUser,
         InternalProject, OrganizationMembership, ResolveDirectoryUsers, ResolvedDirectoryUsers,
     },
 };
@@ -39,8 +39,6 @@ use std::{
 use uuid::Uuid;
 /// The usernames one roster import may resolve in a single call.
 const MAX_RESOLVE_USERNAMES: usize = 500;
-/// Upper bound on the memberships one student project is created with.
-const MAX_PROJECT_MEMBERS: usize = 1000;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipQuery {
@@ -84,13 +82,6 @@ fn membership_answer(member: bool, admin: bool) -> (bool, Option<&'static str>) 
         (true, Some("member"))
     } else {
         (false, None)
-    }
-}
-/// The membership role stored for a course project member.
-fn role(role: contracts::platform::CourseProjectRole) -> &'static str {
-    match role {
-        contracts::platform::CourseProjectRole::Owner => "owner",
-        contracts::platform::CourseProjectRole::Editor => "editor",
     }
 }
 /// The idempotency key of one course student project. `name` carries the
@@ -139,37 +130,6 @@ fn unique_usernames(raw: &[String]) -> Result<Vec<String>, Error> {
         }
     }
     Ok(usernames)
-}
-/// Validate the requested memberships and collapse duplicate identities, keeping
-/// the strongest role (`owner`) an identity was given.
-fn unique_members(members: &[CourseProjectMember]) -> Result<Vec<CourseProjectMember>, Error> {
-    if members.is_empty() || members.len() > MAX_PROJECT_MEMBERS {
-        return Err(Error::invalid(format!(
-            "members must contain 1–{MAX_PROJECT_MEMBERS} entries"
-        )));
-    }
-    let mut unique: BTreeMap<(String, String), contracts::platform::CourseProjectRole> =
-        BTreeMap::new();
-    for member in members {
-        store::valid_subject(&member.issuer)?;
-        store::valid_subject(&member.subject_id)?;
-        unique
-            .entry((member.issuer.clone(), member.subject_id.clone()))
-            .and_modify(|role| {
-                if member.role == contracts::platform::CourseProjectRole::Owner {
-                    *role = member.role;
-                }
-            })
-            .or_insert(member.role);
-    }
-    Ok(unique
-        .into_iter()
-        .map(|((issuer, subject_id), role)| CourseProjectMember {
-            issuer,
-            subject_id,
-            role,
-        })
-        .collect())
 }
 fn project_id(body: &Value) -> Result<Uuid, Error> {
     body["projectId"]
@@ -241,18 +201,15 @@ pub async fn create_payer_project(
 }
 /// `POST /internal/v1/courses/student-project` — creates the hidden project one
 /// student or group runs a course's experiments in. It is idempotent by course
-/// and student/group (the requested DNS label), and the members are reconciled
-/// on every call so a teacher or assistant added later keeps access.
+/// and student/group. Only an actual assignment confers access.
 pub async fn create_student_project(
     State(s): State<Arc<ApiState>>,
     h: HeaderMap,
     MutationJson { typed: body, .. }: MutationJson<CreateCourseStudentProject>,
 ) -> Result<Response, Error> {
     let actor = service_actor(&experiment_service(&s, &h).await?);
-    let members = unique_members(&body.members)?;
-    // The member list and the DNS label are derived by experiment from data that
-    // may change (a later assistant, a label collision between students), so
-    // neither binds the request identity; `name` names the student or group.
+    // A DNS label collision must not change the identity of a retry.
+    let billing = body.billing_project_id.as_uuid();
     let identity = json!({
         "courseId": body.course_id,
         "organizationId": body.organization_id,
@@ -270,7 +227,17 @@ pub async fn create_student_project(
         )
         .await?;
     let project = project_id(&created.body)?;
-    sync_members(&s.store.pool, project, &members).await?;
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND hidden AND deleted_at IS NULL
+           AND billing_project_id=$2 AND id<>billing_project_id)",
+    )
+    .bind(project)
+    .bind(billing)
+    .fetch_one(&s.store.pool)
+    .await?;
+    if !live {
+        return Err(Error::not_found());
+    }
     crate::api::response(created)
 }
 /// `POST /internal/v1/directory/resolve` — resolve roster usernames against the
@@ -355,33 +322,44 @@ pub async fn purge_project(
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(result(project)?)).into_response())
 }
-/// Replace a student project's memberships with the requested set. Runs on
-/// create and replay alike so a later teacher or assistant sees the project.
-async fn sync_members(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-    members: &[CourseProjectMember],
-) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM platform.memberships WHERE project_id=$1")
-        .bind(project)
-        .execute(&mut *tx)
-        .await?;
-    for member in members {
-        sqlx::query(
-            "INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) \
-             VALUES($1,$2,$3,$4,$5) ON CONFLICT (project_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role",
-        )
-        .bind(Uuid::now_v7())
-        .bind(project)
-        .bind(&member.issuer)
-        .bind(&member.subject_id)
-        .bind(role(member.role))
-        .execute(&mut *tx)
-        .await?;
+/// Reconcile only hidden student projects. The membership trigger advances
+/// the Gateway feed for both additions and removals, including role changes.
+pub async fn sync_projects(
+    State(s): State<Arc<ApiState>>,
+    h: HeaderMap,
+    MutationJson { typed: body, .. }: MutationJson<CourseProjectSync>,
+) -> Result<Json<CourseProjectSync>, Error> {
+    experiment_service(&s, &h).await?;
+    if body.project_ids.is_empty() || body.project_ids.len() > 100 {
+        return Err(Error::invalid("Expected 1 to 100 course projects"));
     }
+    let mut tx = s.store.pool.begin().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM platform.projects WHERE id=ANY($1) AND hidden AND id<>billing_project_id
+         AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+    ).bind(&body.project_ids).fetch_all(&mut *tx).await?;
+    let rows: Vec<(Uuid,String,String,String)> = sqlx::query_as(
+        "SELECT v.project_id,v.issuer,v.subject_id,
+                CASE WHEN bool_and(v.role='teacher') THEN 'owner' ELSE 'editor' END
+         FROM experiment.course_project_access v JOIN platform.accounts a
+           ON a.issuer=v.issuer AND a.subject=v.subject_id AND a.status='active'
+         WHERE v.project_id=ANY($1) GROUP BY v.project_id,v.issuer,v.subject_id",
+    ).bind(&ids).fetch_all(&mut *tx).await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for (project, issuer, subject, role) in rows {
+        members.push(json!({"id":Uuid::now_v7(),"project_id":project,"issuer":issuer,"subject_id":subject,"role":role}));
+    }
+    sqlx::query(
+        "WITH desired AS (SELECT * FROM jsonb_to_recordset($2) AS m(id uuid,project_id uuid,issuer text,subject_id text,role text)),
+         removed AS (DELETE FROM platform.memberships p WHERE project_id=ANY($1)
+            AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.project_id=p.project_id AND d.issuer=p.issuer AND d.subject_id=p.subject_id))
+         INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role)
+         SELECT id,project_id,issuer,subject_id,role FROM desired
+         ON CONFLICT(project_id,issuer,subject_id) DO UPDATE SET role=EXCLUDED.role
+         WHERE platform.memberships.role<>EXCLUDED.role",
+    ).bind(&ids).bind(sqlx::types::Json(members)).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(Json(body))
 }
 /// Project the purge into Supervisor's own operation log, which the platform
 /// administrator sees; the authority is recorded as `service`.
@@ -470,38 +448,5 @@ mod tests {
         assert_eq!(membership_answer(true, false), (true, Some("member")));
         assert_eq!(membership_answer(false, true), (true, Some("admin")));
         assert_eq!(membership_answer(true, true), (true, Some("admin")));
-    }
-    #[test]
-    fn duplicate_members_keep_the_strongest_role() {
-        let members = vec![
-            CourseProjectMember {
-                issuer: "https://id.example".into(),
-                subject_id: "teacher".into(),
-                role: contracts::platform::CourseProjectRole::Editor,
-            },
-            CourseProjectMember {
-                issuer: "https://id.example".into(),
-                subject_id: "teacher".into(),
-                role: contracts::platform::CourseProjectRole::Owner,
-            },
-            CourseProjectMember {
-                issuer: "https://id.example".into(),
-                subject_id: "student".into(),
-                role: contracts::platform::CourseProjectRole::Editor,
-            },
-        ];
-        let unique = unique_members(&members).unwrap();
-        assert_eq!(unique.len(), 2);
-        assert_eq!(unique[0].subject_id, "student");
-        assert_eq!(
-            unique[0].role,
-            contracts::platform::CourseProjectRole::Editor
-        );
-        assert_eq!(unique[1].subject_id, "teacher");
-        assert_eq!(
-            unique[1].role,
-            contracts::platform::CourseProjectRole::Owner
-        );
-        assert!(unique_members(&[]).is_err());
     }
 }
