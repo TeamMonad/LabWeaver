@@ -27,7 +27,11 @@
         </div>
       </form>
       <p v-if="formError" class="field-error" role="alert" data-testid="usage-form-error">{{ formError }}</p>
-      <DiagnosticBanner v-if="csvDiagnostic" :diagnostic="csvDiagnostic" />
+      <DiagnosticBanner
+        v-if="csvDiagnostic"
+        :diagnostic="csvDiagnostic"
+        :retryable="false"
+      />
     </section>
     <section aria-labelledby="usage-result-title">
       <h2 id="usage-result-title" class="list-title">结果</h2>
@@ -44,7 +48,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onScopeDispose, ref } from 'vue'
 import { getAdminSandboxUsage } from '@labweaver/client-sdk'
 import type { SandboxUsageGroup, SandboxUsageReport } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
@@ -52,6 +56,7 @@ import DataTable, { type DataTableColumn } from '@/components/common/DataTable.v
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import AppSelect from '@/components/form/AppSelect.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { csvRequest, downloadCsvBytes } from '@/utils/csvDownload'
 import { formatTimestamp } from '@/utils/format'
 import { GROUP_LABEL, formatDuration, localDate, usageWindow } from '@/utils/usage'
 const GROUPS: SandboxUsageGroup[] = ['consumer', 'project', 'subject', 'profile']
@@ -63,6 +68,8 @@ const report = ref<AsyncState<SandboxUsageReport>>({ kind: 'idle' })
 const formError = ref('')
 const busy = ref(false)
 const csvDiagnostic = ref<DiagnosticViewModel | null>(null)
+let disposed = false
+onScopeDispose(() => { disposed = true })
 const columns: DataTableColumn[] = [
   { key: 'key', title: '分组键' },
   { key: 'sessions', title: '会话数', align: 'end' },
@@ -91,27 +98,20 @@ async function load() {
   }
 }
 async function downloadCsv() {
+  if (busy.value) return
   const range = window()
   if (!range) return
+  const filename = `sandbox-usage-${groupBy.value}-${fromDay.value}-${toDay.value}.csv`
   busy.value = true
   csvDiagnostic.value = null
   try {
-    const result = await getAdminSandboxUsage({ query: { ...range, groupBy: groupBy.value, format: 'csv' }, responseType: 'text' })
-    if (result.error) {
+    const result = await getAdminSandboxUsage({ query: { ...range, groupBy: groupBy.value, format: 'csv' }, ...csvRequest })
+    if (disposed) return
+    if (result.error !== undefined) {
       csvDiagnostic.value = diagnosticFromError(result.error, 'SANDBOX_USAGE_CSV_FAILED', '导出 CSV 失败。')
-      return
-    }
-    const body: unknown = result.data
-    if (typeof body !== 'string') {
+    } else if (!downloadCsvBytes(result.data, result.headers['content-type'], filename)) {
       csvDiagnostic.value = makeDiagnostic('SANDBOX_USAGE_CSV_INVALID', '平台没有返回 CSV 内容。')
-      return
     }
-    const url = URL.createObjectURL(new Blob([body], { type: 'text/csv;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `sandbox-usage-${groupBy.value}-${fromDay.value}-${toDay.value}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
   } finally {
     busy.value = false
   }

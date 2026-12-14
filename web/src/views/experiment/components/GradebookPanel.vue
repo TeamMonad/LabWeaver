@@ -47,9 +47,9 @@ import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
+import { csvRequest, downloadCsvBytes } from '@/utils/csvDownload'
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { downloadBlob } from '@/utils/sandbox'
 import { gradeTotalText } from '../labels'
 import { scorePattern, watchCourseDenial } from '../teaching'
 
@@ -149,20 +149,18 @@ async function publish() {
   } finally { releasing.value = false }
 }
 async function exportGradebook() {
+  if (exporting.value || !props.staff || !props.course) return
+  const id = props.experimentId
   exporting.value = true
   diagnostic.value = null
   try {
-    const result = await experimentExportGradebook({ path: { id: props.experimentId }, responseType: 'text' })
-    if (disposed) return
-    if (result.error) {
+    const result = await experimentExportGradebook({ path: { id }, ...csvRequest })
+    if (disposed || id !== props.experimentId || !props.staff || !props.course) return
+    if (result.error !== undefined) {
       diagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_EXPORT_FAILED', '导出成绩册失败。')
-      return
-    }
-    if (typeof result.data !== 'string' || !result.data.trim()) {
+    } else if (!downloadCsvBytes(result.data, result.headers['content-type'], `gradebook-${id}.csv`)) {
       diagnostic.value = makeDiagnostic('EXPERIMENT_EXPORT_INVALID', '平台没有返回 CSV 内容，请刷新成绩后重试。')
-      return
     }
-    downloadBlob(new Blob([result.data], { type: 'text/csv;charset=utf-8' }), `gradebook-${props.experimentId}.csv`)
   } finally { exporting.value = false }
 }
 </script>

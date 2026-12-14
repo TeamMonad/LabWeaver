@@ -584,12 +584,12 @@ describe('ExperimentDetailView', () => {
     wrapper.unmount()
   })
 
-  it('downloads only the CSV returned by the course gradebook endpoint', async () => {
+  it.each(['\uFEFF', ''])('downloads the original UTF-8 gradebook including its optional BOM (%j)', async (bom) => {
     const wrapper = await mountDetail()
-    const csv = 'student,score\\nabc,17\\n'
-    sdk.experimentExportGradebook.mockResolvedValue({ data: csv })
+    const csv = new Uint8Array(new TextEncoder().encode(`${bom}学号,姓名,总分\r\n202601,李同学,17\r\n`))
+    sdk.experimentExportGradebook.mockResolvedValue({ data: csv.buffer, headers: { 'content-type': 'text/csv; charset=utf-8' } })
     const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-    const objectUrl = vi.fn(() => 'blob:gradebook')
+    const objectUrl = vi.fn((_blob: Blob) => 'blob:gradebook')
     vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: objectUrl, revokeObjectURL: vi.fn() }))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
@@ -597,16 +597,36 @@ describe('ExperimentDetailView', () => {
       await flushPromises()
       await wrapper.get('[data-testid="gradebook-export"]').trigger('click')
       await flushPromises()
-      expect(sdk.experimentExportGradebook).toHaveBeenCalledWith({ path: { id: EXPERIMENT }, responseType: 'text' })
-      expect(objectUrl).toHaveBeenCalledWith(expect.objectContaining({ type: 'text/csv;charset=utf-8', size: csv.length }))
+      expect(sdk.experimentExportGradebook).toHaveBeenCalledWith(expect.objectContaining({ path: { id: EXPERIMENT }, responseType: 'arraybuffer' }))
       expect(clicked.mock.instances[0]).toHaveProperty('download', `gradebook-${EXPERIMENT}.csv`)
       await vi.advanceTimersByTimeAsync(1)
+      const file = objectUrl.mock.calls[0][0]
+      expect(file.type).toBe('text/csv;charset=utf-8')
+      const reader = new FileReader()
+      const { promise, resolve } = Promise.withResolvers<Uint8Array>()
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+      reader.readAsArrayBuffer(file)
+      expect(await promise).toEqual(csv)
     } finally {
       vi.useRealTimers()
       vi.unstubAllGlobals()
       clicked.mockRestore()
       wrapper.unmount()
     }
+  })
+
+  it('clears stale grades and recovers course permissions on a refused CSV export', async () => {
+    const wrapper = await mountDetail()
+    await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="gradebook-total"]').exists()).toBe(true)
+    sdk.experimentExportGradebook.mockResolvedValue({ error: problem(403, 'forbidden', '无法导出成绩册') })
+    await wrapper.get('[data-testid="gradebook-export"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="gradebook-total"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('重新读取权限')
+    expect(wrapper.text()).toContain('forbidden')
+    wrapper.unmount()
   })
 
   it('saves manual rubric scores for an attempt', async () => {
