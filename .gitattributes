@@ -4,6 +4,7 @@
 
 packages/client-sdk/src/generated/** text eol=lf
 schemas/** text eol=lf
+migrations/** text eol=lf
 
 # Default: let Git handle line endings for other text files.
 * text=auto

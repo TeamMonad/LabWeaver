@@ -1,0 +1,13 @@
+# Exclude high-volume generated, vendored, and lock files from ripgrep / agent search.
+# Keep source-of-truth contracts (crates/contracts/src) and hand-written code searchable.
+packages/client-sdk/src/generated/
+schemas/openapi/
+schemas/contracts/
+Cargo.lock
+**/pnpm-lock.yaml
+**/package-lock.json
+**/requirements.lock
+examples/xv6-lab/
+vendor/
+docs/usage/api.md
+**/*.tgz

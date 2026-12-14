@@ -1,0 +1,12 @@
+# Shared ignore file for ripgrep / fd / AI code search tools.
+packages/client-sdk/src/generated/
+schemas/openapi/
+schemas/contracts/
+Cargo.lock
+**/pnpm-lock.yaml
+**/package-lock.json
+**/requirements.lock
+examples/xv6-lab/
+vendor/
+docs/usage/api.md
+**/*.tgz
