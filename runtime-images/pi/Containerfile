@@ -4,16 +4,23 @@ RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debia
 RUN curl --fail --location --retry 3 https://nodejs.org/dist/v22.19.0/node-v22.19.0-linux-x64.tar.xz -o /tmp/node.tar.xz && echo 'c0649af18e6a24f6fe5535a3e86b341dd49a8e71117c8b68bde973ef834f16f2  /tmp/node.tar.xz' | sha256sum -c - && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && rm /tmp/node.tar.xz
 RUN npm install --global --ignore-scripts pnpm@9.15.4
 WORKDIR /opt/pi
-COPY runtime-images/pi/package.json runtime-images/pi/package-lock.json ./
+COPY --chmod=0444 runtime-images/pi/package.json runtime-images/pi/package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi && test "$(pi --version)" = '1.5.2'
 COPY packages/client-sdk ./packages/client-sdk
-RUN pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build
+# Node resolves both package manifests as UID 1000. Set the SDK mode before
+# pnpm imports it as the extension's local file: dependency.
+RUN chmod 0755 packages packages/client-sdk && chmod 0444 packages/client-sdk/package.json \
+    && pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build
 COPY packages/pi-labweaver ./packages/pi-labweaver
-RUN pnpm --dir packages/pi-labweaver install --frozen-lockfile --ignore-scripts && pnpm --dir packages/pi-labweaver build \
-    && node --input-type=module -e 'import extension from "./packages/pi-labweaver/dist/index.js"; if (typeof extension !== "function") process.exit(1)'
-COPY runtime-images/pi/models.json runtime-images/pi/settings.json ./defaults/
+RUN chmod 0755 packages/pi-labweaver && chmod 0444 packages/pi-labweaver/package.json \
+    && pnpm --dir packages/pi-labweaver install --frozen-lockfile --ignore-scripts && pnpm --dir packages/pi-labweaver build \
+    && install -d -m 0755 defaults
+COPY --chmod=0444 runtime-images/pi/models.json runtime-images/pi/settings.json ./defaults/
 RUN groupadd --gid 1000 sandbox && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox \
     && mkdir -p /workspace /var/lib/lw-runtime /var/lib/labweaver /run/labweaver \
     && chmod 0700 /home/sandbox /var/lib/lw-runtime /var/lib/labweaver /run/labweaver
+USER 1000:1000
+RUN test -r defaults/models.json && test -r defaults/settings.json \
+    && node --input-type=module -e 'import extension from "./packages/pi-labweaver/dist/index.js"; if (typeof extension !== "function") process.exit(1)'
 USER 0:0
 ENTRYPOINT ["/opt/labweaver/bin/lw-runtime", "serve"]
