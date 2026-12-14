@@ -20,6 +20,7 @@ import type {
   UpdatePlatformProject,
 } from '@labweaver/client-sdk'
 import { sessionEpoch } from '@/api/session'
+import { consentRevision } from '@/api/consent'
 import { extractProblemDetails, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey, ifMatch } from '@/utils/format'
 import { readCursorPage } from '@/utils/cursorPagination'
@@ -93,6 +94,10 @@ async function followPages(generation: number, loaded: PlatformProject[], cursor
       const failure = next
         ? diagnostic(error, 'PROJECT_LIST_MORE_FAILED', '加载更多项目失败')
         : diagnostic(error, 'PROJECT_LIST_FAILED', '加载项目失败')
+      if (failure.code === 'consent_required') {
+        failure.retryable = true
+        failure.nextStep = '若已同意最新协议，请点击“重试”重新读取项目列表。'
+      }
       return { items, cursor: next, failure }
     }
   } while (next !== null && targets.some((id) => !items.some((project) => project.id === id)))
@@ -138,7 +143,17 @@ async function loadMoreProjects() {
 watch(sessionEpoch, () => {
   settledProjects.value = { kind: 'idle' }
   locatingProjectId.value = null
+  acting.value = null
+  outcome.value = null
   void loadProjects()
+})
+// The shared catalog can settle before the authenticated shell mounts its
+// consent dialog. Only recover those already-settled denials; an in-flight
+// read is resumed by the SDK transport, with its own cursor and generation.
+watch(consentRevision, () => {
+  const current = projects.value
+  if (current.kind === 'error' && current.diagnostic.code === 'consent_required') void loadProjects()
+  else if (loadMoreProjectsError.value?.code === 'consent_required') void loadMoreProjects()
 })
 export function useProjects() {
   async function load() {
@@ -161,6 +176,7 @@ export function useProjects() {
       outcome.value = { kind: 'error', diagnostic: makeDiagnostic('PROJECT_NAME_TOO_LONG', '项目名称最多 120 个字符。', false) }
       return null
     }
+    const epoch = sessionEpoch.value
     acting.value = 'create'
     outcome.value = null
     try {
@@ -172,6 +188,7 @@ export function useProjects() {
           ...(organizationId ? { organizationId } : {}),
         },
       })
+      if (epoch !== sessionEpoch.value) return null
       if (result.error) {
         outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_CREATE_FAILED', '创建项目失败') }
         return null
@@ -180,14 +197,16 @@ export function useProjects() {
       selectedProjectId.value = result.data.id
       if (typeof localStorage !== 'undefined') localStorage.setItem('labweaver_project_id', result.data.id)
       await load()
+      if (epoch !== sessionEpoch.value) return null
       selectedProjectId.value = result.data.id
       return result.data
     } finally {
-      acting.value = null
+      if (epoch === sessionEpoch.value) acting.value = null
     }
   }
   async function update(project: PlatformProject, input: UpdatePlatformProject): Promise<boolean> {
     if (acting.value) return false
+    const epoch = sessionEpoch.value
     acting.value = `update:${project.id}`
     outcome.value = null
     try {
@@ -196,20 +215,23 @@ export function useProjects() {
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
         body: input,
       })
+      if (epoch !== sessionEpoch.value) return false
       if (result.error) {
         outcome.value = { kind: 'error', diagnostic: diagnostic(result.error, 'PROJECT_UPDATE_FAILED', '更新项目失败') }
         return false
       }
       outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_UPDATED', '项目已更新。', false) }
       await load()
+      if (epoch !== sessionEpoch.value) return false
       selectedProjectId.value = result.data.id
       return true
     } finally {
-      acting.value = null
+      if (epoch === sessionEpoch.value) acting.value = null
     }
   }
   async function remove(project: PlatformProject): Promise<boolean> {
     if (acting.value) return false
+    const epoch = sessionEpoch.value
     acting.value = `delete:${project.id}`
     outcome.value = null
     try {
@@ -217,6 +239,7 @@ export function useProjects() {
         path: { id: project.id },
         headers: { 'Idempotency-Key': idempotencyKey(), 'If-Match': ifMatch(project.revision) },
       })
+      if (epoch !== sessionEpoch.value) return false
       if (result.error) {
         const references = projectReferencesOf(extractProblemDetails(result.error)?.violations)
         const failure = diagnostic(result.error, 'PROJECT_DELETE_FAILED', '删除项目失败')
@@ -226,9 +249,9 @@ export function useProjects() {
       }
       outcome.value = { kind: 'success', diagnostic: makeDiagnostic('PROJECT_DELETED', '项目已删除。', false) }
       await load()
-      return true
+      return epoch === sessionEpoch.value
     } finally {
-      acting.value = null
+      if (epoch === sessionEpoch.value) acting.value = null
     }
   }
   onMounted(() => {
