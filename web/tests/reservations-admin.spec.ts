@@ -113,7 +113,7 @@ describe('weekly reservation administration', () => {
     sdk.createReservation.mockResolvedValue({ error: { status: 409, diagnosticCode: 'conflict', detail: '已有申请' } })
     const view = await show()
     const course = view.get(field('reservation-course'))
-    expect(course.text()).not.toContain('归档课程')
+    expect(course.findAll('option').map(option => option.attributes('value')).filter(Boolean)).toEqual(['current'])
     await course.setValue('current')
     const template = view.get(field('reservation-template'))
     expect(template.text()).toContain('网络实验')
