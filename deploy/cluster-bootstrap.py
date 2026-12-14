@@ -35,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch')
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup'))
+parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
 parser.add_argument('--source-uid', type=uuid.UUID, help='required current business-db UID for barman-test')
 parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
@@ -47,6 +49,8 @@ args = parser.parse_args()
 STAGE = args.stage
 NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
+if (args.entry_revision is not None) != (args.action in ENTRY_ACTIONS[1:]):
+    parser.error('--entry-revision is required only for entry-prepare, entry-check and entry-switch')
 if (args.source_uid or args.enable_wal) and args.action != 'barman-test':
     parser.error('--source-uid and --enable-wal are only valid for barman-test')
 if args.action == 'barman-test' and (STAGE != 'test' or not args.source_uid or not STAGE_ONLY):
@@ -72,7 +76,7 @@ def private_file(path):
     return path
 
 config = yaml.safe_load(private_file(args.config).read_text())
-from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, Site
+from cluster_site import ARTIFACT_STORE, BACKUP_STORE, HARBOR_PROXY_UPSTREAMS, STAGES as PORTALS, Site
 import cluster_identity
 import cluster_barman
 import cluster_tailnet
@@ -179,7 +183,8 @@ def credentials(name, factory):
 if STAGE_ONLY:
     private_file(private / 'v3-shared.json')
     private_file(private / 'v3-registry-robot.json')
-shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
+if args.action not in ENTRY_ACTIONS:
+    shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
 
 # Check cluster identity on every invocation, including isolated 82/95 entrypoints.
 if get('namespace', 'kube-system')['metadata']['uid'] != receipt['clusterUid']:
@@ -531,15 +536,12 @@ def alertmanager_configuration():
                       'repeat_interval': '12h', 'receiver': receivers[0]['name'], 'routes': routes},
             'receivers': receivers}
 
-ENTRY = 'labweaver-public-entry'
-PORTALS = ('dev', 'test', 'prod')
-
 def entry_target(key):
     if key == 'keycloak':
         return 'lw-identity', 'keycloak', 8443
     return 'lw-' + key, 'access-gateway', 8444
 
-def entry_vips():
+def entry_vips(keys):
     """M12 public-entry VIPs (plan 4.3): the fixed MetalLB addresses the haproxy
     public entry SNI-dispatches portal and Keycloak traffic to. Deployment
     inputs; validated here so a typo fails before any object is written."""
@@ -560,12 +562,14 @@ def entry_vips():
     values = list(vips.values())
     if len(set(values)) != len(values) or config['gatewayVip'] in values:
         raise ValueError('entry VIPs must be distinct from each other and from gatewayVip')
+    if not keys:
+        return vips
     # Include pending MetalLB requests as well as assignments. Only the
     # managed Service for this exact VIP may already own it on a re-run.
     owners = {}
-    for key, vip in vips.items():
+    for key in keys:
         ns, app, _ = entry_target(key)
-        owners[ns, app + '-public'] = vip
+        owners[ns, app + '-public'] = vips[key]
     for service in json.loads(kubectl('get', 'svc', '-A', '-o', 'json'))['items']:
         meta, spec = service['metadata'], service['spec']
         owner = (meta['namespace'], meta['name'])
@@ -579,36 +583,9 @@ def entry_vips():
             adoptable(service, service)
             if spec['type'] != 'LoadBalancer' or external != {owners[owner]}:
                 raise ValueError('refusing to repurpose entry Service ' + '/'.join(owner))
-        elif external.intersection(values):
+        elif external.intersection(owners.values()):
             raise ValueError('service ' + '/'.join(owner) + ' already uses an entry VIP')
     return vips
-
-def entry_config(stages, vips, source):
-    from jinja2 import Environment, StrictUndefined
-    template = (ROOT / 'deploy/haproxy-public-entry.cfg.j2').read_text()
-    render = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(template).render
-    routes = [(SITE.portal(stage), 'portal_' + stage) for stage in PORTALS] + [(SITE.keycloak, 'keycloak')]
-    def render_stages(enabled):
-        backends = [('portal_' + stage, vips[stage] if stage in enabled else SITE.gateway_vip, stage in enabled)
-                    for stage in PORTALS] + [('keycloak', vips['keycloak'], True)]
-        return render(gateway_vip=SITE.gateway_vip, sni_routes=routes, backends=backends, source=source).rstrip('\n') + '\n'
-    # Compare directives, not the stale Pod-template checksum. The retained
-    # configuration predates the explicit source bind. Don't discard unknown
-    # listeners or advance by several stages on a single operator action.
-    def directives(text):
-        return [line.strip().removesuffix(' source ' + source) for line in text.splitlines()
-                if line.strip() and not line.lstrip().startswith('#')]
-    cm = get('configmap', ENTRY, ENTRY)
-    if not cm:
-        raise ValueError('preserved public-entry ConfigMap is required')
-    adoptable(cm, cm)
-    current = directives(cm['data']['haproxy.cfg'])
-    for count in range(len(PORTALS) + 1):
-        if current == directives(render_stages(PORTALS[:count])):
-            if len(stages) > count + 1:
-                raise ValueError('enable only one more portal after validating the previous stage')
-            return cm, count, render_stages(stages)
-    raise ValueError('unrecognized public-entry directives; review drift before changing traffic')
 
 def entry_service(key, vip, source, prepare):
     ns, app, port = entry_target(key)
@@ -625,17 +602,32 @@ def entry_service(key, vip, source, prepare):
             'externalTrafficPolicy': 'Local', 'internalTrafficPolicy': 'Cluster',
             'loadBalancerSourceRanges': [cidr],
             'ports': [{'name': 'https', 'port': 443, 'targetPort': port, 'protocol': 'TCP'}]}
-    if prepare:
-        # Setting allocateLoadBalancerNodePorts=false alone does not remove a
-        # previously assigned forwarding port. Leave the health port to K8s.
-        apply({'apiVersion': 'v1', 'kind': 'Service',
-               'metadata': {'name': name, 'namespace': ns, 'annotations': {'metallb.io/loadBalancerIPs': vip}},
-               'spec': {**spec, 'ports': [{**spec['ports'][0], 'nodePort': 0}]}})
-        apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
-               'metadata': {'name': 'public-entry-source', 'namespace': ns}, 'spec': policy})
     service = get('service', name, ns)
     allowed = get('networkpolicy', 'public-entry-source', ns)
+    if service:
+        adoptable(service, service)
+    if allowed:
+        adoptable(allowed, allowed)
+        if allowed['spec'] != policy:
+            raise ValueError('refusing to replace a divergent entry source policy in ' + ns)
+    if prepare:
+        if service and (service['spec'].get('selector') != selector or
+                        [(p['port'], p['targetPort']) for p in service['spec']['ports']] != [(443, port)]):
+            raise ValueError('unexpected public Service selector or port in ' + ns)
+        # Setting allocateLoadBalancerNodePorts=false alone does not remove a
+        # previously assigned forwarding port. Leave the health port to K8s.
+        if not service or any(service['spec'].get(k) != v for k, v in spec.items()):
+            apply({'apiVersion': 'v1', 'kind': 'Service',
+                   'metadata': {'name': name, 'namespace': ns, 'annotations': {'metallb.io/loadBalancerIPs': vip}},
+                   'spec': {**spec, 'ports': [{**spec['ports'][0], 'nodePort': 0}]}})
+            kubectl('-n', ns, 'wait', 'service/' + name, '--for=jsonpath={.status.loadBalancer.ingress[0].ip}=' + vip, '--timeout=2m')
+            service = get('service', name, ns)
+        if not allowed:
+            apply({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
+                   'metadata': {'name': 'public-entry-source', 'namespace': ns}, 'spec': policy})
+            allowed = get('networkpolicy', 'public-entry-source', ns)
     if (not service or any(service['spec'].get(k) != v for k, v in spec.items())
+            or service['metadata'].get('annotations', {}).get('metallb.io/loadBalancerIPs') != vip
             or not allowed or allowed['spec'] != policy
             or not any(i.get('ip') == vip for i in service.get('status', {}).get('loadBalancer', {}).get('ingress', []))):
         raise ValueError('entry VIP or source policy not ready: ' + ns + '/' + name)
@@ -656,106 +648,143 @@ def entry_handshake(host, vip, source, proxy):
                         raise ValueError('portal readiness preflight failed: ' + host)
 
 def public_entry():
-    # No declaration means no mutation of the retained entry, even after a
-    # previous cutover. [] explicitly requests the shared portal route.
-    if 'publicEntryProxyStages' not in config:
+    import cluster_entry as entry
+    name = entry.ENTRY
+    cm = get('configmap', name, name)
+    daemon = get('daemonset', name, name)
+    for obj in (cm, daemon):
+        if not obj:
+            raise ValueError('the retained public entry ConfigMap and DaemonSet are required')
+        adoptable(obj, obj)
+        retained = [t for t in receipt.get('retainedObjects', []) if t['kind'] == obj['kind']
+                    and t.get('namespace') == name and t['name'] == name]
+        if retained and not any(t['uid'] == obj['metadata']['uid'] for t in retained):
+            raise ValueError('retained public entry identity changed')
+    if args.action == 'entry-inspect':
+        print(entry.revision(cm))
         return
-    stages = config['publicEntryProxyStages']
-    if not isinstance(stages, list) or stages != list(PORTALS[:len(stages)]):
-        raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
+    initial = args.action == 'ingress'
+    if initial and cm['metadata'].get('annotations', {}).get('labweaver.io/managed-by') == 'v3-bootstrap':
+        # Routine DNS/Gateway reconciliation must never change live SNI routing.
+        return
+    if initial and get('gateway', 'labweaver-public', 'lw-ingress'):
+        raise ValueError('refusing to initialize over an existing public Gateway')
     source = str(ipaddress.IPv4Address(SITE.local_node['address']))
-    vips = entry_vips()
-    cm, current, text = entry_config(stages, vips, source)
-    daemon = get('daemonset', ENTRY, ENTRY)
-    if not daemon:
-        raise ValueError('preserved public entry DaemonSet missing')
-    adoptable(daemon, daemon)
-    pods = json.loads(kubectl('-n', ENTRY, 'get', 'pods', '-o', 'json'))['items']
+    previous = cm['data']['haproxy.cfg']
+    if initial:
+        # On first bootstrap the identity and business Deployments do not
+        # exist yet. Only the retained listener may be adopted, never created.
+        vips = entry_vips((STAGE, 'keycloak'))
+        text = entry.template(SITE, vips, source, ())
+    else:
+        requested = config.get('publicEntryProxyStages')
+        if 'publicEntryProxyStages' in config and requested is None:
+            raise ValueError('publicEntryProxyStages must be a list')
+        # Validate the entire SNI table before touching even an inactive VIP.
+        vips = entry_vips((STAGE,) if args.action == 'entry-prepare' else ())
+        current, selected, text = entry.plan(cm, SITE, vips, source, STAGE, args.action, requested, args.entry_revision)
+        if args.action == 'entry-switch' and current == selected:
+            return
+    pods = json.loads(kubectl('-n', name, 'get', 'pods', '-o', 'json'))['items']
     owned = [pod for pod in pods if any(owner['uid'] == daemon['metadata']['uid']
                                         for owner in pod['metadata'].get('ownerReferences', []))]
     if (len(owned) != 1 or not owned[0]['spec'].get('hostNetwork') or owned[0]['spec'].get('hostPID')
-            or owned[0]['status'].get('podIP') != source or owned[0]['spec']['nodeName'] != SITE.local_node['name']):
-        raise ValueError('expected a single hostNetwork public entry on the control-plane node')
+            or owned[0]['status'].get('podIP') != source or owned[0]['spec']['nodeName'] != SITE.local_node['name']
+            or owned[0]['metadata'].get('deletionTimestamp')
+            or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in owned[0]['status']['conditions'])):
+        raise ValueError('expected a single ready hostNetwork public entry on the control-plane node')
     if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
         raise ValueError('public entry requires node CIDR policies')
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    previous = cm['data']['haproxy.cfg']
-    changed = previous != text
-    active = cm['metadata'].get('annotations', {}).get('labweaver.io/reloaded-sha256')
-    if len(stages) > current and active != hashlib.sha256(previous.encode()).hexdigest():
-        raise ValueError('prepare and confirm the current publicEntryProxyStages before advancing')
-    reload_needed = changed or active != digest
-    if not reload_needed and stages:
-        return
-    exec_entry = ('-n', ENTRY, 'exec', '-i', owned[0]['metadata']['name'], '-c', 'haproxy', '--', 'sh', '-ec')
-    if reload_needed:
-        kubectl(*exec_entry, r'''
-            test "$(cat /proc/1/comm)" = haproxy
-            tr '\000' '\n' </proc/1/cmdline | grep -Eq '^-Ws?$'
-            f=$(mktemp)
-            trap 'rm -f "$f"' EXIT
-            cat >"$f"
-            haproxy -c -f "$f"
-        ''', data=text.encode())
-    if len(stages) < current:
-        # Recovery must not depend on the failing PROXY listener.
-        for stage in PORTALS[len(stages):current]:
-            entry_handshake(SITE.portal(stage), SITE.gateway_vip, source, False)
-    else:
-        # Only an explicit preparation phase writes Services and policies.
-        # Every subsequent step, including a retry after a failed reload,
-        # checks the actual endpoints before changing HAProxy.
-        for stage in PORTALS:
-            ns = 'lw-' + stage
-            default = get('networkpolicy', 'stage-services', ns)
-            proxy = get('ciliumnetworkpolicy', 'gateway-public-proxy-v2', ns)
-            if (not default or default['spec'].get('ingress') or not proxy or not proxy['spec'].get('ingressDeny')
-                    or not any(c['type'] == 'Valid' and c['status'] == 'True' for c in proxy.get('status', {}).get('conditions', []))):
-                raise ValueError('install the restricted gateway and service policies first: ' + ns)
-        prepare = not stages
-        identity_running = get('deployment', 'keycloak', 'lw-identity') is not None
-        if prepare and identity_running:
-            entry_handshake(SITE.keycloak, vips['keycloak'], source, True)
-        for key, vip in vips.items():
-            entry_service(key, vip, source, prepare)
-        if identity_running or stages:
-            entry_handshake(SITE.keycloak, vips['keycloak'], source, True)
-        if stages:
-            for stage in PORTALS:
-                kubectl('-n', 'lw-' + stage, 'rollout', 'status', 'deployment/access-gateway', '--timeout=1m')
-                entry_handshake(SITE.portal(stage), vips[stage], source, True)
-    if not reload_needed:
-        return
-    if changed:
-        if get('configmap', ENTRY, ENTRY)['metadata']['resourceVersion'] != cm['metadata']['resourceVersion']:
-            raise ValueError('public entry changed during preflight')
-        apply({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': ENTRY, 'namespace': ENTRY},
-               'data': {'haproxy.cfg': text}})
-    # Never roll the single hostNetwork Pod. Wait for the actual projection,
-    # revalidate, then ask the HAProxy master to drain its previous worker.
-    version = get('configmap', ENTRY, ENTRY)['metadata']['resourceVersion']
+    pod = owned[0]['metadata']
+    exec_entry = ('-n', name, 'exec', '-i', pod['name'], '-c', 'haproxy', '--', 'sh', '-ec')
     kubectl(*exec_entry, r'''
+        test "$(cat /proc/1/comm)" = haproxy
+        tr '\000' '\n' </proc/1/cmdline | grep -Eq '^-Ws?$'
         cfg=/usr/local/etc/haproxy/haproxy.cfg
-        for i in $(seq 1 150); do
-            if [ "$(sha256sum "$cfg" | cut -d' ' -f1)" = "$1" ]; then
-                haproxy -c -f "$cfg"
-                old=$(cat /proc/1/task/1/children)
-                kill -USR2 1
-                for j in $(seq 1 10); do
-                    sleep 1
-                    for pid in $(cat /proc/1/task/1/children); do
-                        case " $old " in *" $pid "*) continue;; esac
-                        test "$(cat /proc/$pid/comm)" = haproxy && exit 0
+        test "$(sha256sum "$cfg" | cut -d' ' -f1)" = "$1"
+        haproxy -c -f "$cfg"
+        f=$(mktemp)
+        trap 'rm -f "$f"' EXIT
+        cat >"$f"
+        haproxy -c -f "$f"
+    ''', 'check', entry.digest(previous), data=text.encode())
+
+    def unchanged():
+        if (entry.revision(get('configmap', name, name)) != entry.revision(cm)
+                or get('daemonset', name, name)['metadata']['uid'] != daemon['metadata']['uid']
+                or get('pod', pod['name'], name)['metadata']['uid'] != pod['uid']):
+            raise ValueError('entry identity or configuration changed during preflight')
+
+    if initial:
+        unchanged()
+        for key in (STAGE, 'keycloak'):
+            entry_service(key, vips[key], source, True)
+    elif len(selected) < len(current):
+        # Never depend on the failing PROXY listener for recovery.
+        entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
+    else:
+        if STAGE in selected and STAGE not in current:
+            entry_handshake(SITE.portal(STAGE), SITE.gateway_vip, source, False)
+        for stage in selected:
+            ns = 'lw-' + stage
+            entry.check_policy(get('networkpolicy', 'stage-services', ns),
+                               get('ciliumnetworkpolicy', 'gateway-public-proxy-v2', ns))
+            kubectl('-n', ns, 'rollout', 'status', 'deployment/access-gateway', '--timeout=1m')
+            prepare = args.action == 'entry-prepare' and stage == STAGE
+            if prepare:
+                unchanged()
+            entry_service(stage, vips[stage], source, prepare)
+            entry_handshake(SITE.portal(stage), vips[stage], source, True)
+    unchanged()
+    if args.action in ('entry-prepare', 'entry-check'):
+        print(entry.revision(cm))
+        return
+
+    def patch(observed, changes):
+        result = kubectl('-n', name, 'patch', 'configmap', name, '--type=json', '--patch-file=/dev/stdin', '-o', 'json',
+                         data=json.dumps(entry.patch(observed, changes)).encode())
+        return json.loads(result)
+
+    def reload(target):
+        kubectl(*exec_entry, r'''
+            cfg=/usr/local/etc/haproxy/haproxy.cfg
+            for i in $(seq 1 150); do
+                if [ "$(sha256sum "$cfg" | cut -d' ' -f1)" = "$1" ]; then
+                    haproxy -c -f "$cfg"
+                    old=$(cat /proc/1/task/1/children)
+                    kill -USR2 1
+                    for j in $(seq 1 10); do
+                        sleep 1
+                        for pid in $(cat /proc/1/task/1/children); do
+                            case " $old " in *" $pid "*) continue;; esac
+                            test "$(cat /proc/$pid/comm)" = haproxy && exit 0
+                        done
                     done
-                done
-                exit 1
-            fi
-            sleep 1
-        done
-        exit 1
-    ''', 'reload', digest)
-    kubectl('-n', ENTRY, 'annotate', 'configmap', ENTRY, '--overwrite', '--resource-version=' + version,
-            'labweaver.io/reloaded-sha256=' + digest)
+                    exit 1
+                fi
+                sleep 1
+            done
+            exit 1
+        ''', 'reload', entry.digest(target))
+
+    # Patch and compensate with the exact versions returned by the API.
+    # Never re-fetch a fresh resourceVersion to overwrite a concurrent edit.
+    change = {'op': 'replace', 'path': '/data/haproxy.cfg', 'value': text}
+    written = patch(cm, [change]) if text != previous else cm
+    try:
+        if text != previous:
+            reload(text)
+            if not initial:
+                entry_handshake(SITE.portal(STAGE), source, source, False)
+        annotations = {**written['metadata'].get('annotations', {}), entry.RELOADED: entry.digest(text),
+                       'labweaver.io/managed-by': 'v3-bootstrap'}
+        confirmed = patch(written, [{'op': 'add', 'path': '/metadata/annotations', 'value': annotations}])
+    except (RuntimeError, ValueError, OSError):
+        if text != previous:
+            patch(written, [{**change, 'value': previous}])
+            reload(previous)
+        raise
+    print(entry.revision(confirmed))
 
 if args.action == 'cri-restart':
     from cluster_cri_restart import restart_cri
@@ -940,6 +969,9 @@ elif args.action == 'operators':
     # idempotently on every operators run (the apply helper fences divergence).
     apply(yaml.safe_load((ROOT / 'deploy/monitoring/lw-platform-rules.yaml').read_text()))
     apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 8443, 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
+
+elif args.action in ENTRY_ACTIONS:
+    public_entry()
 
 elif args.action == 'ingress':
     public_entry()

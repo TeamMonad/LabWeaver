@@ -1,0 +1,106 @@
+"""One-stage HAProxy transitions. No cluster I/O or site credentials here."""
+import hashlib
+from pathlib import Path
+
+from jinja2 import Environment, StrictUndefined
+
+from cluster_site import STAGES
+
+ENTRY = 'labweaver-public-entry'
+RELOADED = 'labweaver.io/reloaded-sha256'
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def revision(cm):
+    meta = cm['metadata']
+    return ':'.join((meta['uid'], meta['resourceVersion'], digest(cm['data']['haproxy.cfg'])))
+
+
+def template(site, vips, source, stages):
+    text = Path(__file__).with_name('haproxy-public-entry.cfg.j2').read_text()
+    render = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True).from_string(text).render
+    routes = [(site.portal(stage), 'portal_' + stage) for stage in STAGES] + [(site.keycloak, 'keycloak')]
+    backends = [('portal_' + stage, vips[stage] if stage in stages else site.gateway_vip, stage in stages)
+                for stage in STAGES] + [('keycloak', vips['keycloak'], True)]
+    return render(gateway_vip=site.gateway_vip, sni_routes=routes, backends=backends, source=source).rstrip('\n') + '\n'
+
+
+def plan(cm, site, vips, source, stage, action, requested, approved):
+    """Preserve every byte except the selected portal's server directive.
+
+    The original installation omitted the explicit source bind. It is accepted
+    only on an otherwise exact PROXY server line, never on a public frontend.
+    """
+    if revision(cm) != approved:
+        raise ValueError('entry UID, resourceVersion or approved config digest changed')
+    previous = cm['data']['haproxy.cfg']
+    active = cm['metadata'].get('annotations', {}).get(RELOADED)
+    if active is not None and active != digest(previous):
+        raise ValueError('entry content does not match the last confirmed reload')
+    if requested is not None and (not isinstance(requested, list) or requested != list(STAGES[:len(requested)])):
+        raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
+    lines = previous.splitlines(keepends=True)
+    actual = [(i, line.strip()) for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')]
+    baseline = template(site, vips, source, ())
+    expected = [line.strip() for line in baseline.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    if len(actual) != len(expected):
+        raise ValueError('unrecognized public-entry directives')
+    enabled = []
+    slots = {}
+    for index, ((number, line), canonical) in enumerate(zip(actual, expected)):
+        if index and expected[index - 1].startswith('backend portal_'):
+            key = expected[index - 1].removeprefix('backend portal_')
+            proxy = 'server gateway ' + vips[key] + ':443 send-proxy-v2'
+            slots[key] = (number, canonical, proxy + ' source ' + source)
+            if line in (proxy, slots[key][2]):
+                enabled.append(key)
+                continue
+        elif index and expected[index - 1] == 'backend keycloak':
+            if line == canonical.removesuffix(' source ' + source):
+                continue
+        if line != canonical:
+            raise ValueError('unrecognized public-entry directive at line ' + str(number + 1))
+    if enabled != list(STAGES[:len(enabled)]):
+        raise ValueError('live portals do not form an ordered rollout')
+    if action == 'entry-prepare':
+        if stage in enabled or enabled + [stage] != list(STAGES[:len(enabled) + 1]):
+            raise ValueError('prepare only the next inactive portal')
+        if requested is not None and requested not in (enabled, enabled + [stage]):
+            raise ValueError('preparation conflicts with the declared portal stages')
+        requested = enabled + [stage]
+    if requested is None:
+        raise ValueError('entry check/switch requires explicit publicEntryProxyStages')
+    if requested == enabled:
+        if action == 'entry-check' and stage not in enabled:
+            raise ValueError('declare the target stage before checking its PROXY listener')
+        return enabled, enabled, previous
+    if requested != enabled + [stage] and enabled != requested + [stage]:
+        raise ValueError('advance or roll back only the named portal, one stage at a time')
+    number, plain, proxied = slots[stage]
+    lines[number] = '  ' + (proxied if stage in requested else plain) + '\n'
+    return enabled, requested, ''.join(lines)
+
+
+def check_policy(default, proxy):
+    """Reject an open or misdirected rule, even if Cilium accepted its syntax."""
+    selector = (default or {}).get('spec', {}).get('podSelector', {})
+    spec = (proxy or {}).get('spec', {})
+    pods = {'matchExpressions': [{'key': 'k8s:io.kubernetes.pod.namespace', 'operator': 'Exists'}]}
+    deny = {'fromEndpoints': [pods], 'toPorts': [{'ports': [{'port': '8444', 'protocol': 'TCP'}]}]}
+    if (not default or default['spec'].get('ingress') or default['spec'].get('policyTypes') != ['Ingress']
+            or not any(rule['key'] == 'app' and rule['operator'] == 'In' and 'access-gateway' in rule['values']
+                       for rule in selector.get('matchExpressions', []))
+            or spec.get('endpointSelector') != {'matchLabels': {'app': 'access-gateway'}}
+            or spec.get('ingress') or spec.get('ingressDeny') != [deny]
+            or not any(c['type'] == 'Valid' and c['status'] == 'True' for c in proxy.get('status', {}).get('conditions', []))):
+        raise ValueError('install the restricted gateway and service policies first')
+
+
+def patch(cm, changes):
+    """CAS the actual previously observed object, also on the reverse patch."""
+    meta = cm['metadata']
+    return [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']},
+            {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}, *changes]
