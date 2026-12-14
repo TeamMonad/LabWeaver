@@ -38,6 +38,18 @@ gatewayVip: 198.51.100.140                            # MetalLB address of the s
 # and free (the ingress action refuses a VIP another Service already owns).
 # accessGatewayVip: {dev: 198.51.100.141, test: 198.51.100.142, prod: 198.51.100.143}
 # keycloakVip: 198.51.100.144
+# Keycloak is shared by all stages. Before production apply or a forward
+# portal switch, run entry-inspect then entry-keycloak-check --stage prod
+# --entry-revision <approved-entry-revision>. Check performs a server dry-run;
+# keycloakProtected=false is NOT release approval. After separate authorization
+# use entry-keycloak-prepare with the same options and --keycloak-revision
+# <approved-keycloakRevision>. Recheck, then verify login from a separate
+# client and denial from ordinary Pods. Keep the TLS passthrough and PROXY
+# listener; no client should call Keycloak's Pod IP or internal Service directly.
+# To revert Local routing only, inspect again and use entry-keycloak-rollback
+# with fresh approvals. It retains the /32 and Pod fence, never restores a
+# forwarding NodePort, and blocks release until Local is verified again.
+# These actions require --config <protected-site> and no stage-only mode.
 # Only explicit cluster-bootstrap.py entry-switch changes existing routes.
 # Pass --stage <stage> --config <protected-site> to each action. Review the
 # UID:resourceVersion:sha256 reported by entry-inspect, then pass the approved
