@@ -3,6 +3,7 @@ import base64
 import ipaddress
 import json
 from pathlib import Path
+import re
 import secrets
 import time
 import urllib.parse
@@ -14,6 +15,17 @@ from cluster_identity import PAT_CLIENT, smtp_settings, supervisor_smtp
 from cluster_site import ARTIFACT_STORE, BACKUP_STORE, Site
 
 
+def _builtin_images(images, registry, features):
+    names = ['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
+    if features == 'full':
+        names.extend(['ubuntu-24.04-desktop', 'pi', 'grader-reference', 'grader-templates'])
+    for name in ['toolbox', 'task-io', 'buildkit', *names]:
+        prefix = f'{registry}/labweaver/{name}@sha256:'
+        if not re.fullmatch(re.escape(prefix) + '[0-9a-f]{64}', images.get(name, '')):
+            raise ValueError(f'stage runtime image digest receipt required for {name}')
+    return [{'name': name, 'kind': 'container', 'reference': images[name]} for name in names]
+
+
 def render(root, stage, private, config, get, kubectl, save, credentials, features='sandbox'):
     ns = 'lw-' + stage
     site = Site(config)
@@ -23,11 +35,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
     # successful apply, so a first promotion has none yet.
     images = json.loads((root / '.tmp/cluster' / stage / 'release-values.json').read_text())['images']
     lock = yaml.safe_load((root / 'deploy/versions.lock.yml').read_text())
-    runtime_images = ['toolbox', 'task-io', 'ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check', 'buildkit']
-    if features == 'full':
-        runtime_images.extend(['pi', 'grader-reference', 'grader-templates'])
-    if any(not images.get(name, '').startswith(site.registry + '/labweaver/' + name + '@sha256:') for name in runtime_images):
-        raise ValueError('stage runtime image digest receipt required')
+    builtin_images = _builtin_images(images, site.registry, features)
     account = json.loads((private / ('v3-' + stage + '.json')).read_text())
     clients = json.loads((private / ('v3-' + stage + '-clients.json')).read_text())
     identity_path = private / ('service-identity-' + stage + '.json')
@@ -217,11 +225,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 # through the workspace-agent egress policy's platformModelEndpoint
                 # rule, compiled to this address's /32.
                 'modelEndpoints': [{'name': 'qengine', 'address': '49.52.27.63', 'port': 8080}],
-                'builtinImages': [
-                    {'name': name, 'kind': 'container', 'reference': images[name]}
-                    for name in (['ubuntu-24.04', 'ubuntu-24.04-docker', 'cuda-check']
-                                 + (['pi', 'grader-reference', 'grader-templates'] if features == 'full' else []))
-                ],
+                'builtinImages': builtin_images,
                 'projectDefaults': {'cpu': '4', 'memory': '8Gi', 'storageGiB': 50, 'gpu': 0, 'vmCount': 1, 'privilegedContainers': False},
                 # The pause image a classroom reservation hold runs. It is not built by
                 # this repository, so it comes from the version lock rather than the

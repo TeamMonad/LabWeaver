@@ -1,4 +1,6 @@
 """Offline checks for the public seed client. No portal, credentials or cluster required."""
+from contextlib import redirect_stderr
+from io import StringIO
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_seed as seed
 from cluster_site import ROOT, Site
+from cluster_service_configs import _builtin_images
 
 
 class SeedTests(unittest.TestCase):
@@ -46,6 +49,53 @@ class SeedTests(unittest.TestCase):
                         [{**image, 'digest': image['digest'].replace(registry, 'elsewhere.example.org')}]):
             with self.assertRaises(seed.SeedError):
                 seed.builtin(invalid, name, registry)
+
+    def test_full_catalog_requires_its_own_desktop_image_sandbox_never_exposes_it(self):
+        registry = 'registry.example.org'
+        desktop = 'ubuntu-24.04-desktop'
+        names = ('toolbox', 'task-io', 'buildkit', 'ubuntu-24.04', 'ubuntu-24.04-docker',
+                 'cuda-check', 'pi', 'grader-reference', 'grader-templates')
+        images = {name: f'{registry}/labweaver/{name}@sha256:' + 'a' * 64 for name in names}
+        with self.assertRaisesRegex(ValueError, desktop):
+            _builtin_images(images, registry, 'full')
+        images[desktop] = images['ubuntu-24.04']
+        with self.assertRaisesRegex(ValueError, desktop):
+            _builtin_images(images, registry, 'full')
+        images[desktop] = f'{registry}/labweaver/{desktop}@sha256:' + 'b' * 64
+        self.assertNotIn(desktop, {i['name'] for i in _builtin_images(images, registry, 'sandbox')})
+        catalog = {i['name']: i['reference'] for i in _builtin_images(images, registry, 'full')}
+        self.assertEqual(catalog[desktop], images[desktop])
+
+    def test_desktop_requires_positive_selftest_and_does_not_charge_memory_twice(self):
+        ubuntu = {'imageId': '019640db-5387-7f24-83d4-c0c984192638', 'capabilities': {'sudo': 'ok'},
+                  'source': {'builtin': {'name': 'ubuntu-24.04'}}}
+        desktop_id = '019640db-5387-7f24-83d4-c0c984192639'
+
+        def specs(capabilities):
+            image = {'imageId': desktop_id, 'source': {'builtin': {'name': 'ubuntu-24.04-desktop'}},
+                     'capabilities': capabilities}
+            with redirect_stderr(StringIO()):
+                return [r['spec'] for t in seed.builtin_templates(ubuntu, None, image, None, None, [])
+                        for r in t['resources'] if r['spec'].get('desktop')]
+
+        for unsupported in (None, {}, {'desktop': False}, {'desktop': 'true'}):
+            self.assertEqual(specs(unsupported), [])
+        selected, = specs({'desktop': True, 'sudo': 'ok'})
+        self.assertEqual(selected['profile']['imageId'], desktop_id)
+        self.assertEqual(selected['profile']['memory'], '2Gi')
+
+    def test_private_namesake_and_later_versions_do_not_replace_the_pinned_platform_version(self):
+        body = seed.teaching_template({'imageId': '019640db-5387-7f24-83d4-c0c984192638',
+                                       'source': {'builtin': {'name': 'ubuntu-24.04'}}})
+        private = {**body, 'id': 'private', 'visibility': 'project', 'ownerId': 'project'}
+        older = {**body, 'id': 'original'}
+        newer = {**body, 'id': 'extra', 'version': '2'}
+        self.assertEqual(seed.installed_templates([private], [body]), {})
+        installed = seed.installed_templates([private, newer, older], [body])
+        self.assertEqual(installed[body['name']]['id'], 'original')
+        for conflicting in ([newer], [{**older, 'resources': []}]):
+            with self.assertRaises(seed.SeedError):
+                seed.installed_templates(conflicting, [body])
 
     def test_never_reuse_a_private_or_redirected_billing_project(self):
         body = {'name': 'course', 'description': 'seed marker'}

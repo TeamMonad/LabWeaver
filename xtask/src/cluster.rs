@@ -33,6 +33,7 @@ const COMPONENTS: &[&str] = &[
 const FULL_COMPONENTS: &[&str] = &[
     "experiment-service",
     "access-audit",
+    "ubuntu-24.04-desktop",
     "pi",
     "grader-reference",
     "grader-templates",
@@ -41,6 +42,7 @@ const RUNTIME_COMPONENTS: &[&str] = &[
     "toolbox",
     "ubuntu-24.04",
     "ubuntu-24.04-docker",
+    "ubuntu-24.04-desktop",
     "cuda-check",
     "task-io",
     "buildkit",
@@ -113,6 +115,12 @@ fn runtime_image(
     let lock = |path: &[&str]| locked(versions, path).map(str::to_owned);
     let toolbox = |name: &str, field: &str| lock(&["runtime_toolbox", name, field]);
     let docker = |field: &str| lock(&["runtime_images", "docker_apt", field]);
+    let ubuntu = || {
+        images
+            .get("ubuntu-24.04")
+            .cloned()
+            .ok_or_else(|| invalid(format!("ubuntu-24.04 must be built before {component}")))
+    };
     let args = match component {
         "toolbox" => vec![
             ("TOOLBOX_BUILDER", lock(&["runtime_toolbox", "builder"])?),
@@ -140,13 +148,9 @@ fn runtime_image(
                 lock(&["runtime_images", "ubuntu_apt_mirror"])?,
             ),
         ],
+        "ubuntu-24.04-desktop" => vec![("UBUNTU_BASE", ubuntu()?)],
         "ubuntu-24.04-docker" => vec![
-            (
-                "BASE",
-                images.get("ubuntu-24.04").cloned().ok_or_else(|| {
-                    invalid("ubuntu-24.04 must be built before ubuntu-24.04-docker")
-                })?,
-            ),
+            ("BASE", ubuntu()?),
             (
                 "UBUNTU_APT_MIRROR",
                 lock(&["runtime_images", "ubuntu_apt_mirror"])?,
@@ -186,6 +190,28 @@ fn runtime_image(
     let file = if component == "grader-reference" { "Dockerfile" } else { "Containerfile" };
     Ok(Some((format!("runtime-images/{component}/{file}"), args)))
 }
+#[cfg(test)]
+#[test]
+fn desktop_build_uses_the_stage_ubuntu_digest_only_in_full() {
+    let component = "ubuntu-24.04-desktop";
+    let selected = [component.to_owned()];
+    assert!(resolve_build_components(Features::Sandbox, false, false, &selected).is_err());
+    let (without_runtime, _) = resolve_build_components(Features::Full, false, true, &[]).unwrap();
+    assert!(!without_runtime.contains(&component));
+    let (full, _) = resolve_build_components(Features::Full, false, false, &[]).unwrap();
+    let position = |name: &str| full.iter().position(|&item| item == name).unwrap();
+    assert!(position("ubuntu-24.04") < position(component));
+
+    let mut images = BTreeMap::new();
+    let versions = serde_yaml::Value::Null;
+    assert!(runtime_image(component, &versions, &images).is_err());
+    let base = format!("registry.example.org/labweaver/ubuntu-24.04@sha256:{}", "a".repeat(64));
+    images.insert("ubuntu-24.04".to_owned(), base.clone());
+    let (file, args) = runtime_image(component, &versions, &images).unwrap().unwrap();
+    assert_eq!(file, "runtime-images/ubuntu-24.04-desktop/Containerfile");
+    assert_eq!(args, [("UBUNTU_BASE", base)]);
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Stage {
