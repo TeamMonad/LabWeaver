@@ -35,10 +35,11 @@ sys.path.insert(0, str(ROOT / 'deploy'))
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch')
-parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup', 'artifact-restore'))
+parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'barman-supervise', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', 'backup', 'artifact-restore'))
 parser.add_argument('--artifact-request', type=Path, help='artifact-restore: protected JSON with projectId, key, version and sha256; creates a new isolated output PVC')
 parser.add_argument('--entry-revision', help='approved public-entry UID:resourceVersion:sha256 from entry-inspect')
-parser.add_argument('--source-uid', type=uuid.UUID, help='required current business-db UID for barman-test')
+parser.add_argument('--source-uid', type=uuid.UUID, help='approved current business-db UID')
+parser.add_argument('--source-resource-version', help='approved production business-db resourceVersion for barman-supervise')
 parser.add_argument('--enable-wal', action='store_true', help='barman-test: after securing a rollback point, roll out WAL and start daily backups')
 parser.add_argument('--stage', choices=('dev', 'test', 'prod'), required=True)
 parser.add_argument('--config', type=Path, required=True)
@@ -51,8 +52,11 @@ NS = 'lw-' + STAGE
 STAGE_ONLY = os.environ.get('LABWEAVER_BOOTSTRAP_STAGE_ONLY') == '1'
 if (args.entry_revision is not None) != (args.action in ENTRY_ACTIONS[1:]):
     parser.error('--entry-revision is required only for entry-prepare, entry-check and entry-switch')
-if (args.source_uid or args.enable_wal) and args.action != 'barman-test':
-    parser.error('--source-uid and --enable-wal are only valid for barman-test')
+if args.action == 'barman-supervise':
+    if STAGE != 'prod' or STAGE_ONLY or not args.source_uid or not args.source_resource_version or args.enable_wal:
+        parser.error('barman-supervise requires prod, --source-uid and --source-resource-version; no stage-only or WAL activation')
+elif args.source_resource_version is not None or ((args.source_uid or args.enable_wal) and args.action != 'barman-test'):
+    parser.error('invalid Barman approval options for this action')
 if args.action == 'barman-test' and (STAGE != 'test' or not args.source_uid or not STAGE_ONLY):
     parser.error('barman-test requires stage-only mode, --stage test and --source-uid')
 if (args.artifact_request is not None) != (args.action == 'artifact-restore'):
@@ -186,7 +190,7 @@ def credentials(name, factory):
 if STAGE_ONLY and args.action != 'artifact-restore':
     private_file(private / 'v3-shared.json')
     private_file(private / 'v3-registry-robot.json')
-if args.action not in ENTRY_ACTIONS and args.action != 'artifact-restore':
+if args.action not in ENTRY_ACTIONS and args.action not in ('artifact-restore', 'barman-supervise'):
     shared = credentials('v3-shared', lambda: {'harborAdmin': secrets.token_urlsafe(36), 'keycloakAdmin': secrets.token_urlsafe(36), 'keycloakDatabase': secrets.token_urlsafe(36), 'keycloakPostgresSuperuser': secrets.token_urlsafe(36), 'harborSecretKey': secrets.token_hex(8)})
 
 # Check cluster identity on every invocation, including isolated 82/95 entrypoints.
@@ -946,6 +950,10 @@ elif args.action == 'barman-operator':
         raise ValueError('Barman is only used by the test and prod stages')
     cluster_barman.install_plugin(lock, download, helm, get)
 
+elif args.action == 'barman-supervise':
+    cluster_barman.require_plugin(lock, get)
+    cluster_barman.supervise_prod(str(args.source_uid), args.source_resource_version, config, SITE, private, get, kubectl)
+
 elif args.action == 'barman-test':
     # Upgrade an existing stage without reconciling unrelated foundation
     # releases, OIDC, roles or service credentials. A normal Helm upgrade
@@ -1482,6 +1490,10 @@ elif args.action == 'vpn':
 elif args.action == 'stage':
     if STAGE in cluster_barman.STAGES:
         cluster_barman.require_plugin(lock, get)
+    if STAGE == 'prod':
+        existing = get(cluster_barman.CLUSTER, cluster_barman.DATABASE, NS)
+        if existing and existing['spec'].get('primaryUpdateStrategy') != 'supervised':
+            raise ValueError('approve and run barman-supervise before production stage bootstrap')
     stage_authorization()
     namespace(NS, STAGE)
     from cluster_platform import images_namespace

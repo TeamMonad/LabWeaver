@@ -78,6 +78,8 @@ def storage_plan(stage, config, site, cluster, get, kubectl):
     elif stage == 'test':
         node = next((n['name'] for n in site.workers if n['name'] != primary), None)
     else:
+        if not config.get('backupNodeAddress'):
+            raise ValueError('set backupNodeAddress or barmanNodeAddress.prod before provisioning Barman')
         node = site.node(config['backupNodeAddress'])['name']
     if node not in {n['name'] for n in site.workers} or (stage == 'test' and node == primary):
         raise ValueError('Barman requires a worker separate from the single test primary')
@@ -175,28 +177,78 @@ def new_account():
     return {'access-key': secrets.token_hex(12), 'secret-key': secrets.token_urlsafe(32)}
 
 
-def require_rollout_ready(stage, cluster):
+def require_rollout_ready(stage, cluster, *, before_supervision=False):
     spec, status = cluster['spec'], cluster['status']
     if status.get('readyInstances') != spec['instances'] or spec.get('backup', {}).get('barmanObjectStore'):
         raise ValueError('requires a healthy cluster without another archiver')
     if stage == 'prod':
         if (spec['instances'] < 2 or len(status.get('instanceNames', [])) != spec['instances']
                 or status.get('currentPrimary') not in status['instanceNames']
-                or spec.get('primaryUpdateStrategy') != 'supervised'):
-            raise ValueError('prod requires a ready standby and supervised updates before installing Barman')
+                or spec.get('primaryUpdateStrategy') != ('unsupervised' if before_supervision else 'supervised')):
+            raise ValueError('prod requires a ready standby and the expected primary update strategy')
 
 
-def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials, get, apply, cert,
-                    secret, kubectl, download, save):
+def require_prod_replication(cluster, get, kubectl):
+    status = cluster['status']
+    primary = status['currentPrimary']
+    names = set(status['instanceNames'])
+    if (len(names) != cluster['spec']['instances'] or status.get('targetPrimary') != primary
+            or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in status.get('conditions', []))):
+        raise ValueError('production database is not ready or a primary change is in progress')
+    replicas = set()
+    nodes = set()
+    for name in names:
+        pod = get('pod', name, 'lw-prod')
+        if (not pod or pod['metadata'].get('deletionTimestamp')
+                or pod['metadata']['labels'].get('cnpg.io/cluster') != DATABASE
+                or not any(r.get('controller') and r['uid'] == cluster['metadata']['uid']
+                           for r in pod['metadata'].get('ownerReferences', []))
+                or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in pod['status'].get('conditions', []))
+                or pod['spec']['nodeName'] in nodes):
+            raise ValueError('production instances must be owned, Ready and on separate nodes')
+        nodes.add(pod['spec']['nodeName'])
+        if name != primary:
+            replicas.add((name, pod['status']['podIP']))
+    # Read PostgreSQL replication metadata only. Every expected standby must
+    # have replayed a recently sampled primary flush position, not just connect.
+    sql = r"""BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT pg_current_wal_flush_lsn() AS barrier \gset
+SELECT application_name, host(client_addr) FROM pg_stat_replication
+WHERE NOT pg_is_in_recovery() AND state = 'streaming'
+  AND replay_lsn >= :'barrier'::pg_lsn AND reply_time >= now() - interval '30 seconds';
+COMMIT;
+"""
+    result = kubectl('-n', 'lw-prod', 'exec', '-i', primary, '-c', 'postgres', '--',
+                     'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres', '-f', '-', data=sql.encode())
+    streaming = {tuple(line.split('|')) for line in result.decode().splitlines()}
+    if not replicas or not replicas.issubset(streaming):
+        raise ValueError('production standby has not confirmed replay of the primary WAL position')
+
+
+def supervise_prod(uid, version, config, site, private, get, kubectl):
+    cluster = get(CLUSTER, DATABASE, 'lw-prod')
+    if (not cluster or cluster['metadata']['uid'] != uid or cluster['metadata']['resourceVersion'] != version
+            or cluster['spec'].get('plugins')):
+        raise ValueError('approved production database revision required before first plugin registration')
+    archive_preflight('prod', cluster, config, site, private, get, kubectl, before_supervision=True)
+    fenced_patch('lw-prod', cluster, kubectl, [
+        {'op': 'test', 'path': '/spec/primaryUpdateStrategy', 'value': 'unsupervised'},
+        {'op': 'replace', 'path': '/spec/primaryUpdateStrategy', 'value': 'supervised'},
+    ])
+
+
+def archive_preflight(stage, cluster, config, site, private, get, kubectl, *, before_supervision=False):
     ns = 'lw-' + stage
     uid = cluster['metadata']['uid']
-    if (cluster['metadata'].get('annotations', {}).get('labweaver.io/managed-by') != 'v3-bootstrap'
+    if (cluster['metadata'].get('deletionTimestamp')
+            or cluster['metadata'].get('annotations', {}).get('labweaver.io/managed-by') != 'v3-bootstrap'
             or cluster['metadata']['labels'].get('labweaver.io/stage') != stage
             or any(p['name'] != PLUGIN or p.get('parameters', {}).get('barmanObjectName') != ARCHIVE
                    for p in cluster['spec'].get('plugins', []))):
         raise ValueError('refusing to replace an unmanaged cluster or foreign archive configuration')
     if not any(p.get('isWALArchiver') for p in cluster['spec'].get('plugins', [])):
-        require_rollout_ready(stage, cluster)
+        require_rollout_ready(stage, cluster, before_supervision=before_supervision)
     store = get(STORE, ARCHIVE, ns)
     if store and store['spec']['configuration']['destinationPath'] != store_spec(stage, uid, ARCHIVE)['configuration']['destinationPath']:
         raise ValueError('archive belongs to a different database UID; preserve it and review before reinitializing')
@@ -206,8 +258,19 @@ def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials
         raise ValueError('existing Barman repository requires its original protected account file')
     names = [ARCHIVE, RECOVERY] if stage == 'test' else [ARCHIVE]
     for name in names:
-        if not (private / (ns + '-' + name + '.json')).exists() and get('secret', name, ns):
+        if not (private / (ns + '-' + name + '.json')).exists() and kubectl(
+                '-n', ns, 'get', 'secret', name, '--ignore-not-found', '-o', 'name').strip():
             raise ValueError('restore the protected Barman principal file before rerunning bootstrap')
+    if stage == 'prod' and not cluster['spec'].get('plugins'):
+        require_prod_replication(cluster, get, kubectl)
+    return node, size, key, names
+
+
+def prepare_archive(stage, cluster, config, site, lock, ca, private, credentials, get, apply, cert,
+                    secret, kubectl, download, save):
+    ns = 'lw-' + stage
+    uid = cluster['metadata']['uid']
+    node, size, key, names = archive_preflight(stage, cluster, config, site, private, get, kubectl)
     account = credentials(key, lambda: {'root': new_account()})
     reconcile_server(stage, node, size, lock['platform_foundation']['minio'], account, apply, secret, cert, kubectl)
     tool = lock['platform_foundation']['admin_tools']['minio_client']
@@ -277,6 +340,8 @@ def register_sidecars(stage, uid, lock, get, kubectl):
         ready = status.get('readyInstances') == spec['instances']
         if not plugins:
             require_rollout_ready(stage, current)
+            if stage == 'prod':
+                require_prod_replication(current, get, kubectl)
             registration = {'name': PLUGIN, 'enabled': True, 'isWALArchiver': False,
                             'parameters': {'barmanObjectName': ARCHIVE}}
             fenced_patch(ns, current, kubectl, [{'op': 'add', 'path': '/spec/plugins', 'value': [registration]}])
@@ -294,6 +359,8 @@ def register_sidecars(stage, uid, lock, get, kubectl):
             if len(prepared) == spec['instances']:
                 if not plugins[0].get('isWALArchiver'):
                     require_rollout_ready(stage, current)
+                    if stage == 'prod':
+                        require_prod_replication(current, get, kubectl)
                 return current
             if (stage == 'prod' and spec.get('primaryUpdateStrategy') == 'supervised'
                     and set(status['instanceNames']) - prepared == {status['currentPrimary']}):
