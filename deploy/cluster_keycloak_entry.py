@@ -6,13 +6,14 @@ import socket
 import ssl
 
 import cluster_entry as entry
+import cluster_keycloak_workload as workload
 
 NAMESPACE = 'lw-identity'
 SERVICE = 'keycloak-public'
 POLICY = 'keycloak-public-proxy'
 MANAGER = 'lw-v3-bootstrap'
 OWNER = 'v3-bootstrap'
-ACTIONS = ('entry-keycloak-check', 'entry-keycloak-prepare', 'entry-keycloak-rollback')
+ACTIONS = ('entry-keycloak-check', 'entry-keycloak-prepare', 'entry-keycloak-rollback', *workload.ACTIONS)
 
 
 def policy(source):
@@ -110,22 +111,17 @@ def check_services(services, labels):
         raise ValueError('the internal Keycloak HTTPS Service must be retained')
 
 
-def inspect(get, kubectl, site, vip, image):
+def inspect(get, kubectl, site, vip, layouts):
     source = site.local_node['address']
     cilium = get('configmap', 'cilium-config', 'kube-system')['data']
     if (cilium.get('policy-cidr-match-mode') != 'nodes' or cilium.get('kube-proxy-replacement') != 'true'
             or cilium.get('enable-policy') not in ('default', 'always')):
         raise ValueError('Keycloak requires Cilium node CIDR matching and kube-proxy replacement')
     deployment = get('deployment', 'keycloak', NAMESPACE)
-    if not deployment or not deployment.get('status', {}).get('availableReplicas'):
-        raise ValueError('Keycloak must be available before changing its VIP')
+    if not deployment:
+        raise ValueError('missing Keycloak Deployment')
+    workload.mode(deployment, layouts)
     pod = deployment['spec']['template']
-    containers = [c for c in pod['spec']['containers'] if c['name'] == 'keycloak']
-    if (pod['metadata']['labels'].get('app') != 'keycloak' or pod['spec'].get('hostNetwork') or len(containers) != 1
-            or containers[0]['image'] != image or '--proxy-protocol-enabled=true' not in containers[0].get('args', [])
-            or containers[0].get('readinessProbe', {}).get('tcpSocket', {}).get('port') != 'https'
-            or not any(p['name'] == 'https' and p['containerPort'] == 8443 for p in containers[0].get('ports', []))):
-        raise ValueError('unexpected Keycloak PROXY listener or readiness probe')
     check_services(json.loads(kubectl('-n', NAMESPACE, 'get', 'services', '-o', 'json'))['items'], pod['metadata']['labels'])
     service = get('service', SERVICE, NAMESPACE)
     if not service:
@@ -134,7 +130,7 @@ def inspect(get, kubectl, site, vip, image):
     fence = get('ciliumnetworkpolicy', POLICY, NAMESPACE)
     if fence:
         check_policy(fence, source)
-    return service, fence
+    return service, fence, deployment
 
 
 def revision(service, fence, source, vip):
@@ -146,8 +142,15 @@ def revision(service, fence, source, vip):
     return ':'.join((meta['uid'], meta['resourceVersion'], checksum))
 
 
-def require_ready(get, kubectl, site, vip, image):
-    service, fence = inspect(get, kubectl, site, vip, image)
+def require_ready(get, kubectl, site, vip, layouts, *, preserve_legacy=False):
+    service, fence, deployment = inspect(get, kubectl, site, vip, layouts)
+    if not workload.ready(deployment):
+        raise ValueError('identity rollout incomplete')
+    if workload.mode(deployment, layouts) == 'legacy':
+        if not preserve_legacy:
+            raise ValueError('upgrade the shared identity TCP peer guard before release or portal cutover')
+        discovery(site)
+        return
     source = site.local_node['address']
     check_policy(fence, source)
     if service_changes(service, vip, source):
@@ -173,15 +176,46 @@ def bootstrap_fence(get, kubectl, source):
     check_policy(fence, source)
 
 
-def reconcile(action, approved, site, vip, image, get, kubectl, unchanged):
+def reconcile(action, approved, identity_revision, site, vip, layouts, get, kubectl, unchanged):
     source = site.local_node['address']
-    service, fence = inspect(get, kubectl, site, vip, image)
+    service, fence, deployment = inspect(get, kubectl, site, vip, layouts)
+    mode = workload.mode(deployment, layouts)
     observed = revision(service, fence, source, vip)
+    deployment_revision = workload.revision(deployment, layouts)
     preview = action == 'entry-keycloak-check'
     rollback = action == 'entry-keycloak-rollback'
     if not preview and (action not in ACTIONS or approved != observed):
         raise ValueError('Keycloak Service or source fence changed since approval')
     changes = service_changes(service, vip, source, rollback=rollback)
+    if action in workload.ACTIONS:
+        if identity_revision != deployment_revision or changes or not fence:
+            raise ValueError('identity transition requires the approved Deployment and protected Local VIP')
+        target = 'relay' if action == 'entry-keycloak-upgrade' else 'legacy'
+        workload.transition(deployment, layouts, target, kubectl, preview=True)
+        if target == 'relay':
+            discovery(site)
+        unchanged()
+        current, installed, live = inspect(get, kubectl, site, vip, layouts)
+        if (revision(current, installed, source, vip) != observed
+                or workload.revision(live, layouts) != deployment_revision):
+            raise ValueError('identity or network revision changed after dry-run')
+        written = workload.transition(deployment, layouts, target, kubectl, preview=False)
+        # A failed new Pod must leave the old Pod serving. Restoration
+        # is a separately approved action, never a timeout fallback.
+        kubectl('-n', NAMESPACE, 'rollout', 'status', 'deployment/keycloak', '--timeout=10m')
+        unchanged()
+        current, installed, live = inspect(get, kubectl, site, vip, layouts)
+        if (live['metadata']['uid'] != written['metadata']['uid']
+                or live['metadata']['generation'] != written['metadata']['generation']
+                or not workload.ready(live) or workload.mode(live, layouts) != target
+                or not installed or installed['metadata']['uid'] != fence['metadata']['uid']
+                or current['metadata']['uid'] != service['metadata']['uid'] or service_changes(current, vip, source)):
+            raise ValueError('identity rollout was superseded or is not fully ready')
+        discovery(site)
+        print(json.dumps({'keycloakRevision': revision(current, installed, source, vip),
+                          'identityRevision': workload.revision(live, layouts), 'identityMode': target,
+                          'keycloakProtected': target == 'relay'}))
+        return
 
     def update(dry, operations, reverse):
         patch = json.dumps(entry.patch(service, operations)).encode()
@@ -204,17 +238,29 @@ def reconcile(action, approved, site, vip, image, get, kubectl, unchanged):
         # A degraded VIP must still yield the observed revision for an
         # authorized recovery, but never masquerade as a passing check.
         plan = {'keycloakRevision': observed, 'keycloakProtected': False,
+                'identityRevision': deployment_revision, 'identityMode': mode,
+                'identityReady': workload.ready(deployment), 'identityAction': None,
                 'createFence': not fence, 'patchFields': [op['path'] for op in changes]}
+        if mode == 'legacy' and plan['identityReady']:
+            workload.transition(deployment, layouts, 'relay', kubectl, preview=True)
+            plan['identityAction'] = 'entry-keycloak-upgrade'
+        elif mode == 'relay' and workload.PREVIOUS in deployment['metadata']['annotations']:
+            workload.transition(deployment, layouts, 'legacy', kubectl, preview=True)
+            plan['identityAction'] = 'entry-keycloak-restore'
         try:
             discovery(site)
-            plan['keycloakProtected'] = bool(fence) and not changes
+            plan['keycloakProtected'] = bool(fence) and not changes and mode == 'relay' and plan['identityReady']
         finally:
             print(json.dumps(plan), flush=True)
         return
     if not rollback:
+        if not workload.ready(deployment):
+            raise ValueError('Keycloak must be fully ready before changing its VIP')
         discovery(site)
     unchanged()
-    if revision(*inspect(get, kubectl, site, vip, image), source, vip) != observed:
+    current, installed, live = inspect(get, kubectl, site, vip, layouts)
+    if (revision(current, installed, source, vip) != observed
+            or workload.revision(live, layouts) != deployment_revision):
         raise ValueError('Keycloak approval changed during preflight')
     # First close the externally routable NodePort and constrain the LB, then
     # install both Pod allow/deny rules atomically. Never open a compensating
@@ -229,10 +275,11 @@ def reconcile(action, approved, site, vip, image, get, kubectl, unchanged):
         unchanged()
         create_fence(kubectl, source, False)
     unchanged()
-    current, installed = inspect(get, kubectl, site, vip, image)
+    current, installed, live = inspect(get, kubectl, site, vip, layouts)
     if (current['metadata']['uid'] != written['metadata']['uid'] or service_changes(current, vip, source, rollback=rollback)
+            or workload.revision(live, layouts) != deployment_revision
             or not installed or (fence and installed['metadata']['uid'] != fence['metadata']['uid'])):
         raise ValueError('Keycloak protection changed during reconciliation')
     discovery(site)
-    print(json.dumps({'keycloakRevision': revision(current, installed, source, vip),
-                      'keycloakProtected': not rollback}))
+    print(json.dumps({'keycloakRevision': revision(current, installed, source, vip), 'identityMode': mode,
+                      'keycloakProtected': not rollback and mode == 'relay' and workload.ready(live)}))
