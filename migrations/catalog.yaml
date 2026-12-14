@@ -166,6 +166,9 @@ domains:
       - id: 5
         file: workspace/0005_classroom.sql
         sha256: 9c928bd4a402be3ee3426d6745169c7de7e90cf7c0a0429f93edb75d41438dc9
+      - id: 6
+        file: workspace/0006_classroom_lifecycle.sql
+        sha256: c2a18726ef922377a87f280d58362ddc4f9e45429d65b90aa60f2df2a043718c
   - name: experiment
     migrations:
       - id: 1

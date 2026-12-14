@@ -54,6 +54,9 @@ pub struct Course {
     pub archived_at: Option<UtcTimestamp>,
     pub concurrency_cap: i32,
     pub invite_enabled: bool,
+    /// The caller's own membership on course reads, not an administrator's effective authority.
+    #[serde(default)]
+    pub viewer_role: Option<CourseRole>,
     pub group_min: Option<i32>,
     pub group_max: Option<i32>,
     pub group_lock_at: Option<UtcTimestamp>,
@@ -257,6 +260,9 @@ pub struct Assignment {
     pub cluster_id: Uuid,
     pub workspace_id: Option<Uuid>,
     pub preview: bool,
+    /// True when the caller may currently rebuild this assignment on its original release.
+    #[serde(default)]
+    pub can_restore: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic_code: Option<String>,
     pub status: String,
@@ -591,8 +597,9 @@ pub struct Extension {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResetAssignment {
-    /// The teacher-facing double confirmation; a false value is refused.
+    /// Explicitly confirm rebuilding the assignment environment.
     pub confirm: bool,
+    /// If specified, must be the assignment's existing release.
     pub release_id: Option<Uuid>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
