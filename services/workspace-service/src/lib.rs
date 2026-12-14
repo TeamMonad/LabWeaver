@@ -7,6 +7,8 @@ pub mod upstream;
 pub use error::Error;
 pub mod api;
 pub mod mcp;
+mod managed_network;
 mod pi_api;
+mod routing_sample;
 mod templates_api;
 pub mod worker;

@@ -521,6 +521,54 @@ async fn failed_only_retry_preserves_successful_resource_ids() -> Result {
     .await
 }
 #[tokio::test]
+async fn upgrade_resolves_a_template_subnet_and_cannot_rewire_a_bound_machine() -> Result {
+    run(|fixture| async move {
+        let name = format!("managed-network-{}", Uuid::now_v7());
+        let subnet = |name: &str, cidr: &str| json!({
+            "name":name,"kind":"network","deletePolicy":"delete","spec":{"subnet":{"cidr":cidr}}
+        });
+        let a = subnet("lan-a", "192.168.40.0/24");
+        let b = subnet("lan-b", "192.168.50.0/24");
+        let root = fixture.publish(&name, "1", json!([a,b]), None).await?;
+        let (id, created) = fixture.create(Some(root)).await?;
+        assert_eq!(created["status"], "succeeded", "{created}");
+        let ws = fixture.workspace(id).await?;
+        let binding = |ws: &Value, name: &str| -> Result<Uuid> {
+            let item = ws["resources"].as_array().ok_or("no bindings")?.iter()
+                .find(|r| r["logicalName"] == name).ok_or("no matching binding")?;
+            Ok(serde_json::from_value(item["resourceId"].clone())?)
+        };
+        let network_id = binding(&ws, "lan-a")?;
+        let spec: Value = serde_json::from_slice(&std::fs::read(std::env::var(
+            "LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE",
+        )?)?)?;
+        let machine = |network: &str| {
+            let mut worker = container("worker", spec.clone());
+            worker["dependsOn"] = json!([network]);
+            worker["spec"]["interfaces"] = json!([{"name":"net1","networkName":network}]);
+            worker
+        };
+        let next = fixture.publish(&name, "2", json!([machine("lan-a"),a,b]), Some(root)).await?;
+        let preview_path = format!("/api/v1/workspaces/{id}/upgrade-preview");
+        let preview = fixture.expect(&fixture.user, Method::POST, &preview_path,
+            json!({"targetTemplateVersionId":next,"expectedRevision":ws["revision"]}), StatusCode::OK).await?;
+        let accepted = fixture.expect(&fixture.user, Method::POST, &format!("/api/v1/workspaces/{id}/upgrade"),
+            json!({"previewId":preview["previewId"],"expectedRevision":ws["revision"]}), StatusCode::ACCEPTED).await?;
+        let upgraded = fixture.wait(accepted["statusUrl"].as_str().ok_or("missing statusUrl")?).await?;
+        assert_eq!(upgraded["status"], "succeeded", "{upgraded}");
+        let ws = fixture.workspace(id).await?;
+        let worker = binding(&ws, "worker")?;
+        let actual = fixture.expect(&fixture.user, Method::GET, &format!("/api/v1/resources/{worker}"),
+            Value::Null, StatusCode::OK).await?;
+        assert_eq!(actual["spec"]["interfaces"], json!([{"name":"net1","networkId":network_id}]));
+        let changed = fixture.publish(&name, "3", json!([machine("lan-b"),a,b]), Some(root)).await?;
+        fixture.expect(&fixture.user, Method::POST, &preview_path,
+            json!({"targetTemplateVersionId":changed,"expectedRevision":ws["revision"]}),
+            StatusCode::CONFLICT).await?;
+        Ok(())
+    }).await
+}
+#[tokio::test]
 async fn native_spec_change_invalidates_upgrade_preview_with_409() -> Result {
     run(|fixture|async move{
     let spec:Value=serde_json::from_slice(&std::fs::read(std::env::var("LABWEAVER_TEST_WORKSPACE_CONTAINER_SPEC_FILE")?)?)?;let name=format!("upgrade-{}",Uuid::now_v7());let first=fixture.publish(&name,"1",json!([container("worker",spec.clone())]),None).await?;let mut changed=spec;changed["env"]["WORKSPACE_UPGRADE_TEST"]=json!("2");let second=fixture.publish(&name,"2",json!([container("worker",changed)]),Some(first)).await?;let (id,operation)=fixture.create(Some(first)).await?;assert_eq!(operation["status"],"succeeded");let workspace=fixture.expect(&fixture.user,Method::GET,&format!("/api/v1/workspaces/{id}"),Value::Null,StatusCode::OK).await?;let revision=workspace["revision"].clone();let resource=workspace["resources"].as_array().and_then(|items| items.iter().find(|item| item["shared"] != json!(true))).and_then(|item| item["resourceId"].as_str()).ok_or("missing binding")?;let preview=fixture.expect(&fixture.user,Method::POST,&format!("/api/v1/workspaces/{id}/upgrade-preview"),json!({"targetTemplateVersionId":second,"expectedRevision":revision}),StatusCode::OK).await?;

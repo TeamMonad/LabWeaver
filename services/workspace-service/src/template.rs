@@ -11,7 +11,7 @@ pub struct TemplateViolation {
     pub path: String,
     pub message: String,
 }
-fn violation(path: impl Into<String>, message: impl Into<String>) -> TemplateViolation {
+pub(super) fn violation(path: impl Into<String>, message: impl Into<String>) -> TemplateViolation {
     TemplateViolation {
         path: path.into(),
         message: message.into(),
@@ -26,7 +26,16 @@ pub fn import_yaml(bytes: &[u8]) -> Result<TemplateInput, Vec<TemplateViolation>
 }
 /// Returns a deterministic topological order. Storage/network precede independent compute.
 pub fn validate(template: &TemplateInput) -> Result<Vec<usize>, Vec<TemplateViolation>> {
+    validate_graph(template, false)
+}
+/// Standalone additions use native Resource interface IDs. Only a full
+/// immutable template may introduce a logical network dependency.
+pub(crate) fn validate_graph(
+    template: &TemplateInput,
+    native_add: bool,
+) -> Result<Vec<usize>, Vec<TemplateViolation>> {
     let mut errors = Vec::new();
+    let routing_sample = !native_add && crate::routing_sample::images(template).is_some();
     if template.name.trim().is_empty() {
         errors.push(violation("/name", "must not be empty"));
     }
@@ -71,7 +80,7 @@ pub fn validate(template: &TemplateInput) -> Result<Vec<usize>, Vec<TemplateViol
                 "must be an object",
             ));
         }
-        if resource.kind == ResourceKind::Vm && !resource.guest_supports_virtiofs {
+        if resource.kind == ResourceKind::Vm && !resource.guest_supports_virtiofs && !routing_sample {
             errors.push(violation(
                 format!("/resources/{index}/guestSupportsVirtiofs"),
                 "shared directory requires a virtiofs-capable guest",
@@ -79,6 +88,9 @@ pub fn validate(template: &TemplateInput) -> Result<Vec<usize>, Vec<TemplateViol
         }
     }
     for (index, resource) in template.resources.iter().enumerate() {
+        if !native_add || crate::managed_network::names(&resource.spec).next().is_some() {
+            crate::managed_network::validate(template, index, &names, &mut errors);
+        }
         let mut seen = BTreeSet::new();
         for (dependency, name) in resource.depends_on.iter().enumerate() {
             if !names.contains_key(name.as_str()) || !seen.insert(name) || name == &resource.name {
@@ -99,6 +111,9 @@ pub fn validate(template: &TemplateInput) -> Result<Vec<usize>, Vec<TemplateViol
         }
         for (index, field) in parameter.fields.iter().enumerate() {
             let path = format!("/parameters/{name}/fields/{index}");
+            if field.pointer == "/interfaces" || field.pointer.starts_with("/interfaces/") {
+                errors.push(violation(&path, "network interfaces cannot be supplied by parameters"));
+            }
             if field.pointer.is_empty()
                 || !field.pointer.starts_with('/')
                 || !assigned.insert((&field.resource, &field.pointer))

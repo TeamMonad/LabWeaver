@@ -352,6 +352,46 @@ pub fn subnet_ready(subnet: &DynamicObject) -> bool {
 fn subnets() -> kube::core::ApiResource {
     network::api_resource("kubeovn.io/v1", "Subnet")
 }
+
+/// A Workspace upgrade fingerprints the cluster-scoped Subnet, not a
+/// StatefulSet. Check the paired namespaced attachment and both recorded UIDs
+/// before exposing the native object. This is never an update capability.
+pub(crate) async fn workspace_subnet(worker: &Worker, resource: &Resource) -> Result<DynamicObject, Error> {
+    if resource.owner.owner_service != OwnerService::Workspace || resource.cluster_id != worker.cluster_id
+        || resource.owner.project_id != resource.project_id
+        || !matches!(NetworkResourceSpec::deserialize(&resource.spec), Ok(NetworkResourceSpec::Subnet(_)))
+    {
+        return Err(Error::not_found());
+    }
+    let name = an::attachment_name(worker.stage, resource.resource_id);
+    let namespace = network::namespace_name(worker.stage, resource.project_id);
+    let mut labels = network::project_labels(worker.stage, resource.project_id);
+    labels.insert("labweaver.io/resource-id".into(), resource.resource_id.to_string());
+    let observe = |kind: &'static str, version: &'static str, ns: &str| {
+        resource.references.iter().find(|r| {
+            r.resource_id == resource.resource_id && r.cluster_id == worker.cluster_id
+                && r.name == name && r.namespace == ns && r.api_version == version && r.kind == kind
+        }).ok_or_else(Error::not_found)
+    };
+    let nad = observe("NetworkAttachmentDefinition", "k8s.cni.cncf.io/v1", &namespace)?;
+    let subnet = observe("Subnet", "kubeovn.io/v1", "")?;
+    let attachment = ContainerClient::new(worker.kube.clone()).observe(nad).await?
+        .ok_or_else(Error::not_found)?;
+    let api: Api<DynamicObject> = Api::all_with(worker.kube.clone(), &subnets());
+    let object = api.get_opt(&name).await.map_err(CoreError::from)?.ok_or_else(Error::not_found)?;
+    let provider = format!("{name}.{namespace}.ovn");
+    let config: Value = serde_json::from_str(attachment.data["spec"]["config"].as_str()
+        .ok_or_else(|| Error::conflict("Network attachment configuration changed"))?)?;
+    if object.uid().as_deref() != Some(subnet.uid.as_str())
+        || object.namespace().is_some() || attachment.namespace().as_deref() != Some(namespace.as_str())
+        || object.data["spec"]["provider"] != provider || config["provider"] != provider
+        || object.data["spec"]["cidrBlock"] != resource.spec["subnet"]["cidr"]
+        || labels.iter().any(|(k, v)| object.labels().get(k) != Some(v) || attachment.labels().get(k) != Some(v))
+    {
+        return Err(Error::conflict("Workspace network identity changed"));
+    }
+    Ok(object)
+}
 pub async fn create(worker: &Worker, operation: Uuid, resource: &Resource) -> Result<(), Error> {
     let (plan, mut refs) = crate::vm::load(worker, resource.resource_id).await?;
     let plan: NetworkPlan = serde_json::from_value(plan)?;
