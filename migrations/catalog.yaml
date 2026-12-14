@@ -52,6 +52,9 @@ domains:
       - id: 15
         file: platform/0015_course_quota.sql
         sha256: 6c0c6df862b2ec19203bdb571aaaed7b52ff913e4481e4e3448cba3dac41e323
+      - id: 16
+        file: platform/0016_perf_indexes.sql
+        sha256: 6a2d09e16fe2d49e07f95c69c402210fd5a67289d87696a6c3042913c835bc14
   - name: resource
     migrations:
       - id: 1
@@ -129,6 +132,9 @@ domains:
       - id: 25
         file: resource/0025_reservation_lifecycle.sql
         sha256: 5b25f32a257969531134dc2880d0d79c818354b74d6ce4227a01f52057f1ed06
+      - id: 26
+        file: resource/0026_perf_indexes.sql
+        sha256: 839f2beb9614cca3baba7709fd873512b9c0df48cf30f37e87936c547a6f0c08
   - name: sandbox
     migrations:
       - id: 1
@@ -149,6 +155,9 @@ domains:
       - id: 6
         file: sandbox/0006_profile_delete.sql
         sha256: 4cd15e712038a10a632c82c2f96be3f8b739e424a59896797e7a32185cd55289
+      - id: 7
+        file: sandbox/0007_perf_indexes.sql
+        sha256: d5aa18ef470aff28c0c1dcce3238d0302ea2259587c9b8675775720dcb556d37
   - name: workspace
     migrations:
       - id: 1
@@ -169,6 +178,9 @@ domains:
       - id: 6
         file: workspace/0006_classroom_lifecycle.sql
         sha256: c2a18726ef922377a87f280d58362ddc4f9e45429d65b90aa60f2df2a043718c
+      - id: 7
+        file: workspace/0007_perf_indexes.sql
+        sha256: 0788da52b94c9fe232563b9b4fc317b661cc45b36077b5d6124be3d2ec37c61e
   - name: experiment
     migrations:
       - id: 1
@@ -198,6 +210,9 @@ domains:
       - id: 9
         file: experiment/0009_course_quota.sql
         sha256: 4dcc37e36d92a65c997c122ed68c0b87c56d3fa5dc56b430c6aea32c692f017f
+      - id: 10
+        file: experiment/0010_perf_indexes.sql
+        sha256: 75d1b5b0c639927324bc13c38ff990888639c22cb64b24ffd87d59b2b30d87e4
   - name: access
     migrations:
       - id: 1
@@ -209,3 +224,6 @@ domains:
       - id: 3
         file: access/0003_personal_tokens.sql
         sha256: feaed52b0919ed824411f839d0cae47889d5d1dabd28c3d61f71b61c08439ca9
+      - id: 4
+        file: access/0004_perf_indexes.sql
+        sha256: d5770009847c2c237819f0dc64d7f45331a2eabd7873de8e43f4d419f32c3130
