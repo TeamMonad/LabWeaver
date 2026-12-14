@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from uuid import UUID
 
 import yaml
 
@@ -14,6 +15,83 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_seed as seed
 from cluster_site import ROOT, Site
 from cluster_service_configs import _builtin_images, _routing_sample, pytorch_p40
+
+
+class VmSelectionTests(unittest.TestCase):
+    def setUp(self):
+        lock = yaml.safe_load((ROOT / 'deploy/versions.lock.yml').read_text())
+        self.sha = next(d['disk_sha256'] for d in lock['platform_vm_bases'] if d['release'] == 'ubuntu-24.04')
+        self.image_id = UUID('f58a7ec2-8f0a-4e36-a0fb-8924771aec2e')
+        self.disk = {'imageId': str(self.image_id), 'kind': 'vm_disk', 'projectId': None, 'status': 'ready',
+                     'source': {'upload': {'format': 'qcow2', 'sha256': self.sha}},
+                     'digest': 'sha256:' + self.sha, 'sizeBytes': 7 << 29,
+                     'vmCapabilities': {'defaultUser': 'ubuntu', 'guestAgent': False}}
+        self.ubuntu = {'imageId': '019640db-5387-7f24-83d4-c0c984192638', 'kind': 'container', 'status': 'ready',
+                       'projectId': None, 'capabilities': {'sudo': 'ok'}, 'source': {'builtin': {'name': 'ubuntu-24.04'}},
+                       'digest': 'registry.example.org/labweaver/ubuntu-24.04@sha256:' + 'c' * 64}
+        self.device = {'model': 'Tesla V100', 'mode': 'vm_passthrough', 'allocatable': 1}
+        self.group = {'name': 'lab', 'nodes': ['worker'], 'gpu': [self.device]}
+        self.capability = {'mode': 'vm_passthrough', 'available': True, 'resourceName': 'nvidia.com/Tesla_V100',
+                           'profile': '10DE:1DB5', 'id': 'primary/worker/VmPassthrough/nvidia.com/Tesla_V100'}
+
+    def test_locked_hash_and_gpu_inventory_do_not_opt_in(self):
+        disk = seed.vm_disk([self.disk], None, {})
+        warning = StringIO()
+        with redirect_stderr(warning):
+            templates = list(seed.builtin_templates(self.ubuntu, None, None, None, disk, [self.group]))
+        self.assertIn('--vm-image', warning.getvalue())
+        self.assertEqual({r['kind'] for t in templates for r in t['resources']}, {'container', 'task'})
+
+    def test_explicit_disk_allows_ordinary_templates_but_never_auto_enables_passthrough(self):
+        disk = seed.vm_disk([self.disk], self.image_id, {})
+        with redirect_stderr(StringIO()):
+            templates = list(seed.builtin_templates(self.ubuntu, None, None, None, disk, [self.group]))
+        vms = [(t, r) for t in templates for r in t['resources'] if r['kind'] == 'vm']
+        self.assertEqual({(t['sharedDirectory']['backing'], tuple(m['kind'] for m in t['resources']))
+                          for t, _ in vms},
+                         {('local', ('vm',)), ('local', ('container', 'vm')), ('network', ('vm',))})
+        for _, vm in vms:
+            self.assertEqual(vm['spec']['imageId'], str(self.image_id))
+            self.assertEqual(vm['spec']['systemDiskGiB'], 20)
+            self.assertNotIn('gpu', vm['spec'])
+
+    def test_restricted_disk_stays_exclusive_to_the_routing_flow(self):
+        restricted = {**self.disk, 'vmCapabilities': {'defaultUser': 'lw-student', 'guestAgent': False}}
+        grant = {'imageSha256': self.sha, 'templateVersionId': '019640db-5387-7f24-83d4-c0c984192637',
+                 'graderDigest': 'registry.example.org/labweaver/grader-templates@sha256:' + 'b' * 64}
+        for disk, config in [(restricted, {}), (self.disk, {'routingSample': {'test': grant}})]:
+            with self.assertRaisesRegex(seed.SeedError, '限权教学盘'):
+                seed.vm_disk([disk], self.image_id, config)
+        teaching = seed.routing_template([restricted], self.sha, self.ubuntu)
+        self.assertEqual({r['name'] for r in teaching['resources'] if r['kind'] == 'vm'},
+                         {'client', 'router', 'server'})
+
+    def test_private_stale_or_mismatched_disk_cannot_be_selected(self):
+        for change in ({'projectId': 'private'}, {'status': 'disabled'}, {'source': {'lxc': {}}},
+                       {'digest': 'sha256:' + 'a' * 64}, {'sizeBytes': None}, {'imageId': self.ubuntu['imageId']}):
+            with self.assertRaises(seed.SeedError):
+                seed.vm_disk([{**self.disk, **change}], self.image_id, {})
+
+    def test_v100_requires_the_verified_group_nodes_exact_pci_mapping_and_available_capability(self):
+        caps = {'clusterId': 'primary', 'gpu': [self.capability]}
+        for change in ({'name': 'other'}, {'nodes': ['other']},
+                       {'gpu': [{**self.device, 'model': 'Tesla V100S'}]},
+                       {'gpu': [self.device, {**self.device, 'model': 'P40'}]},
+                       {'gpu': [{**self.device, 'allocatable': 0}]}):
+            with self.assertRaises(seed.SeedError):
+                seed.verify_v100_group('lab', [{**self.group, **change}], caps)
+        for change in ({'available': False}, {'profile': '10DE:1DB6'}, {'mode': 'exclusive'},
+                       {'resourceName': 'nvidia.com/Tesla_V100S'}):
+            with self.assertRaises(seed.SeedError):
+                seed.verify_v100_group('lab', [self.group], {**caps, 'gpu': [{**self.capability, **change}]})
+        seed.verify_v100_group('lab', [self.group], caps)
+        with redirect_stderr(StringIO()):
+            templates = seed.builtin_templates(self.ubuntu, None, None, None, self.disk, [self.group],
+                                               verified_v100_group='lab')
+            passthrough, = [r['spec'] for t in templates for r in t['resources'] if r['spec'].get('gpu')]
+        self.assertEqual(passthrough['nodeGroup'], 'lab')
+        self.assertEqual(passthrough['imageId'], str(self.image_id))
+        self.assertEqual(passthrough['gpu'], {'mode': 'vm_passthrough', 'count': 1})
 
 
 class SeedTests(unittest.TestCase):

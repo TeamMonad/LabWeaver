@@ -156,18 +156,53 @@ def builtin(images, name, registry, *, required=True):
     return image
 
 
-def vm_disk(images, selected):
-    disks = [i for i in images if i['kind'] == 'vm_disk' and i['status'] == 'ready'
-             and i['projectId'] is None and i['source'].get('upload', {}).get('format') in ('qcow2', 'raw')]
-    if selected is not None:
-        disk = unique((i for i in disks if identifier(i, 'imageId') == str(selected)), 'VM')
-        if disk is None:
-            raise SeedError('--vm-image 必须是本阶段已就绪的公共 VM 磁盘（不支持 LXC 或项目私有镜像）。')
-        return disk
-    # Display names do not establish the OS, firmware or virtiofs support.
-    lock = yaml.safe_load((ROOT / 'deploy/versions.lock.yml').read_text())
-    hashes = {base['disk_sha256'] for base in lock['platform_vm_bases'] if base['release'] == 'ubuntu-24.04'}
-    return unique((i for i in disks if i['source']['upload']['sha256'] in hashes), 'Ubuntu 24.04 VM（请指定 --vm-image）')
+def vm_disk(images, selected, config):
+    # A catalog digest establishes identity, not that cloud-init, SSH and
+    # virtiofs work together. Only the operator can attest to those checks.
+    if selected is None:
+        return None
+    disk = unique((i for i in images if i['kind'] == 'vm_disk' and i['status'] == 'ready'
+                   and i['projectId'] is None and i['source'].get('upload', {}).get('format') in ('qcow2', 'raw')
+                   and identifier(i, 'imageId') == str(selected)), 'VM')
+    if disk is None:
+        raise SeedError('--vm-image 必须是本阶段已就绪的公共 VM 磁盘（不支持 LXC 或项目私有镜像）。')
+    sha = disk['source']['upload']['sha256']
+    if not re.fullmatch('[0-9a-f]{64}', sha) or disk['digest'] != 'sha256:' + sha or not disk['sizeBytes']:
+        raise SeedError('--vm-image 的上传摘要、平台核验摘要或虚拟容量无效。')
+    # The same restricted disk can have a different catalog ID in every stage.
+    grants = config.get('routingSample') or {}
+    if not isinstance(grants, dict) or any(g is not None and not isinstance(g, dict) for g in grants.values()):
+        raise SeedError('无法核对 routingSample 受限磁盘授权，未发布普通 VM。')
+    if ((disk.get('vmCapabilities') or {}).get('defaultUser') == 'lw-student'
+            or any(g and g.get('imageSha256') == sha for g in grants.values())):
+        raise SeedError('限权教学盘不得用于普通 VM。请用 --routing-image-sha256 单独申领教学模板。')
+    return disk
+
+
+def vm_capabilities(api):
+    primary = unique(api.pages('clusters'), '主集群')
+    if (not primary or primary['status'] != 'ready' or primary['name'] != 'primary'
+            or primary['accessBaseUrl'].rstrip('/') != api.base):
+        raise SeedError('本站 primary 集群未就绪。')
+    cluster = identifier(primary)
+    caps = api.request(f'clusters/{cluster}/capabilities')
+    if caps['clusterId'] != cluster or caps['status'] != 'ready' or caps['kubevirt'] is not True:
+        raise SeedError('本站 KubeVirt 尚未就绪，未发布 VM 环境。')
+    return caps
+
+
+def verify_v100_group(name, groups, caps):
+    group = unique((g for g in groups if g['name'] == name), 'V100 节点组')
+    devices = [d for d in group['gpu'] if d['mode'] == 'vm_passthrough' and d['allocatable'] > 0] if group else []
+    if not devices or any(d['model'] != 'Tesla V100' for d in devices):
+        raise SeedError('所选节点组不提供独立的 Tesla V100 直通能力，不能用相似型号或混合组替代。')
+    # Match the permitted PCI mapping from cluster-bootstrap on a Ready node
+    # in this group. The host's NVIDIA label need not exist on a VFIO node.
+    resource_name = 'nvidia.com/Tesla_V100'
+    candidates = {f"{caps['clusterId']}/{node}/VmPassthrough/{resource_name}" for node in group['nodes']}
+    if not any(g['id'] in candidates and g['mode'] == 'vm_passthrough' and g['available'] is True
+               and g['resourceName'] == resource_name and g['profile'] == '10DE:1DB5' for g in caps['gpu']):
+        raise SeedError('本集群未确认该组有就绪且获 KubeVirt 许可的 V100 直通设备。')
 
 
 def resource(name, kind, spec, depends=()):
@@ -276,7 +311,7 @@ def pytorch_template(image, grant, groups):
     return template('PyTorch 2.14.1 · CUDA 12.6 · P40', dev)
 
 
-def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups):
+def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups, *, verified_v100_group=None):
     yield template('Ubuntu 24.04 · 单机开发与数据分析', container('dev', ubuntu, online=True))
     if desktop and (desktop['capabilities'] or {}).get('desktop') is True:
         yield template('Ubuntu 24.04 · 图形桌面', container('desktop', desktop, online=True, desktop=True))
@@ -303,14 +338,17 @@ def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups):
     else:
         print('未发布 CUDA：需要 cuda-check 内置镜像和可分配的 P40/V100 容器 GPU。', file=sys.stderr)
     if not disk:
-        print('未发布 VM：未匹配锁定磁盘；可用 --vm-image 指定已验证的 Ubuntu 24.04 BIOS cloud-init + virtiofs 平台磁盘。', file=sys.stderr)
+        print('未发布普通 VM 模板：未指定 --vm-image。请先实测 Ubuntu 24.04 平台盘的 BIOS/cloud-init 启动、'
+              'SSH 登录和 virtiofs 共享读写；仅摘要匹配不能证明可用。', file=sys.stderr)
         return
     yield template('Ubuntu 24.04 · 单机 VM', vm(disk))
     yield template('Ubuntu 24.04 · 容器与 VM 共享 /workspace', container('dev', ubuntu), vm(disk, depends=('dev',)))
     yield template('Ubuntu 24.04 · VM 网络共享目录', vm(disk), backing='network')
-    passthrough = next((group for mode, group, model in devices if mode == 'vm_passthrough' and 'V100' in model), None)
-    if passthrough:
-        yield template('Ubuntu 24.04 · V100 直通 VM（需 GPU 配额）', vm(disk, group=passthrough))
+    if verified_v100_group is not None:
+        yield template('Ubuntu 24.04 · V100 直通 VM（需 GPU 配额）', vm(disk, group=verified_v100_group))
+    else:
+        print('未发布 V100 直通 VM：需操作员实测同一磁盘在目标节点组上的直通与驱动后，'
+              '显式传入 --verified-v100-group；命令本身不检测来宾系统。', file=sys.stderr)
 
 
 def installed_templates(rows, desired):
@@ -562,15 +600,8 @@ def routing_ready(api, course, template, labs):
         account = api.request(f'billing/projects/{payer}/account')
         if account['projectId'] != payer or Decimal(account['balance']) <= 0:
             raise SeedError('计费已开启，请管理员先向课程专用付款项目发放 Credits。')
-    primary = unique(api.pages('clusters'), '教学集群')
-    if (not primary or primary['status'] != 'ready' or primary['name'] != 'primary'
-            or primary['accessBaseUrl'].rstrip('/') != api.base):
-        raise SeedError('未发布三节点实验：本站 primary 集群未就绪。')
-    cluster = identifier(primary)
-    caps = api.request(f'clusters/{cluster}/capabilities')
-    if (caps['clusterId'] != cluster or caps['status'] != 'ready'
-            or caps['attachedNetworks'] is not True or caps['kubevirt'] is not True):
-        raise SeedError('未发布三节点实验：集群的附加网络和 KubeVirt 必须均已就绪。')
+    if vm_capabilities(api)['attachedNetworks'] is not True:
+        raise SeedError('未发布三节点实验：集群的附加网络尚未就绪。')
     assigned = {}
     for lab in labs:
         check_content(lab, {'projectId': payer}, '三节点实验所属项目')
@@ -678,11 +709,16 @@ def main():
     parser.add_argument('kind', choices=('builtin', 'samples'))
     parser.add_argument('--stage', required=True, choices=STAGES)
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument('--vm-image', type=UUID)
-    selection.add_argument('--routing-image-sha256')
+    selection.add_argument('--vm-image', type=UUID,
+                           help='仅在已实测该 Ubuntu 平台盘 BIOS/cloud-init 启动、SSH 和 virtiofs 后选择；默认不发布普通 VM')
+    selection.add_argument('--routing-image-sha256', help='仅申领已核准的限权路由教学模板版本')
+    parser.add_argument('--verified-v100-group',
+                        help='须与 --vm-image 联用；确认该盘在该节点组的 V100 直通和驱动已实测通过，不执行硬件检测')
     selection.add_argument('--routing-course', type=UUID)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.verified_v100_group is not None and not args.vm_image:
+        raise SeedError('--verified-v100-group 必须与 --vm-image 联用。')
     if args.routing_course is not None and (args.kind != 'samples' or args.routing_course.version != 7):
         raise SeedError('--routing-course 仅用于 seed samples，请提供已获批准的组织课程 UUIDv7。')
     if args.kind != 'builtin' and (args.vm_image or args.routing_image_sha256 is not None):
@@ -711,13 +747,18 @@ def main():
     else:
         if policies.get('public-web') != 'public':
             raise SeedError('单机开发环境要求 public-web 出网策略。')
+        disk = vm_disk(images, args.vm_image, config)
         groups = api.request('node-groups')['items']
+        if disk:
+            caps = vm_capabilities(api)
+            if args.verified_v100_group is not None:
+                verify_v100_group(args.verified_v100_group, groups, caps)
         xv6 = builtin(images, 'xv6-lab', api.registry, required=False)
         templates = list(builtin_templates(ubuntu,
                          builtin(images, 'ubuntu-24.04-docker', api.registry, required=False),
                          builtin(images, 'ubuntu-24.04-desktop', api.registry, required=False),
                          builtin(images, 'cuda-check', api.registry, required=False),
-                         vm_disk(images, args.vm_image), groups))
+                         disk, groups, verified_v100_group=args.verified_v100_group))
         torch = builtin(images, PYTORCH, api.registry, required=False)
         verified = pytorch_p40(config, args.stage, torch and torch['digest'])
         torch_template = pytorch_template(torch, verified, groups)

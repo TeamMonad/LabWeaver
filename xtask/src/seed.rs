@@ -21,9 +21,14 @@ pub(crate) enum SeedCommand {
     Builtin {
         #[command(flatten)]
         options: Options,
-        /// Verified platform Ubuntu 24.04 BIOS cloud-init disk with virtiofs (default: match the locked disk hash).
+        /// Opt in to ordinary VM templates only after verifying this public Ubuntu 24.04 disk
+        /// boots via BIOS/cloud-init and supports SSH and virtiofs. No VM disk is auto-selected.
         #[arg(long)]
         vm_image: Option<Uuid>,
+        /// Confirm real V100 passthrough and guest driver operation on this exact disk and node
+        /// group. Requires --vm-image. Operator attestation, not a hardware test.
+        #[arg(long, requires = "vm_image")]
+        verified_v100_group: Option<String>,
         /// Only reserve the three-node template ID for this approved teaching disk (64 lowercase hex digits).
         #[arg(long, conflicts_with = "vm_image")]
         routing_image_sha256: Option<String>,
@@ -46,10 +51,18 @@ pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
         .current_dir(repository_root())
         .args(["-I", "-B", "deploy/cluster_seed.py"]);
     let options = match command {
-        SeedCommand::Builtin { options, vm_image, routing_image_sha256 } => {
+        SeedCommand::Builtin {
+            options,
+            vm_image,
+            verified_v100_group,
+            routing_image_sha256,
+        } => {
             process.arg("builtin");
             if let Some(image) = vm_image {
                 process.arg("--vm-image").arg(image.to_string());
+            }
+            if let Some(group) = verified_v100_group {
+                process.arg("--verified-v100-group").arg(group);
             }
             if let Some(digest) = routing_image_sha256 {
                 process.arg("--routing-image-sha256").arg(digest);
