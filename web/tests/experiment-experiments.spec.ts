@@ -13,6 +13,10 @@ const sdk = vi.hoisted(() => ({
   listPlatformProjects: vi.fn(),
   listTemplates: vi.fn(),
   listImages: vi.fn(),
+  listResources: vi.fn(),
+  listResourceArtifacts: vi.fn(),
+  getArtifact: vi.fn(),
+  downloadArtifact: vi.fn(),
   listClusters: vi.fn(),
   experimentCreate: vi.fn(),
   experimentGet: vi.fn(),
@@ -99,7 +103,9 @@ const problem = (status: number, diagnosticCode: string, detail: string) =>
   ({ type: `urn:labweaver:problem:${diagnosticCode}`, title: diagnosticCode, status, instance: 'urn:x', requestId: 'req-t', retryable: false, diagnosticCode, detail, violations: [] })
 
 const course = { id: COURSE, name: '系统课', term: '春季', archivedAt: null }
-const template = { id: 'tpl-1', name: '教学容器', version: 'v1', resources: [{ name: 'dev', kind: 'container' }] }
+const profile = { name: '开发环境', imageId: 'dev-image', cpu: '1', memory: '1Gi', diskGiB: 5, egressPolicy: 'offline', maxTimeoutSeconds: 3600 }
+const template = { id: 'tpl-1', name: '教学容器', version: 'v1', resources: [{ name: 'dev', kind: 'container', spec: { profile } }] }
+const devImage = { imageId: 'dev-image', kind: 'container', source: { builtin: { name: 'ubuntu' } }, status: 'ready', projectId: null }
 const digest = `harbor.example.edu/teaching/grader@sha256:${'d'.repeat(64)}`
 const image = { imageId: 'image-1', kind: 'container', source: { builtin: { name: 'grader-reference' } }, status: 'ready', digest, projectId: null }
 function page(items: unknown[]) { return { data: { items, nextCursor: null } } }
@@ -111,7 +117,7 @@ function mockExperimentList() {
 }
 function mockExperimentDetail(staff = true) {
   sdk.experimentGetCourse.mockResolvedValue({ data: course })
-  sdk.listImages.mockResolvedValue({ data: { items: [image] } })
+  sdk.listImages.mockResolvedValue({ data: { items: [image, devImage] } })
   sdk.listTemplates.mockResolvedValue(page([template]))
   sdk.listClusters.mockResolvedValue(page([{ id: 'cluster-1', status: 'ready', name: '运行集群' }]))
   sdk.experimentListEvaluations.mockResolvedValue(page([{ id: grade.attemptId, targetReleaseId: RELEASE, status: 'valid' }]))
@@ -287,7 +293,7 @@ describe('ExperimentDetailView', () => {
   it('pins the trusted reference grader, ignoring spoofed project images and non-ready copies', async () => {
     const wrapper = await mountDetail()
     const otherDigest = `example.org/other@sha256:${'1'.repeat(64)}`
-    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, projectId: PROJECT, digest: otherDigest }, { ...image, status: 'importing', digest: otherDigest }, image] } })
+    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, projectId: PROJECT, digest: otherDigest }, { ...image, status: 'importing', digest: otherDigest }, image, devImage] } })
     sdk.experimentPublishRelease.mockResolvedValue({ data: release })
     await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
     await flushPromises()
@@ -305,14 +311,141 @@ describe('ExperimentDetailView', () => {
 
   it('does not silently fall back to a similarly named image when the reference grader is missing', async () => {
     const wrapper = await mountDetail()
-    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, source: { builtin: { name: 'grader-reference-dev' } } }, { ...image, projectId: PROJECT }] } })
+    sdk.listImages.mockResolvedValue({ data: { items: [{ ...image, source: { builtin: { name: 'grader-reference-dev' } } }, { ...image, projectId: PROJECT }, devImage, { ...image, source: { builtin: { name: 'grader-templates' } } }] } })
     await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('暂无就绪的内置参考评分器')
+    const choices = document.querySelector<HTMLSelectElement>('[data-testid="release-grader-image"]')!
+    expect(Array.from(choices.options).filter(option => !option.disabled)).toEqual([])
+    expect(document.querySelector('[data-testid="release-custom-image"]')).toBeNull()
+    expect(document.querySelector('[data-testid="release-grader-argv"]')).toBeNull()
     document.querySelector<HTMLButtonElement>('[data-testid="release-submit"]')!.click()
     await flushPromises()
     expect(document.querySelector('[data-testid="release-error"]')?.textContent).toContain('请选择就绪的评分器')
     expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  const material = {
+    artifactId: 'private', name: 'cases.json', projectId: PROJECT, resourceId: 'dev', size: 300,
+    createdAt: '2026-01-01T00:00:00Z', expiresAt: '2099-08-01T00:00:00Z', sha256: 'a'.repeat(64),
+    downloadUrl: 'never-include-in-release',
+  }
+  function click(testId: string) {
+    document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
+  }
+  function choose(testId: string, value: string) {
+    const field = document.querySelector<HTMLSelectElement>(`[data-testid="${testId}"]`)!
+    field.value = value
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  async function privateRelease() {
+    const wrapper = await mountDetail()
+    const resource = { resourceId: 'dev', kind: 'container', owner: { ownerService: 'workspace' }, projectId: PROJECT, createdAt: '2026-01-01T00:00:00Z' }
+    sdk.listResources.mockResolvedValue(page([resource, { ...resource, resourceId: 'foreign', projectId: 'another-project' }]))
+    sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [
+      { ...material, artifactId: 'empty', size: 0 },
+      { ...material, artifactId: 'expired', expiresAt: '2020-01-01T00:00:00Z' },
+      { ...material, artifactId: 'wrong-name', name: 'secret.json' },
+      { ...material, artifactId: 'wrong-project', projectId: 'foreign' },
+      { ...material, artifactId: 'wrong-resource', resourceId: 'another' },
+    ], nextCursor: 'more' } }).mockResolvedValue(page([material]))
+    sdk.getArtifact.mockResolvedValue({ data: material })
+    sdk.experimentPublishRelease.mockResolvedValue({ data: release })
+    await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
+    await flushPromises()
+    click('release-main.c')
+    click('cases-private')
+    await flushPromises()
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="release-instructions"]')!
+    expect(input.value).toBe('')
+    input.value = '从标准输入读取一个整数，输出平方。'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    return wrapper
+  }
+
+  it('publishes exactly one rechecked metadata ID from a nonempty private C test artifact, never its contents or link', async () => {
+    const wrapper = await privateRelease()
+    const options = document.querySelector<HTMLSelectElement>('[data-testid="cases-artifact"]')!.options
+    expect(Array.from(options).filter(o => !o.disabled).map(o => o.value)).toEqual(['private'])
+    expect(sdk.listResourceArtifacts.mock.calls[1][0].query.cursor).toBe('more')
+    click('release-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('请选择一个非空')
+    expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    choose('cases-artifact', 'private')
+    click('release-submit')
+    await flushPromises()
+    expect(sdk.getArtifact).toHaveBeenCalledWith(expect.objectContaining({ path: { artifactId: 'private' } }))
+    const { body } = sdk.experimentPublishRelease.mock.calls[0][0]
+    expect(body.materials).toEqual(['private'])
+    expect(body.grader.argv).toEqual(['python3', '/opt/lw-grader.py', 'main.c'])
+    expect(body.grader.inputPaths).toEqual(['main.c'])
+    expect(body.instructions).toBe('从标准输入读取一个整数，输出平方。')
+    expect(JSON.stringify(body)).not.toContain(material.downloadUrl)
+    expect(sdk.downloadArtifact).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rejects replaced or expired materials at publish time, including an expiry inside the late window', async () => {
+    const wrapper = await privateRelease()
+    choose('cases-artifact', 'private')
+    sdk.getArtifact.mockResolvedValueOnce({ data: { ...material, projectId: 'other' } })
+    click('release-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('产物与所选版本或实验项目不符')
+    const late = document.querySelector<HTMLInputElement>('[data-testid="release-late"]')!
+    late.value = '2099-10-01T00:00'
+    late.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    click('release-submit')
+    await flushPromises()
+    expect(document.body.textContent).toContain('保留期限不足')
+    expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('uses only the approved Python command when switching away from private cases', async () => {
+    const wrapper = await privateRelease()
+    choose('cases-artifact', 'private')
+    click('cases-default')
+    click('release-solution.py')
+    await flushPromises()
+    click('release-submit')
+    await flushPromises()
+    const { body } = sdk.experimentPublishRelease.mock.calls[0][0]
+    expect(body.materials).toEqual([])
+    expect(body.grader.argv).toEqual(['python3', '/opt/lw-grader.py'])
+    expect(body.grader.inputPaths).toEqual(['solution.py'])
+    wrapper.unmount()
+  })
+
+  it('offers the fixed xv6 script only with a ready public lab image, its matching template and grader', async () => {
+    const wrapper = await mountDetail()
+    const xv6 = { ...image, imageId: 'xv6-grader', source: { builtin: { name: 'grader-xv6' } }, digest: `harbor.example.edu/grader-xv6@sha256:${'a'.repeat(64)}` }
+    const lab = { ...devImage, imageId: 'lab', source: { builtin: { name: 'xv6-lab' } } }
+    const xv6Template = { ...template, id: 'xv6-template', resources: [{ ...template.resources[0], spec: { profile: { ...profile, imageId: 'lab' } } }] }
+    sdk.listTemplates.mockResolvedValue(page([template, xv6Template]))
+    sdk.listImages.mockResolvedValueOnce({ data: { items: [image, devImage, xv6, { ...lab, projectId: PROJECT }] } })
+      .mockResolvedValue({ data: { items: [image, devImage, xv6, lab] } })
+    sdk.experimentPublishRelease.mockResolvedValue({ data: release })
+    await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="release-grader-image"]')?.textContent).not.toContain('xv6')
+    document.querySelector<HTMLButtonElement>('.form-dialog__actions .text-button')!.click()
+    await flushPromises()
+    await wrapper.get('[data-testid="release-publish-open"]').trigger('click')
+    await flushPromises()
+    choose('release-grader-image', xv6.digest)
+    await flushPromises()
+    expect(document.querySelector('[data-testid="cases-private"]')).toBeNull()
+    expect(document.querySelector<HTMLTextAreaElement>('[data-testid="release-instructions"]')!.value).toContain('xv6-start')
+    click('release-submit')
+    await flushPromises()
+    expect(sdk.experimentPublishRelease.mock.calls[0][0].body).toMatchObject({
+      templateVersionId: 'xv6-template', graderTemplate: 'script_tests', materials: [],
+      grader: { image: xv6.digest, argv: ['python3', '/opt/lw-xv6-grader.py'], inputPaths: ['student.c'], resultPath: 'result.json', timeoutSeconds: 180, resources: { cpu: '2', memory: '2Gi' } },
+    })
     wrapper.unmount()
   })
 
@@ -365,7 +498,7 @@ describe('ExperimentDetailView', () => {
     await wrapper.findAll('button').find(button => button.text() === '刷新成绩')!.trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('11 / 20')
-    expect(wrapper.text()).toContain('其中人工分：3')
+    expect(wrapper.text()).toContain('其中人工评分项：3')
     wrapper.unmount()
   })
 

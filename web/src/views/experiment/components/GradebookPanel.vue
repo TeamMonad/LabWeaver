@@ -16,13 +16,13 @@
         <article v-for="grade in data" :key="grade.assignmentId" class="grade-row" :data-testid="`gradebook-row-${grade.assignmentId}`">
           <div class="lw-actions">
             <h3>作业 {{ shortId(grade.assignmentId) }}</h3>
-            <span v-if="grade.attemptId && staff">尝试 {{ shortId(grade.attemptId) }}</span>
+            <RouterLink v-if="grade.attemptId" :to="{ path: `/experiments/evaluations/${grade.attemptId}`, query: { experimentId } }">查看评测 {{ shortId(grade.attemptId) }}</RouterLink>
             <span v-if="grade.pending">待评</span>
             <span v-else-if="!staff && !grade.released">成绩未发布，请在教师发布后刷新。</span>
             <template v-else>
               <strong data-testid="gradebook-total">总分：{{ gradeTotalText(grade) }}</strong>
-              <span>其中人工分：{{ grade.manual ?? '—' }}</span>
-              <span v-if="grade.adjustmentId">已调分</span>
+              <span>其中人工评分项：{{ grade.manual ?? '—' }}</span>
+              <span v-if="grade.adjustmentId">含人工复核或调分</span>
               <span v-if="staff">{{ grade.released ? '已发布' : '未发布' }}</span>
             </template>
           </div>
@@ -41,6 +41,7 @@
 </template>
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { experimentExportGradebook, experimentListEvaluations, experimentReleaseGrades, experimentSetRubricScores, type Grade, type Release } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -87,7 +88,7 @@ async function loadAttempts() {
       for (const evaluation of page.items) {
         if (!pending.delete(evaluation.id)) continue
         const release = props.releases.find(r => r.id === evaluation.targetReleaseId)
-        if (release && evaluation.status === 'valid') matched.set(evaluation.id, release)
+        if (release && ['valid', 'manually_graded'].includes(evaluation.status)) matched.set(evaluation.id, release)
       }
       cursor = page.nextCursor ?? undefined
     } while (cursor && pending.size)

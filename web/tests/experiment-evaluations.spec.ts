@@ -14,6 +14,8 @@ const sdk = vi.hoisted(() => ({
   experimentListReleases: vi.fn(),
   experimentListMembers: vi.fn(),
   experimentGetEvaluation: vi.fn(),
+  experimentAdjustGrade: vi.fn(),
+  experimentGradebook: vi.fn(),
   experimentRegrade: vi.fn(),
   experimentCancelEvaluation: vi.fn(),
   experimentListAppeals: vi.fn(),
@@ -145,6 +147,97 @@ describe('EvaluationListView', () => {
 })
 
 describe('EvaluationDetailView', () => {
+  const review = { ...invalidEvaluation, experimentId: 'experiment', status: 'manual_review' }
+  const graded = { ...review, status: 'manually_graded' }
+  const grade = { attemptId: graded.id, score: { earned: '8.5', max: '12' }, manual: '1', released: false }
+  function permissions(role = 'teacher', immediate = false) {
+    sdk.experimentGet.mockResolvedValue({ data: { courseId: 'course' } })
+    sdk.experimentGetCourse.mockResolvedValue({ data: { id: 'course' } })
+    sdk.experimentListMembers.mockResolvedValue({ data: { items: [{ issuer: 'keycloak', subjectId: 'teacher-1', role, sectionIds: ['a'] }], nextCursor: null } })
+    sdk.experimentListReleases.mockResolvedValue({ data: { items: [{ id: 'rel-1', snapshot: { title: '原版', gradeVisibility: immediate ? 'immediate' : 'after_release' } }, { id: 'rel-9', snapshot: { title: '修正版' } }], nextCursor: null } })
+  }
+
+  it('requires an independent score, maximum and reason; never seeds or displays an untrusted result', async () => {
+    routeState.params = { evaluationId: review.id }
+    routeState.query = { experimentId: 'unrelated-experiment' }
+    permissions('assistant')
+    sdk.experimentGetEvaluation.mockResolvedValueOnce({ data: { ...review, result: partialEvaluation.result } }).mockResolvedValue({ data: graded })
+    sdk.experimentGradebook.mockResolvedValue({ data: { items: [grade], nextCursor: null } })
+    sdk.experimentAdjustGrade.mockResolvedValue({ data: { earned: '7.5', max: '10', previousGrade: null } })
+    const wrapper = mount(EvaluationDetailView, { attachTo: document.body })
+    await flushPromises()
+    const earned = wrapper.get('[data-testid="adjust-earned"]')
+    const maximum = wrapper.get('[data-testid="adjust-max"]')
+    expect((earned.element as HTMLInputElement).value).toBe('')
+    expect((maximum.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).not.toContain('6 / 10')
+    expect(wrapper.text()).not.toContain('expected 2 got 3')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    expect(wrapper.get('[data-testid="adjust-error"]').text()).toContain('非负得分')
+    await earned.setValue('7.5')
+    await maximum.setValue('0')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    expect(wrapper.get('[data-testid="adjust-error"]').text()).toContain('大于 0')
+    await maximum.setValue('7.499999')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    expect(wrapper.get('[data-testid="adjust-error"]').text()).toContain('不能超过满分')
+    await maximum.setValue('10')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    expect(wrapper.get('[data-testid="adjust-error"]').text()).toContain('复核依据')
+    await wrapper.get('[data-testid="adjust-reason"]').setValue('按原始提交逐项核对')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.experimentAdjustGrade).not.toHaveBeenCalled()
+    expect(document.querySelector('.confirm-dialog__description')?.textContent).toContain('重新发布')
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.experimentAdjustGrade).toHaveBeenCalledWith({
+      path: { id: 'experiment', attemptId: review.id }, headers: { 'Idempotency-Key': expect.any(String) },
+      body: { earned: '7.5', max: '10', reason: '按原始提交逐项核对' },
+    })
+    expect(wrapper.get('[data-testid="evaluation-reviewed"]').text()).toContain('8.5 / 12')
+    expect(wrapper.text()).toContain('尚未发布')
+    expect(wrapper.find('[data-testid="evaluation-invalid"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('allows an explicit zero on a subsequent adjustment without changing the original maximum', async () => {
+    routeState.params = { evaluationId: graded.id }
+    permissions('teacher', true)
+    sdk.experimentGetEvaluation.mockResolvedValue({ data: graded })
+    sdk.experimentGradebook.mockResolvedValue({ data: { items: [{ ...grade, released: true }], nextCursor: null } })
+    sdk.experimentAdjustGrade.mockResolvedValue({ data: { earned: '0', max: '10' } })
+    const wrapper = mount(EvaluationDetailView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="adjust-open"]').trigger('click')
+    expect(wrapper.text()).toContain('立即可见')
+    expect(wrapper.find('[data-testid="adjust-max"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="adjust-earned"]').setValue('0')
+    await wrapper.get('[data-testid="adjust-reason"]').setValue('复查后未达到要求')
+    await wrapper.get('[data-testid="adjust-submit"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.experimentAdjustGrade.mock.calls[0][0].body).toEqual({ earned: '0', reason: '复查后未达到要求' })
+    wrapper.unmount()
+  })
+
+  it('keeps manually graded scores hidden until released and does not let a student adjust them', async () => {
+    routeState.params = { evaluationId: graded.id }
+    permissions('student')
+    sdk.experimentGetEvaluation.mockResolvedValue({ data: graded })
+    sdk.experimentGradebook.mockResolvedValueOnce({ data: { items: [grade], nextCursor: null } }).mockResolvedValue({ data: { items: [{ ...grade, released: true }], nextCursor: null } })
+    const wrapper = mount(EvaluationDetailView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.text()).toContain('尚未发布')
+    expect(wrapper.text()).not.toContain('8.5 / 12')
+    expect(wrapper.find('[data-testid="adjust-open"]').exists()).toBe(false)
+    await wrapper.findAll('button').find(b => b.text() === '刷新评测')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="evaluation-reviewed"]').text()).toContain('8.5 / 12')
+    wrapper.unmount()
+  })
+
   it('shows invalid evidence as a manual-review state, never as a zero score', async () => {
     routeState.params = { evaluationId: invalidEvaluation.id }
     sdk.experimentGetEvaluation.mockResolvedValue({ data: invalidEvaluation, error: undefined })
@@ -169,13 +262,9 @@ describe('EvaluationDetailView', () => {
   })
 
   it('triggers a regrade with an optional target release', async () => {
-    routeState.query = { experimentId: 'experiment' }
-    sdk.experimentGet.mockResolvedValue({ data: { courseId: 'course' } })
-    sdk.experimentGetCourse.mockResolvedValue({ data: { id: 'course' } })
-    sdk.experimentListMembers.mockResolvedValue({ data: { items: [{ issuer: 'keycloak', subjectId: 'teacher-1', role: 'teacher' }], nextCursor: null } })
-    sdk.experimentListReleases.mockResolvedValue({ data: { items: [{ id: 'rel-1', snapshot: { title: '原版' } }, { id: 'rel-9', snapshot: { title: '修正版' } }], nextCursor: null } })
+    permissions()
     routeState.params = { evaluationId: EVAL }
-    sdk.experimentGetEvaluation.mockResolvedValue({ data: partialEvaluation, error: undefined })
+    sdk.experimentGetEvaluation.mockResolvedValue({ data: { ...partialEvaluation, experimentId: 'experiment' }, error: undefined })
     sdk.experimentRegrade.mockResolvedValue({ data: { operationId: 'op-1', status: 'running', statusUrl: '/x', objectId: EVAL }, error: undefined })
     const wrapper = mount(EvaluationDetailView, { attachTo: document.body })
     await flushPromises()

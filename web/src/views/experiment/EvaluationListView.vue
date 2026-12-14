@@ -29,7 +29,7 @@
             <template #status="{ row }">
               <GcpStatusPill :state="row.status" :label="EVALUATION_STATUS_LABEL[row.status] ?? row.status" size="sm" />
             </template>
-            <template #verdict="{ row }">{{ isInvalidEvidence(row.diagnosticCode, row.status) ? '待复核' : row.result ? (VERDICT_LABEL[row.result.verdict] ?? row.result.verdict) : row.status === 'valid' ? '结果暂不可见' : '—' }}</template>
+            <template #verdict="{ row }">{{ verdict(row) }}</template>
             <template #score="{ row }">{{ row.result && !isInvalidEvidence(row.diagnosticCode, row.status) ? scoreText(row.result.score) : '—' }}</template>
             <template #diagnosticCode="{ row }">
               <span v-if="isInvalidEvidence(row.diagnosticCode, row.status)" data-testid="evaluation-invalid-flag">证据无效</span>
@@ -82,6 +82,12 @@ function filtered(data: Evaluation[]): Evaluation[] {
     if (submissionFilter.value && !evaluation.submissionId.includes(submissionFilter.value)) return false
     return true
   })
+}
+function verdict(row: Evaluation) {
+  if (row.status === 'manually_graded') return '人工评分，详见成绩册'
+  if (isInvalidEvidence(row.diagnosticCode, row.status)) return '待复核'
+  if (row.result) return VERDICT_LABEL[row.result.verdict] ?? row.result.verdict
+  return row.status === 'valid' ? '结果暂不可见' : '—'
 }
 function open(evaluation: Evaluation) {
   void router.push({ path: `/experiments/evaluations/${evaluation.id}` })
