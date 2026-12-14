@@ -206,6 +206,18 @@ async fn authenticate(
     if let Some(facts) = s.identity.experiment_operation(&actor) {
         crate::identity::experiment_route(facts, method, route)?;
     }
+    if let Some(facts) = &actor.continuation
+        && facts["action"] == "reclaim_volume"
+    {
+        s.identity.owner_allowed(&actor, OwnerService::Workspace)?;
+        if facts["status"] != "running" || !matches!((method, route),
+            ("DELETE", "/api/v1/resources/{id}")
+            | ("GET", "/api/v1/resources/operations/{id}")
+            | ("POST", "/api/v1/resources/operations/{id}/retry"))
+        {
+            return Err(Error::forbidden());
+        }
+    }
     if actor.workspace_client().is_some() && !matches!((method, route),
         ("GET", "/api/v1/resources" | "/api/v1/resources/{id}" | "/api/v1/resources/operations/{id}"
             | "/api/v1/artifacts/{artifactId}" | "/api/v1/resources/{id}/artifacts" | "/api/v1/images")
@@ -303,6 +315,11 @@ pub(crate) async fn checked_resource(
     s: &ApiState, a: &Actor, id: Uuid, access: Access, owner_mutation: bool,
 ) -> Result<(Resource, Option<EffectiveProjectRole>), Error> {
     let r = s.store.resource(id).await?;
+    if let Some(facts) = &a.continuation
+        && facts["action"] == "reclaim_volume"
+    {
+        crate::identity::reclaim_target(facts, &r)?;
+    }
     if a.workspace_client().is_some_and(|workspace|
         r.owner.owner_service != OwnerService::Workspace || r.owner.owner_id != workspace)
         || a.mapped_project.is_some_and(|project| project != r.project_id) {
@@ -740,6 +757,11 @@ async fn operation(
 ) -> Result<Json<ResourceOperation>, Error> {
     let op = s.store.operation(id).await?;
     authorized(&s, &a, op.resource_id, Access::View, false).await?;
+    if a.continuation.as_ref().is_some_and(|facts| facts["action"] == "reclaim_volume"
+        && (op.action != "delete" || facts["intent"]["resourceOperationId"] != json!(id)))
+    {
+        return Err(Error::forbidden());
+    }
     if op.action == "pi" && a.continuation.is_none() {
         s.identity.authorize(&a, op.project_id, Access::Mutate).await?;
     }
@@ -1279,6 +1301,11 @@ async fn retry_operation(
 ) -> Result<Response, Error> {
     let operation = s.store.operation(id).await?;
     let resource = authorized(&s, &a, operation.resource_id, Access::Mutate, true).await?;
+    if a.continuation.as_ref().is_some_and(|facts| facts["action"] == "reclaim_volume"
+        && (operation.action != "delete" || facts["intent"]["resourceOperationId"] != json!(id)))
+    {
+        return Err(Error::forbidden());
+    }
     s.identity.continuation_request(
         &a,
         "POST",

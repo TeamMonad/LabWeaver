@@ -154,6 +154,118 @@ impl Store {
                 .collect::<Result<_, _>>()?,
         })
     }
+    // Bind and reclaim take the project/cluster slot lock first. Read the
+    // operation fence in a *second* statement, after any concurrent commit.
+    // A failed delete may already have reached Resource; only its own retry
+    // can resume it, never a new attachment to the old directory.
+    pub(crate) async fn reclaiming(
+        tx: &mut Transaction<'_, Postgres>,
+        resource: Uuid,
+    ) -> Result<Option<(Uuid, String)>, Error> {
+        Ok(sqlx::query_as(
+            "SELECT operation_id,status FROM workspace.operation_steps
+             WHERE resource_id=$1 AND status<>'succeeded'
+               AND (action='reclaimVolume' OR
+                    (action='delete' AND logical_name='project-work' AND status IN ('pending','running')))",
+        )
+        .bind(resource)
+        .fetch_optional(&mut **tx)
+        .await?)
+    }
+
+    pub(crate) async fn lock_reclaim(
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Workspace,
+        resource: Uuid,
+        retry: Option<Uuid>,
+    ) -> Result<Uuid, Error> {
+        let owner: Uuid = sqlx::query_scalar(
+            "SELECT o.object_id FROM workspace.project_volumes v
+             JOIN workspace.operations o ON o.operation_id=v.creation_operation_id
+             WHERE v.project_id=$1 AND v.cluster_id=$2 AND v.resource_id=$3
+               AND o.project_id=v.project_id AND o.action='create' FOR UPDATE OF v",
+        )
+        .bind(workspace.project_id)
+        .bind(workspace.cluster_id)
+        .bind(resource)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| Error::conflict("The retained project directory has changed"))?;
+        if let Some((operation, _)) = Self::reclaiming(tx, resource).await?
+            && retry != Some(operation)
+        {
+            return Err(Error::conflict(format!(
+                "Project directory reclamation already requested; check operation {operation}"
+            )));
+        }
+        let revision: i64 = sqlx::query_scalar(
+            "SELECT w.revision FROM workspace.workspaces w
+             JOIN workspace.resource_bindings b ON b.workspace_id=w.id
+             WHERE w.id=$1 AND w.status='deleted' AND b.resource_id=$2
+               AND b.shared AND b.logical_name='project-work' AND b.delete_policy='retain'
+             FOR UPDATE OF w,b",
+        )
+        .bind(workspace.id)
+        .bind(resource)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| Error::conflict("The retained project directory binding has changed"))?;
+        if u64::try_from(revision).ok() != Some(workspace.revision) {
+            return Err(Error::conflict("Workspace revision changed"));
+        }
+        let in_use: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workspace.resource_bindings b
+             JOIN workspace.workspaces w ON w.id=b.workspace_id
+             WHERE b.resource_id=$1 AND (w.status<>'deleted' OR NOT b.shared
+                OR b.logical_name<>'project-work' OR b.delete_policy<>'retain'
+                OR w.project_id<>$2 OR w.cluster_id<>$3))",
+        )
+        .bind(resource)
+        .bind(workspace.project_id)
+        .bind(workspace.cluster_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if in_use {
+            return Err(Error::conflict(
+                "Delete all attached Workspaces before reclaiming the retained project directory",
+            ));
+        }
+        Ok(owner)
+    }
+
+    pub(crate) async fn forget_volume(
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Workspace,
+        resource: Uuid,
+    ) -> Result<(), Error> {
+        // The Resource operation has succeeded. Remove every tombstone alias,
+        // but never clear a subsequent generation of this project's directory.
+        sqlx::query(
+            "DELETE FROM workspace.project_volumes
+             WHERE project_id=$1 AND cluster_id=$2 AND resource_id=$3",
+        )
+        .bind(workspace.project_id)
+        .bind(workspace.cluster_id)
+        .bind(resource)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "WITH removed AS (
+                DELETE FROM workspace.resource_bindings b USING workspace.workspaces w
+                WHERE w.id=b.workspace_id AND b.resource_id=$1 AND b.shared
+                  AND b.logical_name='project-work' AND b.delete_policy='retain'
+                  AND w.project_id=$2 AND w.cluster_id=$3 AND w.status='deleted'
+                RETURNING b.workspace_id
+             ) UPDATE workspace.workspaces SET revision=revision+1
+               WHERE id IN (SELECT workspace_id FROM removed)",
+        )
+        .bind(resource)
+        .bind(workspace.project_id)
+        .bind(workspace.cluster_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
     pub async fn begin<'a>(
         &'a self,
         actor: &Actor,

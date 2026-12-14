@@ -853,18 +853,55 @@ async fn batch(
     let current = workspace(state, context, id, true).await?;
     let payer = billing(state, context, current.project_id).await?;
     if let Some(resource) = only {
+        if action == "delete" && current.status == "deleted" {
+            // A successful reclaim removes its binding. Resolve the receipt
+            // after authorization but before requiring that binding again.
+            let (mut tx, replay) = state.store.begin(
+                &context.actor, key(headers)?, method, route,
+                &json!({"id":id,"resourceId":resource}), &body,
+            ).await?;
+            if let Some(replay) = replay {
+                return response(replay);
+            }
+            let binding = current.resources.iter()
+                .find(|binding| binding.resource_id == resource)
+                .ok_or_else(Error::not_found)?;
+            if !binding.shared || binding.logical_name != "project-work"
+                || binding.delete_policy != DeletePolicy::Retain
+            {
+                return Err(Error::conflict("Workspace deleted"));
+            }
+            if headers.contains_key("if-match") && revision(headers)? != current.revision {
+                return Err(Error::conflict("Workspace revision changed"));
+            }
+            let owner = Store::lock_reclaim(&mut tx, &current, resource, None).await?;
+            let operation = Store::accept(
+                &mut tx, &context.actor, id, Some(current.project_id), Some(payer),
+                "reclaim_volume",
+                &[Step {
+                    name: binding.logical_name.clone(),
+                    action: "reclaimVolume".into(),
+                    resource_id: Some(resource),
+                    request: json!({"ownerWorkspaceId":owner,"clusterId":current.cluster_id}),
+                    before: None,
+                }],
+            ).await?;
+            let result = accepted(id, operation)?;
+            Store::receipt(
+                &mut tx, &context.actor, key(headers)?, method, route, id, operation, &result,
+            ).await?;
+            tx.commit().await?;
+            return response(result);
+        }
         let binding = current
             .resources
             .iter()
             .find(|binding| binding.resource_id == resource)
             .ok_or_else(Error::not_found)?;
         if action == "delete" && binding.shared {
-            let in_use:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace.resource_bindings b JOIN workspace.workspaces w ON w.id=b.workspace_id WHERE b.resource_id=$1 AND w.status<>'deleted')").bind(resource).fetch_one(&state.store.pool).await?;
-            if in_use {
-                return Err(Error::conflict(
-                    "Delete all attached Workspaces before explicitly reclaiming the retained project directory",
-                ));
-            }
+            return Err(Error::conflict(
+                "Delete all attached Workspaces before reclaiming the retained project directory",
+            ));
         }
         if action == "delete"
             && current
@@ -913,21 +950,6 @@ async fn batch(
         .and_then(|value| value.to_str().ok())
     {
         step_request["ifMatch"] = json!(version);
-    }
-    if action == "delete"
-        && let Some(resource) = only
-        && let Some(binding) = current
-            .resources
-            .iter()
-            .find(|binding| binding.resource_id == resource && binding.shared)
-    {
-        steps.push(Step {
-            name: binding.logical_name.clone(),
-            action: action.into(),
-            resource_id: Some(resource),
-            request: step_request.clone(),
-            before: None,
-        });
     }
     for index in order {
         let name = &graph.resources[index].name;
@@ -1448,7 +1470,20 @@ async fn internal_operation(
     }
     let (authorization, _) = state.store.operation(id).await?;
     let pi = matches!(authorization.action.as_str(), "pi_create" | "pi_resume" | "pi_stop");
+    let reclaim = authorization.action == "reclaim_volume";
     let mut result = serde_json::to_value(authorization)?;
+    if reclaim {
+        result["intent"] = sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('resourceRequests',jsonb_build_array(s.request->'resourceRequest'),
+                 'ownerWorkspaceId',s.request->'ownerWorkspaceId','sharedVolumeId',s.resource_id,
+                 'clusterId',s.request->'clusterId',
+                 'resourceOperationId',s.resource_operation_id)
+             FROM workspace.operation_steps s JOIN workspace.operations o USING(operation_id)
+             WHERE s.operation_id=$1 AND o.status='running' AND s.action='reclaimVolume'
+               AND s.status IN ('pending','running')",
+        ).bind(id).fetch_optional(&state.store.pool).await?.ok_or_else(Error::forbidden)?;
+        return Ok(Json(result));
+    }
     if pi {
         // Issue only the current step's capability. Never expose previous
         // credentials (not even their digest) to a later step or completed job.
@@ -1554,6 +1589,19 @@ async fn retry_operation(
     let pi = matches!(authorization.action.as_str(), "pi_create" | "pi_resume" | "pi_stop");
     if pi {
         lock_ready(&mut tx, workspace.id, authorization.action != "pi_stop").await?;
+    } else if authorization.action == "reclaim_volume" {
+        let resource: Uuid = sqlx::query_scalar(
+            "SELECT resource_id FROM workspace.operation_steps
+             WHERE operation_id=$1 AND action='reclaimVolume' AND status='failed'",
+        ).bind(id).fetch_one(&mut *tx).await?;
+        Store::lock_reclaim(&mut tx, &workspace, resource, Some(id)).await?;
+    } else {
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM workspace.workspaces WHERE id=$1 FOR UPDATE",
+        ).bind(workspace.id).fetch_one(&mut *tx).await?;
+        if matches!(status.as_str(), "deleted" | "deleting") {
+            return Err(Error::conflict("Workspace is deleting or deleted"));
+        }
     }
     let claimed = sqlx::query("UPDATE workspace.operations SET status='accepted',lease_token=NULL,lease_until=NULL WHERE operation_id=$1 AND status='failed'")
         .bind(id).execute(&mut *tx).await?.rows_affected();

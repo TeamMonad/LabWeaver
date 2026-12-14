@@ -159,6 +159,11 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| Error::conflict("Creation was superseded by deletion"))?;
+            lock_shared_mounts(
+                &mut tx,
+                from_text(retry.try_get("kind")?)?,
+                &retry.try_get("spec")?,
+            ).await?;
             // Pre-upgrade failed creates could have lost their address. Never
             // restart one onto a machine network without a real reservation.
             if let Some(block) = access_block
@@ -356,6 +361,7 @@ impl Store {
         let operation_id = Uuid::now_v7();
         if action == "create" {
             let create: CreateResource = serde_json::from_value(request["create"].clone())?;
+            lock_shared_mounts(&mut tx, create.kind, &create.spec).await?;
             sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,spec,plan,actor,max_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
                 .bind(resource_id).bind(project_id).bind(request["billingProjectId"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(||Error::invalid("Billing identity absent"))?).bind(create.cluster_id).bind(enum_text(&create.owner.owner_service)?).bind(create.owner.owner_id).bind(enum_text(&create.kind)?).bind(create.spec).bind(request.get("plan")).bind(serde_json::to_value(actor)?).bind(request["maxExpiresAt"].as_str().map(crate::parse_time).transpose()?.map(UtcTimestamp::get)).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO resource.resource_projection(resource_id,status) VALUES($1,'creating')").bind(resource_id).execute(&mut *tx).await?;
@@ -660,6 +666,45 @@ async fn accept_runtime_action(
     }
     Ok(())
 }
+// Authorization during planning precedes durable acceptance. Serialize the
+// last possible attachment to a Workspace directory with DELETE's location
+// lock. When the delete worker checks live plans it must see every winner.
+async fn lock_shared_mounts(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: ResourceKind,
+    spec: &Value,
+) -> Result<(), Error> {
+    let fields: &[&str] = match kind {
+        ResourceKind::Container => &["volumes"],
+        ResourceKind::Vm => &["dataVolumes", "sharedDirectories"],
+        _ => return Ok(()),
+    };
+    let mut volumes: Vec<Uuid> = Vec::new();
+    for field in fields {
+        for mount in spec[*field].as_array().into_iter().flatten() {
+            volumes.push(serde::Deserialize::deserialize(&mount["resourceId"])?);
+        }
+    }
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    let deleting = sqlx::query_scalar::<_, bool>(
+        "SELECT COALESCE(bool_or(lifecycle IN ('deleting','deleted')), false) FROM (
+             SELECT lifecycle FROM resource.resource_locations
+             WHERE resource_id=ANY($1) AND kind='volume' AND owner_service='workspace'
+               AND spec @> '{\"shared\":true,\"private\":false}'::jsonb
+             ORDER BY resource_id FOR SHARE
+         ) AS mounts",
+    )
+    .bind(&volumes)
+    .fetch_one(&mut **tx)
+    .await?;
+    if deleting {
+        return Err(Error::conflict("The shared project directory is being reclaimed"));
+    }
+    Ok(())
+}
+
 async fn lock_acceptance_state(
     tx: &mut Transaction<'_, Postgres>,
     resource_id: Uuid,

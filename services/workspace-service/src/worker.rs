@@ -111,6 +111,11 @@ impl Worker {
         match result {
             Ok(Outcome::Pending) => {}
             Ok(Outcome::Done(resource)) => {
+                if job.action == "reclaimVolume" {
+                    crate::store::Store::forget_volume(
+                        &mut tx, &job.workspace, resource.ok_or_else(Error::not_found)?,
+                    ).await?;
+                }
                 sqlx::query("UPDATE workspace.operation_steps SET status='succeeded',resource_id=COALESCE($3,resource_id),diagnostic=NULL WHERE operation_id=$1 AND ordinal=$2").bind(operation).bind(job.ordinal).bind(resource).execute(&mut *tx).await?;
             }
             Err(error) => {
@@ -147,7 +152,7 @@ impl Worker {
             }
         }
         let key = if route != "/api/v1/resources/operations/{id}/retry"
-            && matches!(job.action.as_str(), "agentVolume" | "agentCreate" | "piStart" | "piStop")
+            && matches!(job.action.as_str(), "agentVolume" | "agentCreate" | "piStart" | "piStop" | "reclaimVolume")
         {
             // The reply may be lost after durable acceptance; the original
             // submission always keeps its key across retries.
@@ -197,6 +202,11 @@ impl Worker {
             .resource
             .operation(operation, Authorization::Continuation(job.operation))
             .await?;
+        if job.action == "reclaimVolume"
+            && (job.resource != Some(operation.resource_id) || operation.action != "delete")
+        {
+            return Err(Error::conflict("Resource operation is not the retained volume delete"));
+        }
         if matches!(job.action.as_str(), "piStart" | "piStop")
             && (job.resource != Some(operation.resource_id) || operation.action != "pi")
         {
@@ -270,10 +280,14 @@ impl Worker {
             .await?;
         let operation: contracts::platform::AcceptedOperation = serde_json::from_value(value)?;
         job.resource_operation = Some(operation.operation_id.as_uuid());
-        if matches!(job.action.as_str(), "agentVolume" | "agentCreate") {
+        if matches!(job.action.as_str(), "agentVolume" | "agentCreate" | "reclaimVolume") {
             sqlx::query("UPDATE workspace.operation_steps SET resource_operation_id=$3 WHERE operation_id=$1 AND ordinal=$2")
                 .bind(job.operation).bind(job.ordinal).bind(job.resource_operation)
                 .execute(&self.state.store.pool).await?;
+            if job.action == "reclaimVolume" {
+                // The bound target is already known; never overwrite it from a poll.
+                return Ok(Outcome::Pending);
+            }
         }
         let observation = self
             .state
@@ -354,6 +368,11 @@ impl Worker {
                             .as_bool()
                             .unwrap_or(false),
                     )?;
+                } else if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM workspace.operation_steps
+                     WHERE operation_id=$1 AND action='sharedVolume' AND status='failed')",
+                ).bind(job.operation).fetch_one(&self.state.store.pool).await? {
+                    return Err(Error::conflict("The project directory could not be attached"));
                 }
                 self.submit(
                     job,
@@ -373,9 +392,30 @@ impl Worker {
                     .unwrap_or_default();
                 let mut tx = self.state.store.pool.begin().await?;
                 sqlx::query("INSERT INTO workspace.project_volumes(project_id,cluster_id,creation_operation_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(job.operation).execute(&mut *tx).await?;
-                let row=sqlx::query("SELECT resource_id,creation_operation_id FROM workspace.project_volumes WHERE project_id=$1 AND cluster_id=$2 FOR UPDATE").bind(job.workspace.project_id).bind(job.workspace.cluster_id).fetch_one(&mut *tx).await?;
+                let Some(row) = sqlx::query(
+                    "SELECT resource_id,creation_operation_id FROM workspace.project_volumes
+                     WHERE project_id=$1 AND cluster_id=$2 FOR UPDATE",
+                )
+                .bind(job.workspace.project_id)
+                .bind(job.workspace.cluster_id)
+                .fetch_optional(&mut *tx)
+                .await? else {
+                    // A concurrent reclaim removed the old slot after our insert.
+                    return Ok(Outcome::Pending);
+                };
                 let resource: Option<Uuid> = row.try_get("resource_id")?;
                 let creator: Uuid = row.try_get("creation_operation_id")?;
+                if let Some(resource) = resource
+                    && let Some((operation, status)) =
+                        crate::store::Store::reclaiming(&mut tx, resource).await?
+                {
+                    if status == "failed" {
+                        return Err(Error::conflict(format!(
+                            "Retry project directory reclamation {operation} before creating a Workspace"
+                        )));
+                    }
+                    return Ok(Outcome::Pending);
+                }
                 tx.commit().await?;
                 if let Some(resource) = resource {
                     let observed = self
@@ -384,7 +424,23 @@ impl Worker {
                         .get(resource, Authorization::Continuation(job.operation))
                         .await?;
                     if observed.status == contracts::resource::ResourceStatus::Deleted {
-                        sqlx::query("DELETE FROM workspace.project_volumes WHERE project_id=$1 AND cluster_id=$2 AND resource_id=$3").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(resource).execute(&self.state.store.pool).await?;
+                        let mut tx = self.state.store.pool.begin().await?;
+                        let slot = sqlx::query(
+                            "SELECT 1 FROM workspace.project_volumes WHERE project_id=$1
+                             AND cluster_id=$2 AND resource_id=$3 FOR UPDATE",
+                        )
+                        .bind(job.workspace.project_id)
+                        .bind(job.workspace.cluster_id)
+                        .bind(resource)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        if slot.is_some() && crate::store::Store::reclaiming(&mut tx, resource).await?.is_none() {
+                            crate::store::Store::forget_volume(&mut tx, &job.workspace, resource).await?;
+                            tx.commit().await?;
+                        }
+                        return Ok(Outcome::Pending);
+                    }
+                    if observed.status == contracts::resource::ResourceStatus::Deleting {
                         return Ok(Outcome::Pending);
                     }
                     if observed.status == contracts::resource::ResourceStatus::Failed {
@@ -422,13 +478,16 @@ impl Worker {
                             "Existing project directory allocation is smaller than requested; explicitly expand it before retrying",
                         ));
                     }
-                    self.bind(
+                    if !self.bind(
                         job,
                         resource,
                         true,
                         observed.status == contracts::resource::ResourceStatus::Ready,
-                    )
-                    .await?;
+                    ).await? {
+                        // Re-read the generation on the next tick. A reclaim won
+                        // the slot lock while we were talking to Resource.
+                        return Ok(Outcome::Pending);
+                    }
                     return Ok(
                         if observed.status == contracts::resource::ResourceStatus::Ready {
                             Outcome::Done(Some(resource))
@@ -594,7 +653,7 @@ impl Worker {
                 )
                 .await
             }
-            "delete" | "agentDelete" | "agentVolumeDelete" => {
+            "delete" | "agentDelete" | "agentVolumeDelete" | "reclaimVolume" => {
                 self.submit(
                     job,
                     Method::DELETE,
@@ -754,7 +813,7 @@ impl Worker {
         resource: Uuid,
         shared: bool,
         completed: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let depends: Vec<String> = serde_json::from_value(
             job.request
                 .get("dependsOn")
@@ -767,6 +826,42 @@ impl Worker {
             "delete"
         };
         let mut tx = self.state.store.pool.begin().await?;
+        if shared {
+            let slot = sqlx::query(
+                "SELECT resource_id,creation_operation_id FROM workspace.project_volumes
+                 WHERE project_id=$1 AND cluster_id=$2 FOR UPDATE",
+            )
+            .bind(job.workspace.project_id)
+            .bind(job.workspace.cluster_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(slot) = slot else { return Ok(false) };
+            let bound: Option<Uuid> = slot.try_get("resource_id")?;
+            if bound.is_none() && slot.try_get::<Uuid, _>("creation_operation_id")? == job.operation {
+                sqlx::query(
+                    "UPDATE workspace.project_volumes SET resource_id=$3
+                     WHERE project_id=$1 AND cluster_id=$2 AND resource_id IS NULL
+                       AND creation_operation_id=$4",
+                )
+                .bind(job.workspace.project_id)
+                .bind(job.workspace.cluster_id)
+                .bind(resource)
+                .bind(job.operation)
+                .execute(&mut *tx)
+                .await?;
+            } else if bound != Some(resource)
+                || crate::store::Store::reclaiming(&mut tx, resource).await?.is_some()
+            {
+                return Ok(false);
+            }
+            let active = sqlx::query(
+                "SELECT 1 FROM workspace.workspaces WHERE id=$1
+                 AND status NOT IN ('deleted','deleting') FOR UPDATE",
+            ).bind(job.workspace.id).fetch_optional(&mut *tx).await?;
+            if active.is_none() {
+                return Err(Error::conflict("Workspace is deleting or deleted"));
+            }
+        }
         let inserted=sqlx::query("INSERT INTO workspace.resource_bindings(workspace_id,logical_name,resource_id,depends_on,shared,delete_policy) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,logical_name) DO NOTHING").bind(job.workspace.id).bind(&job.name).bind(resource).bind(depends).bind(shared).bind(policy).execute(&mut *tx).await?.rows_affected();
         if inserted == 0 {
             let existing:Uuid=sqlx::query_scalar("SELECT resource_id FROM workspace.resource_bindings WHERE workspace_id=$1 AND logical_name=$2").bind(job.workspace.id).bind(&job.name).fetch_one(&mut *tx).await?;
@@ -783,7 +878,7 @@ impl Worker {
         }
         sqlx::query("INSERT INTO workspace.creation_progress(workspace_id,logical_name,status,operation_id) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,logical_name) DO UPDATE SET status=excluded.status,operation_id=excluded.operation_id,diagnostic=NULL").bind(job.workspace.id).bind(&job.name).bind(if completed{"succeeded"}else{"running"}).bind(job.operation).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
     /// The first ready member establishes the local directory's node; every later
     /// member must land on it or the workspace reports the conflicting members.
@@ -866,8 +961,9 @@ impl Worker {
                 self.bind(job, resource, false, true).await?;
             }
             "sharedVolume" => {
-                sqlx::query("UPDATE workspace.project_volumes SET resource_id=$3 WHERE project_id=$1 AND cluster_id=$2").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(resource).execute(&self.state.store.pool).await?;
-                self.bind(job, resource, true, true).await?;
+                if !self.bind(job, resource, true, true).await? {
+                    return Err(Error::conflict("Project directory changed during creation"));
+                }
             }
             "agentVolume" => {
                 sqlx::query("UPDATE workspace.agent_bindings SET private_volume_id=$2 WHERE workspace_id=$1 AND private_volume_id IS NULL").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
@@ -882,12 +978,20 @@ impl Worker {
                 sqlx::query("UPDATE workspace.agent_bindings SET private_volume_id=NULL WHERE workspace_id=$1 AND private_volume_id=$2").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
             }
             "delete" => {
-                sqlx::query("DELETE FROM workspace.resource_bindings WHERE workspace_id=$1 AND resource_id=$2").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
-                sqlx::query("DELETE FROM workspace.project_volumes WHERE project_id=$1 AND cluster_id=$2 AND resource_id=$3").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(resource).execute(&self.state.store.pool).await?;
-                sqlx::query("UPDATE workspace.workspaces SET revision=revision+1 WHERE id=$1")
-                    .bind(job.workspace.id)
-                    .execute(&self.state.store.pool)
-                    .await?;
+                // Older accepted explicit deletes used an ordinary delete step.
+                // They too must clear every alias of a successfully released PVC.
+                if job.workspace.resources.iter().any(|b| b.shared && b.resource_id == resource) {
+                    let mut tx = self.state.store.pool.begin().await?;
+                    crate::store::Store::forget_volume(&mut tx, &job.workspace, resource).await?;
+                    tx.commit().await?;
+                } else {
+                    sqlx::query(
+                        "WITH removed AS (DELETE FROM workspace.resource_bindings
+                         WHERE workspace_id=$1 AND resource_id=$2 AND NOT shared RETURNING workspace_id)
+                         UPDATE workspace.workspaces SET revision=revision+1
+                         WHERE id IN (SELECT workspace_id FROM removed)",
+                    ).bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
+                }
             }
             _ => {}
         }
@@ -895,10 +999,13 @@ impl Worker {
     }
     async fn accept_identity(&self, job: &Job, resource: Uuid) -> Result<(), Error> {
         match job.action.as_str() {
-            "create" => self.bind(job, resource, false, false).await?,
+            "create" => {
+                self.bind(job, resource, false, false).await?;
+            }
             "sharedVolume" => {
-                sqlx::query("UPDATE workspace.project_volumes SET resource_id=$3 WHERE project_id=$1 AND cluster_id=$2").bind(job.workspace.project_id).bind(job.workspace.cluster_id).bind(resource).execute(&self.state.store.pool).await?;
-                self.bind(job, resource, true, false).await?;
+                if !self.bind(job, resource, true, false).await? {
+                    return Err(Error::conflict("Project directory changed during creation"));
+                }
             }
             "agentVolume" => {
                 sqlx::query("UPDATE workspace.agent_bindings SET private_volume_id=$2 WHERE workspace_id=$1 AND private_volume_id IS NULL").bind(job.workspace.id).bind(resource).execute(&self.state.store.pool).await?;
@@ -1171,7 +1278,7 @@ impl Worker {
         let mut tx = self.state.store.pool.begin().await?;
         sqlx::query("UPDATE workspace.operations SET status='failed',sync_pending=true,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE operation_id=$1 AND lease_token=$2").bind(operation).bind(lease).execute(&mut *tx).await?;
         if matches!(action, "create" | "start" | "stop" | "delete" | "upgrade") {
-            sqlx::query("UPDATE workspace.workspaces SET status=$2 WHERE id=$1")
+            sqlx::query("UPDATE workspace.workspaces SET status=$2 WHERE id=$1 AND status<>'deleted'")
                 .bind(id)
                 .bind(if action == "upgrade" {
                     "upgrade_failed"

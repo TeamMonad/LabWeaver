@@ -495,6 +495,19 @@ impl Identity {
             && route == "/api/v1/resources/{id}/artifacts"
         {
             intent.get("workspaceId")
+        } else if facts["action"] == "reclaim_volume" {
+            // A project directory's first Workspace owns the physical volume,
+            // but any of its deleted aliases can request the same exact delete.
+            self.owner_allowed(actor, OwnerService::Workspace)?;
+            let target = match (method, route) {
+                ("DELETE", "/api/v1/resources/{id}") => &intent["sharedVolumeId"],
+                ("POST", "/api/v1/resources/operations/{id}/retry") => &intent["resourceOperationId"],
+                _ => return Err(Error::forbidden()),
+            };
+            if !target.is_string() || target != &params["id"] || facts["status"] != "running" {
+                return Err(Error::forbidden());
+            }
+            intent.get("ownerWorkspaceId")
         } else {
             facts
                 .get("objectId")
@@ -521,6 +534,23 @@ impl Identity {
         Ok(())
     }
 }
+pub(crate) fn reclaim_target(facts: &Value, resource: &Resource) -> Result<(), Error> {
+    let intent = &facts["intent"];
+    if resource.kind != ResourceKind::Volume
+        || resource.owner.owner_service != OwnerService::Workspace
+        || resource.spec["shared"] != true
+        || resource.spec["private"] != false
+        || resource.spec["deletePolicy"] != "retain"
+        || facts["projectId"] != serde_json::json!(resource.project_id)
+        || intent["clusterId"] != serde_json::json!(resource.cluster_id)
+        || intent["ownerWorkspaceId"] != serde_json::json!(resource.owner.owner_id)
+        || intent["sharedVolumeId"] != serde_json::json!(resource.resource_id)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
 // Bind read-only requests too. In particular a freeze must not turn into a
 // project-wide file, terminal, artifact or log capability.
 pub(crate) fn experiment_route(facts: &Value, method: &str, route: &str) -> Result<(), Error> {
@@ -631,6 +661,38 @@ mod continuation_tests {
     use serde_json::json;
     use uuid::Uuid;
 
+    #[test]
+    fn reclaim_from_an_alias_is_limited_to_the_original_retained_directory()
+    -> Result<(), serde_json::Error> {
+        let project = Uuid::from_u128(1);
+        let owner = Uuid::from_u128(2);
+        let alias = Uuid::from_u128(3);
+        let volume = Uuid::from_u128(4);
+        let cluster = Uuid::from_u128(5);
+        let mut target: Resource = serde_json::from_value(json!({
+            "resourceId":volume,"projectId":project,"billingProjectId":project,"clusterId":cluster,
+            "owner":{"projectId":project,"ownerService":"workspace","ownerId":owner},
+            "kind":"volume","status":"ready","references":[],"conditions":[],
+            "spec":{"shared":true,"private":false,"deletePolicy":"retain"},
+            "createdAt":"2026-01-01T00:00:00.000Z","revision":1
+        }))?;
+        let facts = json!({
+            "action":"reclaim_volume","status":"running","workspaceId":alias,"projectId":project,
+            "intent":{"ownerWorkspaceId":owner,"sharedVolumeId":volume,"clusterId":cluster}
+        });
+        assert!(super::reclaim_target(&facts, &target).is_ok());
+        for key in ["ownerWorkspaceId", "sharedVolumeId", "clusterId"] {
+            let mut wrong = facts.clone();
+            wrong["intent"][key] = json!(alias);
+            assert!(super::reclaim_target(&wrong, &target).is_err());
+        }
+        target.spec["private"] = json!(true);
+        assert!(super::reclaim_target(&facts, &target).is_err());
+        target.spec["private"] = json!(false);
+        target.spec["deletePolicy"] = json!("delete");
+        assert!(super::reclaim_target(&facts, &target).is_err());
+        Ok(())
+    }
     #[test]
     fn evaluation_freeze_binds_workspace_resource_and_project() -> Result<(), serde_json::Error> {
         let project = Uuid::from_u128(1);
