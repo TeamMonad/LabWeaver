@@ -149,6 +149,10 @@ pub struct VmBindings {
     /// switch an existing guest between static and managed keys on restart.
     #[serde(default)]
     pub image_capabilities: Option<VmImageCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) routing_sample: Option<crate::vm_probe::Enrollment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) routing_digest: Option<String>,
     pub claims: BTreeMap<Uuid, String>,
     pub network_attachments: BTreeMap<Uuid, String>,
     pub device: Option<(VmDeviceKind, String)>,
@@ -296,6 +300,9 @@ impl VmPlan {
 
     pub(crate) fn render_cloud_init(&self) -> Result<DynamicObject, CoreError> {
         self.validate()?;
+        if self.bindings.routing_sample.is_some() {
+            return Err(CoreError::Invalid("Managed routing requires a worker-enrolled seed"));
+        }
         // KubeVirt limits each inline field to 2048 bytes. A project can
         // legitimately exceed that with a few RSA keys or several networks.
         // Keep the snapshot out of the native VM exposed in resource reads.
@@ -343,8 +350,9 @@ impl VmPlan {
         volumes.push(json!({"name":"cloudinit","cloudInitNoCloud":{
             "secretRef":{"name":seed},"networkDataSecretRef":{"name":seed}
         }}));
+        let console = self.bindings.routing_sample.is_none();
         let mut devices =
-            json!({"disks":disks,"autoattachGraphicsDevice":true,"autoattachSerialConsole":true});
+            json!({"disks":disks,"autoattachGraphicsDevice":console,"autoattachSerialConsole":console});
         if !self.spec.shared_directories.is_empty() {
             let mut filesystems = Vec::new();
             for (index, shared) in self.spec.shared_directories.iter().enumerate() {
@@ -419,7 +427,7 @@ pub(crate) fn cloud_init_name(context: &ResourceContext) -> String {
     format!("{}-cloudinit", context.name())
 }
 
-fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
+pub(crate) fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
     // Predictable names (ens*, enp*, eth*) vary between images. Match the
     // same MACs we send to KubeVirt, not the interface enumeration order.
     let mut ethernets = serde_json::Map::new();
@@ -435,6 +443,14 @@ fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
                 "dhcp4":true,"dhcp6":false,"dhcp-identifier":"mac",
                 "dhcp4-overrides":{"use-routes":false}
             })
+        } else if let Some(scope) = &plan.bindings.routing_sample {
+            let ip = scope.role.address(&interface.name).ok_or(CoreError::Invalid("Unexpected routing network"))?;
+            let mut nic = json!({"match":{"macaddress":mac},"set-name":interface.name,"optional":true,
+                "addresses":[format!("{ip}/24")],"dhcp4":false,"dhcp6":false,"accept-ra":false});
+            if scope.role == crate::vm_probe::Role::Server {
+                nic["routes"] = json!([{"to":"192.168.40.0/24","via":"192.168.50.2"}]);
+            }
+            nic
         } else {
             json!({
                 "match":{"macaddress":mac},"optional":true,"dhcp4":true,"dhcp6":true,

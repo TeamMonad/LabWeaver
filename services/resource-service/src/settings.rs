@@ -86,6 +86,8 @@ pub struct Config {
     pub restic_password_secret_ref: Option<PathBuf>,
     #[serde(default)]
     pub access: Option<AccessSettings>,
+    #[serde(default)]
+    pub routing_sample: Option<crate::vm_probe::Deployment>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -154,6 +156,8 @@ pub struct Platform {
     pub transfer_ca_file: Option<PathBuf>,
     pub transfer_endpoint: url::Url,
     pub access: Option<AccessSettings>,
+    pub routing_sample: Option<crate::vm_probe::Deployment>,
+    pub(crate) routing_workspace: Option<url::Url>,
     pub restic_image: String,
     pub backup_s3: Option<BackupS3>,
 }
@@ -288,7 +292,20 @@ impl Config {
                 return Err("access.internalBase must be HTTPS".into());
             }
         }
+        if self.routing_sample.as_ref().is_some_and(|s| !s.valid(&self.builtin_images)) {
+            return Err("routingSample requires a locked disk, template version and deployed grader digest".into());
+        }
+        let routing_workspace = self.routing_sample.as_ref().map(|_| {
+            self.scenarios.get("labweaver-workspace")
+                .filter(|s| s.owner_service == contracts::resource::OwnerService::Workspace
+                    && s.audience == "labweaver-workspace" && s.base_url.scheme() == "https"
+                    && s.base_url.username().is_empty() && s.base_url.password().is_none())
+                .map(|s| s.base_url.clone())
+                .ok_or_else(|| "routingSample requires the authenticated Workspace endpoint".to_owned())
+        }).transpose()?;
         Ok(Platform {
+            routing_sample: self.routing_sample.clone(),
+            routing_workspace,
             workspace_storage_class: self.workspace_storage_class.clone(),
             network_volume_storage_class: self.network_volume_storage_class.clone(),
             vm_disk_storage_class: self.vm_disk_storage_class.clone(),

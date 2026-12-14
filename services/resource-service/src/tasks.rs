@@ -67,6 +67,8 @@ pub struct TaskRecord {
     pub publish_failure: Option<String>,
     #[serde(default)]
     pub transfer_signed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) probe: Option<crate::vm_probe::Target>,
 }
 fn relative(path: &str) -> bool {
     !path.is_empty()
@@ -247,7 +249,8 @@ fn approved_grader(
         "grader-templates" => {
             spec.argv == ["python3", "/opt/lw-probe.py"]
                 && spec.output_paths == ["result.json"]
-                && matches!(materials, [file] if file.path == "probe.json")
+                && materials.is_empty()
+                && matches!(spec.input_artifacts.as_slice(), [file] if file.path == "report.txt")
         }
         _ => false,
     };
@@ -409,12 +412,19 @@ pub async fn authorize_create(
     } else {
         ordinary_spec(s, actor, body).await?
     };
-    plan_task(s, id, body, task, None).await
+    let probe = if experiment && task.spec.argv == crate::vm_probe::ARGV {
+        Some(crate::vm_probe::authorize(s, actor, body, &task.spec).await
+            .map_err(|_| crate::vm_probe::invalid())?)
+    } else {
+        None
+    };
+    plan_task(s, id, body, task, None, probe).await
 }
 
 async fn plan_task(
     s: &ApiState, id: Uuid, body: &CreateResource, task: AuthorizedTask,
     export: Option<&export::Source>,
+    probe: Option<crate::vm_probe::Target>,
 ) -> Result<(Value, Value), Error> {
     let experiment = body.owner.owner_service == OwnerService::Experiment;
     let AuthorizedTask { spec, class, image_name, node_group, egress_policy, materials } = task;
@@ -495,6 +505,7 @@ async fn plan_task(
         built_image_id: None,
         publish_failure: None,
         transfer_signed_at: None,
+        probe,
     };
     let job = match export {
         Some(input) => export::render(&record, input)?,
@@ -502,10 +513,13 @@ async fn plan_task(
     };
     crate::queues::check_admissible(&s.worker, node_group.as_deref(), &job).await?;
     crate::queues::check_project_quota(&s.worker, body.project_id, &job).await?;
-    Ok((
-        serde_json::to_value(&record)?,
-        json!({"egressPolicy":record.egress_policy,"egressPolicyRevision":egress_revision}),
-    ))
+    // The verifier has its own short-lived policy, not a mutable egress binding.
+    let storage = if record.probe.is_some() {
+        json!({})
+    } else {
+        json!({"egressPolicy":record.egress_policy,"egressPolicyRevision":egress_revision})
+    };
+    Ok((serde_json::to_value(&record)?, storage))
 }
 fn output_key(worker: &Worker, id: Uuid, index: usize) -> Result<String, Error> {
     worker
@@ -519,6 +533,9 @@ pub fn policy(
     egress: &network::EgressDefinition,
 ) -> Result<DynamicObject, Error> {
     let context = &record.plan.context;
+    if let Some(target) = &record.probe {
+        return crate::vm_probe::policy(context, target);
+    }
     let evaluation = record.plan.spec.evaluation.is_some();
     let offline = network::EgressDefinition::none();
     let mut policy = network::sandbox_policy(
@@ -625,6 +642,9 @@ async fn transfer_secret(worker: &Worker, record: &TaskRecord) -> Result<Dynamic
     )?)
 }
 fn job(record: &TaskRecord) -> Result<DynamicObject, Error> {
+    if let Some(target) = &record.probe {
+        return crate::vm_probe::render(record, target);
+    }
     Ok(match record.class {
         TaskClass::Batch => record.plan.render()?,
         TaskClass::Build => task::render_build(&record.plan, &record.plan.spec.image)?,
@@ -650,6 +670,19 @@ pub async fn create(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
     let (plan, mut refs) = vm::load(worker, id).await?;
     let record: TaskRecord = serde_json::from_value(plan)?;
     let context = &record.plan.context;
+    if let Some(target) = &record.probe {
+        match crate::vm_probe::create(worker, &record, target, &mut refs).await {
+            Ok(true) => return vm::complete_create(worker, operation, vm::find(&refs, "Job")?, "ready").await,
+            Ok(false) => return Ok(()),
+            Err(_) => {
+                crate::vm_probe::abort(worker, &record, &mut refs).await?;
+                return Err(crate::vm_probe::invalid());
+            }
+        }
+    }
+    if record.plan.spec.evaluation.is_some() && record.plan.spec.argv == crate::vm_probe::ARGV {
+        return Err(crate::vm_probe::invalid());
+    }
     let (egress, revision) =
         crate::egress::definition(&worker.store.pool, &record.egress_policy).await?;
     vm::record_egress_revision(worker, id, &refs, revision).await?;
@@ -879,6 +912,9 @@ pub async fn cancel(worker: &Worker, operation: Uuid, id: Uuid) -> Result<(), Er
         .await?;
         return Ok(());
     }
+    if record.probe.is_some() {
+        crate::vm_probe::cleanup(worker, &refs).await?;
+    }
     let mut tx = worker.store.pool.begin().await?;
     sqlx::query("UPDATE resource.resource_locations SET lifecycle='stopped',revision=revision+1 WHERE resource_id=$1")
         .bind(id)
@@ -956,7 +992,7 @@ pub async fn delete(
     Ok(true)
 }
 pub async fn tick(worker: &Worker) -> Result<(), Error> {
-    let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs FROM resource.resource_locations l JOIN resource.resource_projection p USING(resource_id) WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='task' AND l.lifecycle='ready' AND COALESCE((l.plan->>'settled')::boolean,false)=false AND COALESCE((l.plan->>'cancelRequested')::boolean,false)=false ORDER BY COALESCE(p.observation->>'reason'='Finalizing',false) DESC,l.resource_id LIMIT 20")
+    let rows = sqlx::query("SELECT l.resource_id,l.plan,l.refs FROM resource.resource_locations l JOIN resource.resource_projection p USING(resource_id) WHERE l.cluster_id=$1 AND ($2::uuid IS NULL OR l.project_id=$2) AND l.kind='task' AND l.lifecycle='ready' AND COALESCE((l.plan->>'settled')::boolean,false)=false AND COALESCE((l.plan->>'cancelRequested')::boolean,false)=false ORDER BY (l.plan ? 'probe') DESC,COALESCE(p.observation->>'reason'='Finalizing',false) DESC,l.resource_id LIMIT 20")
         .bind(worker.cluster_id)
         .bind(worker.project_scope)
         .fetch_all(&worker.store.pool)
@@ -1015,16 +1051,16 @@ async fn finish_evaluation(
     failure: Option<&str>,
 ) -> Result<(), Error> {
     let mut tx = worker.store.pool.begin().await?;
-    let changed = sqlx::query(
+    let changed: Option<bool> = sqlx::query_scalar(
         "UPDATE resource.resource_locations SET plan=plan||'{\"settled\":true}'::jsonb \
          WHERE resource_id=$1 AND uid=$2 AND lifecycle='ready' AND owner_service='experiment' \
-         AND NOT (plan->>'settled')::boolean AND NOT (plan->>'cancelRequested')::boolean",
+         AND NOT (plan->>'settled')::boolean AND NOT (plan->>'cancelRequested')::boolean RETURNING plan ? 'probe'",
     )
     .bind(job_ref.resource_id)
     .bind(&job_ref.uid)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if changed.rows_affected() == 1 {
+    if let Some(probe) = changed {
         let (phase, condition) = if failure.is_some() {
             (TaskPhase::Failed, "Failed")
         } else {
@@ -1032,7 +1068,7 @@ async fn finish_evaluation(
         };
         let observation = ResourceObservation {
             phase: Some(phase_text(&phase)?),
-            reason: failure.map(str::to_owned),
+            reason: failure.or(probe.then_some("VerifiedEvidence")).map(str::to_owned),
             ..ResourceObservation::default()
         };
         sqlx::query(
@@ -1061,6 +1097,12 @@ async fn settle(
         return Ok(());
     };
     let evaluation = record.plan.spec.evaluation.is_some();
+    if let Some(target) = &record.probe {
+        return settle_probe(worker, record, target, job_ref, refs).await;
+    }
+    if evaluation && record.plan.spec.argv == crate::vm_probe::ARGV {
+        return finish_evaluation(worker, job_ref, None, Some("invalid_evidence")).await;
+    }
     let Some(job) = TaskClient::new(worker.kube.clone())
         .observe(job_ref)
         .await?
@@ -1129,6 +1171,48 @@ async fn settle(
         }
     }
 }
+async fn settle_probe(
+    worker: &Worker, record: &TaskRecord, target: &crate::vm_probe::Target,
+    job_ref: &ResourceRef, refs: &[ResourceRef],
+) -> Result<(), Error> {
+    let id = job_ref.resource_id;
+    let job = match TaskClient::new(worker.kube.clone()).observe(job_ref).await {
+        Ok(job) => job,
+        Err(CoreError::IdentityChanged) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let phase = job.as_ref().map(|j| task::observe_task(j, None, &[], false).phase);
+    if !matches!(phase, None | Some(TaskPhase::Succeeded | TaskPhase::Failed)) {
+        if !target.expired() { return Ok(()); }
+        kubevirt::delete_observed(&worker.kube, job_ref).await?;
+    }
+    crate::vm_probe::cleanup(worker, refs).await?;
+    let verified = async {
+        let job = job.as_ref().ok_or_else(crate::vm_probe::invalid)?;
+        let observed = pods(worker, job_ref).await?;
+        let bytes = crate::vm_probe::result(worker, record, target, job, &observed).await?;
+        let key = output_key(worker, id, 0)?;
+        let receipt = task::OutputReceipt {
+            size: bytes.len() as u64,
+            path: "result.json".into(),
+            sha256: persistence::Sha256Digest::of_bytes(&bytes).to_string(),
+        };
+        let temporary = tempfile::NamedTempFile::new_in(&worker.staging)?;
+        tokio::fs::write(temporary.path(), &bytes).await?;
+        // A previous worker may have completed its conditional PUT before
+        // losing the lease. publish() still verifies the exact bytes/version.
+        if worker.artifacts.put_versioned_file(&key, temporary.path(), receipt.size, "application/json").await.is_err() {
+            worker.artifacts.current_version(&key).await.map_err(crate::object_store)?;
+        }
+        publish(worker, id, record, &[receipt]).await
+    }.await;
+    let failure = verified.err().map(|_| "invalid_evidence");
+    finish_evaluation(worker, job_ref, job.as_ref(), failure).await?;
+    tracing::info!(event="resource.routing_probe.settled", resource_id=%id,
+        attempt_id=%record.plan.context.owner.owner_id, verified=failure.is_none());
+    Ok(())
+}
+
 async fn verified_output(
     worker: &Worker,
     key: &str,

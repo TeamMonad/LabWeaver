@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -I
+"""Login shell baked into the managed disk. Never interpret shell text."""
+import json
+import os
+from pathlib import Path
+import pwd
+import socket
+import subprocess
+import sys
+import uuid
+
+
+ROOT = Path('/etc/lw-routing')
+NETWORK = '192.168.50.0/24'
+NEXT_HOP = '192.168.40.2'
+
+
+def ip_json(*args):
+    raw = subprocess.check_output(['/usr/sbin/ip', '-j', '-4', *args], timeout=3,
+                                  env={'LC_ALL': 'C'}, stderr=subprocess.DEVNULL)
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        raise ValueError
+    return data
+
+
+def check_route():
+    interfaces = ip_json('address', 'show', 'dev', 'lan-a')
+    if len(interfaces) != 1 or 'UP' not in interfaces[0]['flags'] or not any(
+        a['local'] == '192.168.40.3' and a['prefixlen'] == 24 for a in interfaces[0]['addr_info']
+    ):
+        raise ValueError
+    routes = ip_json('route', 'show', 'table', 'main', 'exact', NETWORK)
+    if not routes:
+        return False
+    if len(routes) != 1 or routes[0]['dst'] != NETWORK:
+        raise ValueError
+    route = routes[0]
+    return (route.get('gateway') == NEXT_HOP and route.get('dev') == 'lan-a'
+            and route.get('protocol') == 'static' and 'linkdown' not in route.get('flags', []))
+
+
+def main():
+    user = pwd.getpwuid(os.getuid()).pw_name
+    role = (ROOT / 'role').read_text().strip()
+    original = os.environ.get('SSH_ORIGINAL_COMMAND')
+    if user == 'lw-probe' and role == 'client' and sys.argv[1:] == ['-c', 'lw-route-v1']:
+        if original != 'lw-route-v1':
+            raise ValueError
+        resource = uuid.UUID((ROOT / 'resource').read_text().strip())
+        print('lw-route-v1', resource, 'present' if check_route() else 'absent')
+        return
+    if user != 'lw-student' or sys.argv[1:] != ['-c', 'lw-course']:
+        raise ValueError
+    if original == 'route show':
+        print(json.dumps(ip_json('route', 'show', 'table', 'main')))
+        return
+    if role != 'client':
+        raise ValueError
+    action = {f'route add {NETWORK} via {NEXT_HOP}': b'install\n', 'route clear': b'clear\n'}[original]
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(5)
+        sock.connect('/run/lw-routing.sock')
+        sock.sendall(action)
+        sock.shutdown(socket.SHUT_WR)
+        if sock.recv(16) != b'ok\n':
+            raise ValueError
+    print('ok')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):
+        raise SystemExit(1) from None

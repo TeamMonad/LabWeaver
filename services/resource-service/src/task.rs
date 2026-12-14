@@ -140,7 +140,7 @@ impl TaskPlan {
                 || self.bindings.build_authorized
                 || !spec.env.is_empty()
                 || !materials.iter().map(|m| m.artifact_id).eq(evaluation.materials.iter().copied())
-                || materials.iter().any(|m| !matches!(m.path.as_str(), "cases.json" | "probe.json"))
+                || materials.iter().any(|m| m.path != "cases.json")
                 || self.context.owner.owner_service != OwnerService::Experiment
                 || self.context.owner.owner_id != evaluation.attempt_id
                 || evaluation.student_uid != 1000

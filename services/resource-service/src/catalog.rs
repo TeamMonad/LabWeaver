@@ -496,13 +496,16 @@ pub async fn admin_update(
         ));
     }
     let mut tx = s.store.pool.begin().await?;
-    let row = sqlx::query("SELECT status,revision,kind,source FROM resource.images WHERE id=$1 FOR UPDATE")
+    let row = sqlx::query("SELECT status,revision,kind,source,digest FROM resource.images WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(Error::not_found)?;
     if row.try_get::<i64, _>("revision")? != expected {
         return Err(Error::conflict("If-Match revision is stale"));
+    }
+    if crate::vm_probe::pinned(&s.platform, row.try_get("digest")?) {
+        return Err(Error::conflict("Withdraw the deployment's routing image approval before editing it"));
     }
     let current: ImageStatus = serde_json::from_value(Value::String(row.try_get("status")?))?;
     let status = match body.status {
@@ -576,13 +579,16 @@ async fn delete_image(
     }
     let mut tx = s.store.pool.begin().await?;
     let row = sqlx::query(
-        "SELECT project_id,source,status,import_state FROM resource.images WHERE id=$1 FOR UPDATE",
+        "SELECT project_id,source,status,import_state,digest FROM resource.images WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(Error::not_found)?;
     let project: Option<Uuid> = row.try_get("project_id")?;
+    if project.is_none() && crate::vm_probe::pinned(&s.platform, row.try_get("digest")?) {
+        return Err(Error::conflict("Withdraw the deployment's routing image approval before deleting it"));
+    }
     if !admin_only && project != authorized_project {
         return Err(Error::conflict(
             "Image changed while the request was authorized; retry",

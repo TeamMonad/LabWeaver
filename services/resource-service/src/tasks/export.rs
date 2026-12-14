@@ -28,7 +28,7 @@ fn mount(r: &Resource) -> Result<Option<Uuid>, Error> {
     if !matches!(
         r.owner.owner_service,
         OwnerService::Project | OwnerService::Workspace
-    ) || crate::pi::is_agent(r)
+    ) || crate::pi::is_agent(r) || crate::vm_probe::protected(r)
     {
         return Err(Error::forbidden());
     }
@@ -330,6 +330,7 @@ pub(crate) async fn accept(
             materials: None,
         },
         Some(&input),
+        None,
     )
     .await?;
     api::admit_credits(

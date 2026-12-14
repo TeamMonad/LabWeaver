@@ -44,6 +44,7 @@ pub mod store;
 pub mod task;
 pub mod tasks;
 pub mod vm;
+pub mod vm_probe;
 pub mod worker;
 use axum::http::StatusCode;
 use contracts::UtcTimestamp;
